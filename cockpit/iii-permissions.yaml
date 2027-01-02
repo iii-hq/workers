@@ -1,0 +1,70 @@
+# Agent permissions for the cockpit worker.
+version: 1
+
+rules:
+  # The board as the state worker keeps it: this worker's own, whoever reaches
+  # for it. A write there would reach no device and could not be undone.
+  - '!cockpit::state::*'
+  # What the person's devices say of themselves. The worker refuses them to an
+  # agent too.
+  - '!cockpit::dashboard::import'
+  - '!cockpit::dashboard::here'
+  - '!cockpit::on-config-change'
+  - '!cockpit::dashboard::on-engine-change'
+  - '!cockpit::dashboard::on-session-deleted'
+  # To have the iii app in front open something changes nothing, and the person
+  # sees who asks. Which device that is, is the device's to say, and what it is
+  # asked to open is told to it alone.
+  - '!cockpit::here'
+  - '!cockpit::on-open'
+  - cockpit::open
+  # The Dashboard's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!cockpit::dashboard::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!cockpit::context::*'
+  # cockpit::dashboard::on-changed and on-show have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide.
+  # Looking at the Dashboard and arranging it are free: every change can be
+  # undone, and says who made it.
+  - cockpit::dashboard::get
+  - cockpit::dashboard::look
+  - cockpit::dashboard::widgets
+  - cockpit::dashboard::apply
+  - cockpit::dashboard::undo
+  - cockpit::dashboard::show
+  # The same under the ids of before, when the worker was `home`.
+  - '!home::state::*'
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  - '!home::on-session-deleted'
+  - '!home::chat::*'
+  - '!home::context::*'
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
+  # The iii app's: it opens a widget to draw it, asks what the person keeps on
+  # the Dashboard, and says what went wrong on their screen. A pass of
+  # cockpit::widgets::open is what the calls of a widget go with.
+  - '!cockpit::widgets::open'
+  - '!cockpit::widgets::kept'
+  - '!cockpit::widgets::report'
+  # What this worker observes with.
+  - '!cockpit::widgets::on-event'
+  - '!cockpit::widgets::on-conversation-deleted'
+  # What a widget's own script reaches, by the app and with its pass.
+  - '!widget::*'
+  # cockpit::widgets::on-change has no rule: a deny would keep agents from observing it
+  # too, and it carries nothing to hide. A call, which would make an event up,
+  # asks.
+  # A widget does nothing by being written: each call it makes later goes by the
+  # rules of its conversation, and one that changes something waits for a touch.
+  - cockpit::widgets::guide
+  - cockpit::widgets::write
+  - cockpit::widgets::read
+  - cockpit::widgets::list
+  - cockpit::widgets::remove

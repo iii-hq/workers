@@ -5,6 +5,7 @@ import {
   draftFromMeta,
   hasUnstoredDraftAttachments,
   reconcileDraftAttachments,
+  withoutPlace,
 } from '@/lib/attachments/draft-attachments'
 import { lastQueued } from '@/lib/backend/harness-send'
 import {
@@ -106,6 +107,7 @@ export function useDraftAfterBreak(drafts: {
     draft: HeldDraft,
     confirmed: DraftContent,
     how: {
+      words: string
       /** Something in it is only here. */
       isOwn: boolean
       /** The session has none any more, and nobody sent it. */
@@ -287,24 +289,36 @@ export function useDraftAfterBreak(drafts: {
               ...mine.attachments.filter((a) => !a.attachmentId),
             ],
           }
-        if (step === 'join')
+        if (step === 'join') {
+          const text = joinTexts(since.confirmed.text, mine.text, there.text)
+          // The other device's words come first. Move local files with their
+          // sentence, or leave them unplaced if it is no longer intact.
+          const start = text.lastIndexOf(mine.text)
           draft = {
-            text: joinTexts(since.confirmed.text, mine.text, there.text),
+            text,
             attachments: [
               ...(reconcileDraftAttachments(mine.attachments, theirs) ?? []),
-              ...mine.attachments.filter(
-                ({ attachmentId: file }) =>
-                  !file ||
-                  (!there.files.includes(file) &&
-                    !since.confirmed.files.includes(file)),
-              ),
+              ...mine.attachments
+                .filter(
+                  ({ attachmentId: file }) =>
+                    !file ||
+                    (!there.files.includes(file) &&
+                      !since.confirmed.files.includes(file)),
+                )
+                .map((chip) =>
+                  start < 0 || chip.offset === undefined
+                    ? withoutPlace(chip)
+                    : { ...chip, offset: start + chip.offset },
+                ),
             ],
           }
+        }
         const showsAnother =
           draft.text !== mine.text ||
           !isSameDraft(contentOf(draft), contentOf(mine))
         filled.current.set(id, draft)
         latest.current.settle(id, draft, there, {
+          words: meta.draft ?? '',
           isOwn: step !== 'done' && step !== 'take',
           isKept: step === 'keep',
           showsAnother,

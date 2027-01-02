@@ -2,7 +2,12 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import {
+  attachToChat,
+  attachToComposer,
+  claimHeldFiles,
+  insertIntoComposer,
+} from '@/lib/composer-insert'
 import { setConnectionGone } from '@/lib/engine-return'
 import type { Attachment } from '@/types/chat'
 import { Composer } from './Composer'
@@ -23,6 +28,8 @@ const onTextChange = vi.fn()
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // jsdom has no layout; the editor asks where the caret is after text is put in.
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   for (const spy of [onSubmit, onAttachmentsChange, onTextChange]) {
     spy.mockReset()
   }
@@ -85,7 +92,19 @@ it('keeps the file when an answer has to wait for the connection', async () => {
 it('knows of text inserted before anybody was in the editor', async () => {
   await render()
   await insert('look at this')
-  expect(onTextChange).toHaveBeenLastCalledWith('look at this')
+  expect(onTextChange).toHaveBeenLastCalledWith('look at this', undefined)
+})
+
+// Prevents: a draft saved without the places of its files.
+it('says where the files stand in the text it reports', async () => {
+  await render({
+    initialText: 'compare  with that',
+    initialAttachments: [{ ...plan, offset: 8 }],
+  })
+  await insert('please')
+  const [text, places] = onTextChange.mock.lastCall ?? []
+  expect(text).toContain('please')
+  expect(text.slice(0, places.get('a1'))).toMatch(/compare $/)
 })
 
 it('sends an answer once, on its own, and leaves the file in the draft', async () => {
@@ -158,4 +177,22 @@ it('tells two files of one name apart, and takes the name they are kept under', 
   const synced = { ...chips[1], attachmentId: 'a_2', name: 'image-3.png' }
   await render({ syncedAttachments: [chips[0], synced] })
   expect(editor()).toMatch(/image\.png.*image-3\.png/)
+})
+
+it('leaves files for its chat to a composer somebody sees', async () => {
+  const tab = document.body.firstElementChild as HTMLElement
+  const drop = (name: string) => attachToChat('chat-1', [new File(['x'], name)])
+  tab.setAttribute('inert', '')
+  await render({ sessionId: 'chat-1', externalInput: true })
+  expect(drop('behind.txt')).toBe(false)
+  await act(later)
+  expect(onAttachmentsChange).not.toHaveBeenCalled()
+  expect(claimHeldFiles('chat-1')).toHaveLength(1)
+  tab.removeAttribute('inert')
+  await act(async () => {
+    expect(drop('seen.txt')).toBe(true)
+    await later()
+  })
+  expect(editor()).toContain('seen.txt')
+  expect(editor()).not.toContain('behind.txt')
 })

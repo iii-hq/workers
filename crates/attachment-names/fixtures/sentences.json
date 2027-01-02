@@ -1,0 +1,158 @@
+{
+  "_comment": "Where a message has its files, shared by the side that writes it (ade/web/src/lib/attachments/marks.ts: `words` and the files `at` a place become `sent`) and by the workers that read it (crates/attachment-names: `sent` becomes `read`). `at` counts UTF-16 units, as the console does.",
+  "cases": [
+    {
+      "name": "two files in a sentence, the second one attached first",
+      "words": "Make  look like . Thanks",
+      "files": [
+        {
+          "id": "a2",
+          "name": "bikes.png",
+          "at": 16
+        },
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 5
+        }
+      ],
+      "sent": "Make @attachment(id=\"a1\") look like @attachment(id=\"a2\"). Thanks",
+      "read": "Make shop.png look like bikes.png. Thanks"
+    },
+    {
+      "name": "in brackets",
+      "words": "the page () is mine",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 10
+        }
+      ],
+      "sent": "the page (@attachment(id=\"a1\")) is mine",
+      "read": "the page (shop.png) is mine"
+    },
+    {
+      "name": "right behind a letter",
+      "words": "see",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 3
+        }
+      ],
+      "sent": "see @attachment(id=\"a1\")",
+      "read": "see shop.png"
+    },
+    {
+      "name": "right behind a vowel sign",
+      "words": "ดู",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 2
+        }
+      ],
+      "sent": "ดู @attachment(id=\"a1\")",
+      "read": "ดู shop.png"
+    },
+    {
+      "name": "one beside the other",
+      "words": "hi",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 2
+        },
+        {
+          "id": "a2",
+          "name": "bikes.png",
+          "at": 2
+        }
+      ],
+      "sent": "hi @attachment(id=\"a1\")@attachment(id=\"a2\")",
+      "read": "hi \"shop.png\"\"bikes.png\""
+    },
+    {
+      "name": "a name with a space",
+      "words": "look at  please",
+      "files": [
+        {
+          "id": "a3",
+          "name": "my shop.png",
+          "at": 8
+        }
+      ],
+      "sent": "look at @attachment(id=\"a3\") please",
+      "read": "look at \"my shop.png\" please"
+    },
+    {
+      "name": "inside inline code: no token",
+      "words": "run `a b` now",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 6
+        }
+      ],
+      "sent": "run `a b` now",
+      "read": "run `a b` now"
+    },
+    {
+      "name": "inside a code block: no token",
+      "words": "```\nx\n```",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 5
+        }
+      ],
+      "sent": "```\nx\n```",
+      "read": "```\nx\n```"
+    },
+    {
+      "name": "behind code",
+      "words": "run `ab` on  or `c`",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 12
+        }
+      ],
+      "sent": "run `ab` on @attachment(id=\"a1\") or `c`",
+      "read": "run `ab` on shop.png or `c`"
+    },
+    {
+      "name": "behind a command and its words",
+      "words": "/review this",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 12
+        }
+      ],
+      "sent": "/review this @attachment(id=\"a1\")",
+      "read": "/review this shop.png"
+    },
+    {
+      "name": "in front of a command: no token",
+      "words": "!ls",
+      "files": [
+        {
+          "id": "a1",
+          "name": "shop.png",
+          "at": 0
+        }
+      ],
+      "sent": "!ls",
+      "read": "!ls"
+    }
+  ]
+}

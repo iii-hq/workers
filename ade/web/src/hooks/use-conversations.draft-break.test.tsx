@@ -152,7 +152,7 @@ beforeEach(() => {
       if (ids) files = ids
     }
     if (losing !== 'nothing') throw new Error('lost')
-    return { draft: null } as never
+    return { draft, attachments: session().draft_attachments ?? [] } as never
   })
   vi.mocked(fetchTranscriptTail).mockImplementation(
     async (_id, { limit }) =>
@@ -877,7 +877,7 @@ it('knows its own save again whose answer comes while it looks', async () => {
   vi.mocked(setSessionDraft).mockImplementationOnce(async (_id, words) => {
     draft = words ?? ''
     await new Promise<void>((resolve) => (answer = resolve))
-    return { draft: null } as never
+    return { draft, attachments: session().draft_attachments ?? [] } as never
   })
   await type('water the beds now')
   await goes()
@@ -897,7 +897,7 @@ it('knows its own save again whose answer comes only after three seconds', async
   vi.mocked(setSessionDraft).mockImplementationOnce(async (_id, words) => {
     draft = words ?? ''
     await new Promise<void>((resolve) => (answer = resolve))
-    return { draft: null } as never
+    return { draft, attachments: session().draft_attachments ?? [] } as never
   })
   await type('water the beds now')
   await goes()
@@ -992,4 +992,26 @@ it.each([
   await act(async () => connect('connected'))
   await wait(20_000)
   expect(draft).toBe('water the beds now')
+})
+
+it('moves a local file with its sentence when both devices wrote during a break', async () => {
+  await start()
+  await goes()
+  await act(async () => {
+    api.setDraftAttachments('s_1', [
+      {
+        id: 'plan',
+        attachmentId: 'plan',
+        name: 'plan',
+        type: 'text/plain',
+        size: 1,
+      },
+    ])
+    api.setDraftText('s_1', 'see  here', new Map([['plan', 4]]))
+  })
+  draft = 'first'
+  await comes()
+  expect(text()).toBe('first\n\nsee  here')
+  expect(api.getDraftAttachments('s_1')?.[0]?.offset).toBe(11)
+  expect(draft).toBe('first\n\nsee @attachment(id="plan") here')
 })
