@@ -1,5 +1,5 @@
 //! Short texts written by a small model: `router::title`, `router::draft` and
-//! `router::kinds`.
+//! `router::kinds`, and what it says about a goal: `router::goal-check`.
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,6 +15,8 @@ pub mod error;
 pub mod everyday;
 #[cfg(test)]
 mod fake_router;
+pub mod goal_check;
+pub mod goal_check_prompt;
 pub mod kinds;
 pub mod prompt;
 pub mod router;
@@ -27,6 +29,7 @@ pub use config::WritingConfig;
 use crate::config::state::{ConfigCell, snapshot};
 use draft::DraftResponse;
 use error::WritingError;
+use goal_check::GoalCheckResponse;
 use kinds::{KindsRequest, KindsResponse, PlacesRequest, PlacesResponse, Registry};
 use router::Router;
 use title::TitleResponse;
@@ -38,7 +41,7 @@ fn valid<T>(setting: &Result<T, String>) -> Result<&T, WritingError> {
     setting.as_ref().map_err(invalid)
 }
 
-// Title and draft take a raw `Value`: serde's message for a wrong call quotes
+// Title, draft and goal check take a raw `Value`: serde's message for a wrong call quotes
 // the value, which can be the text.
 pub fn make_title<R: Router + 'static>(
     router: Arc<R>,
@@ -72,6 +75,24 @@ pub fn make_draft<R: Router + 'static>(
                 draft::write(&*router, &kinds, writing, small, &request, now_ms()).await?;
             tracing::info!(kind = %request.kind, model = %written.model, "wrote a draft");
             Ok(written)
+        })
+    }
+}
+
+pub fn make_goal_check<R: Router + 'static>(
+    router: Arc<R>,
+    config: ConfigCell,
+) -> impl Fn(Value) -> BoxFuture<'static, Result<GoalCheckResponse, Error>> + Send + Sync + 'static
+{
+    move |payload: Value| {
+        let (router, config) = (router.clone(), snapshot(&config));
+        Box::pin(async move {
+            let request = goal_check::parse(payload)?;
+            let settings = config.settings();
+            let (writing, small) = (valid(&settings.writing)?, valid(&settings.small_models)?);
+            let checked = goal_check::run(&*router, writing, small, &request, now_ms()).await?;
+            tracing::info!(met = ?checked.met, model = %checked.model, "checked a goal");
+            Ok(checked)
         })
     }
 }
@@ -158,10 +179,16 @@ mod tests {
             (json!({ "small_models": "default" }), "small_models"),
         ] {
             let (router, config) = (Arc::new(Fake::new([])), new_config_cell(entry));
-            let kinds = Arc::new(Registry::default());
+            let (kinds, checking) = (Arc::new(Registry::default()), config.clone());
             let titled = make_title(router.clone(), config.clone())(note()).await;
             let drafted = make_draft(router.clone(), kinds, config)(note()).await;
-            for error in [titled.unwrap_err(), drafted.unwrap_err()] {
+            let checked = make_goal_check(router.clone(), checking);
+            let checked = checked(json!({ "goal": "secret text", "text": "Done" })).await;
+            for error in [
+                titled.unwrap_err(),
+                drafted.unwrap_err(),
+                checked.unwrap_err(),
+            ] {
                 assert_eq!(error.code(), Some("router/no_model"));
                 let why = format!("{error:?}");
                 assert!(why.contains(field) && !why.contains("secret"), "{why}");

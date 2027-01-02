@@ -22,6 +22,7 @@ use crate::types::router::{
     UpdateCredentialResponse,
 };
 use crate::writing::draft::{DraftRequest, DraftResponse};
+use crate::writing::goal_check::{GoalCheckRequest, GoalCheckResponse};
 use crate::writing::kinds::{KindsRequest, KindsResponse, PlacesRequest, PlacesResponse};
 use crate::writing::title::{TitleRequest, TitleResponse};
 
@@ -75,6 +76,14 @@ pub const DRAFT_DESC: &str = "Write a draft of a short text, such as a commit me
      into the person's style and keeps its facts. Sends and stores nothing. The error codes \
      are those of router::title, and router/unknown_kind when no running worker brings the kind, \
      or its writing_kind is invalid. Can take up to 105 seconds.";
+
+pub const GOAL_CHECK_ID: &str = "router::goal-check";
+pub const GOAL_CHECK_DESC: &str = "Check with a small model whether the end of an agent's turn \
+     shows that a goal is met. Answers met, true, false or null when the text doesn't tell, and a \
+     reason of one sentence: what shows it, or what is still missing. Only met: true means met. \
+     asks: true means that the agent waits for the person's answer. The model judges the text alone \
+     and looks at nothing else. Stores nothing. The error codes are those of router::title. Can take \
+     up to 100 seconds.";
 
 pub const KINDS_ID: &str = "router::kinds";
 pub const KINDS_DESC: &str = "List the kinds of text router::draft knows: those of the running \
@@ -244,6 +253,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<AbortRequest, AbortResponse>(ABORT_ID, ABORT_DESC),
         spec::<TitleRequest, TitleResponse>(TITLE_ID, TITLE_DESC),
         spec::<DraftRequest, DraftResponse>(DRAFT_ID, DRAFT_DESC),
+        spec::<GoalCheckRequest, GoalCheckResponse>(GOAL_CHECK_ID, GOAL_CHECK_DESC),
         spec::<KindsRequest, KindsResponse>(KINDS_ID, KINDS_DESC),
         spec::<PlacesRequest, PlacesResponse>(PLACES_ID, PLACES_DESC),
         spec::<crate::embed::RouterEmbedRequest, crate::embed::RouterEmbedResponse>(

@@ -658,6 +658,7 @@ router::count_tokens  asks
 router::draft  each time
 router::embed  each time
 router::embed::providers  asks
+router::goal-check  each time
 router::kinds  read
 router::models::budget  read
 router::models::get  read
