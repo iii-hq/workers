@@ -737,6 +737,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // What the workers know of any conversation it is asked about, for the
         // person's Context.
         || function_id == crate::context_widgets::LIST_ID
+        // Only the session worker asks for the chats of a branch.
+        || function_id == crate::linked_items::by_branch::BY_BRANCH_ID
         // Moving a chat to another harness is the person's call from the
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
@@ -2280,6 +2282,28 @@ pub(crate) async fn approval_allows(
     }
 }
 
+/// How long [`could_call_unattended`] waits for the approval gate.
+const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the agent of `session_id` could call `target` itself, without a
+/// person: its policy and the approval gate both allow it. A gate that doesn't
+/// answer in time counts as no.
+pub(crate) async fn could_call_unattended(
+    deps: &Deps,
+    policy: &CompiledPolicy,
+    target: &str,
+    session_id: &str,
+    arguments: &Value,
+) -> bool {
+    if validate_call_target(target, policy).is_err() {
+        return false;
+    }
+    let arguments = Some(arguments);
+    let verdict = approval_verdict(deps, target, None, session_id, arguments, policy.asks());
+    let verdict = tokio::time::timeout(PROBE_BUDGET, verdict).await;
+    matches!(verdict, Ok(Ok(Verdict::Allow)))
+}
+
 /// Why the approval gate refuses `target` to `session_id`'s agent, or can't say
 /// whether it does; `None` when it would let it run or ask the person.
 pub(crate) async fn approval_denies(
@@ -2824,6 +2848,7 @@ pub(crate) mod tests {
             crate::hooks::ON_PRE_GENERATE_FN,
             "harness::notify_agent",
             "harness::child-report",
+            crate::linked_items::standing::ON_CHANGED_ID,
         ] {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");
@@ -3782,9 +3807,11 @@ pub(crate) mod tests {
             crate::timer::ON_TIMER_FN,
             "harness::on-turn-completed",
             "harness::on-session-deleted",
+            crate::linked_items::created::ON_RESULT_ID,
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",
+            crate::linked_items::standing::ON_CHANGED_ID,
             "harness::on-engine-change",
             "harness::on-compose-operation",
             "harness::on-config-change",

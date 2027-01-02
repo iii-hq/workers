@@ -161,7 +161,7 @@ pub(crate) fn is_name(text: &str) -> bool {
 
 /// What `git check-ref-format --branch` takes. No address is among it: a
 /// branch has no `:` and no empty part.
-fn is_branch(text: &str) -> bool {
+pub(crate) fn is_branch(text: &str) -> bool {
     text != "HEAD"
         && !text.starts_with('-')
         && !text.ends_with('.')

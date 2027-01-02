@@ -64,7 +64,7 @@
         ]
       },
       "query": {
-        "description": "Words to look for, in any order; each may be a word's start or carry a typo. A query that is only a pull request (`#12`, `owner/repo#12` or its GitHub link) finds the chats that created it, then those that link it, then those that only write it out. A branch finds the chats that were on it at their last turn, by its name or a start or part of it. An empty query returns no hits. At most 256 characters and 16 words; longer is `session/invalid_request`.",
+        "description": "Words to look for, in any order; each may be a word's start or carry a typo. A query that is only a pull request (`#12`, `owner/repo#12` or its GitHub link) finds the chats that created it, then those it is linked to, then those that link it in a message, then those that only write it out. The chats a merge request, an issue or a ticket is linked to are found by `!12`, `#12`, `SHOP-7` or its address. A branch finds the chats that were on it at their last turn, by its name or a start or part of it. The console, the phone, the terminal and the harness's own agents also find the chats with a linked pull request from it, by its whole name. An empty query returns no hits. At most 256 characters and 16 words; longer is `session/invalid_request`.",
         "type": "string"
       },
       "roots": {
@@ -84,6 +84,35 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "LinkedItemHit": {
+        "description": "The issue, the ticket or the worker's own item a query named, as it is linked to this chat.",
+        "properties": {
+          "key": {
+            "description": "Its number or key, such as `SHOP-7`.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`issue`, or a worker's own word.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The key as people write it, such as `#12`.",
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "label"
+        ],
+        "type": "object"
+      },
       "MatchedIn": {
         "description": "Where a hit was found. More values may follow: read one you don't know as a plain hit.",
         "oneOf": [
@@ -102,14 +131,21 @@
             "type": "string"
           },
           {
-            "description": "The query names a pull request this chat created or mentions: `pull_request.source` says which.",
+            "description": "The query names a pull request this chat created or mentions or that is linked to it: `pull_request.source` says which.",
             "enum": [
               "pull_request"
             ],
             "type": "string"
           },
           {
-            "description": "The query is this chat's branch, or a start or part of its name (`branch`).",
+            "description": "The query names an issue, a ticket or another item linked to this chat (`linked_item`).",
+            "enum": [
+              "linked_item"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The query is this chat's branch, a start or part of its name, or the whole name of a linked pull request's branch (`branch`).",
             "enum": [
               "branch"
             ],
@@ -118,15 +154,22 @@
         ]
       },
       "PullRequestHit": {
-        "description": "The GitHub pull request a query named, as one chat has it.",
+        "description": "The pull or merge request a query named, as one chat has it.",
         "properties": {
+          "label": {
+            "description": "Of a linked one: its number as people write it, `#12` or `!12`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "number": {
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
           },
           "repo": {
-            "description": "`owner/name`, lower case.",
+            "description": "Repository or project path, lower case.",
             "type": "string"
           },
           "source": {
@@ -151,6 +194,13 @@
             "description": "The chat created it with `github::pr::create`.",
             "enum": [
               "created"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The pull or merge request is linked to the chat.",
+            "enum": [
+              "linked"
             ],
             "type": "string"
           },
@@ -185,7 +235,7 @@
       "SearchHit": {
         "properties": {
           "branch": {
-            "description": "The branch this chat's folder was on at its last turn, when the query found the chat by it.",
+            "description": "The branch this chat's folder was on at its last turn, or the one of a pull request linked to it, when the query found the chat by it.",
             "type": [
               "string",
               "null"
@@ -194,8 +244,19 @@
           "kind": {
             "$ref": "#/definitions/SessionKind"
           },
+          "linked_item": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/LinkedItemHit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The linked item the query named, when it is no pull request."
+          },
           "match_count": {
-            "description": "How many of the session's messages hold every query word as a whole word or a word's start (typo matches are not counted); absent for a hit by title or branch alone or by pull request.",
+            "description": "How many of the session's messages hold every query word as a whole word or a word's start (typo matches are not counted); absent for a hit by title or branch alone, by pull request or by linked item.",
             "format": "uint32",
             "minimum": 0.0,
             "type": [
@@ -222,7 +283,7 @@
                 "type": "null"
               }
             ],
-            "description": "The pull request the query named, when this chat created or mentions it."
+            "description": "The pull request the query named, when this chat created or mentions it or it is linked to the chat."
           },
           "relation": {
             "anyOf": [
@@ -374,7 +435,7 @@
     },
     "properties": {
       "results": {
-        "description": "Best first: chats that created the pull request asked for, then chats that link it; chats on the branch named; title hits; a message holding the phrase, then chats on a branch with that start or part, then a message holding every word, then looser hits; last, chats whose branch holds the query's single word. Newest first within each.",
+        "description": "Best first: chats that created the pull request asked for, then chats it or the item asked for is linked to, then chats that link it in a message; chats on the branch named or with a linked pull request from it; title hits; a message holding the phrase, then chats on a branch with that start or part, then a message holding every word, then looser hits; last, chats whose branch holds the query's single word. Newest first within each.",
         "items": {
           "$ref": "#/definitions/SearchHit"
         },

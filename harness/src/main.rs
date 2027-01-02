@@ -213,6 +213,9 @@ async fn main() -> Result<()> {
         configuration::observe_session_deleted(&iii),
     ));
 
+    // What the agents' calls create is linked to their chats.
+    harness::linked_items::created::register(&deps).await;
+
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
 
@@ -274,6 +277,14 @@ async fn main() -> Result<()> {
     {
         let deps = deps.clone();
         tokio::spawn(async move { harness::file_ledger::migrate(&deps).await });
+    }
+    // How linked items stand moves out of the chats' metadata, where an earlier
+    // version kept it. Non-blocking.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            harness::linked_items::standing::move_out_of_metadata(&deps).await;
+        });
     }
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes

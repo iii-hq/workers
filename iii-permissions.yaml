@@ -375,6 +375,9 @@ rules:
   # discovery: iii delivers to them, agents never call them.
   - '!harness::on-engine-change'
   - '!harness::on-compose-operation'
+  # The harness's observer of what calls answered, which links the pull
+  # requests they opened: iii delivers to it, agents link with harness::link.
+  - '!harness::links::on-function-result'
   # Chat projects (chat-projects phase 1): the apps and the console create,
   # change, delete and assign projects, save folders and change the Chat
   # settings on the person's behalf; agents only read the projects
@@ -397,6 +400,12 @@ rules:
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
+  # The change event of the chats' linked items, delivered by iii the same way,
+  # what the console asks for its whole list, and what session::search asks. An
+  # agent has harness::links, for its own chat.
+  - '!harness::links::on-changed'
+  - '!harness::links::standing'
+  - '!harness::links::by-branch'
   # Every harness's accounts (harness-hub D105): agents read them, their usage
   # and what is pinned to them (allowed below). Sign-ins, the default account,
   # pins, edits, removals and rules have no rule: they wait for the person, as
@@ -1170,6 +1179,10 @@ rules:
   - github::pr::artifact
   - github::pr::artifact-media
   - github::run::failed-log
+  # How the pull requests and issues that a chat links to stand, and which
+  # pull requests a branch has.
+  - github::linked-items::read
+  - github::linked-items::find
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.

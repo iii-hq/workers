@@ -224,6 +224,17 @@ impl Stack {
         self.spawn_worker(bins, worker)
     }
 
+    /// Start a worker that only one scenario has, with that scenario's own
+    /// programs first on its PATH.
+    pub fn spawn_extra_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
+        let bin = bins
+            .resolve(worker)
+            .ok_or_else(|| anyhow::anyhow!("no binary configured for {worker}"))?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        let path = format!("{}:{path}", self.paths.programs_dir().display());
+        self.spawn_worker_with_env(worker, bin, &[("PATH".into(), path)])
+    }
+
     fn spawn_worker(&mut self, bins: &StackBins, worker: &str) -> anyhow::Result<()> {
         let bin = bins
             .resolve(worker)

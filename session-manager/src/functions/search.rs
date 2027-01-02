@@ -13,7 +13,8 @@ use std::collections::HashSet;
 
 use super::Deps;
 use crate::error::SessionError;
-use crate::search::{PullRequestHit, Range16, Snippet};
+use crate::linked_branches::{self, LinkedBranches, Links};
+use crate::search::{LinkedItemHit, PullRequestHit, Query, Range16, Snippet};
 use crate::types::{ArchivedFilter, JsonMap, SessionKind, SessionMeta, SessionStatus};
 
 pub const FUNCTION_ID: &str = "session::search";
@@ -29,11 +30,15 @@ pub const MAX_ROOT_DEPTH: usize = 8;
 pub struct SearchRequest {
     /// Words to look for, in any order; each may be a word's start or carry
     /// a typo. A query that is only a pull request (`#12`, `owner/repo#12`
-    /// or its GitHub link) finds the chats that created it, then those that
-    /// link it, then those that only write it out. A branch finds the chats
-    /// that were on it at their last turn, by its name or a start or part of
-    /// it. An empty query returns no hits. At most 256 characters and 16
-    /// words; longer is `session/invalid_request`.
+    /// or its GitHub link) finds the chats that created it, then those it is
+    /// linked to, then those that link it in a message, then those that only
+    /// write it out. The chats a merge request, an issue or a ticket is linked
+    /// to are found by `!12`, `#12`, `SHOP-7` or its address. A branch finds
+    /// the chats that were on it at their last turn, by its name or a start or
+    /// part of it. The console, the phone, the terminal and the harness's own
+    /// agents also find the chats with a linked pull request from it, by its
+    /// whole name. An empty query returns no hits. At most 256 characters and
+    /// 16 words; longer is `session/invalid_request`.
     pub query: String,
     /// Default 20, at most 100.
     pub limit: Option<usize>,
@@ -76,11 +81,14 @@ pub enum MatchedIn {
     Title,
     /// Some or all words are in the messages.
     Content,
-    /// The query names a pull request this chat created or mentions:
-    /// `pull_request.source` says which.
+    /// The query names a pull request this chat created or mentions or that is
+    /// linked to it: `pull_request.source` says which.
     PullRequest,
-    /// The query is this chat's branch, or a start or part of its name
-    /// (`branch`).
+    /// The query names an issue, a ticket or another item linked to this chat
+    /// (`linked_item`).
+    LinkedItem,
+    /// The query is this chat's branch, a start or part of its name, or the
+    /// whole name of a linked pull request's branch (`branch`).
     Branch,
 }
 
@@ -96,11 +104,14 @@ pub struct SearchHit {
     /// The matched words in `title`, UTF-16 code units `[start, end)`.
     pub title_ranges: Vec<Range16>,
     /// The pull request the query named, when this chat created or mentions
-    /// it.
+    /// it or it is linked to the chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<PullRequestHit>,
-    /// The branch this chat's folder was on at its last turn, when the query
-    /// found the chat by it.
+    /// The linked item the query named, when it is no pull request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_item: Option<LinkedItemHit>,
+    /// The branch this chat's folder was on at its last turn, or the one of a
+    /// pull request linked to it, when the query found the chat by it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// The best-matching message, when the messages answered; for a pull
@@ -121,7 +132,7 @@ pub struct SearchHit {
     pub relation: Option<Relation>,
     /// How many of the session's messages hold every query word as a whole
     /// word or a word's start (typo matches are not counted); absent for a
-    /// hit by title or branch alone or by pull request.
+    /// hit by title or branch alone, by pull request or by linked item.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_count: Option<u32>,
 }
@@ -186,13 +197,36 @@ pub fn root_of<'a>(
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SearchResponse {
     /// Best first: chats that created the pull request asked for, then chats
-    /// that link it; chats on the branch named; title hits; a message holding
-    /// the phrase, then chats on a branch with that start or part, then a
-    /// message holding every word, then looser hits; last, chats whose
-    /// branch holds the query's single word. Newest first within each.
+    /// it or the item asked for is linked to, then chats that link it in a
+    /// message; chats on the branch named or with a linked pull request
+    /// from it; title hits; a message holding the phrase, then chats on a
+    /// branch with that start or part, then a message holding every word, then
+    /// looser hits; last, chats whose branch holds the query's single word.
+    /// Newest first within each.
     pub results: Vec<SearchHit>,
 }
 
-pub async fn handle(deps: &Deps, req: SearchRequest) -> Result<SearchResponse, SessionError> {
-    deps.service.search(req).await
+/// The branch that `req` may ask for. Under an `origin` filter only the words
+/// of messages count.
+fn branch_asked(req: &SearchRequest) -> Option<String> {
+    if req.origin.as_ref().is_some_and(|want| !want.is_empty()) {
+        return None;
+    }
+    let query = Query::parse(&req.query).ok().flatten()?;
+    query.as_branch().map(str::to_string)
+}
+
+pub async fn handle(
+    deps: &Deps,
+    links: &dyn Links,
+    req: SearchRequest,
+) -> Result<SearchResponse, SessionError> {
+    let asked = branch_asked(&req).zip(iii_sdk::current_invocation());
+    let linked = async move {
+        match asked {
+            Some((branch, call)) => linked_branches::find(links, &branch, call).await,
+            None => LinkedBranches::new(),
+        }
+    };
+    deps.service.search_with(req, linked).await
 }

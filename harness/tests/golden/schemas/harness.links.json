@@ -48,6 +48,37 @@
         ],
         "type": "object"
       },
+      "ItemStack": {
+        "description": "The stack of pull requests an item is part of, each built on the one below.",
+        "properties": {
+          "id": {
+            "description": "The same for every item of the stack: 1 to 200 characters, one line.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "position": {
+            "description": "The item's place in it, from 1, the lowest, to `size`.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "How many items the stack has.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "size"
+        ],
+        "type": "object"
+      },
       "ItemState": {
         "properties": {
           "category": {
@@ -79,6 +110,13 @@
       "LinkedItem": {
         "description": "A pull request, an issue or anything else a worker linked to a chat.",
         "properties": {
+          "branch": {
+            "description": "Of a pull request: the branch it was opened from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checks": {
             "anyOf": [
               {
@@ -124,6 +162,16 @@
           },
           "source": {
             "$ref": "#/definitions/LinkSource"
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemStack"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "state": {
             "anyOf": [

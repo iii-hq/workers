@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 20] = [
+const PRIVATE_SCOPES: [&str; 21] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1057,6 +1057,8 @@ const PRIVATE_SCOPES: [&str; 20] = [
     // A public write could point a key at another chat.
     crate::chat_key::SCOPE,
     crate::chat_key::FINGERPRINT_SCOPE,
+    // How linked items stand is a record of the harness's own.
+    crate::linked_items::standing::SCOPE,
     // What the person always allows in a conversation: no agent adds to it.
     crate::limits::SCOPE,
     // It goes to an agent of another harness with the person's next message.
@@ -1088,6 +1090,7 @@ fn is_written_whole(scope: &str) -> bool {
                 | crate::chat_key::FINGERPRINT_SCOPE
                 | crate::limits::SCOPE
                 | crate::said::SCOPE
+                | crate::linked_items::standing::SCOPE
                 | crate::background::SCOPE
                 | crate::private_form::LISTS_SCOPE
                 | crate::private_form::AWAY_SCOPE
@@ -1981,6 +1984,7 @@ mod tests {
             crate::limit_wait::SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,
+            crate::linked_items::standing::SCOPE,
             crate::limits::SCOPE,
             crate::said::SCOPE,
             crate::background::SCOPE,

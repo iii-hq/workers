@@ -9,6 +9,7 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::ask_store::{self, AskState, Entry};
 use crate::functions::send;
+use crate::linked_items::LINKED_ITEMS_KEY;
 use crate::types::turn::{CallCheckpoint, CallState, ParentLink, SkillContext};
 
 pub(crate) const MAIN: &str = "s_main";
@@ -1409,7 +1410,9 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap();
     // And something was linked to it, while the copy still has an old link.
-    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+    let linked = json!({ "id": "issue:kanban#5", "kind": "issue", "provider": "kanban",
+        "key": "5", "label": "5", "source": "agent", "linked_at_ms": 1 });
+    for (session, links) in [(MAIN, json!([linked])), (&*sid, json!(["old"]))] {
         fake.deps
             .session()
             .await
@@ -1417,6 +1420,13 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
             .await
             .unwrap();
     }
+    // How that stands was read, which only the harness's own record has.
+    let read = json!({ "title": "Fix the till", "state": { "category": "open" }, "read_at_ms": 2 });
+    let row = json!({ "session_id": MAIN, "items": { "issue:kanban#5": read } });
+    let scope = crate::linked_items::standing::SCOPE;
+    crate::state::state_set(&fake.deps.iii, scope, MAIN, row, 5_000)
+        .await
+        .unwrap();
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1428,7 +1438,16 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
-    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!([linked]));
+    let request = crate::linked_items::LinksRequest {
+        session_id: sid.clone(),
+    };
+    let own = crate::linked_items::links(&fake.deps, request)
+        .await
+        .unwrap();
+    assert_eq!(own.session_id, sid);
+    assert_eq!(own.items[0].title.as_deref(), Some("Fix the till"));
+    assert!(own.items[0].state.is_some());
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,

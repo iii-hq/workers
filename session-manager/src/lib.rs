@@ -44,6 +44,7 @@ pub mod configuration;
 pub mod error;
 pub mod events;
 pub mod functions;
+pub mod linked_branches;
 pub mod manifest;
 pub mod memory;
 pub mod names;

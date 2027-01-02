@@ -1339,6 +1339,8 @@ links and unlinks only with a direct call: `harness::link` and `harness::unlink`
 are refused in a shell command, a pipe, a batch, a queue, a schedule and a
 code-runner script, where nothing fills the chat in. A sub-agent's links belong to
 the root of its tree and a side chat's to its conversation.
+`session::search` finds the conversation by its linked items, also when no
+message names them.
 
 **Which items.** The address is enough for a pull request or an issue of
 GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira and Linear, self-hosted ones
@@ -1354,24 +1356,224 @@ not read, so one item has one id. Anything else is linked by its `kind`,
 ```
 
 **One item.** `{ id, kind, provider, host, scope, key, label, url?, title?,
-state?, checks?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
+state?, checks?, stack?, branch?, source, linked_at_ms }`. `id` is `kind:host/scope#key` in lower
 case, its port kept: `pull_request:github.com/acme/shop#482`. An item its
 address doesn't name has its provider there: `issue:kanban@localhost:3113#kan-5`,
 or `issue:kanban#kan-5` without an address. `state.category` is
 `open`, `draft`, `merged` or `closed`, and `state.name` the service's own word.
 `checks` is `{ total, passed, failed, running }`, the total being the sum of the
-other three; skipped checks are in none. `title`, `state` and `checks` are what
-a caller last said: linking the item again updates them.
+other three; skipped checks are in none. `stack` is `{ id, size, position? }`:
+the same `id` (1 to 200 characters) for every item of a stack, and the item's
+place in it from 1, the lowest, to `size`. `title`, `state`, `checks` and
+`stack` are what a caller or the item's own worker last said: linking the item
+again updates them. `branch` is what the worker said a pull request was opened
+from, whole and at most 255 characters.
+
+**Many chats at once.** `harness::links::standing { session_ids }` (internal, 1
+to 200) answers how the items of each chat stand, without what names them:
+`{ sessions: [{ session_id, items: [{ id, title?, state?, checks?, stack?,
+branch?, read_at_ms }] }] }`. `read_at_ms` is when the item's worker, or who linked it,
+said so last. Name the chats as `session::list` does: a sub-agent and a side
+chat have no links of their own. A chat whose items nobody read and one that is
+gone are left out. When one can't be read, the call fails, so that it isn't
+taken for one that is gone. It is the console's: the shipped rules deny it to
+agents and `code-runner` refuses it to a guest. An agent that calls it all the
+same is answered for its own chat, as `harness::links` answers it. `harness::links::on-changed` says `{ event_id, session_id, item_ids,
+timestamp }` whenever items of a chat were linked or unlinked or stand otherwise
+than before. Observe first, then read the links. Nothing is replayed. Read
+again for each new `event_id`. A second delivery of the same change keeps its id.
+
+**The chats of a branch.** `harness::links::by-branch { branch, asked_by }`
+(internal) answers `{ sessions: [{ session_id, branch }] }`: the chats with a
+linked pull request that was opened from it, also one that is merged by now. Only
+the whole name counts, in any case. It is for `session::search`, whose worker
+asks it, so that the console, the phone, the terminal and the harness's own
+agents find a chat by each branch it had a pull request from. `asked_by` is what
+the engine stamped on the call of the search: `{ worker_id?, worker_name?,
+session_id?, observer }`. An agent finds the chats whose pull request it could
+read itself, as in `harness::links`. At most 200 chats, those whose pull request
+was read last first, each by its own links and not by a side chat's copy. The
+records of all chats with links (some 300 bytes an item) are read once for all
+who ask within five seconds, and again after one changed; the metadata of each
+chat that has the branch is read every time.
+
+**How they stand now.** The harness asks the worker an item belongs to, when
+that worker is there and has a function of this name:
+
+```
+<provider>::linked-items::read { items: [{ id, kind, host, scope, key }] }
+→ { items: [{ id, title, state: { category, name? }, checks?, stack?, branch? }],
+    withheld?: [{ id, reason, message }] }
+```
+
+It gets 1 to 50 items a call and leaves out those it can't read; they keep what
+they had, for as long as that lasts, and so does everything when the call fails.
+An answer without `checks` takes the stored ones away, since those counted an
+older commit. One without `stack` leaves the stored one, for a worker that knows
+nothing of stacks; `stack: null` takes it away. One without `branch` leaves the
+stored one. The harness asks in the background after items
+were linked, after a turn of the chat's tree ended, and when
+`harness::context-items` is called and the chat was last read about two minutes
+ago or earlier. Merged and closed items are read again after an hour. No timer
+reads a chat nobody uses. What is not as agreed is not taken. The harness's log
+says so once an hour for each chat and worker, with how many and why the first.
+`withheld` names the items that the worker's login may not see: `reason` is
+`saml`, `missing_scope` or `forbidden`, and `message` says it in a sentence. One
+that is in `items` too was read but for a part, such as its checks. The log says
+how many and the first one's `reason` in the same way; no answer of the harness
+has it.
+[linked-items-read.json](tests/golden/linked-items-read.json) has a request and
+the cases of an answer, each with what the harness makes of it: the harness's own
+tests run them, and a worker's can. The answers are recorded with one write for each
+worker; an item that was unlinked or linked again while the worker read it is
+left alone.
+
+**What an agent is told.** The harness reads how items stand for the person,
+whose console, apps and terminal client see all of it. In the answers of `harness::link`,
+`harness::unlink` and `harness::links`, an agent of iii's own harness gets
+`title`, `state`, `checks`, `stack` and `branch` of an item only when it could call
+`<provider>::linked-items::read` for it itself, without a person: when its
+functions and the approval gate allow that. For any other item it gets what
+names it, and so does any other caller. This keeps what was read for the person
+out of an agent's way; it is no permission. The same goes for the state of a pull request in
+`harness::context-items`, which is read through `github::exec`. A gate that
+doesn't answer within five seconds counts as no. Where a policy function
+decides, the gate answers such a question with "needs approval", so an agent
+gets the item as it was named there.
 
 **Where they are.** In the root session's metadata, as `linked_items`, so
 `session::list` and `session::on-meta-updated` carry them and a list of chats
-needs no read per chat. A chat holds at most 100, and 64 KB of them. Linking is
-not activity: it doesn't move the chat in the list.
+needs no read per chat. The metadata names the items, with the title a person or
+an agent gave one when linking it. How they stand is kept in a record of the
+harness's own, `harness_linked_items/<session id>`: `{
+session_id, items: { <id>: { title?, state?, checks?, stack?, branch?, read_at_ms } } }`.
+It goes with the link and with the chat; a side chat that is kept takes a copy
+over. An earlier version had all of it in the metadata: the harness moves that to
+the record at its start. A chat holds at most 100 items, and 64 KB of them. Linking is
+not activity: it doesn't move the chat in the list. It needs session-manager
+1.3.0 or later: an older one could only replace all of the metadata, and with it
+what somebody else links at the same time. There `harness::link` and
+`harness::unlink` answer an error that says so, and nothing is linked or stored
+by itself.
 
 **Unlinked stays unlinked.** The ids taken off are remembered (`unlinked_items`).
 A link nobody asked for, with `source` `created` or `branch`, leaves them out and
 says so in `skipped`; a person (`manual`) or an agent (`agent`, also when
 `source` is left out) linking the item brings it back.
+
+**Linked by themselves.** A function that opens a pull request, merge request
+or issue can set this flag in its registration metadata.
+
+```json
+{ "linked_items": { "creates": true } }
+```
+
+The harness links the new item to the chat with `source: "created"`, also
+when a sub-agent made the call. Return one address on a line of its own in
+`url`, `web_url`, `output` or the result text. A failed call, `unchanged: true`, or
+addresses of different items link nothing. The provider is the first part of
+the function id: one of `github` can only link a GitHub item this way, and
+`linear::issue::create` one of Linear. It has to be an address the harness
+recognises (see "Which items" above).
+
+The harness follows the engine's function list as it changes. Copies of an
+id in different namespaces must agree because a result names only the id.
+For older workers, `github::pr::create`, `gitlab::mr::create`,
+`bitbucket::pr::create`, `forgejo::pr::create` and `gitea::pr::create`
+still link pull requests without the declaration.
+
+A shell command that ran `gh pr create` or `glab mr create` (or `new`) also
+links the pull request. This works through `shell::exec` or `github::exec`,
+in a background job once `shell::status` answers that it ended (the chat
+that asked gets it), and in the chats of other harnesses (`agent::execute`,
+`claude-code::Bash`, `pi::bash`).
+
+A worker can also link what it opened itself. The harness passes the chat
+as `__harness_session` in the call metadata, and `harness::link { session_id, source: "created", items }` takes the
+address, or `kind`, `provider` and `key` for one the harness doesn't know.
+
+For a shell the command has to run, not stand in quotes, a comment or a heredoc,
+and the address has a line of its own. A pull request that was there before
+is left out: one the command names too, one `gh` says already exists, or one
+that a command such as `gh pr view` may have shown after the create command
+failed (`create; view`, but not `create && view`). When the script ended with an
+error that may be the create command's own, nothing is linked either: that
+command was the last, as in `cat body.md; gh pr create --body-file body.md`, the
+script stops at errors (`set -e`), or it was killed. It is linked all the same
+when the create command is in no pipe, other commands come after it, and none of
+the script would have printed an address had the create command failed, as in
+`git push && gh pr create && gh pr checks`. A script can also hide how its
+create command ended: with a pipe (`| tail -1`), with `|| true`, or by going on
+after it. Then nothing is linked when another of its commands shows text from
+elsewhere: `cat`, `head`, `tail`, `less`, `bat`, `grep`, `rg`, `sed`, `awk` or
+`jq` of a file, `git log`, `git show` or `git diff`, `curl` or `wget`, another
+command of `gh` or `glab`, or an `echo` or `printf` of what a variable or a
+command has. `gh pr checks`, `gh pr merge`, `gh pr ready`, `git log --oneline`,
+`git diff --stat` and `echo $?` are fine: none has an address on a line of its
+own. So `cat body.md; gh pr create --body-file body.md; git status`
+links nothing, and `npm test; gh pr create --fill; git status` does. Not told
+apart is `gh pr create --fill 2>&1 | tail -1` on a branch that has its pull
+request already: the pipe hides the error and cuts off the line that says so,
+and that one is linked. So is an address that any other program, such as `npm
+test`, prints on a line of its own beside a create command that failed unseen.
+With more addresses than create commands, or a command beside it that lists pull
+requests, none is linked. Neither is one a script or an alias opened, one whose
+address went to a file or a variable, or one opened by a command inside double
+quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see [NOTICE](NOTICE)).
+It reads the results in the transcript, so no call or turn waits for it. When a
+link can't be made, say because the chat has as many as it may, the harness's
+log warns of it once an hour for each chat. `harness::context-items` calls the
+same ones `created`.
+
+**The branch's own.** When a turn begins and after it, the harness reads which
+branch is checked out in the session's folder and where it is pushed, with `git`
+through `shell::exec`, and keeps it in that session's metadata:
+
+```json
+{ "git": { "folder": "/work/shop/web", "root": "/work/shop", "branch": "fix/till",
+           "head": "<commit>", "host": "github.com", "scope": "acme/shop" } }
+```
+
+`folder` is where it was read and `root` the top of that checkout. `host` and
+`scope` are of the remote the branch pushes to, else of `origin` or the only
+remote. Without one, or when its address isn't of the usual form, they are
+missing. A name from an ssh configuration (`git@github-work:…`) is taken as it
+is, and no worker knows it. A user and a password in an address are taken off in
+the folder, before anybody gets it. The key is gone when no branch is checked
+out or the folder is in no repository; when git can't say, what was read last
+stays. It needs the same session-manager as the links do. Git is only asked for
+names: it opens no commit, which could make it fetch one with a program that the
+repository names. Looking at a chat never reads the branch, since in a folder
+that chats share it may be another chat's by then.
+
+After the turn it asks every worker that has a function of this name, and once
+more when `harness::context-items` is called and the last answer is about two
+minutes old:
+
+```
+<provider>::linked-items::find { host, scope, branch }
+→ { items: [{ url, title, state, head, checks?, stack? }] }
+```
+
+A worker answers nothing for a host that isn't its service's and for a default
+branch. A name alone proves nothing, so a pull request is linked, with
+`source: "branch"`, only when it is open and
+
+- its newest commit (`head`) is the one in the session's folder: one that was
+  pushed, and not somebody else's branch of that name or an earlier one;
+- no other chat works in that checkout, archived ones aside: whose work it is
+  can't be told then, nor with more than 20,000 open chats. A git worktree is a
+  checkout of its own. Sub-agents of another chat that work there are not
+  noticed.
+
+What the worker says of it besides is recorded like a reading.
+[linked-items-find.json](tests/golden/linked-items-find.json) has the requests
+and the cases of an answer, those that link nothing too: the harness's own tests
+run them, and a worker's can. What is not as agreed is left out, and the log says
+so as it does of a reader's answer.
+
+A sub-agent's branch is its own, and what is found for it is linked to the root
+of its tree.
 
 `harness::link-card` is something else: the one kanban card a run works on.
 
@@ -1916,7 +2118,8 @@ choice, kept by the `cockpit` worker.
 conversation gathered, newest first: `subagents` (direct children, with
 `status` running / done / failed, the `display` label and a `descendants`
 count), `pull_requests` (GitHub PR URLs in user and assistant text and in
-function results, `source: created` for `github::pr::create`; `state` and
+function results, `source: created` for those a call of the conversation opened,
+by the rule [linked items](#what-a-chat-is-linked-to-harnesslink) have; `state` and
 `checks` read through `github::exec` when the github worker is present,
 cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
 (http(s) URLs in user and assistant text, `source: "text"`, with a `count` and
@@ -3765,6 +3968,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::usage-limits::on-changed` | none | `input.session_id` | `{ session_id, wait, provider_wait? }`: a chat hit its [usage limit](#at-a-usage-limit), waits, tries again or stops waiting; `wait` is `null` once it stands at none. `provider_wait` is what else [a message nobody sits in front of](#a-message-nobody-sits-in-front-of) waits for, a provider that is away or a sign-in, and then `wait` is `null` too. |
 | `iii::background::on-changed` | none | `input.session_id`, `input.transcript_session_id` | a command an agent of iii left running was added, wrote (at most 4 times a second) or changed state: see [Background commands](#background-commands). |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
+| `harness::links::on-changed` | none | `input.session_id` | `{ event_id, session_id, item_ids, timestamp }`, a closed format: these linked items of the chat were linked or unlinked, or stand otherwise now. Read `harness::links`, or `harness::links::standing` for many chats. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the
@@ -4175,8 +4379,9 @@ also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
-`configuration::on-updated`, `compose::on-operation-progress` (terminal events)
-and `ade::ui::asset` for its console UI.
+`session::on-message-added` (results of the functions that can open a pull
+request), `configuration::on-updated`, `compose::on-operation-progress`
+(terminal events) and `ade::ui::asset` for its console UI.
 
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)

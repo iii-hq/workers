@@ -19,7 +19,7 @@ pub const VIEW_DESC: &str =
 pub const VIEW_JSON: &str = "number,title,state,url,author,headRefName,baseRefName,isDraft,labels,createdAt,updatedAt,body,mergeable,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,assignees,milestone,mergedAt,closedAt";
 
 pub const CREATE_ID: &str = "github::pr::create";
-pub const CREATE_DESC: &str = "Open a pull request from a head branch. head is required: the worker runs outside any checkout, so gh cannot infer a current branch.";
+pub const CREATE_DESC: &str = "Open a pull request from a head branch. head is required: the worker runs outside any checkout, so gh cannot infer a current branch. Returns the new pull request URL in output.";
 
 pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";

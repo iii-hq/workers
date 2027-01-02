@@ -160,6 +160,8 @@ const FORBIDDEN: &[&str] = &[
     "harness::compact",
     "harness::handoff::render",
     "harness::handoff::later",
+    "harness::links::standing",
+    "harness::links::on-changed",
     "harness::turn::report",
     "harness::ask::open",
     "harness::ask::answer",

@@ -10,6 +10,10 @@
 //! (`login-fix`) may be a branch or just such a word (`sign-in`): the whole
 //! name comes first, a start or part of one below the messages that hold the
 //! query as it stands.
+//!
+//! A chat is also found by the branch that a linked pull request was opened
+//! from ([`with_linked`]), by its whole name. The harness knows those (see
+//! [`crate::linked_branches`]).
 
 use super::{DocMatch, Query, SearchDoc, Tier, match_doc, words};
 use crate::types::SessionMeta;
@@ -59,20 +63,48 @@ pub(super) fn match_words_or_branch(
     if by_words.as_ref().is_some_and(|found| found.tier < tier) {
         return by_words;
     }
+    Some(by_name(by_words, tier, branch))
+}
+
+/// A session's match, `found` without it, with `linked`, the branch of a pull
+/// request linked to it.
+pub fn with_linked(
+    query: &Query,
+    found: Option<DocMatch>,
+    linked: Option<&str>,
+) -> Option<DocMatch> {
+    let asked = query.as_branch().map(str::to_lowercase);
+    let whole = |branch: &&str| asked.as_ref() == Some(&branch.to_lowercase());
+    let Some(branch) = linked.filter(whole) else {
+        return found;
+    };
+    // The chat's own first, where both rank the same.
+    if found
+        .as_ref()
+        .is_some_and(|found| found.tier <= Tier::Branch)
+    {
+        return found;
+    }
+    Some(by_name(found, Tier::Branch, branch))
+}
+
+/// The match by the name of `branch`.
+fn by_name(found: Option<DocMatch>, tier: Tier, branch: &str) -> DocMatch {
     // What the words found stays on the hit: the message to jump to.
-    let found = by_words.unwrap_or(DocMatch {
+    let found = found.unwrap_or(DocMatch {
         tier,
         title_ranges: Vec::new(),
         snippet: None,
         match_count: None,
         pull_request: None,
+        linked_item: None,
         branch: None,
     });
-    Some(DocMatch {
+    DocMatch {
         tier,
         branch: Some(branch.to_string()),
         ..found
-    })
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +183,59 @@ mod tests {
         assert!(Tier::BranchWord > Tier::ContentLoose);
         let titled = find("main", "The main menu", on("main")).expect("found");
         assert_eq!((titled.tier, titled.branch), (Tier::TitlePhrase, None));
+    }
+
+    /// Prevents: a chat not found by the branch of a pull request it opened
+    /// before the one its folder is on now.
+    #[test]
+    fn the_branch_of_a_linked_pull_request_finds_it_by_its_whole_name() {
+        let hit = |text: &str, own: &str, linked: &str| {
+            let query = Query::parse(text).expect("valid").expect("words");
+            let found = with_linked(&query, find(text, "notes", on(own)), Some(linked))?;
+            Some((found.tier, found.branch.expect("a branch")))
+        };
+        let on_till = |query: &str, linked: &str| hit(query, "feat/till", linked);
+        for (query, linked) in [
+            ("feat/login-fix", "Feat/Login-Fix"),
+            (" Fix/Caf\u{e9} ", "fix/caf\u{e9}"),
+        ] {
+            assert_eq!(on_till(query, linked), Some((Tier::Branch, linked.into())));
+        }
+        // Only the whole name counts, and one of a single word doesn't.
+        for (part, linked) in [
+            ("feat/login", "feat/login-fix"),
+            ("login-fix", "feat/login-fix"),
+            ("feat/login-fixes", "feat/login-fix"),
+            ("fix/cafe", "fix/caf\u{e9}"),
+            ("main", "main"),
+        ] {
+            assert_eq!(on_till(part, linked), None, "{part}");
+        }
+        // The chat's own is found as before, and named first.
+        for query in ["feat", "feat/till"] {
+            assert_eq!(on_till(query, "FEAT/till").expect("own").1, "feat/till");
+        }
+        // A whole name before a part of the chat's own.
+        assert_eq!(
+            hit("feat/till", "feat/till-2", "FEAT/till"),
+            Some((Tier::Branch, "FEAT/till".into()))
+        );
+    }
+
+    #[test]
+    fn a_query_that_can_be_a_whole_branch_is_one_name_of_several_words() {
+        for (query, branch) in [
+            (" Feat/Login-Fix ", Some("Feat/Login-Fix")),
+            ("main", None),
+            ("feat/", None),
+            ("the login fix", None),
+            ("feat/login fix", None),
+            ("#12", None),
+            ("acme/shop#12", None),
+        ] {
+            let query = Query::parse(query).expect("valid").expect("words");
+            assert_eq!(query.as_branch(), branch);
+        }
     }
 
     /// Prevents: a chat found by the branch of the folder it was in before.

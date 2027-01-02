@@ -9,10 +9,25 @@
 //! root, a side chat's to its conversation. A second key ([`UNLINKED_KEY`])
 //! remembers what the person took off, so nothing automatic brings it back.
 //!
+//! A pull request the chat's agents open is linked by itself ([`created`]),
+//! and so is one of the branch the chat works on ([`branch`]).
+//! How an item stands is asked of the worker it belongs to ([`refresh`]) and
+//! kept in a record of the harness's own ([`standing`]), which also finds the
+//! chats with a pull request from a branch ([`by_branch`]). An agent is told what
+//! it could ask itself ([`seen`]).
+//!
 //! `harness::link-card` stays what it is: the one kanban card a run works on.
 
+pub mod branch;
+pub mod by_branch;
+pub mod created;
+mod ended;
 mod item;
 mod recognise;
+pub mod refresh;
+mod seen;
+mod shell;
+pub mod standing;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +36,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use self::standing::Standings;
 use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -30,7 +46,7 @@ use crate::text::one_line;
 use crate::types::message::AgentMessage;
 
 pub use item::{
-    ISSUE, ItemChecks, ItemState, LinkItemInput, LinkSource, LinkedItem, PULL_REQUEST,
+    ISSUE, ItemChecks, ItemStack, ItemState, LinkItemInput, LinkSource, LinkedItem, PULL_REQUEST,
     StateCategory,
 };
 
@@ -38,8 +54,8 @@ pub const LINK_ID: &str = "harness::link";
 pub const LINK_DESC: &str = "Link pull requests, issues or tickets to a chat. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or Linear is enough \
      ({ items: [{ url }] }); for anything else name kind, provider and key too. iii's own agents \
      link their own chat, a sub-agent the chat it works for; an agent of another harness names it \
-     as session_id. Linking an item again updates its title, state \
-     and checks.";
+     as session_id. Linking an item again updates its title, state, \
+     checks and stack.";
 pub const UNLINK_ID: &str = "harness::unlink";
 pub const UNLINK_DESC: &str = "Take items off a chat, each by its id or its address. What was unlinked is not linked \
      again by itself, only when someone links it.";
@@ -50,7 +66,8 @@ pub const LINKED_CHATS_ID: &str = "harness::linked-chats";
 pub const LINKED_CHATS_DESC: &str = "The chats one pull request, issue or ticket is linked to, by its id or its address, the \
      most recently active first.";
 
-/// Session metadata: what the chat is linked to, a list of [`LinkedItem`].
+/// Session metadata: what the chat is linked to, a list of [`LinkedItem`]
+/// that only name the items.
 pub const LINKED_ITEMS_KEY: &str = "linked_items";
 /// Session metadata: ids of items taken off the chat, oldest first.
 pub const UNLINKED_KEY: &str = "unlinked_items";
@@ -62,8 +79,6 @@ const MAX_BYTES: usize = 65_536;
 const MAX_UNLINKED: usize = 200;
 const MAX_UNLINKED_BYTES: usize = 16_384;
 const MAX_PER_CALL: usize = 50;
-/// The longest id taken from a caller that no link has, in bytes.
-const MAX_ID: usize = 1_024;
 /// Side chats within side chats, at most.
 const MAX_SIDE_CHATS: usize = 16;
 
@@ -146,14 +161,23 @@ pub struct LinkedChatsResponse {
 
 // ── the record ──
 
-/// A chat's links as its metadata holds them.
+/// A chat's links: which items, as its metadata holds them, and how they
+/// stand, as the harness's own record has it.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Links {
+pub(crate) struct Links {
+    /// Without how they stand.
     items: Vec<LinkedItem>,
     /// Entries this version can't read, a newer one's say: written back as
     /// they are.
     unread: Vec<Value>,
     unlinked: Vec<String>,
+    /// How the items stand, by id.
+    standings: Standings,
+    /// The same as it is stored now.
+    kept: Standings,
+    /// The metadata says how items stand, as an earlier version wrote it. That
+    /// is in `standings`, and the next write takes it out there.
+    outdated: bool,
 }
 
 impl Links {
@@ -168,7 +192,15 @@ impl Links {
         let mut links = Self::default();
         for entry in entries(LINKED_ITEMS_KEY) {
             match LinkedItem::deserialize(entry) {
-                Ok(item) => links.items.push(item),
+                Ok(mut item) => {
+                    if item.is_read() {
+                        // Read since it was linked, nobody knows when.
+                        let read = item.take_standing(true, item.linked_at_ms);
+                        links.standings.extend(read.map(|it| (item.id.clone(), it)));
+                        links.outdated = true;
+                    }
+                    links.items.push(item);
+                }
                 Err(_) => links.unread.push(entry.clone()),
             }
         }
@@ -184,10 +216,16 @@ impl Links {
         items.chain(self.unread.iter().cloned()).collect()
     }
 
+    /// Whether a chat may hold all of it.
+    fn fits(&self) -> bool {
+        let stored = self.stored();
+        stored.len() <= MAX_ITEMS && json!(stored).to_string().len() <= MAX_BYTES
+    }
+
     /// Link `items`; the ids left out because they were unlinked.
     fn link(&mut self, items: Vec<LinkedItem>) -> Result<Vec<String>, HarnessError> {
         let mut skipped = Vec::new();
-        for item in items {
+        for mut item in items {
             self.unread.retain(|entry| entry["id"] != item.id.as_str());
             if item.source.is_automatic() && self.unlinked.contains(&item.id) {
                 if !skipped.contains(&item.id) {
@@ -196,18 +234,27 @@ impl Links {
                 continue;
             }
             self.unlinked.retain(|id| *id != item.id);
+            // The metadata keeps a title that somebody gave it. One that comes
+            // with a link nobody asked for was read.
+            let said = item.take_standing(item.source.is_automatic(), item.linked_at_ms);
+            if item.title.is_some()
+                && let Some(standing) = self.standings.get_mut(&item.id)
+            {
+                standing.title = None;
+            }
+            // What this call doesn't say stays as it was read last.
+            if let Some(said) = said {
+                let standing = self.standings.entry(item.id.clone()).or_default();
+                standing.update(said);
+            }
             match self.items.iter_mut().find(|known| known.id == item.id) {
-                // What this call doesn't say stays as it was read last.
-                Some(known) => {
-                    known.title = item.title.or(known.title.take());
-                    known.state = item.state.or(known.state.take());
-                    known.checks = item.checks.or(known.checks);
-                }
+                Some(known) => known.title = item.title.or(known.title.take()),
                 None => self.items.push(item),
             }
         }
-        let stored = self.stored();
-        if stored.len() > MAX_ITEMS || json!(stored).to_string().len() > MAX_BYTES {
+        self.standings
+            .retain(|_, standing| !standing.says_nothing());
+        if !self.fits() {
             return Err(HarnessError::InvalidRequest(format!(
                 "a chat links at most {MAX_ITEMS} items of {MAX_BYTES} bytes together: unlink some first"
             )));
@@ -216,6 +263,7 @@ impl Links {
     }
 
     fn unlink(&mut self, id: String) {
+        self.standings.remove(&id);
         self.items.retain(|item| item.id != id);
         self.unread.retain(|entry| entry["id"] != id.as_str());
         self.unlinked.retain(|known| *known != id);
@@ -227,13 +275,23 @@ impl Links {
         }
     }
 
-    /// The write that turns `before` into this; `None` when nothing changed.
+    /// The write that turns the metadata of `before` into this one's; `None`
+    /// when nothing changed there.
     fn patch(&self, before: &Self) -> Option<MetaPatch> {
-        if self == before {
+        let same = self.items == before.items
+            && self.unread == before.unread
+            && self.unlinked == before.unlinked;
+        if same && !before.outdated {
             return None;
         }
         // Not activity: a link must not move the chat to the top of the list.
         let mut patch = MetaPatch::default().quiet();
+        self.put_into(&mut patch);
+        Some(patch)
+    }
+
+    /// Both keys, as this has them.
+    fn put_into(&self, patch: &mut MetaPatch) {
         for (key, value, empty) in [
             (
                 LINKED_ITEMS_KEY,
@@ -248,7 +306,18 @@ impl Links {
                 patch.set.insert(key.into(), value);
             }
         }
-        Some(patch)
+    }
+
+    /// Give `chat` these links as its own: how they stand at once, the links
+    /// themselves with `patch`, which the caller writes.
+    pub(crate) async fn give_to(
+        &self,
+        deps: &Deps,
+        chat: &str,
+        patch: &mut MetaPatch,
+    ) -> Result<(), HarnessError> {
+        self.put_into(patch);
+        standing::store(deps, chat, &self.standings).await
     }
 }
 
@@ -274,7 +343,7 @@ fn id_of(named: &str, links: &[LinkedItem]) -> Result<String, HarnessError> {
         Some((kind, rest))
             if !kind.is_empty()
                 && rest.contains('#')
-                && named.len() <= MAX_ID
+                && item::is_short(named)
                 && !named.chars().any(char::is_control) =>
         {
             Ok(named.to_lowercase())
@@ -355,21 +424,43 @@ pub(crate) async fn hold_own(deps: &Deps, session_id: &str) -> LockGuard {
 }
 
 /// Change a chat's links: read, change and write while they are held, so two
-/// calls at once both land.
+/// calls at once both land. `apply` gets the chat that holds them. Answers with
+/// all of them as they stand.
 async fn change<T>(
     deps: &Deps,
     named: &str,
-    apply: impl FnOnce(&mut Links) -> Result<T, HarnessError>,
+    apply: impl FnOnce(&str, &mut Links) -> Result<T, HarnessError>,
 ) -> Result<(String, Vec<LinkedItem>, T), HarnessError> {
     let (_guard, session_id, metadata) = hold(deps, named).await?;
-    let before = Links::read(&metadata);
+    let before = standing::load(deps, &session_id, &metadata).await?;
     let mut links = before.clone();
-    let out = apply(&mut links)?;
+    let out = apply(&session_id, &mut links)?;
+    let changed = links.changed_since(&before);
+    // What the metadata is about to lose has to be in the record first.
+    if before.outdated {
+        links.record(deps, &session_id).await?;
+    }
     if let Some(patch) = links.patch(&before) {
         let session = deps.session().await;
-        session.patch_meta(&session_id, &patch).await?;
+        session.merge_meta(&session_id, &patch).await?;
     }
-    Ok((session_id, links.items, out))
+    links.record(deps, &session_id).await?;
+    if !changed.is_empty() {
+        standing::LinksChangedEvent::new(&session_id, changed)
+            .announce(deps)
+            .await;
+    }
+    Ok((session_id, links.whole(), out))
+}
+
+/// The links of `named` for somebody who takes them over: held, and as they
+/// stand.
+pub(crate) async fn hold_whole(
+    deps: &Deps,
+    named: &str,
+) -> Result<(LockGuard, Links), HarnessError> {
+    let (guard, session_id, metadata) = hold(deps, named).await?;
+    Ok((guard, standing::load(deps, &session_id, &metadata).await?))
 }
 
 fn check_count(count: usize) -> Result<(), HarnessError> {
@@ -391,18 +482,24 @@ pub async fn link(deps: &Deps, req: LinkRequest) -> Result<LinkResponse, Harness
         .into_iter()
         .map(|item| item.into_item(req.source, now))
         .collect::<Result<Vec<_>, _>>()?;
-    let (session_id, items, skipped) =
-        change(deps, &req.session_id, |links| links.link(items)).await?;
+    let (session_id, items, skipped) = change(deps, &req.session_id, |chat, links| {
+        // Also when that changes nothing: what is read now was asked for before.
+        let ids = items.iter().map(|item| item.id.as_str());
+        deps.linked_readings.outdate(chat, ids);
+        links.link(items)
+    })
+    .await?;
+    refresh::soon(deps, &session_id);
     Ok(LinkResponse {
         session_id,
-        items,
+        items: seen::by_caller(deps, items).await,
         skipped,
     })
 }
 
 pub async fn unlink(deps: &Deps, req: UnlinkRequest) -> Result<LinksResponse, HarnessError> {
     check_count(req.items.len())?;
-    let (session_id, items, ()) = change(deps, &req.session_id, |links| {
+    let (session_id, items, ()) = change(deps, &req.session_id, |_, links| {
         // All of them first: an address may only be readable by the item it
         // belongs to, and two of them can be of one item.
         let ids = req.items.iter().map(|named| id_of(named, &links.items));
@@ -412,14 +509,25 @@ pub async fn unlink(deps: &Deps, req: UnlinkRequest) -> Result<LinksResponse, Ha
         Ok(())
     })
     .await?;
-    Ok(LinksResponse { session_id, items })
+    Ok(LinksResponse {
+        session_id,
+        items: seen::by_caller(deps, items).await,
+    })
 }
 
 pub async fn links(deps: &Deps, req: LinksRequest) -> Result<LinksResponse, HarnessError> {
     let (session_id, metadata) = holder(deps, &req.session_id).await?;
+    let links = match standing::load(deps, &session_id, &metadata).await {
+        Ok(links) => links,
+        // What is linked is worth an answer without how it stands.
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "could not read how a chat's linked items stand");
+            Links::read(&metadata)
+        }
+    };
     Ok(LinksResponse {
         session_id,
-        items: Links::read(&metadata).items,
+        items: seen::by_caller(deps, links.whole()).await,
     })
 }
 
@@ -433,11 +541,8 @@ pub async fn linked_chats(
     // named the service by what that service reads in the address.
     let id = id_of(named, &[]);
     let page = item::page(named).ok();
-    // A linked item's own id is found however long it is.
-    let spelled = named.to_lowercase();
     let wanted = |item: &LinkedItem| {
-        item.id == spelled
-            || id.as_ref().is_ok_and(|id| *id == item.id)
+        id.as_ref().is_ok_and(|id| *id == item.id)
             || page.as_ref().is_some_and(|page| item.is_at(page))
     };
     let mut found = None;

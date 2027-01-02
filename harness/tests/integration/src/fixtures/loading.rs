@@ -66,6 +66,12 @@ pub struct ScenarioFixture {
     /// `(relative path, content)`, e.g. `("harness/alpha.md", …)` for the
     /// skill id `harness/alpha`.
     pub skill_files: Vec<(String, String)>,
+    /// Workers of `--worker-bin` that only this scenario needs, started before
+    /// the harness.
+    pub extra_workers: Vec<String>,
+    /// Shell scripts that the `extra_workers` find first on their PATH:
+    /// `(name, script)`, such as a `gh` that asks nobody.
+    pub programs: Vec<(String, String)>,
     /// Functions the probe registers before the harness starts, standing in
     /// for workers the stack does not run.
     pub stand_in_functions: Vec<StandInFunction>,
@@ -319,7 +325,11 @@ impl ScenarioFixture {
                 }
             }
         }
-        for (kind, files) in [("agent", &self.agent_files), ("skill", &self.skill_files)] {
+        for (kind, files) in [
+            ("agent", &self.agent_files),
+            ("skill", &self.skill_files),
+            ("program", &self.programs),
+        ] {
             for (path, content) in files {
                 anyhow::ensure!(
                     !path.is_empty()

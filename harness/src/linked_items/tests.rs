@@ -2,10 +2,18 @@
 //! in-memory session store. No live engine.
 
 use super::*;
+use crate::linked_items::standing::{ON_CHANGED_ID, Row, SCOPE};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
+
+mod branching;
+mod by_branch;
+mod creating;
+mod refreshing;
+mod seeing;
+mod standing;
 
 // ── addresses ──
 
@@ -18,164 +26,34 @@ fn read(url: &str) -> Option<LinkedItem> {
     .ok()
 }
 
+/// The cases that anybody else who reads addresses can run too.
+fn addresses(list: &str) -> Vec<Value> {
+    let file: Value =
+        serde_json::from_str(include_str!("../../tests/golden/item-addresses.json")).unwrap();
+    file[list].as_array().unwrap().clone()
+}
+
 #[test]
 fn an_address_names_its_item() {
-    for (url, id, provider, label, own) in [
-        (
-            "https://github.com/Acme/Shop/pull/482/files#diff-1",
-            "pull_request:github.com/acme/shop#482",
-            "github",
-            "#482",
-            "https://github.com/Acme/Shop/pull/482",
-        ),
-        (
-            "https://github.com/acme/shop/issues/7?x=1",
-            "issue:github.com/acme/shop#7",
-            "github",
-            "#7",
-            "https://github.com/acme/shop/issues/7",
-        ),
-        (
-            "https://code.example.com:8443/acme/shop/pull/3",
-            "pull_request:code.example.com:8443/acme/shop#3",
-            "github",
-            "#3",
-            "https://code.example.com:8443/acme/shop/pull/3",
-        ),
-        (
-            "https://gitlab.example.com/a/b/shop/-/merge_requests/12/diffs",
-            "pull_request:gitlab.example.com/a/b/shop#12",
-            "gitlab",
-            "!12",
-            "https://gitlab.example.com/a/b/shop/-/merge_requests/12",
-        ),
-        (
-            "https://code.example.com/a/shop/-/issues/incident/5",
-            "issue:code.example.com/a/shop#5",
-            "gitlab",
-            "#5",
-            "https://code.example.com/a/shop/-/issues/5",
-        ),
-        (
-            "https://gitlab.com/a/shop/-/work_items/5",
-            "issue:gitlab.com/a/shop#5",
-            "gitlab",
-            "#5",
-            "https://gitlab.com/a/shop/-/work_items/5",
-        ),
-        (
-            "https://bitbucket.org/acme/shop/pull-requests/9/diff",
-            "pull_request:bitbucket.org/acme/shop#9",
-            "bitbucket",
-            "#9",
-            "https://bitbucket.org/acme/shop/pull-requests/9",
-        ),
-        (
-            "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12/overview",
-            "pull_request:code.example.com/git/shop/till#12",
-            "bitbucket",
-            "#12",
-            "https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12",
-        ),
-        (
-            "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
-            "pull_request:code.example.com/repos/shop/till#12",
-            "bitbucket",
-            "#12",
-            "https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12",
-        ),
-        (
-            "https://code.example.com/users/ada/repos/till/pull-requests/3",
-            "pull_request:code.example.com/~ada/till#3",
-            "bitbucket",
-            "#3",
-            "https://code.example.com/users/ada/repos/till/pull-requests/3",
-        ),
-        (
-            "https://codeberg.org/acme/shop/issues/4",
-            "issue:codeberg.org/acme/shop#4",
-            "forgejo",
-            "#4",
-            "https://codeberg.org/acme/shop/issues/4",
-        ),
-        (
-            "https://acme.atlassian.net/browse/shop-7?focusedCommentId=1",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "https://acme.atlassian.net/jira/software/projects/SHOP/boards/1?selectedIssue=SHOP-7",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues/SHOP-7",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "https://acme.atlassian.net/jira/core/projects/SHOP/issues/?selectedIssue=shop-7",
-            "issue:acme.atlassian.net/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "https://acme.atlassian.net/browse/SHOP-7",
-        ),
-        (
-            "http://jira.example.com/jira/browse/SHOP-7",
-            "issue:jira.example.com/jira/shop#shop-7",
-            "jira",
-            "SHOP-7",
-            "http://jira.example.com/jira/browse/SHOP-7",
-        ),
-        (
-            "https://linear.app/acme/issue/ENG-123/fix-the-till",
-            "issue:linear.app/acme#eng-123",
-            "linear",
-            "ENG-123",
-            "https://linear.app/acme/issue/ENG-123",
-        ),
-    ] {
+    for case in addresses("items") {
+        let of = |field: &str| case[field].as_str().unwrap();
+        let url = of("address");
         let item = read(url).unwrap_or_else(|| panic!("{url} names an item"));
-        assert_eq!(item.id, id, "{url}");
-        assert_eq!(item.provider, provider, "{url}");
-        assert_eq!(item.label, label, "{url}");
-        assert_eq!(item.url.as_deref(), Some(own), "{url}");
+        assert_eq!(item.id, of("id"), "{url}");
+        assert_eq!(item.kind, of("kind"), "{url}");
+        assert_eq!(item.provider, of("provider"), "{url}");
+        assert_eq!(item.label, of("label"), "{url}");
+        assert_eq!(item.url.as_deref(), Some(of("page")), "{url}");
         // The page it names is the same item.
-        assert_eq!(read(own).map(|again| again.id), Some(item.id), "{url}");
+        let again = read(of("page")).map(|again| again.id);
+        assert_eq!(again, Some(item.id), "{url}");
     }
 }
 
 #[test]
 fn an_address_that_names_no_item_is_refused() {
-    for url in [
-        "https://github.com/acme/shop",
-        "https://github.com/acme/shop/pulls",
-        "https://github.com/acme/shop/pull/0",
-        "https://github.com/acme/shop/pull/7a",
-        // Anybody's path, on a host that says nothing.
-        "https://example.com/acme/shop/issues/7",
-        // A group's own work item, such as an epic.
-        "https://gitlab.com/groups/acme/shop/-/work_items/5",
-        // GitHub's list of them, not one.
-        "https://github.com/acme/shop/pulls/7",
-        // A file of a self-hosted Bitbucket.
-        "https://code.example.com/projects/SHOP/repos/till/browse/release-7",
-        "https://notlinear.app/acme/issue/ENG-1",
-        "https://example.com/browse/main",
-        "https://example.com/?selectedIssue=SHOP-7",
-        "https://example.com/jira/software/c/projects/SHOP/issues/SHOP-7",
-        "https://acme.atlassian.net/jira/software/c/projects/SHOP/issues",
-        "javascript:alert(1)",
-        "file:///etc/passwd",
-        "acme/shop#7",
-    ] {
-        assert!(read(url).is_none(), "{url}");
+    for url in addresses("none") {
+        assert!(read(url.as_str().unwrap()).is_none(), "{url}");
     }
 }
 
@@ -311,8 +189,38 @@ fn a_worker_names_an_item_of_its_own() {
             }),
             ..ticket()
         },
+        LinkItemInput {
+            stack: stack("shop-7", 2, Some(3)),
+            ..ticket()
+        },
     ] {
         assert!(broken.into_item(LinkSource::Agent, 7).is_err());
+    }
+}
+
+fn stack(id: &str, size: u32, position: Option<u32>) -> Option<ItemStack> {
+    Some(ItemStack {
+        id: id.into(),
+        size,
+        position,
+    })
+}
+
+#[test]
+fn a_stack_has_an_id_and_a_place_within_its_size() {
+    let checked = |stack: Option<ItemStack>| stack.unwrap().checked().ok();
+    for (given, kept) in [
+        (stack(" shop-7 ", 3, Some(1)), stack("shop-7", 3, Some(1))),
+        (stack("shop-7", 3, Some(3)), stack("shop-7", 3, Some(3))),
+        (stack("shop-7", 1, None), stack("shop-7", 1, None)),
+        (stack(" ", 3, None), None),
+        (stack("a\nb", 3, None), None),
+        (stack(&"x".repeat(201), 3, None), None),
+        (stack("shop-7", 0, None), None),
+        (stack("shop-7", 3, Some(0)), None),
+        (stack("shop-7", 3, Some(4)), None),
+    ] {
+        assert_eq!(checked(given.clone()), kept, "{given:?}");
     }
 }
 
@@ -332,6 +240,8 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
     let mut links = Links::default();
     let mut first = pr(1, LinkSource::Manual);
     first.title = Some("Fix the till".into());
+    first.stack = stack("shop-7", 2, Some(1));
+    first.branch = Some("fix/till".into());
     links.link(vec![first]).unwrap();
     let mut again = pr(1, LinkSource::Created);
     again.linked_at_ms = 99;
@@ -340,10 +250,13 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
         name: None,
     });
     links.link(vec![again]).unwrap();
-    let [item] = links.items.as_slice() else {
-        panic!("one item: {:?}", links.items)
+    let whole = links.whole();
+    let [item] = whole.as_slice() else {
+        panic!("one item: {whole:?}")
     };
     assert_eq!(item.title.as_deref(), Some("Fix the till"));
+    assert_eq!(item.stack, stack("shop-7", 2, Some(1)));
+    assert_eq!(item.branch.as_deref(), Some("fix/till"));
     assert_eq!(item.state.as_ref().unwrap().category, StateCategory::Merged);
     assert_eq!((item.source, item.linked_at_ms), (LinkSource::Manual, 1));
 }
@@ -401,7 +314,7 @@ fn the_list_is_bounded() {
 #[test]
 fn an_id_is_short_and_one_line() {
     for bad in [
-        format!("issue:kanban#{}", "x".repeat(2_000)),
+        format!("issue:kanban#{}", "x".repeat(3_000)),
         "issue:kanban#a\nb".into(),
         "issue:kanban".into(),
         String::new(),
@@ -409,6 +322,50 @@ fn an_id_is_short_and_one_line() {
         let error = id_of(&bad, &[]).unwrap_err().to_string();
         assert!(error.len() < 300, "{error}");
     }
+}
+
+#[test]
+fn an_id_that_linking_makes_is_one_that_is_taken() {
+    let item = |scope: &str| LinkItemInput {
+        kind: Some("issue".into()),
+        provider: Some("kanban".into()),
+        scope: Some(scope.into()),
+        key: Some("7".into()),
+        ..LinkItemInput::default()
+    };
+    // As long as a scope may be, of characters that take four bytes.
+    let linked = item(&"😀".repeat(256)).into_item(LinkSource::Agent, 0);
+    let id = linked.unwrap().id;
+    assert!(id.len() > 1_024);
+    assert_eq!(id_of(&id, &[]).unwrap(), id);
+}
+
+/// A session worker that can only replace all of the metadata could undo what
+/// another one links at the same time.
+#[tokio::test]
+async fn an_older_session_worker_gets_no_links() {
+    let fixture = fixture(&[("s", json!({ "tenant": "acme" }))]).await;
+    fixture.link("s", &[PR], LinkSource::Manual).await;
+    let before = fixture.metadata("s");
+    fixture.readers.lock().unwrap().old_sessions = true;
+    let linked = link(&fixture.deps, request("s", &[ISSUE_URL], LinkSource::Agent)).await;
+    let gone = UnlinkRequest {
+        session_id: "s".into(),
+        items: vec![PR.into()],
+    };
+    for error in [
+        linked.unwrap_err(),
+        unlink(&fixture.deps, gone).await.unwrap_err(),
+    ] {
+        assert_eq!(error.code(), "harness/dependency");
+        assert!(
+            error.to_string().contains("session-manager 1.3.0"),
+            "{error}"
+        );
+    }
+    assert_eq!(fixture.metadata("s"), before);
+    // Nothing to write is no matter.
+    fixture.link("s", &[PR], LinkSource::Manual).await;
 }
 
 #[test]
@@ -430,12 +387,59 @@ fn an_entry_this_version_cannot_read_is_not_shown_and_not_lost() {
 
 // ── the functions ──
 
-type Store = Arc<Mutex<BTreeMap<String, Value>>>;
+type Sessions = BTreeMap<String, Value>;
+type Store = Arc<Mutex<Sessions>>;
+type Meanwhile = Box<dyn FnOnce(&mut Sessions, &mut Sessions) + Send>;
+
+/// What stands in for the workers that read items.
+#[derive(Default)]
+struct Readers {
+    /// By function id. One that isn't here fails.
+    replies: BTreeMap<String, Reply>,
+    /// Each call's function and request, in order.
+    calls: Vec<(String, Value)>,
+    /// Happens to the sessions and the records while the next call is out.
+    meanwhile: Option<Meanwhile>,
+    /// The turn on record of each session.
+    turns: Sessions,
+    /// So many sessions a page of `session::list` has; 0 is all of them.
+    page: usize,
+    /// The session worker is one without `session::patch-meta`.
+    old_sessions: bool,
+    /// The session worker isn't there: nobody can read a session.
+    no_sessions: bool,
+    /// The scopes the harness claimed: the state worker serves one through
+    /// the harness's own accessors then, and through nothing else.
+    claimed: Vec<Value>,
+    /// The state worker stores nothing.
+    full: bool,
+    /// How often a turn was read.
+    turns_read: usize,
+    /// What the approval gate was asked. Its answer is one of `replies`.
+    gate: Vec<Value>,
+    /// How often all records were read.
+    lists: usize,
+}
+
+enum Reply {
+    Answer(Value),
+    Fails,
+    Never,
+}
 
 struct Fixture {
     deps: Deps,
     sessions: Store,
+    /// The harness's own record of each chat.
+    rows: Store,
+    /// Each write to the metadata.
     patches: Arc<Mutex<Vec<Value>>>,
+    /// Each write to a record.
+    recorded: Arc<Mutex<Vec<Value>>>,
+    /// What `harness::links::on-changed` said.
+    events: Arc<Mutex<Vec<Value>>>,
+    readers: Arc<Mutex<Readers>>,
+    observations: tokio::sync::mpsc::UnboundedReceiver<Value>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -449,6 +453,38 @@ impl Drop for Fixture {
 impl Fixture {
     fn metadata(&self, session: &str) -> Value {
         self.sessions.lock().unwrap()[session]["metadata"].clone()
+    }
+
+    fn row(&self, session: &str) -> Value {
+        let rows = self.rows.lock().unwrap();
+        rows.get(session).cloned().unwrap_or_default()
+    }
+
+    /// The links of a session, as they are stored.
+    fn links(&self, session: &str) -> Links {
+        let kept = Row::read(self.row(session)).standings();
+        Links::read(self.metadata(session).as_object().unwrap()).with_record(kept)
+    }
+
+    /// What `harness::links::on-changed` said until now.
+    async fn told(&self) -> Vec<Value> {
+        // Nobody answers an event: a call after it has one.
+        self.deps.session().await.exists("s").await.unwrap();
+        self.events.lock().unwrap().clone()
+    }
+
+    /// Give `session` these links: what names them, and how they stand.
+    fn give(&self, session: &str, items: &[LinkedItem]) {
+        let mut named = items.to_vec();
+        let mut row = json!({ "session_id": session, "items": {} });
+        for item in &mut named {
+            if item.is_read() {
+                row["items"][&item.id] = json!(item.take_standing(true, 1));
+            }
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.get_mut(session).unwrap()["metadata"][LINKED_ITEMS_KEY] = json!(named);
+        self.rows.lock().unwrap().insert(session.into(), row);
     }
 
     async fn link(&self, session: &str, urls: &[&str], source: LinkSource) -> LinkResponse {
@@ -485,30 +521,91 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
             })
             .collect(),
     ));
+    let rows = Store::default();
     let patches = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (shared, written) = (store.clone(), patches.clone());
+    let (own, stored, told) = (rows.clone(), recorded.clone(), events.clone());
+    let readers = Arc::new(Mutex::new(Readers::default()));
+    let asked = readers.clone();
+    let (observed, observations) = tokio::sync::mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let hello = json!({ "type": "workerregistered", "worker_id": "w",
+            "features": ["observe.v2"] });
+        let hello = socket.send(Message::Text(hello.to_string().into())).await;
+        hello.unwrap();
         while let Some(Ok(frame)) = socket.next().await {
             let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
                 continue;
             };
+            if msg["type"] == "observe" || msg["type"] == "unobserve" {
+                let reply = if msg["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": msg["id"], "state": "active" })
+                } else {
+                    json!({ "type": "observerstatechanged", "id": msg["id"],
+                            "state": "disposed", "fires": 0 })
+                };
+                let sent = socket.send(Message::Text(reply.to_string().into()));
+                sent.await.unwrap();
+                observed.send(msg).unwrap();
+                continue;
+            }
+            if msg["type"] == "registerfunction" && msg["id"] == ON_CHANGED_ID {
+                let observed = json!({ "type": "functionregistered", "id": ON_CHANGED_ID,
+                    "revision": 1, "observers": [{ "id": "o", "target": "test::console" }] });
+                let sent = socket.send(Message::Text(observed.to_string().into()));
+                sent.await.unwrap();
+            }
+            let data = &msg["data"];
+            if msg["type"] == "invokefunction" && msg["function_id"] == ON_CHANGED_ID {
+                told.lock().unwrap().push(data.clone());
+            }
             if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                 continue;
             }
-            let data = &msg["data"];
             let id = data["session_id"].as_str().unwrap_or_default();
+            let mut failed = None;
             let result = {
                 let mut store = shared.lock().unwrap();
+                let mut rows = own.lock().unwrap();
+                let key = data["key"].as_str().unwrap_or_default();
                 match msg["function_id"].as_str().unwrap() {
+                    "session::get" if asked.lock().unwrap().no_sessions => {
+                        failed = Some("function_not_found");
+                        Value::Null
+                    }
                     "session::get" => store
                         .get(id)
                         .map_or(Value::Null, |session| json!({ "meta": session })),
+                    "session::get-message" => {
+                        let entry = data["entry_id"].as_str().unwrap_or_default();
+                        store.get(id).map_or(
+                            Value::Null,
+                            |session| json!({ "entry": session["entries"][entry] }),
+                        )
+                    }
                     "session::list" => {
-                        json!({ "sessions": store.values().collect::<Vec<_>>() })
+                        let page = asked.lock().unwrap().page;
+                        let from = data["cursor"].as_str().map_or(0, |at| at.parse().unwrap());
+                        let most = if page == 0 { store.len() } else { page };
+                        let sessions: Vec<_> = store.values().skip(from).take(most).collect();
+                        let next = from + most;
+                        let next = (next < store.len()).then(|| next.to_string());
+                        json!({ "sessions": sessions, "next_cursor": next })
+                    }
+                    "session::patch-meta" if asked.lock().unwrap().old_sessions => {
+                        failed = Some("function_not_found");
+                        Value::Null
+                    }
+                    "session::set-meta" => {
+                        let session = store.get_mut(id).unwrap();
+                        session["metadata"] = data["metadata"].clone();
+                        json!({ "meta": session })
                     }
                     "session::patch-meta" => {
                         written.lock().unwrap().push(data.clone());
@@ -523,11 +620,110 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
+                    // The session worker has a name of its own here.
+                    "engine::workers::info" if data["name"] == "sessions-2" => json!({
+                        "worker": { "name": "sessions-2", "id": "c-sessions" },
+                        "functions": [{ "function_id": "session::search" }],
+                    }),
+                    "engine::workers::info" => {
+                        failed = Some("not_found");
+                        Value::Null
+                    }
+                    "state::claim-namespace" => {
+                        let scopes = data["scopes"].as_array().unwrap();
+                        asked.lock().unwrap().claimed.clone_from(scopes);
+                        json!({ "claimed": true })
+                    }
+                    accessor
+                        if data["scope"] == SCOPE
+                            && accessor.contains("state::")
+                            && accessor.starts_with("harness::")
+                                != asked.lock().unwrap().claimed.contains(&data["scope"]) =>
+                    {
+                        let own = accessor.starts_with("harness::");
+                        failed = Some(if own {
+                            "INVALID_SCOPE"
+                        } else {
+                            "RESERVED_SCOPE"
+                        });
+                        Value::Null
+                    }
+                    "state::set" if data["scope"] == SCOPE => {
+                        rows.insert(key.into(), data["value"].clone());
+                        json!({})
+                    }
+                    "state::get" if data["scope"] == SCOPE => {
+                        rows.get(key).cloned().unwrap_or_default()
+                    }
+                    "state::list" if data["scope"] == SCOPE => {
+                        asked.lock().unwrap().lists += 1;
+                        json!(rows.values().collect::<Vec<_>>())
+                    }
+                    "harness::state::get" if data["scope"] == SCOPE => {
+                        rows.get(key).cloned().unwrap_or_default()
+                    }
+                    "harness::state::list" if data["scope"] == SCOPE => {
+                        asked.lock().unwrap().lists += 1;
+                        json!(rows.values().collect::<Vec<_>>())
+                    }
+                    "harness::state::compare-and-set"
+                        if data["scope"] == SCOPE && asked.lock().unwrap().full =>
+                    {
+                        failed = Some("FLUSH_ERROR");
+                        Value::Null
+                    }
+                    "harness::state::compare-and-set" if data["scope"] == SCOPE => {
+                        assert_eq!(data.get("expected"), rows.get(key), "compared");
+                        stored.lock().unwrap().push(data.clone());
+                        if data["value"].is_null() {
+                            rows.remove(key);
+                        } else {
+                            rows.insert(key.into(), data["value"].clone());
+                        }
+                        json!({ "swapped": true })
+                    }
+                    "state::get" if data["scope"] == crate::state::TURN_SCOPE => {
+                        let mut readers = asked.lock().unwrap();
+                        readers.turns_read += 1;
+                        let turn = readers.turns.get(data["key"].as_str().unwrap());
+                        turn.cloned().unwrap_or_default()
+                    }
+                    reader
+                        if reader.contains("::linked-items::")
+                            || ["shell::exec", "approval::evaluate"].contains(&reader) =>
+                    {
+                        // Of a command, by its first word: `shell::exec remote`.
+                        let args = &data["args"];
+                        let word = args[if args[0] == "-c" { 3 } else { 0 }].as_str();
+                        let reader = word.map_or(reader.into(), |word| format!("{reader} {word}"));
+                        let mut readers = asked.lock().unwrap();
+                        if reader == "approval::evaluate" {
+                            readers.gate.push(data.clone());
+                        } else {
+                            readers.calls.push((reader.clone(), data.clone()));
+                        }
+                        if let Some(meanwhile) = readers.meanwhile.take() {
+                            meanwhile(&mut store, &mut rows);
+                        }
+                        match readers.replies.get(&reader) {
+                            Some(Reply::Answer(answer)) => answer.clone(),
+                            Some(Reply::Never) => continue,
+                            Some(Reply::Fails) | None => {
+                                failed = Some("refused");
+                                Value::Null
+                            }
+                        }
+                    }
                     _ => json!({ "swapped": true, "workers": [] }),
                 }
             };
-            let reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
-                "invocation_id": msg["invocation_id"], "result": result });
+            let mut reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
+                "invocation_id": msg["invocation_id"] });
+            if let Some(code) = failed {
+                reply["error"] = json!({ "code": code, "message": "no login" });
+            } else {
+                reply["result"] = result;
+            }
             let sent = socket.send(Message::Text(reply.to_string().into())).await;
             if sent.is_err() {
                 break;
@@ -548,10 +744,18 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
         crate::events::TurnEvents::register(&iii),
         crate::hooks::HookRegistry::register(&iii),
     );
+    while !iii.is_observed(ON_CHANGED_ID) {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
     Fixture {
         deps,
         sessions: store,
+        rows,
         patches,
+        recorded,
+        events,
+        readers,
+        observations,
         server,
     }
 }
@@ -765,9 +969,9 @@ async fn an_address_of_two_items_says_which_is_linked_where() {
     );
 }
 
-/// What can be linked is limited by letters, an id nobody linked by bytes.
+/// Both limits count letters, so what can be linked can be looked up.
 #[tokio::test]
-async fn a_linked_item_is_found_by_its_id_however_long() {
+async fn a_linked_item_is_found_by_its_id_in_any_script() {
     let fixture = fixture(&[("s", json!({}))]).await;
     let mut card = request("s", &[""], LinkSource::Agent);
     card.items[0].kind = Some("issue".into());
@@ -776,7 +980,7 @@ async fn a_linked_item_is_found_by_its_id_however_long() {
     card.items[0].key = Some("界".repeat(128));
     let linked = link(&fixture.deps, card).await.unwrap();
     let item = linked.items[0].id.clone();
-    assert!(item.len() > MAX_ID);
+    assert!(item.len() > 1_024);
     let asked = LinkedChatsRequest { item: item.clone() };
     let found = linked_chats(&fixture.deps, asked).await.unwrap();
     assert_eq!(found.item, item);
@@ -786,7 +990,7 @@ async fn a_linked_item_is_found_by_its_id_however_long() {
     let left = unlink(&fixture.deps, UnlinkRequest { session_id, items }).await;
     assert!(left.unwrap().items.is_empty());
     let gone = linked_chats(&fixture.deps, LinkedChatsRequest { item }).await;
-    assert!(gone.is_err());
+    assert!(gone.unwrap().chats.is_empty());
 }
 
 #[tokio::test]
@@ -855,7 +1059,6 @@ async fn an_agent_links_its_own_chat_as_the_agent() {
     let policy = crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
         allow: vec!["*".into()],
         deny: vec![],
-        expose: Default::default(),
         ..Default::default()
     }));
     let result = crate::functions::observe::invoke(

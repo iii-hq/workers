@@ -1,0 +1,96 @@
+{
+  "function_id": "harness::links::by-branch",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Stamp": {
+        "description": "What the engine stamped on a call.",
+        "properties": {
+          "observer": {
+            "default": false,
+            "description": "An observer made the call.",
+            "type": "boolean"
+          },
+          "session_id": {
+            "description": "The session the call was made for (`__harness_session` of its metadata).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker_id": {
+            "description": "The connection the call came over (`caller.worker_id`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker_name": {
+            "description": "That connection's name (`caller.worker_name`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "properties": {
+      "asked_by": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Stamp"
+          }
+        ],
+        "description": "Who searches: what the engine stamped on the call of `session::search`."
+      },
+      "branch": {
+        "description": "The whole name, at most 255 characters. Upper and lower case are the same.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "asked_by",
+      "branch"
+    ],
+    "title": "ByBranchRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChatOfBranch": {
+        "properties": {
+          "branch": {
+            "description": "The branch as the pull request's worker writes it.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The chat that holds the link.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "session_id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "sessions": {
+        "description": "At most 200, those whose pull request was read last first.",
+        "items": {
+          "$ref": "#/definitions/ChatOfBranch"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "sessions"
+    ],
+    "title": "ByBranchResponse",
+    "type": "object"
+  }
+}

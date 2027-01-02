@@ -3,9 +3,17 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 77] = [
+const TITLES: [(&str, &str); 79] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
+    (
+        "github::linked-items::read",
+        "See how a chat's linked items stand",
+    ),
+    (
+        "github::linked-items::find",
+        "Find the pull requests of a branch",
+    ),
     ("github::info", "See which version runs here"),
     ("github::exec", "Run any gh command"),
     ("github::api", "Call any part of GitHub's API"),
@@ -125,8 +133,17 @@ const TITLES: [(&str, &str); 77] = [
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
 /// that has no title here.
 pub(crate) fn metadata(function_id: &str) -> Value {
-    match TITLES.iter().find(|(id, _)| *id == function_id) {
+    use crate::functions::{issue, pr, writes};
+
+    let mut metadata = match TITLES.iter().find(|(id, _)| *id == function_id) {
         Some((_, title)) => json!({ "title": title }),
         None => json!({}),
+    };
+    if matches!(
+        function_id,
+        pr::CREATE_ID | writes::REVERT_ID | issue::CREATE_ID
+    ) {
+        metadata["linked_items"] = json!({ "creates": true });
     }
+    metadata
 }

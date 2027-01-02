@@ -446,6 +446,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
+            // How the linked items of many chats stand, for the console's list.
+            "harness::links::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.

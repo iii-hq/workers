@@ -453,6 +453,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         linked_items::LINKED_CHATS_DESC,
         |d, r| async move { linked_items::linked_chats(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        linked_items::standing::STANDING_ID,
+        linked_items::standing::STANDING_DESC,
+        |d, r| async move { linked_items::standing::standing(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        linked_items::by_branch::BY_BRANCH_ID,
+        linked_items::by_branch::BY_BRANCH_DESC,
+        |d, r| async move { linked_items::by_branch::by_branch(&d, r).await },
+    );
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
     let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
@@ -1175,11 +1189,18 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            "harness::links::on-changed",
             crate::background::ON_CHANGED_ID,
         ];
         let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if id == crate::linked_items::standing::ON_CHANGED_ID {
+                assert_eq!(frame["private"], true);
+                let format = &frame["request_format"];
+                assert_eq!(format, &frame["response_format"]);
+                assert_eq!(format["properties"]["event_id"]["type"], "string");
+            }
             if frame["metadata"]["caller_session_field"] == "session_id" {
                 callers.insert(id.clone());
             }
@@ -1268,6 +1289,9 @@ mod tests {
             "harness::regenerate-title",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::links::standing",
+            "harness::links::by-branch",
+            "harness::links::on-changed",
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",

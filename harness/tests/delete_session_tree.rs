@@ -2826,6 +2826,31 @@ async fn session_deleted_purges_the_todo_list() {
     );
 }
 
+/// How a chat's linked items stand goes with the chat, either way it is
+/// deleted, and no other chat's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_session_takes_how_its_linked_items_stand_with_it() {
+    let scope = harness::linked_items::standing::SCOPE;
+    for whole_tree in [false, true] {
+        let stack = Stack::new("completed").await;
+        for id in ["child2", "parent"] {
+            let items = json!({ "issue:kanban#5": { "title": "Fix the till", "read_at_ms": 1 } });
+            let row = json!({ "session_id": id, "items": items });
+            stack.store.lock().unwrap().put(scope, id, row);
+        }
+        if whole_tree {
+            let accepted = stack.request("child2").await;
+            let done = stack.run(&accepted.operation_id).await;
+            assert_eq!(done.status, DeletionStatus::Completed, "{done:?}");
+        } else {
+            session_deleted(&stack.deps, json!({"session_id": "child2", "timestamp": 1})).await;
+        }
+        let store = stack.store.lock().unwrap();
+        assert!(store.state(scope, "child2").is_null(), "{whole_tree}");
+        assert!(!store.state(scope, "parent").is_null(), "{whole_tree}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tree_deletion_purges_each_members_todo_list() {
     let stack = Stack::new("completed").await;

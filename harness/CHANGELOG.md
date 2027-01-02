@@ -53,6 +53,12 @@
   without a parent turn. It goes under the profiles that a person or another kit wrote, too.
   Their files, and what the directory shows and exports, don't change. A conversation from
   before this goes on being told. Sub-agents, which can't ask, are no longer told to.
+
+- **Workers can flag functions that open a pull request or issue.** The
+  harness reads `linked_items.creates` from their metadata and links the
+  result to the chat. Changes take effect without a restart.
+  `harness::links::on-changed` now carries an `event_id` per change.
+
 - **An agent knows when to show a widget.** iii's own prompt, and iii's own profiles as they
   came, end with a few words on it in a conversation that can write one: `cockpit::widgets::write` is
   on the engine and the policy offers it. The conversation's first prompt decides, for good.
@@ -131,6 +137,11 @@
   sub-agent doesn't start by itself while its parent is archived, unless a person
   told that sub-agent to carry on. A side chat that
   consults another harness's conversation only says when the limit is back.
+- **A chat is found by the branch of any pull request linked to it.** A linked pull request keeps
+  the branch it was opened from, as its worker says it (`branch` in `<provider>::linked-items::read`).
+  `harness::links::by-branch` (internal) answers `session::search` the chats of a branch by its
+  whole name: so in the console, on the phone, in the terminal and for the harness's own agents a
+  chat that opened several is found by each of them, not only by the branch it is on now.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -253,6 +264,8 @@
 - **A sign-in's link and code go to the app that asked.** `harness::accounts::sign_in::start`,
   `status`, `input` and `cancel` can no longer be observed (`NOT_OBSERVABLE`), and their input,
   answer and error text are not kept in the harness's traces.
+- **What a worker opened is linked from `web_url` too**, as GitLab's API calls the address of an
+  issue or a merge request. Until now only `url`, `output` and the text of the answer were read.
 - **An agent queues only what it may call itself.** `engine::queue::enqueue` is refused, in
   every conversation of iii's own agent, when a call that it would have made is one that the
   conversation's policy refuses or that approval-gate denies, and so is an observer or a
@@ -818,6 +831,15 @@
   drain. The harness refuses edits and withdrawals for that row and reuses its entry id on
   retry so the message appears only once. A message delivered as a turn ends still starts a
   turn if cleanup fails. Repeated failures on that same row cannot keep starting turns.
+- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
+  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
+  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
+  Linear is enough; any worker links an item of its own by `kind`, `provider`
+  and `key`. The links are the root session's metadata (`linked_items`), so
+  `session::list` carries them. What was unlinked is not linked again by itself.
+  An agent of iii's own harness links and unlinks with a direct call only, in its
+  own chat: not from a shell command, a call inside another or a script.
+  Needs session-manager 1.3.0 or later.
 - A Claude Code sub-agent's report never carries Claude Code's own sign-in words. Its sign-ins
   are tmux's Claude Code accounts, signed in from the iii app or the ADE, yet an agent read
   "Not logged in · Please run /login" in its child's failure and told the person to run
@@ -966,9 +988,36 @@
   and the send answers `merged: true` with the running `turn_id`, as iii's steering does.
   A refusal, an error or a timeout queues it as before; notifications still wait for the
   turn. Agents cannot call `*::harness::steer` (the H18 guard, here and in code-runner).
+- **A chat has its branch, and the branch's pull requests are linked by
+  themselves.** The session's metadata has `git`: the branch checked
+  out in its folder, its commit, and the host and repository it is pushed to,
+  read without the user and password that a remote's address may have.
+  Workers that offer `<provider>::linked-items::find` are asked for its pull
+  requests. An open one whose newest commit is the one in the folder is linked
+  with `source: "branch"`, when no other chat works in that checkout.
 - Agents cannot call `claude-code::*` (provider-claude-code's Chat harness: the observer
   that ends a conversation's background session, the list of its terminals), whatever a
   policy says, as for `acp-client::*`; fp and code-runner refuse them too.
+- **A pull request the agent opens is linked by itself.** From
+  `github::pr::create` and its like on other services, and from `gh pr create`
+  or `glab mr create` in a shell, of iii's agents, their sub-agents and other
+  harnesses. It has `source: "created"`; one that was unlinked stays unlinked,
+  and one that was only listed, viewed or mentioned is never linked. Nor is one
+  that a script printed whose own create command may have failed. A link that
+  can't be made is a warning in the log.
+  `harness::context-items` calls the same ones `created`.
+- **Linked items show how they stand now.** The harness asks the worker an item
+  belongs to, `<provider>::linked-items::read`, for its title, state, checks and
+  stack: after it was linked, after a turn of the chat ended, and when somebody
+  opens the chat's context and the last reading is older than two minutes. A
+  reading is kept in a record of the harness's own, and `harness::links` answers
+  it with the links. `harness::links::standing` (internal) answers up to 200
+  chats at once, and `harness::links::on-changed` says which chats and items to
+  ask about again. Any worker can offer that function. An item takes a
+  `stack` `{ id, size, position? }`, also from `harness::link`. An agent is told
+  title, state, checks and stack only when it could call that function itself
+  without a person; the same goes for the state of a pull request in
+  `harness::context-items` and `github::exec`.
 - A harness names its icon in `<namespace>::harness::describe`: `mark`, the id of a
   provider mark the apps carry (`claude-code`), and `icon_svg`, its own monochrome `<svg>`
   (at most 32 KiB, llm-router's rule for a provider's). `harness::harnesses::list` passes
@@ -1031,14 +1080,6 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
-- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
-  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
-  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
-  Linear is enough; any worker links an item of its own by `kind`, `provider`
-  and `key`. The links are the root session's metadata (`linked_items`), so
-  `session::list` carries them. What was unlinked is not linked again by itself.
-  An agent of iii's own harness links and unlinks with a direct call only, in its
-  own chat: not from a shell command, a call inside another or a script.
 - **A chat's metadata is no longer written back whole.** A send that stored the
   folder, model or language, a worktree the session moved to and a re-tasked
   sub-agent each wrote back what they had read, and so undid what somebody else

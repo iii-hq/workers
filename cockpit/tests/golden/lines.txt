@@ -294,6 +294,8 @@ github::issue::list  read
 github::issue::reopen  each time
 github::issue::view  read
 github::item  read
+github::linked-items::find  asks
+github::linked-items::read  asks
 github::pending  read
 github::pr::artifact  read
 github::pr::artifact-media  asks
@@ -405,6 +407,9 @@ harness::link  asks
 harness::link-card  asks
 harness::linked-chats  asks
 harness::links  asks
+harness::links::by-branch  asks
+harness::links::on-changed  asks
+harness::links::standing  asks
 harness::metrics  asks
 harness::metrics::account-split  asks
 harness::metrics::usage  asks

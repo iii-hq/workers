@@ -401,7 +401,7 @@ merging or committing a change to a workflow file also needs `workflow`
 
 | Functions | Classic token | Fine-grained token |
 |---|---|---|
-| `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
+| `github::pending`, `github::item`, `github::repo::overview`, `github::repo::recent`, `github::repo::options`, `github::repo::choices`, `github::pr::files`, `github::linked-items::read`, `github::linked-items::find` | `repo` for private repositories, none for public ones; `read:org` to see that a team's review was asked for | Metadata, Issues and Pull requests: read |
 | `github::run::failed-log` | `repo` | Actions: read |
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
@@ -540,6 +540,84 @@ in a merge queue. Every function that answers `{ output }` gives those
 warnings as `note`, and `unchanged: true` when that is all that happened.
 `github::item` says what came of a merge: its `state`, `pull.in_queue`,
 `pull.auto_method`.
+
+## Linked items
+
+`github::pr::create`, `github::pr::revert` and `github::issue::create` register
+with `"linked_items": { "creates": true }` in their metadata. The harness links
+the new pull request or issue to the chat from its URL in `output`.
+
+`github::linked-items::read` says how up to 50 pull requests and issues stand,
+in any repositories, with one GraphQL query for every twenty. It is what a list
+of links needs, such as the one a chat keeps, and its name and its shape are not
+GitHub's:
+another worker with items of its own can answer the same as
+`<worker>::linked-items::read`.
+
+```json
+{ "items": [{ "id": "a", "kind": "pull_request", "host": "github.com", "scope": "acme/shop", "key": "482" }] }
+```
+
+```json
+{ "items": [{ "id": "a", "title": "Wait for the stock", "state": { "category": "open" },
+              "checks": { "total": 5, "passed": 4, "failed": 1, "running": 0 },
+              "branch": "wait/stock" }],
+  "unread": [], "withheld": [], "refused": [] }
+```
+
+- `kind` is `pull_request` or `issue`. GitHub numbers both together: an issue
+  that is a pull request is answered as one, with the `id` it was asked with.
+- `category` is `open`, `draft`, `merged` or `closed`; `name` is there when it
+  says more, such as `Not planned`.
+- `checks` are those of the newest commit, each as its last run. Skipped and
+  neutral ones are in none of the numbers, cancelled ones are in `failed`. Past
+  a hundred they are GitHub's counts, which have every run of a check. An issue
+  has no `checks`; a pull request has none when there are none, and also when
+  they could not be read: then it is in `withheld` as well.
+- One that is gone is left out. When GitHub gives no answer to one of the
+  queries, the call fails.
+- `withheld` has each that GitHub kept back from the login, as
+  `{ id, reason, message }`: `saml` when an organization wants the token
+  authorized first, `missing_scope`, or `forbidden`, with GitHub's own words. One
+  that is in `items` too was read but for a part of it, such as its checks. A
+  repository that is hidden altogether counts as gone, since GitHub says no more.
+- `unread` has the `id` of each that GitHub failed on this time, wholly or in
+  part ("Something went wrong…"): it may well be there, so ask again later.
+- `refused` has each that GitHub was not asked for, as `{ id, reason, message }`:
+  `invalid_kind`, `invalid_scope`, `invalid_key`, or `other_host` for one on
+  another host than the one gh is signed in to. `message` says what to send.
+  The others are answered all the same.
+- `stack` is `{ id, size, position? }`, with one `id` for every pull request in
+  it and 1 for the lowest, which is merged first. It is GitHub's own stack where
+  there is one (github.com). Otherwise it is a chain of open pull requests of
+  one repository, each going into the branch of the one below; a branch of a
+  fork is never taken for one of that name. A release branch looks the same: with
+  `develop` into `main` open, that one counts as the lowest. `null` says that it
+  is in none.
+  Without `stack` that is not known: two build on the same one, GitHub has only
+  some of them in a stack, more than 50 go into other branches than the default
+  one, or they could not all be read: GitHub's search lags a little behind, and
+  it can't find those into a branch whose name begins like the default one's.
+- `branch` is the one a pull request was opened from. An issue has none.
+- It keeps no answers, so it has no `late` and no `fresh`.
+
+Chains cost one more query for every twenty items. It is not sent when none of
+them can be in one: each is an issue, is closed or merged, is in a stack of
+GitHub's, or comes from a fork into the default branch.
+
+`github::linked-items::find` takes `{ host, scope, branch }` and answers
+`{ items: [{ url, title, state, head?, checks?, stack? }] }`: the pull requests whose
+head is that branch of that repository. When it is a fork, the ones it opened
+into the repository it is of are among them. The open ones come first, then the
+newest, 5 at most. The default branch has none, nor has another host. A
+repository that GitHub does not show, or whose branch or pull requests it keeps
+back, is an error, such as `not_found`: it is not the same as a branch without
+pull requests. On this worker's own host, a `scope` that is no `owner/name` is
+`invalid_scope` and a `branch` that can't be one is `invalid_branch`.
+
+GitHub may have deleted the branch of one that is merged or closed, so those go
+by its name, among the 10 newest of that name. A name can be used again, or be
+another branch in another clone: `head`, the newest commit, tells them apart.
 
 ## Native UI
 

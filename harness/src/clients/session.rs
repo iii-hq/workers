@@ -222,6 +222,13 @@ pub struct SessionSummary {
 /// The root sessions [`SessionClient::root_summaries`] reads: session-manager's
 /// largest page.
 pub const ROOT_PAGE: u64 = 500;
+/// So many pages [`SessionClient::any_open_chat`] reads at most: 20,000 chats.
+pub const OPEN_PAGES: usize = 40;
+/// Merges a patch into a session's metadata (D9).
+pub const PATCH_META_FN: &str = "session::patch-meta";
+/// What [`SessionClient::merge_meta`] says of an older one.
+pub const NEEDS_MERGE: &str =
+    "this needs session-manager 1.3.0 or later: an older one has no `session::patch-meta`";
 
 /// Stores a session's harness ([`SessionClient::set_harness`]).
 pub const SET_HARNESS_FN: &str = "session::set-harness";
@@ -509,12 +516,44 @@ impl SessionClient {
 
     /// The newest [`ROOT_PAGE`] root sessions, the last updated first.
     pub async fn newest_roots(&self) -> Result<Vec<SessionSummary>, HarnessError> {
-        let payload = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
+        let newest = json!({ "limit": ROOT_PAGE, "order": "updated_desc", "roots": true });
+        Ok(self.list_page(newest).await?.sessions)
+    }
+
+    /// Whether one of the chats that aren't archived is what `is` looks for,
+    /// the newest first and no further than needed. `None` when it is on none
+    /// of the first [`OPEN_PAGES`] pages and there are more. A session-manager
+    /// that predates one of the filters lists others too.
+    pub async fn any_open_chat(
+        &self,
+        is: impl Fn(&SessionSummary) -> bool,
+    ) -> Result<Option<bool>, HarnessError> {
+        let mut cursor: Option<String> = None;
+        for _ in 0..OPEN_PAGES {
+            // By when they were made: a chat that is written in meanwhile keeps
+            // its place.
+            let mut open = json!({ "limit": ROOT_PAGE, "order": "created_desc", "roots": true,
+                                   "side_chats": false, "archived": "exclude" });
+            if let Some(cursor) = &cursor {
+                open["cursor"] = json!(cursor);
+            }
+            let page = self.list_page(open).await?;
+            if page.sessions.iter().any(&is) {
+                return Ok(Some(true));
+            }
+            cursor = page.next_cursor.filter(|next| !next.is_empty());
+            if cursor.is_none() {
+                return Ok(Some(false));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn list_page(&self, payload: Value) -> Result<SummaryPage, HarnessError> {
         let response = self.call("session::list", payload).await?;
-        let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+        serde_json::from_value(response).map_err(|error| {
             HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
-        })?;
-        Ok(page.sessions)
+        })
     }
 
     /// Merge `patch` into the session's metadata on the server
@@ -526,32 +565,57 @@ impl SessionClient {
         session_id: &str,
         patch: &MetaPatch,
     ) -> Result<Value, HarnessError> {
+        if let Some(meta) = self.merged(session_id, patch).await? {
+            return Ok(meta);
+        }
+        tracing::debug!(
+            session_id,
+            "session::patch-meta is not registered; merging through session::set-meta"
+        );
+        let mut metadata = self.metadata_of(session_id).await?.ok_or_else(|| {
+            HarnessError::Dependency(format!("session {session_id} does not exist"))
+        })?;
+        patch.apply(&mut metadata);
+        let mut payload = json!({ "session_id": session_id, "metadata": metadata });
+        if let Some(title) = &patch.title {
+            payload["title"] = json!(title);
+        }
+        if let Some(description) = &patch.description {
+            payload["description"] = json!(description);
+        }
+        let response = self.call("session::set-meta", payload).await?;
+        Ok(response.get("meta").cloned().unwrap_or(response))
+    }
+
+    /// [`Self::patch_meta`] for what must not get lost: a session-manager that
+    /// can't merge gets nothing, since replacing the whole map could undo what
+    /// somebody else writes at the same time.
+    pub async fn merge_meta(
+        &self,
+        session_id: &str,
+        patch: &MetaPatch,
+    ) -> Result<Value, HarnessError> {
+        let merged = self.merged(session_id, patch).await?;
+        merged.ok_or_else(|| HarnessError::Dependency(NEEDS_MERGE.into()))
+    }
+
+    /// The session's meta after `session::patch-meta`; `None` where there is no
+    /// such function.
+    async fn merged(
+        &self,
+        session_id: &str,
+        patch: &MetaPatch,
+    ) -> Result<Option<Value>, HarnessError> {
         let request = CallRequest {
-            function_id: "session::patch-meta".to_string(),
+            function_id: PATCH_META_FN.to_string(),
             payload: patch.payload(session_id),
             action: None,
             timeout_ms: Some(self.timeout_ms),
         };
         match self.iii.call(request).await {
-            Ok(response) => Ok(response.get("meta").cloned().unwrap_or(response)),
+            Ok(response) => Ok(Some(response.get("meta").cloned().unwrap_or(response))),
             Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "function_not_found" => {
-                tracing::debug!(
-                    session_id,
-                    "session::patch-meta is not registered; merging through session::set-meta"
-                );
-                let mut metadata = self.metadata_of(session_id).await?.ok_or_else(|| {
-                    HarnessError::Dependency(format!("session {session_id} does not exist"))
-                })?;
-                patch.apply(&mut metadata);
-                let mut payload = json!({ "session_id": session_id, "metadata": metadata });
-                if let Some(title) = &patch.title {
-                    payload["title"] = json!(title);
-                }
-                if let Some(description) = &patch.description {
-                    payload["description"] = json!(description);
-                }
-                let response = self.call("session::set-meta", payload).await?;
-                Ok(response.get("meta").cloned().unwrap_or(response))
+                Ok(None)
             }
             Err(error) => Err(HarnessError::Dependency(format!(
                 "session::patch-meta: {error}"

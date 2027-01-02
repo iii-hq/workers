@@ -70,3 +70,7 @@ rules:
   - github::pr::artifact
   - github::pr::artifact-media
   - github::run::failed-log
+  # How the pull requests and issues that a chat links to stand, and which
+  # pull requests a branch has.
+  - github::linked-items::read
+  - github::linked-items::find

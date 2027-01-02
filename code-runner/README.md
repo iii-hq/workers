@@ -223,7 +223,7 @@ give it another name. They also refuse what drives an agent that runs in
 another harness with its own permissions:
 `<namespace>::harness::{turn,cancel,answer,release,adopt,sessions}`,
 `harness::turn::report`, `harness::switch`,
-`harness::handoff::*`, `kanban::question::answer`, `acp-client::*` and
+`harness::handoff::*`, `harness::links::*`, `kanban::question::answer`, `acp-client::*` and
 `ade::conversations::*` (an import that continues a session, and an attach,
 call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's

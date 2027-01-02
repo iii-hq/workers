@@ -1,0 +1,911 @@
+{
+  "about": "What <provider>::linked-items::read gets and answers, and what the harness makes of it. `request` is one call. In each case `stored` is what the chat had, `response` what the worker answers, `then` what the chat has afterwards; null is a field that isn't there. `withheld` is what the harness's log says of items that the worker's login may not see; without it, nothing. The harness runs all of them; a worker that reads linked items can check its own answers against them.",
+  "request": {
+    "items": [
+      {
+        "id": "pull_request:github.com/acme/shop#1",
+        "kind": "pull_request",
+        "host": "github.com",
+        "scope": "acme/shop",
+        "key": "1"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "all of it is new",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 3,
+              "position": 2
+            },
+            "branch": "fix/till"
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 3,
+          "position": 2
+        },
+        "branch": "fix/till"
+      }
+    },
+    {
+      "name": "without `branch` it keeps the one it had",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        },
+        "branch": "fix/till"
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 3,
+              "position": 2
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 3,
+          "position": 2
+        },
+        "branch": "fix/till"
+      }
+    },
+    {
+      "name": "a `branch` nobody can read says nothing",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        },
+        "branch": "fix/till"
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 3,
+              "position": 2
+            },
+            "branch": [
+              "fix/till"
+            ]
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 3,
+          "position": 2
+        },
+        "branch": "fix/till"
+      }
+    },
+    {
+      "name": "the service's own word for a state",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till",
+            "state": {
+              "category": "closed",
+              "name": "Won't do"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": null
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "closed",
+          "name": "Won't do"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": null
+      }
+    },
+    {
+      "name": "without `checks` the stored ones go: they counted an older commit",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 2,
+              "position": 1
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": null,
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "`checks: null` says the same",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": null,
+            "stack": {
+              "id": "shop-7",
+              "size": 2,
+              "position": 1
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": null,
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "without `stack` the stored one stays: the worker knows nothing of stacks",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "`stack: null` takes it away",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": null
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": null
+      }
+    },
+    {
+      "name": "checks that don't add up are not taken, the rest is",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 9,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 3,
+              "position": 2
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": null,
+        "stack": {
+          "id": "shop-7",
+          "size": 3,
+          "position": 2
+        }
+      }
+    },
+    {
+      "name": "a place outside the stack is not taken, the rest is",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "merged"
+            },
+            "checks": {
+              "total": 3,
+              "passed": 3,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 3,
+              "position": 4
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "merged"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 3,
+          "failed": 0,
+          "running": 0
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "a state that isn't one of the four: nothing of the item is taken",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "x",
+            "state": {
+              "category": "abandoned"
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "without a title: nothing of the item is taken",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "state": {
+              "category": "merged"
+            }
+          }
+        ],
+        "unread": []
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "could not be read this time: it keeps what it had",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [],
+        "unread": [
+          "pull_request:github.com/acme/shop#1"
+        ]
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "gone, or could not be asked for: it keeps what it had",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [],
+        "unread": [],
+        "refused": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "reason": "invalid_scope",
+            "message": "Name it as owner/name"
+          }
+        ]
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    },
+    {
+      "name": "the login may not see it: it keeps what it had",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [],
+        "withheld": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "reason": "saml",
+            "message": "Resource protected by organization SAML enforcement."
+          }
+        ]
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "withheld": [
+        "pull_request:github.com/acme/shop#1: saml"
+      ]
+    },
+    {
+      "name": "the login may not see a part of it, its checks: the rest is taken",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "title": "Fix the till, again",
+            "state": {
+              "category": "open"
+            }
+          }
+        ],
+        "withheld": [
+          {
+            "id": "pull_request:github.com/acme/shop#1",
+            "reason": "missing_scope",
+            "message": "The login needs the scope repo."
+          }
+        ]
+      },
+      "then": {
+        "title": "Fix the till, again",
+        "state": {
+          "category": "open"
+        },
+        "checks": null,
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "withheld": [
+        "pull_request:github.com/acme/shop#1: missing_scope"
+      ]
+    },
+    {
+      "name": "an older worker's answer, without `withheld`: left out, and nobody says why",
+      "stored": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      },
+      "response": {
+        "items": []
+      },
+      "then": {
+        "title": "Fix the till",
+        "state": {
+          "category": "open"
+        },
+        "checks": {
+          "total": 3,
+          "passed": 2,
+          "failed": 0,
+          "running": 1
+        },
+        "stack": {
+          "id": "shop-7",
+          "size": 2,
+          "position": 1
+        }
+      }
+    }
+  ]
+}

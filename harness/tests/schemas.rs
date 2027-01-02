@@ -79,6 +79,10 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
             harness::surface::schema_value::<harness::accounts_facade::wire::ChangedEvent>(),
         ),
         (
+            harness::linked_items::standing::ON_CHANGED_ID,
+            harness::surface::schema_value::<harness::linked_items::standing::LinksChangedEvent>(),
+        ),
+        (
             harness::background::ON_CHANGED_ID,
             harness::surface::schema_value::<harness::background::Notice>(),
         ),
@@ -120,6 +124,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::unlink",
             "harness::links",
             "harness::linked-chats",
+            "harness::links::standing",
+            "harness::links::by-branch",
             "harness::tell",
             "harness::peers",
             "harness::chat-key::register",

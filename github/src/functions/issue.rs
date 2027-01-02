@@ -17,8 +17,7 @@ pub const VIEW_DESC: &str = "View one issue with its body and comments.";
 pub const VIEW_JSON: &str = "number,title,state,url,author,labels,assignees,milestone,createdAt,updatedAt,body,stateReason,comments,closedAt";
 
 pub const CREATE_ID: &str = "github::issue::create";
-pub const CREATE_DESC: &str =
-    "Open a new issue in a repository, with optional labels and assignees.";
+pub const CREATE_DESC: &str = "Open a new issue in a repository, with optional labels and assignees. Returns the new issue URL in output.";
 
 pub const EDIT_ID: &str = "github::issue::edit";
 pub const EDIT_DESC: &str = "Edit an issue's title, body, labels, assignees, or milestone.";

@@ -14,7 +14,7 @@
 //! `files` (chat-ux W2.1) comes from the same scan, over this conversation
 //! and its subagents ([`files`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::calling_agent::CallingAgent;
 use crate::clients::session::{SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::linked_items::created;
 
 pub const CONTEXT_ITEMS_ID: &str = "harness::context-items";
 pub const CONTEXT_ITEMS_DESC: &str = "Internal control-plane: what a conversation gathered, newest first — its subagents, \
@@ -110,7 +112,7 @@ pub struct PullRequestItem {
     pub checks: Option<String>,
     /// The newest entry naming it.
     pub entry_id: String,
-    /// `created` (a `github::pr::create` result) or `mentioned`.
+    /// `created` (a call of this conversation opened it) or `mentioned`.
     pub source: String,
 }
 
@@ -409,6 +411,8 @@ struct PendingCall {
     /// A `web::fetch` or an `agent::fetch`: its request URL and whether it
     /// asked for Markdown.
     fetch: Option<(String, bool)>,
+    /// A shell command that can have opened a pull request.
+    command: Option<String>,
 }
 
 /// What one transcript entry contributes.
@@ -449,11 +453,9 @@ fn is_write_call(function_id: &str) -> bool {
     matches!(function_id, "shell::fs::write" | "fs::write")
 }
 
-const PR_CREATE: &str = "github::pr::create";
-
 /// The real target and arguments of a call block (an `agent_call` wrapper
 /// names its target in `function` and its arguments in `payload`).
-fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
+pub(crate) fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
     if crate::policy::is_agent_call_name(function_id)
         && let Some(target) = arguments.get("function").and_then(Value::as_str)
     {
@@ -525,7 +527,11 @@ fn block_text(block: &Value) -> Option<&str> {
 
 /// Extract one transcript item (a `session::messages-range` item). `pending`
 /// carries file calls from an assistant entry to their results.
-fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> EntryItems {
+fn scan_entry(
+    item: &Value,
+    pending: &mut HashMap<String, PendingCall>,
+    creators: &BTreeSet<String>,
+) -> EntryItems {
     let entry_id = item
         .get("entry_id")
         .and_then(Value::as_str)
@@ -656,10 +662,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                     AGENT_FETCH => agent_fetch_url(&payload).map(|url| (url, false)),
                     _ => None,
                 };
+                let command = created::command_of(&target, &payload);
                 let held_by = function_id
                     .starts_with(AGENT_CALLS)
                     .then(|| entry_id.clone());
-                if !written.is_empty() || function.is_some() || fetch.is_some() || held_by.is_some()
+                if !written.is_empty()
+                    || function.is_some()
+                    || fetch.is_some()
+                    || command.is_some()
+                    || held_by.is_some()
                 {
                     pending.insert(
                         id.to_string(),
@@ -669,6 +680,7 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                             function,
                             touches,
                             fetch,
+                            command,
                         },
                     );
                 }
@@ -680,7 +692,18 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
-            // PRs in any result: created by `github::pr::create`, else mentioned.
+            let call_id = message
+                .get("function_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let call = pending.remove(call_id);
+            // PRs in any result: those the call opened, else mentioned.
+            let command = call.as_ref().and_then(|call| call.command.as_deref());
+            let created: HashSet<String> = created::created_in(message, command, creators)
+                .iter()
+                .filter_map(|item| parse_pull_request_url(item.url.as_deref()?))
+                .map(|pr| pr.key())
+                .collect();
             let mut text = content
                 .iter()
                 .filter_map(block_text)
@@ -690,20 +713,15 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
                 text.push('\n');
                 text.push_str(&details.to_string());
             }
-            let created = function_id == PR_CREATE && !is_error;
             let mut seen = HashSet::new();
             for url in urls_in(&text) {
                 if let Some(pr) = parse_pull_request_url(&url)
                     && seen.insert(pr.key())
                 {
+                    let created = created.contains(&pr.key());
                     out.prs.push(PrHit { pr, created });
                 }
             }
-            let call_id = message
-                .get("function_call_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let call = pending.remove(call_id);
             if let Some(call) = &call
                 && let Some(function) = call.function
             {
@@ -765,6 +783,8 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
 /// What a session's transcript contributed, entry by entry.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct SessionIndex {
+    /// Which function results counted as creations when this index was built.
+    creators: Arc<BTreeSet<String>>,
     /// `message_count` / `updated_at` of the session when scanned.
     message_count: u64,
     updated_at: i64,
@@ -836,7 +856,7 @@ impl SessionIndex {
     /// The calls of `entry`, one of [`Self::holders`], as they are now.
     fn read_calls_again(&mut self, entry: &Value) {
         let mut calls = HashMap::new();
-        scan_entry(entry, &mut calls);
+        scan_entry(entry, &mut calls, &self.creators);
         for (id, call) in calls {
             for pending in [&mut self.pending, &mut self.pending_before_last] {
                 if let Some(held) = pending.get_mut(&id) {
@@ -878,7 +898,7 @@ impl SessionIndex {
             if crate::clients::session::is_person_only(item) {
                 continue;
             }
-            let scanned = scan_entry(item, &mut self.pending);
+            let scanned = scan_entry(item, &mut self.pending, &self.creators);
             if !scanned.is_empty() {
                 self.weight += scanned.weight();
                 self.entries.push(scanned);
@@ -1371,9 +1391,11 @@ async fn refresh(
     session: &SessionClient,
     summary: &SessionSummary,
     cache: &ContextIndex,
+    creators: &Arc<BTreeSet<String>>,
 ) -> Result<Arc<SessionIndex>, HarnessError> {
     let id = summary.session_id.as_str();
     if let Some(index) = cache.get(id)
+        && &index.creators == creators
         && index.scanned
         && index.message_count == summary.message_count
         && index.updated_at == summary.updated_at
@@ -1382,8 +1404,12 @@ async fn refresh(
     }
     let index = cache
         .remove(id)
+        .filter(|index| &index.creators == creators)
         .map(Arc::unwrap_or_clone)
-        .unwrap_or_default();
+        .unwrap_or_else(|| SessionIndex {
+            creators: creators.clone(),
+            ..Default::default()
+        });
     let index = Arc::new(rescan(session, summary, index).await?);
     cache.put(id, index.clone());
     Ok(index)
@@ -1399,6 +1425,7 @@ async fn rescan(
     let id = summary.session_id.as_str();
     let Some(newest) = newest_entry_id(session, id).await? else {
         return Ok(SessionIndex {
+            creators: index.creators,
             message_count: summary.message_count,
             updated_at: summary.updated_at,
             scanned: true,
@@ -1417,7 +1444,10 @@ async fn rescan(
             }
         }
     }
-    index = SessionIndex::default();
+    index = SessionIndex {
+        creators: index.creators,
+        ..Default::default()
+    };
     if let Some(first) = first_entry_id(session, id).await? {
         scan_range(session, id, &first, &newest, &mut index, false).await?;
     }
@@ -1680,7 +1710,14 @@ async fn files_of(
         let mut child_links = Vec::new();
         for descendant in descendants.into_iter().take(FILES_SESSIONS) {
             let child_id = descendant.summary.session_id.as_str();
-            match refresh(session, &descendant.summary, &deps.context_items).await {
+            match refresh(
+                session,
+                &descendant.summary,
+                &deps.context_items,
+                &index.creators,
+            )
+            .await
+            {
                 Ok(child_index) => {
                     child_links.extend(fetched_links(&child_index, child_id));
                     scanned.push((descendant, child_index));
@@ -1825,13 +1862,41 @@ fn parse_pr_view(stdout: &str) -> Option<PrReading> {
     })
 }
 
+/// What reads a PR's state, and how it is asked.
+const PR_READER: &str = "github::exec";
+
+fn pr_view(url: &str) -> Value {
+    json!({
+        "args": ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"],
+        "timeout_ms": 20_000,
+    })
+}
+
+/// The PRs whose state the caller may be told: all of them, but of an agent
+/// those it could read itself without a person. None when nobody can read them.
+pub(crate) async fn readable_prs<'a>(
+    deps: &Deps,
+    prs: &'a mut [PullRequestItem],
+) -> Vec<&'a mut PullRequestItem> {
+    if prs.is_empty() || deps.function_known_absent(PR_READER).await {
+        return Vec::new();
+    }
+    let Some(agent) = CallingAgent::now(deps).await else {
+        return prs.iter_mut().collect();
+    };
+    let agent = &agent;
+    let asked = prs.iter_mut().take(PR_READS).map(|pr| async move {
+        let could = agent.could_call(deps, PR_READER, &pr_view(&pr.url)).await;
+        could.then_some(pr)
+    });
+    let asked = futures_util::future::join_all(asked).await;
+    asked.into_iter().flatten().collect()
+}
+
 async fn read_pr(iii: Arc<iii_sdk::IIIClient>, url: String) {
     let request = iii_sdk::protocol::CallRequest {
-        function_id: "github::exec".into(),
-        payload: json!({
-            "args": ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"],
-            "timeout_ms": 20_000,
-        }),
+        function_id: PR_READER.into(),
+        payload: pr_view(&url),
         action: None,
         timeout_ms: Some(25_000),
     };
@@ -1877,8 +1942,8 @@ fn remember_pr(
 /// Fill each PR's state from the cache, reading the stale ones through
 /// `github::exec` within [`PR_BUDGET`]; a reading that comes in later fills
 /// the cache for the next call.
-async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
-    if prs.is_empty() || deps.function_known_absent("github::exec").await {
+async fn read_pr_states(deps: &Deps, prs: Vec<&mut PullRequestItem>) {
+    if prs.is_empty() {
         return;
     }
     let stale: Vec<String> = {
@@ -1899,7 +1964,7 @@ async fn read_pr_states(deps: &Deps, prs: &mut [PullRequestItem]) {
         .collect();
     let _ = tokio::time::timeout(PR_BUDGET, futures_util::future::join_all(tasks)).await;
     let cache = PR_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    for pr in prs.iter_mut() {
+    for pr in prs {
         if let Some((_, Some(reading))) = cache.get(&pr.url) {
             pr.title = reading.title.clone();
             pr.state = reading.state.clone();
@@ -1920,7 +1985,11 @@ pub async fn handle(
         .summary(id)
         .await?
         .ok_or_else(|| HarnessError::InvalidRequest(format!("session {id} does not exist")))?;
-    let index = refresh(&session, &summary, &deps.context_items).await?;
+    // Nothing of it is in this answer: the chat's metadata carries it.
+    crate::linked_items::refresh::if_old(deps, id);
+    crate::linked_items::branch::if_old(deps, id);
+    let creators = deps.functions().await.creators.clone();
+    let index = refresh(&session, &summary, &deps.context_items, &creators).await?;
     let (mut pull_requests, mut links, attachments, images, mut truncated) =
         aggregate(&index, summary.metadata.as_ref());
     let (subagents, descendants) = subagents(&session, id).await.unwrap_or_else(|error| {
@@ -1938,7 +2007,8 @@ pub async fn handle(
         tracing::warn!(session_id = id, %error, "could not list the side chats");
         Vec::new()
     });
-    read_pr_states(deps, &mut pull_requests).await;
+    let readable = readable_prs(deps, &mut pull_requests).await;
+    read_pr_states(deps, readable).await;
     Ok(ContextItemsResponse {
         session_id: summary.session_id.clone(),
         message_count: summary.message_count,

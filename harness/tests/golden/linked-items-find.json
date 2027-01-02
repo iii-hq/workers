@@ -1,0 +1,513 @@
+{
+  "about": "What <provider>::linked-items::find gets and answers, and what the harness makes of it. `asked` has the request for a branch that is pushed to `remote`; null is no call. `cases` are answers to the first of these requests, for a folder at the commit `head`: `response` is what the worker answers, or `error` how its call ends, and `linked` what the chat has then, which had nothing before; null is a field that isn't there. `log` is what the harness's log says is not as agreed, a part of each line; without it, nothing. The harness runs all of them; a worker that finds pull requests can check its own requests and answers against them.",
+  "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f",
+  "asked": [
+    {
+      "name": "a host and its repository",
+      "remote": "https://github.com/acme/shop.git",
+      "branch": "fix/till",
+      "request": {
+        "host": "github.com",
+        "scope": "acme/shop",
+        "branch": "fix/till"
+      }
+    },
+    {
+      "name": "a port of http is part of the host, and groups of the scope",
+      "remote": "https://gitlab.example.com:8443/group/sub/shop.git",
+      "branch": "main",
+      "request": {
+        "host": "gitlab.example.com:8443",
+        "scope": "group/sub/shop",
+        "branch": "main"
+      }
+    },
+    {
+      "name": "a port of ssh is not",
+      "remote": "ssh://GitHub.com:22/acme/shop",
+      "branch": "fix/till",
+      "request": {
+        "host": "github.com",
+        "scope": "acme/shop",
+        "branch": "fix/till"
+      }
+    },
+    {
+      "name": "as ssh writes it",
+      "remote": "github.com:acme/shop.git",
+      "branch": "fix/till",
+      "request": {
+        "host": "github.com",
+        "scope": "acme/shop",
+        "branch": "fix/till"
+      }
+    },
+    {
+      "name": "a folder has no pages, so nobody is asked",
+      "remote": "/srv/git/acme/shop.git",
+      "branch": "fix/till",
+      "request": null
+    },
+    {
+      "name": "without a remote nobody is asked",
+      "remote": null,
+      "branch": "fix/till",
+      "request": null
+    }
+  ],
+  "cases": [
+    {
+      "name": "an open one at the folder's commit",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f",
+            "checks": {
+              "total": 3,
+              "passed": 2,
+              "failed": 0,
+              "running": 1
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 2,
+              "position": 1
+            }
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#1",
+          "url": "https://github.com/acme/shop/pull/1",
+          "title": "Fix the till",
+          "state": {
+            "category": "open"
+          },
+          "checks": {
+            "total": 3,
+            "passed": 2,
+            "failed": 0,
+            "running": 1
+          },
+          "stack": {
+            "id": "shop-7",
+            "size": 2,
+            "position": 1
+          },
+          "source": "branch"
+        }
+      ]
+    },
+    {
+      "name": "a draft, and the commit in capitals",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "draft"
+            },
+            "head": "6F1F1C0B8A4D5E2F7C3B9A0D1E2F3A4B5C6D7E8F"
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#1",
+          "url": "https://github.com/acme/shop/pull/1",
+          "title": "Fix the till",
+          "state": {
+            "category": "draft"
+          },
+          "checks": null,
+          "stack": null,
+          "source": "branch"
+        }
+      ]
+    },
+    {
+      "name": "the service's own word for a state",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open",
+              "name": "In review"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#1",
+          "url": "https://github.com/acme/shop/pull/1",
+          "title": "Fix the till",
+          "state": {
+            "category": "open",
+            "name": "In review"
+          },
+          "checks": null,
+          "stack": null,
+          "source": "branch"
+        }
+      ]
+    },
+    {
+      "name": "two of one branch, into two others",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          },
+          {
+            "url": "https://github.com/acme/shop/pull/2",
+            "title": "Fix the till on 1.x",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#1",
+          "url": "https://github.com/acme/shop/pull/1",
+          "title": "Fix the till",
+          "state": {
+            "category": "open"
+          },
+          "checks": null,
+          "stack": null,
+          "source": "branch"
+        },
+        {
+          "id": "pull_request:github.com/acme/shop#2",
+          "url": "https://github.com/acme/shop/pull/2",
+          "title": "Fix the till on 1.x",
+          "state": {
+            "category": "open"
+          },
+          "checks": null,
+          "stack": null,
+          "source": "branch"
+        }
+      ]
+    },
+    {
+      "name": "none: the branch has none, it is a default branch, or the host is another service's",
+      "response": {
+        "items": []
+      },
+      "linked": []
+    },
+    {
+      "name": "merged or closed: it may have ended before this chat",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "merged"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          },
+          {
+            "url": "https://github.com/acme/shop/pull/2",
+            "title": "Fix the till",
+            "state": {
+              "category": "closed"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": []
+    },
+    {
+      "name": "at another commit: the name was used before, or it is somebody else's",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "0000000000000000000000000000000000000000"
+          }
+        ]
+      },
+      "linked": []
+    },
+    {
+      "name": "without `head` nobody knows whose it is",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            }
+          }
+        ]
+      },
+      "linked": [],
+      "log": [
+        "item 1: missing field `head`"
+      ]
+    },
+    {
+      "name": "an issue is no pull request",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/issues/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [],
+      "log": [
+        "item 1: its `url` names no pull request of github"
+      ]
+    },
+    {
+      "name": "of another service",
+      "response": {
+        "items": [
+          {
+            "url": "https://gitlab.com/acme/shop/-/merge_requests/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [],
+      "log": [
+        "item 1: its `url` names no pull request of github"
+      ]
+    },
+    {
+      "name": "an address that names no item",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [],
+      "log": [
+        "item 1: its `url` names no pull request of github"
+      ]
+    },
+    {
+      "name": "a state that isn't one of the four",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "reverted"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [],
+      "log": [
+        "item 1: expected one of `open`, `draft`, `merged`"
+      ]
+    },
+    {
+      "name": "without a title",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [],
+      "log": [
+        "item 1: missing field `title`"
+      ]
+    },
+    {
+      "name": "checks that don't add up are not taken, the rest is",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f",
+            "checks": {
+              "total": 9,
+              "passed": 1,
+              "failed": 0,
+              "running": 0
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 2,
+              "position": 1
+            }
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#1",
+          "url": "https://github.com/acme/shop/pull/1",
+          "title": "Fix the till",
+          "state": {
+            "category": "open"
+          },
+          "checks": null,
+          "stack": {
+            "id": "shop-7",
+            "size": 2,
+            "position": 1
+          },
+          "source": "branch"
+        }
+      ],
+      "log": [
+        "item 1: `checks`: `total` is not the sum"
+      ]
+    },
+    {
+      "name": "a place outside the stack is not taken, the rest is",
+      "response": {
+        "items": [
+          {
+            "url": "https://github.com/acme/shop/pull/1",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f",
+            "checks": {
+              "total": 3,
+              "passed": 2,
+              "failed": 0,
+              "running": 1
+            },
+            "stack": {
+              "id": "shop-7",
+              "size": 2,
+              "position": 3
+            }
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#1",
+          "url": "https://github.com/acme/shop/pull/1",
+          "title": "Fix the till",
+          "state": {
+            "category": "open"
+          },
+          "checks": {
+            "total": 3,
+            "passed": 2,
+            "failed": 0,
+            "running": 1
+          },
+          "stack": null,
+          "source": "branch"
+        }
+      ],
+      "log": [
+        "item 1: `stack`: "
+      ]
+    },
+    {
+      "name": "one that isn't as agreed leaves the others",
+      "response": {
+        "items": [
+          "done",
+          {
+            "url": "https://github.com/acme/shop/pull/2",
+            "title": "Fix the till",
+            "state": {
+              "category": "open"
+            },
+            "head": "6f1f1c0b8a4d5e2f7c3b9a0d1e2f3a4b5c6d7e8f"
+          }
+        ]
+      },
+      "linked": [
+        {
+          "id": "pull_request:github.com/acme/shop#2",
+          "url": "https://github.com/acme/shop/pull/2",
+          "title": "Fix the till",
+          "state": {
+            "category": "open"
+          },
+          "checks": null,
+          "stack": null,
+          "source": "branch"
+        }
+      ],
+      "log": [
+        "item 1: it is no object"
+      ]
+    },
+    {
+      "name": "an answer without `items`",
+      "response": {},
+      "linked": [],
+      "log": [
+        "the answer has no `items`"
+      ]
+    },
+    {
+      "name": "the call is refused, or fails",
+      "error": {
+        "code": "refused",
+        "message": "no login"
+      },
+      "linked": []
+    }
+  ]
+}

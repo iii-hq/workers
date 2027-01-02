@@ -36,7 +36,7 @@ use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSumm
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
-use crate::linked_items::{LINKED_ITEMS_KEY, UNLINKED_KEY};
+use crate::linked_items::Links;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
@@ -1181,15 +1181,15 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
     // What is linked was the conversation's all along (its root's, for a
     // sub-agent); the side chat holds only a copy from when it was forked. Held
     // until it has its own: a link or unlink meanwhile would be lost for it.
-    let (_held, links) = match crate::linked_items::hold(deps, &req.session_id).await {
-        Ok((guard, _, links)) => (guard, links),
+    let (_held, links) = match crate::linked_items::hold_whole(deps, &req.session_id).await {
+        Ok((guard, links)) => (guard, links),
         // The chat above is gone, and with it what it was linked to: the
         // old copy must not pass for it. Its own links are held then, which
         // another keep and the first link after it wait for.
         Err(HarnessError::InvalidRequest(why)) => {
             tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
             let own = crate::linked_items::hold_own(deps, &req.session_id).await;
-            (own, Map::new())
+            (own, Links::default())
         }
         Err(error) => return Err(error),
     };
@@ -1218,14 +1218,7 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
         }
     }
-    for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
-        match links.get(key) {
-            Some(links) => {
-                patch.set.insert(key.into(), links.clone());
-            }
-            None => patch.unset.push(key.into()),
-        }
-    }
+    links.give_to(deps, &req.session_id, &mut patch).await?;
     let meta = session.patch_meta(&req.session_id, &patch).await?;
     delete_lock(deps, &req.session_id).await?;
     Ok(SideChatKeepResponse { meta })

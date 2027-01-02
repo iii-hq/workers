@@ -338,6 +338,9 @@ where:
 # scenario against the supplied engine binary. CI downloads the latest iii @rc;
 # locally install that channel with `make install-iii-rc` and pass III_BIN.
 INTEGRATION_WORKERS := queue iii-directory session-manager context-manager cron state database approval-gate
+# `ide` has the shell worker that INT-081 runs `gh` with; the playground does
+# without it.
+INTEGRATION_RUN_WORKERS := $(INTEGRATION_WORKERS) ide
 INTEGRATION_PROFILE ?= release
 INTEGRATION_FLAG    := $(if $(filter release,$(INTEGRATION_PROFILE)),--release,)
 # ONE target directory for every crate the stack needs. Each worker is its own
@@ -360,7 +363,7 @@ INTEGRATION_PLAYGROUND_SCENARIO ?= console-streamed-text
 INTEGRATION_PLAYGROUND_ARTIFACTS ?= $(REPO_ROOT)/target/console-e2e
 
 integration-build:
-	@for w in $(INTEGRATION_WORKERS) harness; do \
+	@for w in $(INTEGRATION_RUN_WORKERS) harness; do \
 	  echo "building $$w ($(INTEGRATION_PROFILE))"; \
 	  cargo build $(CARGO_BUILD_FLAGS) $(INTEGRATION_FLAG) --target-dir "$(INTEGRATION_TARGET_DIR)" --manifest-path "$(REPO_ROOT)/$$w/Cargo.toml" || exit 1; \
 	done
@@ -374,7 +377,7 @@ integration-run:
 	  exit 3; \
 	fi
 	@test -x "$(III_BIN)" || { echo "III_BIN is missing or not executable: $(III_BIN)"; exit 3; }
-	@for bin in $(INTEGRATION_WORKERS) harness harness-integration; do \
+	@for bin in $(INTEGRATION_RUN_WORKERS) harness harness-integration; do \
 	  test -x "$(INTEGRATION_BIN_DIR)/$$bin" || { \
 	    echo "prebuilt integration binary is missing or not executable: $(INTEGRATION_BIN_DIR)/$$bin"; \
 	    exit 3; \
@@ -391,6 +394,7 @@ integration-run:
 	  --worker-bin "cron=$(INTEGRATION_BIN_DIR)/cron" \
 	  --worker-bin "state=$(INTEGRATION_BIN_DIR)/state" \
 	  --worker-bin "database=$(INTEGRATION_BIN_DIR)/database" \
+	  --worker-bin "ide=$(INTEGRATION_BIN_DIR)/ide" \
 	  --worker-bin "approval-gate=$(INTEGRATION_BIN_DIR)/approval-gate" \
 	  --scenario "$(INTEGRATION_SCENARIO)" \
 	  --jobs "$(INTEGRATION_JOBS)" \

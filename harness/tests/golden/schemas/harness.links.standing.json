@@ -1,0 +1,213 @@
+{
+  "function_id": "harness::links::standing",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_ids": {
+        "description": "1 to 200 chats, as `session::list` names them. A sub-agent and a side chat have no links of their own.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "session_ids"
+    ],
+    "title": "StandingRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChatStanding": {
+        "properties": {
+          "items": {
+            "description": "In the order they were linked, without those nobody read.",
+            "items": {
+              "$ref": "#/definitions/ItemStanding"
+            },
+            "type": "array"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "ItemChecks": {
+        "description": "How many checks ran. Skipped and neutral ones are in none of the numbers; cancelled and timed out ones failed.",
+        "properties": {
+          "failed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "passed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "running": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "description": "`passed + failed + running`.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "failed",
+          "passed",
+          "running",
+          "total"
+        ],
+        "type": "object"
+      },
+      "ItemStack": {
+        "description": "The stack of pull requests an item is part of, each built on the one below.",
+        "properties": {
+          "id": {
+            "description": "The same for every item of the stack: 1 to 200 characters, one line.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "position": {
+            "description": "The item's place in it, from 1, the lowest, to `size`.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "How many items the stack has.",
+            "format": "uint32",
+            "minimum": 1.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "size"
+        ],
+        "type": "object"
+      },
+      "ItemStanding": {
+        "description": "How an item stands.",
+        "properties": {
+          "branch": {
+            "description": "Of a pull request: the branch it was opened from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemChecks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when nobody read them."
+          },
+          "id": {
+            "description": "The linked item's id.",
+            "type": "string"
+          },
+          "read_at_ms": {
+            "description": "When the item's worker, or who linked it, said so last.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "stack": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemStack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ItemState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "read_at_ms"
+        ],
+        "type": "object"
+      },
+      "ItemState": {
+        "properties": {
+          "category": {
+            "$ref": "#/definitions/StateCategory"
+          },
+          "name": {
+            "description": "The service's own word for it, such as \"In Review\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "type": "object"
+      },
+      "StateCategory": {
+        "description": "Where an item stands, in the four words every service has.",
+        "enum": [
+          "open",
+          "draft",
+          "merged",
+          "closed"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "sessions": {
+        "description": "In the order they were asked for.",
+        "items": {
+          "$ref": "#/definitions/ChatStanding"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "sessions"
+    ],
+    "title": "StandingResponse",
+    "type": "object"
+  }
+}

@@ -46,6 +46,7 @@ harness::limits::always
 harness::limits::check
 harness::limits::forget
 harness::limits::get
+harness::links::by-branch
 harness::move_queued
 harness::needs-you::list
 harness::needs-you::on-approval

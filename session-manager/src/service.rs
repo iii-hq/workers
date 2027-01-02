@@ -12,6 +12,7 @@
 //! can assert exact ids and timestamps.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -62,9 +63,10 @@ use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
+use crate::linked_branches::LinkedBranches;
 use crate::names;
 use crate::pagination::{self, BlockKind};
-use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
+use crate::search::{self as text_search, DocMatch, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore, StoreError};
 use crate::stored_keys::keep_stored;
 use crate::types::{
@@ -487,10 +489,22 @@ impl SessionService {
         Ok(self.store.list_metas().await?)
     }
 
+    /// Search this worker's own records without asking the harness.
+    pub async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+        self.search_with(req, std::future::ready(LinkedBranches::new()))
+            .await
+    }
+
     /// `session::search`: every session of the asked kinds whose title and
     /// messages hold every query word (exact, prefix or one typo away),
-    /// best tier first and newest first within a tier.
-    pub async fn search(&self, req: SearchRequest) -> Result<SearchResponse, SessionError> {
+    /// best tier first and newest first within a tier. `linked` answers with the
+    /// chats that have a linked pull request from the branch the query names, by
+    /// that branch; it is waited for beside this worker's own search.
+    pub async fn search_with(
+        &self,
+        req: SearchRequest,
+        linked: impl Future<Output = LinkedBranches> + Send,
+    ) -> Result<SearchResponse, SessionError> {
         let Some(query) =
             text_search::Query::parse(&req.query).map_err(SessionError::InvalidRequest)?
         else {
@@ -502,12 +516,79 @@ impl SessionService {
             .limit
             .unwrap_or(crate::functions::search::DEFAULT_LIMIT)
             .clamp(1, crate::functions::search::MAX_LIMIT);
-        let kinds = req.kinds.unwrap_or_else(|| vec![SessionKind::User]);
+        let linked = async { Ok::<_, SessionError>(linked.await) };
+        let (linked, (all, matched)) = tokio::try_join!(linked, self.matched(&query, &req))?;
+
+        let by_id: HashMap<&str, &SessionMeta> =
+            all.iter().map(|m| (m.session_id.as_str(), m)).collect();
+        let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
+        for (session_id, found) in matched {
+            let branch = linked.get(&session_id).map(String::as_str);
+            let Some(found) = text_search::with_linked(&query, found, branch) else {
+                continue;
+            };
+            let Some(meta) = by_id.get(session_id.as_str()).copied() else {
+                continue;
+            };
+            let matched_in = if found.pull_request.is_some() {
+                MatchedIn::PullRequest
+            } else if found.linked_item.is_some() {
+                MatchedIn::LinkedItem
+            } else if found.branch.is_some() {
+                MatchedIn::Branch
+            } else if found.snippet.is_some() {
+                MatchedIn::Content
+            } else {
+                MatchedIn::Title
+            };
+            let (parent, relation) = search_fn::parent_of(meta);
+            let parent_session_id = parent.map(str::to_string);
+            let root_session_id = search_fn::root_of(meta, |id| by_id.get(id).copied());
+            hits.push((
+                found.tier,
+                SearchHit {
+                    session_id,
+                    title: meta.title.clone(),
+                    status: meta.status,
+                    kind: meta.kind,
+                    updated_at: meta.updated_at,
+                    matched_in,
+                    title_ranges: found.title_ranges,
+                    pull_request: found.pull_request,
+                    linked_item: found.linked_item,
+                    branch: found.branch,
+                    snippet: found.snippet,
+                    parent_session_id,
+                    root_session_id,
+                    relation,
+                    match_count: found.match_count,
+                },
+            ));
+        }
+        hits.sort_by(|(a_tier, a), (b_tier, b)| {
+            a_tier
+                .cmp(b_tier)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        hits.truncate(limit);
+        Ok(SearchResponse {
+            results: hits.into_iter().map(|(_, hit)| hit).collect(),
+        })
+    }
+
+    /// Every session's metadata, and of each session that `req` looks through
+    /// how it matches `query`, `None` when it doesn't.
+    async fn matched(
+        &self,
+        query: &text_search::Query,
+        req: &SearchRequest,
+    ) -> Result<(Vec<SessionMeta>, Vec<(String, Option<DocMatch>)>), SessionError> {
+        let kinds = req.kinds.as_deref().unwrap_or(&[SessionKind::User]);
         let roots = req.roots == Some(true);
-        let origin = req.origin.filter(|want| !want.is_empty());
+        let origin = req.origin.as_ref().filter(|want| !want.is_empty());
 
         let all = self.store.list_metas().await?;
-        let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
         let mut metas: Vec<&SessionMeta> = all.iter().filter(|m| kinds.contains(&m.kind)).collect();
         if roots {
             metas.retain(|m| {
@@ -523,68 +604,35 @@ impl SessionService {
             req.archived.unwrap_or_default(),
         );
 
-        let by_id: HashMap<&str, &SessionMeta> =
-            all.iter().map(|m| (m.session_id.as_str(), m)).collect();
         let cache_cap = self.config.read().await.search_cache_bytes();
         let mut built = false;
-        let mut hits: Vec<(Tier, SearchHit)> = Vec::new();
-        // A chat whose text is not cached is read from its file: a few at a
-        // time, answered in the order they were asked for.
-        let docs: Vec<_> = metas
-            .iter()
-            .map(|meta| self.search_doc(meta, &query, origin.is_some(), cache_cap))
-            .collect();
-        let mut docs = futures_util::stream::iter(docs).buffered(SEARCH_READS);
-        for meta in metas {
-            let Some(doc) = docs.next().await else {
-                break;
-            };
-            let (doc, rebuilt) = doc?;
-            built |= rebuilt;
-            let found = match &origin {
-                Some(want) => text_search::match_scoped(&query, &doc, want),
-                None => text_search::match_session(&query, meta, &doc),
-            };
-            let Some(found) = found else {
-                continue;
-            };
-            let matched_in = if found.pull_request.is_some() {
-                MatchedIn::PullRequest
-            } else if found.branch.is_some() {
-                MatchedIn::Branch
-            } else if found.snippet.is_some() {
-                MatchedIn::Content
-            } else {
-                MatchedIn::Title
-            };
-            let (parent, relation) = search_fn::parent_of(meta);
-            let parent_session_id = parent.map(str::to_string);
-            let root_session_id = search_fn::root_of(meta, |id| by_id.get(id).copied());
-            hits.push((
-                found.tier,
-                SearchHit {
-                    session_id: meta.session_id.clone(),
-                    title: meta.title.clone(),
-                    status: meta.status,
-                    kind: meta.kind,
-                    updated_at: meta.updated_at,
-                    matched_in,
-                    title_ranges: found.title_ranges,
-                    pull_request: found.pull_request,
-                    branch: found.branch,
-                    snippet: found.snippet,
-                    parent_session_id,
-                    root_session_id,
-                    relation,
-                    match_count: found.match_count,
-                },
-            ));
+        let mut matched = Vec::with_capacity(metas.len());
+        // Keep the reads in order, with a few in flight at a time.
+        {
+            let docs: Vec<_> = metas
+                .iter()
+                .map(|meta| self.search_doc(meta, query, origin.is_some(), cache_cap))
+                .collect();
+            let mut docs = futures_util::stream::iter(docs).buffered(SEARCH_READS);
+            for meta in metas {
+                let Some(doc) = docs.next().await else {
+                    break;
+                };
+                let (doc, rebuilt) = doc?;
+                built |= rebuilt;
+                let found = match origin {
+                    Some(want) => text_search::match_scoped(query, &doc, want),
+                    None => text_search::match_session(query, meta, &doc),
+                };
+                matched.push((meta.session_id.clone(), found));
+            }
         }
         // Forget sessions that are gone, so a deleted chat's text does not
         // linger in memory, and apply a cap lowered since the docs were
         // cached (a pass of cache hits inserts nothing).
         let cache_cap = self.config.read().await.search_cache_bytes();
         {
+            let all_ids: HashSet<&str> = all.iter().map(|m| m.session_id.as_str()).collect();
             let mut docs = self
                 .search_docs
                 .lock()
@@ -597,16 +645,7 @@ impl SessionService {
             // reading freed back to the OS instead of keeping it.
             crate::memory::release_free_memory();
         }
-        hits.sort_by(|(a_tier, a), (b_tier, b)| {
-            a_tier
-                .cmp(b_tier)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| a.session_id.cmp(&b.session_id))
-        });
-        hits.truncate(limit);
-        Ok(SearchResponse {
-            results: hits.into_iter().map(|(_, hit)| hit).collect(),
-        })
+        Ok((all, matched))
     }
 
     /// The searchable text of one session, rebuilt only when the session
@@ -4002,6 +4041,82 @@ mod tests {
         );
         assert_eq!(wire[1]["matched_in"], "content");
         assert!(wire[1].get("pull_request").is_none(), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn a_link_finds_the_conversation_once_before_its_mentions() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let url = "https://github.com/acme/shop/pull/12";
+        let mut metadata = json!({ "linked_items": [{
+            "id": "pull_request:github.com/acme/shop#12", "provider": "github",
+            "host": "github.com", "scope": "acme/shop", "kind": "pull_request",
+            "key": "12", "label": "#12", "url": url, "source": "manual"
+        }] });
+        let root = session_with(&service, "linked", metadata.clone(), &[]).await;
+        metadata["side_chat_of"] = json!(root);
+        session_with(&service, "copy", metadata.clone(), &[]).await;
+        metadata.as_object_mut().unwrap().remove("side_chat_of");
+        metadata["spawned_by"] = json!("agent");
+        metadata["root_session_id"] = json!(root);
+        session_with(&service, "child", metadata, &[]).await;
+        session_with(&service, "mentioned", json!({}), &[url]).await;
+        session_with(&service, "written", json!({}), &["PR 12"]).await;
+        let hits = search_in(&service, "#12", None, None).await;
+        assert_eq!(
+            found(&hits),
+            [
+                ("linked", MatchedIn::PullRequest),
+                ("mentioned", MatchedIn::PullRequest),
+                ("written", MatchedIn::Content),
+            ]
+        );
+        assert_eq!(json!(hits[0])["pull_request"]["source"], "linked");
+        assert!(hits[0].snippet.is_none());
+        assert!(
+            search_in(&service, "#12", None, Some(bank("a")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_tickets_rank_before_words_and_follow_the_archive_filter() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let url = "https://linear.app/tools/issue/SHOP-7";
+        let metadata = json!({ "linked_items": [{
+            "id": "issue:linear.app/tools#shop-7", "provider": "linear",
+            "host": "linear.app", "scope": "tools", "kind": "issue",
+            "key": "SHOP-7", "label": "Till", "url": url, "source": "agent"
+        }] });
+        let linked = session_with(&service, "linked", metadata, &[]).await;
+        service.archive(&linked, None).await.expect("archive");
+        session_with(&service, "SHOP-7", json!({}), &[]).await;
+        session_with(&service, "message", json!({}), &["shop-7"]).await;
+        let hits = search_in(&service, "Shop-7", None, None).await;
+        assert_eq!(
+            found(&hits),
+            [
+                ("linked", MatchedIn::LinkedItem),
+                ("SHOP-7", MatchedIn::Title),
+                ("message", MatchedIn::Content),
+            ]
+        );
+        let first = json!(hits[0]);
+        assert_eq!(
+            first["linked_item"],
+            json!({
+                "key": "SHOP-7", "label": "Till", "url": url, "kind": "issue"
+            })
+        );
+        assert!(first.get("pull_request").is_none());
+        let req =
+            serde_json::from_value(json!({ "query": "Shop-7", "archived": "exclude" })).unwrap();
+        let open = service.search(req).await.expect("search");
+        assert_eq!(found(&open.results), found(&hits[1..]));
     }
 
     /// Prevents: a chat that made a pull request found only as one that names
