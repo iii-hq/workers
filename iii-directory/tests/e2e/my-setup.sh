@@ -21,7 +21,10 @@ T="$(mktemp -d)"; S="$T/project"; export HOME="$T/home" III_TELEMETRY_ENABLED=fa
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME III_URL III_ENGINE_WS_URL III_NAMESPACE
 COMPOSE=""
 teardown() {
-  [ -z "$COMPOSE" ] || { kill -INT "$COMPOSE" 2>/dev/null || true; wait "$COMPOSE" 2>/dev/null || true; }
+  if [ -n "$COMPOSE" ] && kill -INT "$COMPOSE" 2>/dev/null; then
+    for _ in $(seq 60); do kill -0 "$COMPOSE" 2>/dev/null || break; sleep 0.5; done
+    kill -KILL "$COMPOSE" 2>/dev/null && echo "the project did not stop within 30 s" >&2 || true
+  fi
   rm -rf -- "$T"
 }
 trap teardown EXIT
@@ -50,7 +53,7 @@ containers:
     config_override: { registry_search: false, auto_download: false }
 YAML
 
-call() { timeout "${WITHIN:-15}" "$III" call --engine "ws://127.0.0.1:$PORT" "$1" --json "$2"; }
+call() { timeout "${WITHIN:-15}" "$III" call --engine "ws://127.0.0.1:$PORT" "$1" --json "$2" || { echo "$1 gave no answer" >&2; return 1; }; }
 (cd "$S" && exec "$III" compose --up -f worker-compose.yaml) >"$T/log" 2>&1 </dev/null & COMPOSE=$!
 # The first time it downloads the workers.
 up() { WITHIN=4 call "$1" '{}' >/dev/null 2>&1; }

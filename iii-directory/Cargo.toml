@@ -103,6 +103,13 @@ wiremock = "0.6"
 name = "bdd"
 harness = false
 
+# A setup file's password costs a second of work on purpose. Without this a
+# debug build takes half a minute for it.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller
 # download at no runtime cost.
