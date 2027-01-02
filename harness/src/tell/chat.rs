@@ -27,7 +27,7 @@ pub struct Chat {
     pub folder: Option<String>,
     pub working: bool,
     /// What it still waits for, when its turn ended and it isn't finished.
-    pub waits_for: Option<String>,
+    pub waits_for: Option<&'static str>,
     /// Why nobody writes to it, nor it to others.
     pub closed: Option<&'static str>,
     pub(super) stored: Stored,

@@ -103,12 +103,11 @@ async fn the_lists_say_what_a_done_session_still_waits_for() {
 
     // What `harness::peers` reads from it.
     let peer = |status, reason| shown_wait(Some(status), reason);
-    assert_eq!(
-        peer("done", Some(waits)).as_deref(),
-        Some("an event or a timer")
-    );
+    assert_eq!(peer("done", Some(waits)), Some("an event or a timer"));
     assert_eq!(peer("working", Some(waits)), None);
     assert_eq!(peer("done", Some("stopped")), None);
+    let others = "not finished: it waits for you to paste your key";
+    assert_eq!(peer("done", Some(others)), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

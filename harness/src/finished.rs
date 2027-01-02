@@ -143,10 +143,15 @@ impl WaitsFor {
     }
 }
 
-/// What a stored status says its session waits for ([`show_wait`]).
-pub(crate) fn shown_wait(status: Option<&str>, reason: Option<&str>) -> Option<String> {
+/// What a stored status says its session waits for ([`show_wait`]). Only the
+/// words written here: any worker may store a reason.
+pub(crate) fn shown_wait(status: Option<&str>, reason: Option<&str>) -> Option<&'static str> {
     let waits = reason.filter(|_| status == Some("done"))?;
-    waits.strip_prefix(NOT_FINISHED).map(str::to_string)
+    let waits = waits.strip_prefix(NOT_FINISHED)?;
+    [WaitsFor::Observer, WaitsFor::Subagent]
+        .into_iter()
+        .filter_map(WaitsFor::in_lists)
+        .find(|words| *words == waits)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -293,7 +298,7 @@ async fn show_wait(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     }
     let waits = waits_for(deps, session_id).await?;
     let waits = waits.and_then(WaitsFor::in_lists);
-    if waits == shown.as_deref() {
+    if waits == shown {
         return Ok(());
     }
     let reason = waits.map(|waits| format!("{NOT_FINISHED}{waits}"));

@@ -45,7 +45,7 @@ pub struct Peer {
     pub working: bool,
     /// Its turn ended, but it isn't finished: what it still waits for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub waits_for: Option<String>,
+    pub waits_for: Option<&'static str>,
     /// The person is asked before a message is delivered.
     pub asks_first: bool,
 }
