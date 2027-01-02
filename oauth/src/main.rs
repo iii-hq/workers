@@ -8,7 +8,7 @@ use iii_sdk::{IIIClient, InitOptions, register_worker};
 use tracing_subscriber::EnvFilter;
 
 use oauth::callers::Callers;
-use oauth::config::Live;
+use oauth::config::{HandsOut, Live};
 use oauth::functions::{self, Ctx};
 use oauth::provider::{ProviderClient, REQUEST_TIMEOUT};
 use oauth::worker::Worker;
@@ -23,6 +23,9 @@ struct Cli {
     /// Engine websocket URL.
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+    /// What this worker hands out. `id-tokens`: another worker here already answers `auth::get_token`.
+    #[arg(long, env = "OAUTH_HANDS_OUT", value_enum, default_value_t)]
+    hands_out: HandsOut,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -58,7 +61,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     configuration::register(&iii)
         .await
         .map_err(anyhow::Error::msg)?;
-    let live = Arc::new(Live::default());
+    let live = Arc::new(Live::new(cli.hands_out));
     configuration::load(&iii, &live)
         .await
         .map_err(anyhow::Error::msg)?;

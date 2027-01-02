@@ -196,3 +196,69 @@ async fn a_key_typed_into_the_wrong_line_of_the_settings_stays_out_of_the_log() 
     };
     assert!(!said.contains(TYPED), "{said}");
 }
+
+/// The workers that answer `auth::get_token`, by what comes back: here only another one's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_id_tokens_only_another_worker_keeps_answering_for_access_tokens() {
+    let Some(mut live) = Live::start().await else {
+        return;
+    };
+    let provider = StandIn::start().await;
+    live.worker("secrets", &[]);
+    let other = live.client("other");
+    other.register_function(
+        ids::GET_TOKEN,
+        RegisterFunction::new(|_: Value| Ok::<Value, Error>(json!("the other worker's"))),
+    );
+    let person = live.client("iii-cli:call");
+    live.until(&person, ids::GET_TOKEN, |_| true).await;
+    live.run(
+        env!("CARGO_BIN_EXE_oauth").as_ref(),
+        &["--hands-out", "id-tokens"],
+    );
+    let has_problem = |list: &Value| list["settings_problem"].is_string();
+    live.until(&person, ids::LIST, |_| true).await;
+    let only_the_other = async || {
+        let more = json!({ "include_internal": true });
+        let all = call(&person, "engine::functions::list", more)
+            .await
+            .unwrap();
+        let all = all["functions"].as_array().unwrap().clone();
+        let of = |id: &str| all.iter().filter(|one| one["function_id"] == id).count();
+        assert_eq!((of(ids::GET_TOKEN), of(ids::GET_ID_TOKEN)), (1, 1));
+        let answer = call(&person, ids::GET_TOKEN, json!({ "provider": "mail" })).await;
+        assert_eq!(answer.unwrap(), "the other worker's");
+    };
+    only_the_other().await;
+
+    // Settings with a mailbox are refused and change nothing.
+    let entry = json!({ "id": "oauth", "value": settings(&provider.uri()) });
+    call(&person, "configuration::set", entry).await.unwrap();
+    let list = live.until(&person, ids::LIST, has_problem).await;
+    assert_eq!(list["tokens"], json!([]), "{list}");
+    only_the_other().await;
+
+    live.restart_engine();
+    live.until(&person, ids::GET_TOKEN, |_| true).await;
+    live.until(&person, ids::LIST, |_| true).await;
+    only_the_other().await;
+}
+
+#[test]
+fn a_start_option_that_is_not_understood_ends_the_start() {
+    for (args, env) in [
+        (&["--hands-out", "id-token"][..], None),
+        (&["--hands-out", ""][..], None),
+        (&[][..], Some("ID-TOKENS ")),
+        (&[][..], Some("")),
+    ] {
+        let mut program = std::process::Command::new(env!("CARGO_BIN_EXE_oauth"));
+        // Nobody is there, should it try to connect.
+        program.env_clear().env("III_URL", "ws://127.0.0.1:9");
+        program
+            .args(args)
+            .envs(env.map(|value| ("OAUTH_HANDS_OUT", value)));
+        let end = program.output().unwrap();
+        assert_eq!(end.status.code(), Some(2), "{args:?} {env:?}");
+    }
+}

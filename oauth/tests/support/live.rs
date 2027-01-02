@@ -88,6 +88,21 @@ impl Live {
         self.run_with(program, args, &self.log());
     }
 
+    /// The engine goes away and comes back at the same address, with nothing registered.
+    pub fn restart_engine(&mut self) {
+        let mut engine = self.running.remove(0);
+        engine.kill().unwrap();
+        engine.wait().unwrap();
+        let engine = std::env::var_os("III_ENGINE_BIN").map(PathBuf::from);
+        self.run(
+            &engine.unwrap(),
+            &["--no-update-check", "--config", "engine.yaml"],
+        );
+        // The first is the engine, for the next time and for the end.
+        let engine = self.running.pop().unwrap();
+        self.running.insert(0, engine);
+    }
+
     /// With a log of its own.
     pub fn run_with(&mut self, program: &Path, args: &[&str], log: &Path) {
         let log = File::options().create(true).append(true).open(log).unwrap();

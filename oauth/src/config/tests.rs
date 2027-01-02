@@ -271,3 +271,31 @@ fn a_person_s_token_and_the_app_s_own_have_two_keys() {
     };
     assert_ne!(key("authorization_code"), key("client_credentials"));
 }
+
+#[test]
+fn with_id_tokens_only_a_token_without_one_is_refused_by_name() {
+    let live = Live::new(HandsOut::IdTokens);
+    let team = json!({ "provider": "google", "scopes": ["openid", "offline_access"], "readers": ["identity-oidc"] });
+    let mut settings = both();
+    settings["tokens"] = json!({ "team": team });
+    live.apply(&settings);
+    assert_eq!(live.problem(), None);
+
+    // A mailbox, and an app that signs in without a person, also if it asks for `openid`.
+    let mail = both()["tokens"]["email::support"].clone();
+    let app = json!({ "provider": "tailscale", "scopes": ["openid"], "readers": ["tailscale"] });
+    for (name, token) in [("mail", mail), ("app", app)] {
+        let mut more = settings.clone();
+        more["tokens"][name] = token;
+        live.apply(&more);
+        let problem = live.problem().unwrap();
+        assert!(
+            problem.starts_with(&format!("tokens.{name}: ")),
+            "{problem}"
+        );
+        assert!(live.get().token("team").is_some() && live.get().token(name).is_none());
+        let usual = Live::default();
+        usual.apply(&more);
+        assert!(usual.get().token(name).is_some(), "{:?}", usual.problem());
+    }
+}

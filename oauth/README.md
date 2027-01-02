@@ -166,6 +166,14 @@ what is wrong in `settings_problem`.
 - **A token you delete from the settings** answers nobody any more. Its secret
   stays until you call `oauth::tokens::remove` with its name.
 
+### If another worker already answers `auth::get_token`
+
+Start `oauth` with `--hands-out id-tokens`, or `OAUTH_HANDS_OUT=id-tokens`. It
+then leaves that function alone and hands out ID tokens only (see below). Each
+token in its settings needs `openid` among its `scopes` and a person who signs
+in; settings with any other token are refused, with its name. A value it doesn't
+know ends the start.
+
 ## Who is signed in
 
 A token with `openid` among its `scopes` has an ID token too: the provider's

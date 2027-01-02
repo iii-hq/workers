@@ -424,14 +424,50 @@ fn is_reference(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
+/// What this worker hands out. Said once, when it starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum HandsOut {
+    /// Access tokens and ID tokens.
+    #[default]
+    All,
+    /// ID tokens only. For an engine on which another worker already answers `auth::get_token`.
+    IdTokens,
+}
+
+impl HandsOut {
+    /// A token nobody could get would be a sign-in kept for nothing.
+    fn check(self, settings: &Settings) -> Result<(), String> {
+        let useless = settings.tokens().find(|token| !token.has_identity());
+        match useless {
+            Some(token) if self == Self::IdTokens => Err(format!(
+                "tokens.{}: this oauth hands out ID tokens only, so its provider needs a person to sign in, and its `scopes` need `openid`",
+                token.name
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// The settings in use: the last ones that held, and what is wrong with newer ones.
 #[derive(Default)]
 pub struct Live {
+    hands_out: HandsOut,
     now: RwLock<Arc<Settings>>,
     problem: Mutex<Option<String>>,
 }
 
 impl Live {
+    pub fn new(hands_out: HandsOut) -> Self {
+        Self {
+            hands_out,
+            ..Self::default()
+        }
+    }
+
+    pub fn hands_out(&self) -> HandsOut {
+        self.hands_out
+    }
+
     pub fn get(&self) -> Arc<Settings> {
         self.now
             .read()
@@ -448,7 +484,11 @@ impl Live {
 
     /// Goes by `value` from here on, if it holds.
     pub fn apply(&self, value: &Value) {
-        let problem = match Settings::parse(value) {
+        let settings = Settings::parse(value).and_then(|settings| {
+            self.hands_out.check(&settings)?;
+            Ok(settings)
+        });
+        let problem = match settings {
             Ok(settings) => {
                 *self.now.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(settings);
                 None

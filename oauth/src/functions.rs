@@ -17,7 +17,7 @@ use crate::api::{
     TokenKind, TokenRequest, TokenRow, TokenState, ids,
 };
 use crate::callers::{Call, Callers};
-use crate::config::{Grant, Token};
+use crate::config::{Grant, HandsOut, Token};
 use crate::error::{OauthError, Res, Trouble};
 use crate::pages::{CALLBACK_PATH, HttpReply, START_PATH};
 use crate::secret::Secret;
@@ -67,8 +67,15 @@ struct About {
     description: &'static str,
 }
 
-/// Registers every function. The routes come after, with [`serve_pages`].
+/// Registers every function it was started for. The routes come after, with [`serve_pages`].
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
+    if ctx.worker.live.hands_out() == HandsOut::All {
+        register_get_token(iii, ctx);
+    }
+    register_the_others(iii, ctx);
+}
+
+fn register_get_token(iii: &IIIClient, ctx: &Arc<Ctx>) {
     register_fn::<GetTokenRequest, Option<TokenAnswer>, _, _>(
         iii,
         ctx,
@@ -79,6 +86,9 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         },
         get_token,
     );
+}
+
+fn register_the_others(iii: &IIIClient, ctx: &Arc<Ctx>) {
     register_fn::<GetTokenRequest, IdTokenAnswer, _, _>(
         iii,
         ctx,
