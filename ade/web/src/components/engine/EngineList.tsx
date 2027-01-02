@@ -1,9 +1,29 @@
-import { Check, Cloud, Monitor, Plus, Server, Trash2 } from '@iii-workers/icons'
-import { useEffect, useId, useMemo, useSyncExternalStore } from 'react'
+import {
+  Check,
+  Cloud,
+  Eye,
+  EyeOff,
+  Monitor,
+  Plus,
+  Server,
+  Trash2,
+} from '@iii-workers/icons'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { Switch } from '@/components/shadcn/switch'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import {
+  EngineText,
+  isRemoteAddress,
+  saysAddress,
+} from '@/components/workspace/EngineAddress'
 import {
   findGoneComputers,
   markComputerGone,
@@ -98,6 +118,7 @@ export function EngineList({
 }: EngineListProps) {
   const ids = useId()
   const gone = useGoneCloudEngines(choices)
+  const [shown, setShown] = useState(false)
   return (
     <div className="flex flex-col gap-0.5 font-inter font-normal">
       <ul aria-label="Engines" className="flex flex-col gap-0.5">
@@ -124,7 +145,13 @@ export function EngineList({
                   className={current ? 'text-ink' : 'text-ink-faint'}
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm">{choice.name}</span>
+                  <span className="truncate text-sm">
+                    <EngineText
+                      text={choice.name}
+                      address={choice.home ? null : choice.address}
+                      shown={shown}
+                    />
+                  </span>
                   <span className="truncate text-xs text-ink-faint tabular-nums">
                     {gone.has(choice.id) ? (
                       <span className="text-destructive-ink">
@@ -133,7 +160,12 @@ export function EngineList({
                     ) : (
                       ENGINE_KIND_LABEL[choice.kind]
                     )}{' '}
-                    · {choice.address}
+                    ·{' '}
+                    <EngineText
+                      text={choice.address}
+                      address={choice.address}
+                      shown={shown}
+                    />
                   </span>
                 </span>
                 {current ? (
@@ -144,7 +176,11 @@ export function EngineList({
                 // Shown on the row's hover or focus (always on touch).
                 <span className="absolute top-3 right-1 opacity-0 transition-opacity group-focus-within/engine:opacity-100 group-hover/engine:opacity-100 pointer-coarse:opacity-100">
                   <IconButton
-                    label={`Remove ${choice.name}`}
+                    label={
+                      saysAddress(choice.name, choice.address)
+                        ? 'Remove this engine'
+                        : `Remove ${choice.name}`
+                    }
                     tooltip="Remove"
                     size="sm"
                     onClick={() => onRemove(choice)}
@@ -178,6 +214,24 @@ export function EngineList({
           )
         })}
       </ul>
+      {choices.some((choice) => isRemoteAddress(choice.address)) ? (
+        // A row is a button, so a finger can't show the address in it.
+        <Pressable
+          onClick={() => setShown((was) => !was)}
+          className={cn(
+            navRowVariants({ size: 'auto' }),
+            'mt-1 gap-2.5',
+            touch ? 'min-h-11' : 'min-h-9',
+          )}
+        >
+          {shown ? (
+            <EyeOff className="size-4" aria-hidden />
+          ) : (
+            <Eye className="size-4" aria-hidden />
+          )}
+          {shown ? 'Hide addresses' : 'Show addresses'}
+        </Pressable>
+      ) : null}
       <Pressable
         data-engine-add
         onClick={onAdd}

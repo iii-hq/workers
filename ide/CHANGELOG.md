@@ -369,6 +369,9 @@
   first boot the worker imports whatever the old entry still holds (a pane
   that already has a file keeps it) and blanks the entry; the worker no
   longer registers it, and `config/shell-ui.yaml` can be deleted.
+- **The emails of a commit are covered until you point at them:** the author's, and those in its
+  message and in a stash's. Blurred made-up text stands in their place; a tap or Enter keeps one
+  shown. They are no longer in tooltips.
 
 - **The review scope picker is gone.** Uncommitted / unstaged / staged /
   commit / branch / turn / session scopes, the review toolbar, the inline

@@ -152,8 +152,11 @@ describe('CloudPanel', () => {
     }
     render(<CloudPanel onDone={onDone} />)
     await settle()
-    expect(host.textContent).toContain('Signed in as Ada')
-    expect(host.textContent).toContain('Stopped · ada-dev.iii.cloud')
+    expect(host.textContent).toContain('Signed in as')
+    expect(host.querySelector('[aria-label="Show account name"]')).toBeTruthy()
+    expect(host.textContent).not.toContain('as Ada')
+    expect(host.textContent).toContain('Stopped · ')
+    expect(host.textContent).not.toContain('ada-dev.iii.cloud')
     click(button('Start and open'))
     const [saved] = loadSavedEngines()
     expect(saved).toMatchObject({

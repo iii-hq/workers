@@ -115,14 +115,16 @@ describe('credential fields', () => {
     expect(html).not.toContain('wJalrXUtnFEMI')
   })
 
-  it('shows an identifier kept in configuration', () => {
+  it('says that an identifier is kept in configuration, and covers it', () => {
     const html = field({
       value: 'minioadmin',
       mode: 'identifier',
       label: 'Access key ID',
       target: 'STORAGE_PHOTOS_ACCESS_KEY_ID',
     })
-    expect(html).toContain('minioadmin')
+    // Covered until somebody points at it.
+    expect(html).not.toContain('minioadmin')
+    expect(html).toContain('aria-label="Show ID"')
     expect(html).toContain('Kept in configuration')
     expect(html).toContain('Edit')
   })

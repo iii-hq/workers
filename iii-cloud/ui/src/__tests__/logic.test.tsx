@@ -170,6 +170,13 @@ describe('one source per fact (the review, defects 1, 2 and 7)', () => {
     const bruno = cloud(con, { triggered_by: { user_id: 'u-bruno', api_key_id: null } })
     const members = { members: [{ user: { id: 'u-bruno', email: 'b@x.y', name: 'bruno' } }] }
     expect(deployOrigin(at(con), con, bruno, members).line).toBe("bruno, from iii cloud's website, not checked")
+    // Two people without a name are the same words, and two people.
+    const nameless = { members: ['a', 'b'].map((id) => ({ user: { id, email: `${id}@x.y`, name: null } })) }
+    const [one, two] = ['a', 'b'].map((user_id) =>
+      deployOrigin(at(con), con, cloud(con, { triggered_by: { user_id, api_key_id: null } }), nameless as never),
+    )
+    expect([one.by, two.by]).toEqual(['a teammate', 'a teammate'])
+    expect(one.who).not.toBe(two.who)
   })
 
   it('an older live deployment is Replaced, the one serving is Live, in the local record and in iii cloud', () => {
@@ -534,7 +541,8 @@ describe('configuration form', () => {
     await flush()
     expect(text()).toContain('Cloud URL')
     expect(text()).toContain('detected 0.27.0 · cloud engine 0.27.0')
-    expect(text()).toContain('Signed in as you@example.com · browser')
+    expect(text()).toMatch(/Signed in as \S+@\S+ · browser/)
+    expect(text()).not.toContain('you@example.com')
     expect((el.querySelector('#iii-cloud-url') as HTMLInputElement).value).toBe('https://cloud.iii.dev')
     expect((el.querySelector('#iii-cloud-timeout') as HTMLInputElement).value).toBe('900')
     expect(el.querySelector('#iii-cloud-pg')).toBeNull()

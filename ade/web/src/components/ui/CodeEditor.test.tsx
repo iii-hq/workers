@@ -3,6 +3,7 @@
 import { act, useLayoutEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setBroadcasting } from '@/lib/broadcast/store'
 import { CodeEditor } from './CodeEditor'
 
 // A stand-in for the Monaco editor: just the text, the content and
@@ -61,7 +62,7 @@ const { editor, create } = vi.hoisted(() => {
     onDidContentSizeChange: noop,
     onMouseDown: noop,
     onMouseUp: noop,
-    updateOptions: noop,
+    updateOptions: vi.fn(),
     focus: noop,
     dispose: () => {
       domNode?.remove()
@@ -190,6 +191,25 @@ describe('CodeEditor value sync', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('CodeEditor in broadcast mode', () => {
+  afterEach(() => setBroadcasting(false))
+
+  // Each row of a wrapped line is a line of its own on the page, where half a
+  // key is no key.
+  it('stops wrapping while it is on', async () => {
+    await act(async () => root.render(<Controlled />))
+    await vi.waitFor(() => expect(create).toHaveBeenCalled())
+    await act(async () => setBroadcasting(true))
+    expect(editor.updateOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wordWrap: 'off' }),
+    )
+    await act(async () => setBroadcasting(false))
+    expect(editor.updateOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wordWrap: 'on' }),
+    )
   })
 })
 

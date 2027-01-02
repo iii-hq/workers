@@ -15,6 +15,7 @@
  */
 
 import { Button, Chip, type Host, Input, type JsonValue } from '@iii-dev/console-ui'
+import { PrivateText } from '@iii-dev/console-ui/private-text'
 import { Upload } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { errorText } from '../lib/errors'
@@ -239,7 +240,7 @@ function CredentialControl({
         {json && !json.ok ? <span className="storage-cfg-warn">{json.reason}</span> : null}
         {json?.ok ? (
           <span className="storage-cfg-secret-status">
-            Service account {json.email}
+            Service account <PrivateText value={json.email} what="email" />
             {json.project ? ` · project ${json.project}` : ''}
           </span>
         ) : null}
@@ -388,7 +389,9 @@ function CredentialControl({
     if (mode === 'identifier') {
       body = row(
         <>
-          <span className="storage-cfg-secret-ref">{text}</span>
+          <span className="storage-cfg-secret-ref">
+            <PrivateText value={text} what="ID" />
+          </span>
           <span className="storage-cfg-secret-status">Kept in configuration</span>
         </>,
         <>
@@ -405,7 +408,11 @@ function CredentialControl({
         <>
           <Chip tone="warning">Plain text</Chip>
           <span className="storage-cfg-secret-status">
-            {account?.ok ? `Service account ${account.email} · ` : ''}
+            {account?.ok ? (
+              <>
+                Service account <PrivateText value={account.email} what="email" /> ·{' '}
+              </>
+            ) : null}
             Anyone with the configuration can read it.
           </span>
         </>,

@@ -84,7 +84,7 @@ describe('Manage', () => {
     await click(homeOpen('registry', 'production'))
     expect(uses(h)).toEqual([])
     // A project's places have the top bar (canvas Ov1): the team and role, the project, the environment.
-    expect(description()).toBe('you@example.com · team iii')
+    expect(description()).toBe('email hidden · team iii')
     const top = [...el.querySelectorAll('nav[aria-label=Location] button[aria-haspopup]')].map((b) => b.textContent)
     expect(top).toEqual(['iteam iiiOwner', 'rregistry', 'production'])
     expect(place()).toBeTruthy()
@@ -241,7 +241,7 @@ describe('Manage', () => {
     for (const [i, at] of places.entries()) {
       await mount(live, ctx(at, i + 1))
       const inProject = at.at !== 'start' && at.at !== 'setup'
-      expect(description()).toBe('you@example.com · team iii')
+      expect(description()).toBe('email hidden · team iii')
       if (inProject) expect(el.querySelector('button[aria-label^="Team:"]')?.textContent).toBe('iteam iiiOwner')
     }
   })
@@ -319,16 +319,14 @@ describe('Manage', () => {
 describe('no deploy pill in the path bar (no board has one; Projects says which project needs the person)', () => {
   const pills = () => [...el.querySelectorAll('[role=toolbar] button[aria-busy]')]
 
-  it.each([
-    'manage-overview-deploying',
-    'setup-check-deploying',
-    'start-deploying',
-    'manage-overview-moving',
-  ] as const)('%s: the bar has the place and "as of", no deploy button', async (id) => {
-    await board(id)
-    expect(pills()).toEqual([])
-    expect(el.querySelector('[role=toolbar]')?.textContent ?? '').not.toMatch(/deploying #|needs you/i)
-  })
+  it.each(['manage-overview-deploying', 'setup-check-deploying', 'start-deploying', 'manage-overview-moving'] as const)(
+    '%s: the bar has the place and "as of", no deploy button',
+    async (id) => {
+      await board(id)
+      expect(pills()).toEqual([])
+      expect(el.querySelector('[role=toolbar]')?.textContent ?? '').not.toMatch(/deploying #|needs you/i)
+    },
+  )
 
   it('the Manage sidebar: the env deploying has a live dot and "Deploying #6"', async () => {
     await board('manage-overview-deploying')

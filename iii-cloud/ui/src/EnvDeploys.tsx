@@ -307,13 +307,30 @@ export function Deployments({
     }),
   )
   const sources = [...new Set(all.map((r) => (info.get(r.id) as { o: Origin }).o.from))]
-  const people = [...new Set(all.map((r) => (info.get(r.id) as { o: Origin }).o.by).filter((b): b is string => !!b))]
+  const people = new Map(
+    all.flatMap((r) => {
+      const { who, by } = (info.get(r.id) as { o: Origin }).o
+      return who && by ? [[who, by] as const] : []
+    }),
+  )
+  // Two with the same words are "a teammate" and "a teammate (2)", here and in the rows. In the order of their ids, not
+  // of their deployments, so another deployment by someone in the list moves nobody.
+  const said = new Map<string, number>()
+  const nameOfWho = new Map(
+    [...people]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([who, name]) => {
+        const nth = (said.get(name) ?? 0) + 1
+        said.set(name, nth)
+        return [who, nth > 1 ? `${name} (${nth})` : name] as const
+      }),
+  )
   const count = (k: Kind) => all.filter((r) => info.get(r.id)?.kind === k).length
   const rows = all.filter(
     (r) =>
       (kind === 'all' || info.get(r.id)?.kind === kind) &&
       (source === 'any' || info.get(r.id)?.o.from === source) &&
-      (by === 'any' || info.get(r.id)?.o.by === by),
+      (by === 'any' || info.get(r.id)?.o.who === by),
   )
   const deploys = rows.slice(0, shown)
   const rest = rows.length - deploys.length
@@ -463,7 +480,10 @@ export function Deployments({
               value={by}
               on={by !== 'any'}
               onChange={setBy}
-              options={[{ value: 'any', label: 'Anyone' }, ...people.map((p) => ({ value: p, label: p }))]}
+              options={[
+                { value: 'any', label: 'Anyone' },
+                ...[...people.keys()].map((value) => ({ value, label: nameOfWho.get(value) ?? value })),
+              ]}
             />
           </span>
         </div>
@@ -644,7 +664,7 @@ export function Deployments({
                                 {(i.o.by ?? '·').charAt(0).toUpperCase()}
                               </span>
                               <span>
-                                <span>{i.o.by ?? 'a push'}</span>
+                                <span>{nameOfWho.get(i.o.who ?? '') ?? 'a push'}</span>
                                 <span className="iii-cloud-desc iii-cloud-mono">{when(r.at)}</span>
                               </span>
                             </span>

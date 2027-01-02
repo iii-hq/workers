@@ -277,7 +277,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Three subpaths **bundle** (React-free code):
+These subpaths **bundle** (code the console itself uses):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -290,6 +290,10 @@ Three subpaths **bundle** (React-free code):
 - `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
   shows that chat, waits for it to open and hands the text over to be sent;
   `false` when it did not open.
+- `@iii-dev/console-ui/private-text` — `PrivateText`, `PrivateSentence`,
+  `PrivateEmails`, `withoutEmails`: an email, a phone number, an IP address or an account's ID,
+  covered until the pointer is on it. Never write one out, also not in a
+  tooltip.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
@@ -313,6 +317,41 @@ from 'lucide-react'`. Never hand-write SVG icons (the lint flags them) and
 never add another icon dependency. Sizes: `ade/design-system` › Numbers.
 Never bundle Monaco, CodeMirror, a diff renderer, or an ANSI parser; use
 `CodeEditor`, `FileDiff`, and the terminal atoms.
+
+### Broadcast mode
+
+Somebody who shares their screen can hide personal details. The console then
+paints over what it finds by its form in the text of worker pages too, open
+shadow roots included: emails, IP addresses, phone numbers with a country
+code, amounts of money, keys and tokens with a known prefix, and what stands
+behind a label such as `password:` in the same line. Pictures, videos,
+canvases, embedded pages and xterm.js terminals go blank.
+
+It can't know the rest, so a page covers that itself for as long as
+`<html data-broadcast>` is there, and doesn't show it on hover either:
+
+- a detail without such a form: a customer's name, an account's ID, a phone
+  number without its country, a key of a plain hex string;
+- a secret whose label is in another line or cell, such as `<dt>Password</dt>`
+  beside its `<dd>`, and one split over the lines of `AnsiText` or
+  `TerminalStream`, which are text like any other;
+- a CSS background and an SVG `<image>` in which somebody can be recognised.
+
+Two attributes say it the other way round, or for a field:
+
+- `data-broadcast-safe` on an `<img>`, `<video>` or `<canvas>` with nothing
+  personal in it (a logo, a waveform) keeps it visible.
+- `data-broadcast-field` on a field whose secret can be shown keeps it covered.
+
+Follow it in the style sheet, or with a `MutationObserver` on the attribute
+where a script has to know. Only the console sets it. Hide by style alone:
+what is copied and sent stays the same.
+
+```css
+[data-iii-ui="mywork"] .mywork-customer:is([data-broadcast] *) {
+  visibility: hidden;
+}
+```
 
 ### Lazy modules
 

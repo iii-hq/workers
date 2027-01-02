@@ -1,6 +1,7 @@
 import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import { EmptyState, PageBody, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import { Cloud } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
@@ -263,7 +264,9 @@ export function CloudPage({
         switchers={null}
         account={
           status && status.connection.status === 'connected' ? (
-            <span className="cl-head-who">{whoLine(status)}</span>
+            <span className="cl-head-who">
+              <PrivateEmails text={whoLine(status)} />
+            </span>
           ) : null
         }
         onClose={onRequestClose}

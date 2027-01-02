@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
+
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { engineDisplay } from './EngineAddress'
 import {
   connectionStatusLabel,
   EngineIndicator,
   engineAddress,
-  engineDisplay,
   engineHostLabel,
 } from './EngineIndicator'
 
@@ -113,6 +114,34 @@ describe('EngineIndicator', () => {
       'Engine: 127.0.0.1:49134, Connected',
     )
     expect(host.querySelector('.bg-ok')).not.toBeNull()
+  })
+
+  it('keeps the address of an engine on another machine out of the page', async () => {
+    vi.mocked(getIiiClient).mockResolvedValue({
+      connection: {
+        wsUrl: 'ws://localhost:5180/ws',
+        namespace: 'default',
+        engineUrl: 'wss://iii.example.com',
+      },
+      addConnectionStateListener: (listener: typeof changeConnection) => {
+        listener('connected')
+        return off
+      },
+    } as never)
+    for (const variant of ['row', 'pill'] as const) {
+      await act(async () => {
+        root.render(<EngineIndicator key={variant} variant={variant} />)
+      })
+      expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
+        /^Engine: on another machine, Connected/,
+      )
+      expect(host.innerHTML).not.toContain('iii.example.com')
+    }
+    await act(async () => host.querySelector('button')?.click())
+    expect(document.body.textContent).toContain('Engine URL')
+    expect(document.body.innerHTML).not.toContain('iii.example.com')
+    // Its namespace is no address: there to read.
+    expect(document.querySelector('[title="default"]')).not.toBeNull()
   })
 
   // Review on #1760: every value in the popover is something to paste.

@@ -34,6 +34,12 @@
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **Broadcast mode, for a stream or a shared screen.** It paints over the emails, phone numbers, IP addresses, keys,
+  passwords and amounts of money it finds in chats, code, tool output and worker pages, and over your
+  own words, and blanks pictures, terminals and embedded pages. Pointing at a detail doesn't show it.
+  Turn it on in Settings › General › Privacy, from the command palette or with `⌃⌘H` (`Alt+Shift+H`);
+  a badge shows that it is on. Copied and sent text stays as it is. It looks for
+  patterns, so it misses some.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
@@ -74,6 +80,12 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **Personal details are covered until you point at them.** The email, username, organization and
+  account ID of a sign-in, IP addresses, and the address of an engine on another machine show made-up
+  text under a blur; the real text is not in the page. Point at one to read it; a click or a tap
+  keeps it shown. Tooltips and the raw output of the engine's worker lists no longer name them, and
+  the button that opens a Claude Code sign-in is no link any more, since a browser shows a link's
+  address with the email in it.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where

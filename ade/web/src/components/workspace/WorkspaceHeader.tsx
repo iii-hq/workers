@@ -11,6 +11,7 @@ import { KeyHint } from '@/components/ui/KeyHint'
 import { Pressable } from '@/components/ui/Pressable'
 import { ThemeSwitch } from '@/components/ui/ThemeSwitch'
 import { Wordmark } from '@/components/ui/Wordmark'
+import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
@@ -146,6 +147,7 @@ export function WorkspaceHeader({
         </div>
 
         <div className="flex items-center justify-end">
+          <BroadcastBadge touch />
           {/* A phone has no ⌘K. Search is the console's way of reaching
  anything, so it gets a first-class affordance rather than a row
  buried in the workspace menu. */}
@@ -216,6 +218,7 @@ export function WorkspaceHeader({
  status dot and the engine's host:port as plain text, with the full
  address a click away. It is status, not an action. */}
           <EngineIndicator />
+          <BroadcastBadge />
           {/* Search reads as a field: a hairline, no fill, the chord as a
  quiet hint at its end. */}
           <Button

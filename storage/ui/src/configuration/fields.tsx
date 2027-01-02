@@ -64,6 +64,8 @@ export function TextField({
           data-field={path}
           name={id}
           type={secret && !revealed ? 'password' : 'text'}
+          // Broadcast mode keeps it covered, also when it is revealed.
+          data-broadcast-field={secret ? '' : undefined}
           value={value}
           spellCheck={false}
           autoComplete="off"

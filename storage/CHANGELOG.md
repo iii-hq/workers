@@ -15,6 +15,11 @@
   `next_cursor` says where to go on. Folders more than 64 deep aren't named: `deeper` says there are some.
   Agents may call it without asking.
 
+### Changed
+
+- The email of a bucket's Google service account and an account or access key ID kept in the
+  configuration are covered in the settings until you point at them.
+
 ## 0.4.0
 
 ### Added

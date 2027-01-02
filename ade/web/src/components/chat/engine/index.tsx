@@ -14,6 +14,7 @@ import {
   parseObserverInfoResponse,
   unwrapEnvelope,
 } from './parsers'
+import { redactIpAddresses } from './redact'
 import { UnobserveView } from './UnobserveView'
 import { WorkerInfoView } from './WorkerInfoView'
 import { WorkersListView } from './WorkersListView'
@@ -125,6 +126,7 @@ export const EngineFunctionView = {
   tryRender,
   tryRenderRunning: tryRender,
   tryRenderPreview,
+  redactRaw: (value: unknown) => redactIpAddresses(value),
 }
 
 function tryRenderObserveDisplay(

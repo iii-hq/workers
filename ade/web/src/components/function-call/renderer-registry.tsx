@@ -66,6 +66,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     tryRender: EngineFunctionView.tryRender,
     tryRenderRunning: EngineFunctionView.tryRenderRunning,
     tryRenderPreview: EngineFunctionView.tryRenderPreview,
+    redactRaw: EngineFunctionView.redactRaw,
     FunctionIdLabel: EngineFunctionIdLabel,
   },
   // directory::* rendering is no longer first-party: the iii-directory
@@ -251,8 +252,8 @@ export function useFunctionCallRenderers(): readonly FunctionCallRenderer[] {
 /**
  * The redactor for one message's raw request/response: the first renderer
  * that both declares `redactRaw` and claims `functionId`, or `undefined` when
- * none does (the overwhelmingly common case — first-party families never
- * declare it, so the check short-circuits before any `isMatch` call).
+ * none does (the overwhelmingly common case: of the first-party families only
+ * the engine's declares it, for its workers' IP addresses).
  *
  * The console deliberately knows nothing about what a worker's secrets look
  * like; it only knows that the worker claiming these ids gets to filter what

@@ -125,12 +125,14 @@ describe('Cloud conversation context', () => {
     await view.fill('Cloud message text', 'A deliberate test')
     await view.click('Send')
     const header = view.container.querySelector('header')!
-    expect(header.querySelector('h3.wa-ui-title')?.textContent).toBe(chats[0].chat_id)
+    // A number is covered until the pointer is on it.
+    expect(header.textContent).not.toContain(chats[0].chat_id)
+    await act(async () => header.querySelector<HTMLElement>('h3.wa-ui-title [aria-label="Show phone number"]')!.click())
     expect(header.textContent?.split(chats[0].chat_id)).toHaveLength(2)
     expect(header.querySelector('.wa-ui-identity')).toBeNull()
     expect(header.querySelector('[aria-label="Back to Cloud tests"]')).not.toBeNull()
     expect(header.querySelector('[aria-label="Refresh Cloud messages"]')).not.toBeNull()
-    expect(view.container.querySelector(`[aria-label="Stored Cloud messages with ${chats[0].chat_id}"]`)).not.toBeNull()
+    expect(view.container.querySelector('[aria-label="Stored Cloud messages with a phone number"]')).not.toBeNull()
     expect(view.call.mock.calls.filter(([id]) => id.includes('::send_'))).toHaveLength(1)
     expect(view.errors).not.toHaveBeenCalled()
   })
@@ -141,7 +143,8 @@ describe('Cloud conversation context', () => {
     await view.click('Customer A')
     const header = view.container.querySelector('header')!
     expect(header.querySelector('h3.wa-ui-title')?.textContent).toBe(chats[0].title)
-    expect(header.querySelector('.wa-ui-identity')?.textContent).toBe(chats[0].chat_id)
+    expect(header.textContent).not.toContain(chats[0].chat_id)
+    await act(async () => header.querySelector<HTMLElement>('.wa-ui-identity [aria-label="Show phone number"]')!.click())
     expect(header.textContent?.split(chats[0].chat_id)).toHaveLength(2)
     expect(view.container.querySelector(`[aria-label="Stored Cloud messages with ${chats[0].title}"]`)).not.toBeNull()
     expect(view.call.mock.calls.some(([id]) => id.includes('::send_'))).toBe(false)
@@ -478,6 +481,8 @@ describe('Cloud conversation context', () => {
     failed = false
     await view.click('Check connection')
     expect(view.container.querySelector('[role="status"]')?.textContent).toContain('Business number verified')
+    expect(view.container.textContent).not.toContain('+1 555 123 4567')
+    await act(async () => view.container.querySelector<HTMLElement>('.wa-ui-test-preparation [aria-label="Show phone number"]')!.click())
     expect(view.container.querySelector('.wa-ui-test-preparation')?.textContent).toContain('+1 555 123 4567')
     expect(view.container.querySelector('.wa-ui-test-preparation')?.textContent).not.toContain('Check connection above')
     expect(view.call.mock.calls.some(([id]) => id.includes('::send_'))).toBe(false)

@@ -8,6 +8,7 @@ import {
   PanelDialogHeader,
   PanelDialogTitle,
 } from '@/components/ui/FormDialog'
+import { EngineText } from '@/components/workspace/EngineAddress'
 import { getDefaultBackend } from '@/lib/backend'
 import { bootEngineId, forgetEngineStorage } from '@/lib/engine-storage'
 import {
@@ -18,6 +19,7 @@ import {
   useEngineSwitch,
 } from '@/lib/engine-switch'
 import {
+  activeSavedEngine,
   type EngineChoice,
   HOME_ENGINE_ID,
   removeSavedEngine,
@@ -222,14 +224,24 @@ function TrustEngineDialog({
 function EngineSwitchOverlay() {
   const state = useEngineSwitch()
   const arriving = useArriving()
+  // Nobody has a pointer everywhere: a tap or Enter shows it as well.
+  const about = (text: string) => (
+    <EngineText
+      nested={false}
+      text={text}
+      address={
+        state.phase === 'idle' ? activeSavedEngine()?.url : state.target.address
+      }
+    />
+  )
 
   if (state.phase === 'checking') {
     return (
       <EngineOverlayCard
         overlay="switching"
         activity="thinking"
-        title={`Switching to ${state.target.name}`}
-        detail={`Connecting to ${state.target.address}.`}
+        title={about(`Switching to ${state.target.name}`)}
+        detail={about(`Connecting to ${state.target.address}.`)}
       />
     )
   }
@@ -238,7 +250,7 @@ function EngineSwitchOverlay() {
       <EngineOverlayCard
         overlay="starting"
         activity="thinking"
-        title={`Starting ${state.target.name}`}
+        title={about(`Starting ${state.target.name}`)}
         detail="iii Cloud is starting the computer. This takes about a minute."
       >
         <Button type="button" variant="secondary" onClick={cancelSwitch}>
@@ -252,7 +264,7 @@ function EngineSwitchOverlay() {
       <EngineOverlayCard
         overlay="switched"
         activity="finished"
-        title={`Connected to ${state.target.name}`}
+        title={about(`Connected to ${state.target.name}`)}
         detail={
           state.stuck
             ? 'The page didn’t reload. Reload it to finish, or stay on this engine.'
@@ -279,8 +291,8 @@ function EngineSwitchOverlay() {
         overlay="switch-failed"
         activity="error"
         urgent
-        title={`Couldn’t switch to ${target.name}`}
-        detail={state.message}
+        title={about(`Couldn’t switch to ${target.name}`)}
+        detail={about(state.message)}
       >
         <Button type="button" variant="secondary" onClick={cancelSwitch}>
           Stay here
@@ -317,7 +329,7 @@ function EngineSwitchOverlay() {
       <EngineOverlayCard
         overlay="arriving"
         activity="thinking"
-        title={`Connecting to ${arriving}`}
+        title={about(`Connecting to ${arriving}`)}
         detail="Loading its chats and projects."
       />
     )

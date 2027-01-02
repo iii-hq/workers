@@ -5,6 +5,7 @@ import { useDebounce } from '@iii-dev/console-ui/hooks'
 import { ArrowLeft, Check, ChevronDown, ChevronUp, History, Info, MessageCircle, MessageSquarePlus, Paperclip, PencilLine, RefreshCw, Send, UserRound, Users, WifiOff } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { coverageText, identityLabel, isMediaMessage, mergeChats, mergeMessages, messageKey, messageLabel, messageStatus, type ChatPage, type ChatTarget, type Coverage, type MessagePage, type MessageView } from './inbox-model'
+import { Identity, spoken, tooltip } from './identity'
 import { normalizeRecipient, requestScope, validateMessage, type SentMessage } from './model'
 import { useInboxPages } from './use-inbox'
 
@@ -70,7 +71,7 @@ export function MessageBrowser({ host, sessionId, connected, narrow, panelSide, 
       <div className="wa-ui-list">
         {list.loading ? <><Skeleton className="wa-ui-loading" /><Skeleton className="wa-ui-loading" /></> : list.items.length === 0 ? <EmptyState compact icon={MessageCircle} title={query ? 'No conversations found' : 'No conversations yet'} description={query ? 'Try another name or identifier.' : 'Received messages and available WhatsApp history will appear here.'} /> : <List aria-label="Available conversations">{list.items.map((chat) => <ListItem key={chat.chat_id} className="wa-ui-chat-item" selected={selected?.chat_id === chat.chat_id}
           leading={<ChatIdentity chat={chat} />}
-          label={<span className="wa-ui-chat-heading"><span className={`wa-ui-chat-title${!chat.title || chat.title === chat.chat_id || chat.title === identityLabel(chat.chat_id) || /^\+?[\d\s()-]+$/.test(chat.title) ? ' wa-ui-mono' : ''}`} title={chat.title || identityLabel(chat.chat_id)}>{chat.title || identityLabel(chat.chat_id)}</span>{chat.last_message && <time className="wa-ui-chat-meta" dateTime={new Date(chat.last_message.timestamp_ms).toISOString()} title={new Date(chat.last_message.timestamp_ms).toLocaleString('en-US')}>{formatRelative(chat.last_message.timestamp_ms)}</time>}</span>}
+          label={<span className="wa-ui-chat-heading"><span className={`wa-ui-chat-title${!chat.title || chat.title === chat.chat_id || chat.title === identityLabel(chat.chat_id) || /^\+?[\d\s()-]+$/.test(chat.title) ? ' wa-ui-mono' : ''}`} title={tooltip(chat.title || identityLabel(chat.chat_id))}><Identity nested text={chat.title || identityLabel(chat.chat_id)} /></span>{chat.last_message && <time className="wa-ui-chat-meta" dateTime={new Date(chat.last_message.timestamp_ms).toISOString()} title={new Date(chat.last_message.timestamp_ms).toLocaleString('en-US')}>{formatRelative(chat.last_message.timestamp_ms)}</time>}</span>}
           description={<span className="wa-ui-preview">{chat.last_message ? `${chat.last_message.from_me ? 'You: ' : ''}${messageLabel(chat.last_message)}` : 'No message preview'}</span>}
           onClick={() => onSelect(chat)} />)}</List>}
         {list.nextCursor && <div className="wa-ui-list-tools"><Button variant="ghost" onClick={list.more} disabled={list.loadingMore}>{list.loadingMore ? 'Loading…' : 'Load more conversations'}</Button></div>}
@@ -85,9 +86,9 @@ export function MessageBrowser({ host, sessionId, connected, narrow, panelSide, 
 
 export function MessageRow({ message, group }: { message: MessageView; group: boolean }) {
   const status = messageStatus(message.status)
-  return <article className="wa-ui-message-row" data-outgoing={message.from_me || undefined} aria-label={`${message.from_me ? 'You' : message.sender_name || identityLabel(message.sender_id)}, ${timeLabel(message.timestamp_ms)}`}>
+  return <article className="wa-ui-message-row" data-outgoing={message.from_me || undefined} aria-label={`${message.from_me ? 'You' : spoken(message.sender_name || identityLabel(message.sender_id))}, ${timeLabel(message.timestamp_ms)}`}>
     <div className="wa-ui-message-bubble">
-      {group && !message.from_me && <span className={`wa-ui-message-sender${!message.sender_name || message.sender_name === message.sender_id || message.sender_name === identityLabel(message.sender_id) ? ' wa-ui-mono' : ''}`}>{message.sender_name || identityLabel(message.sender_id)}</span>}
+      {group && !message.from_me && <span className={`wa-ui-message-sender${!message.sender_name || message.sender_name === message.sender_id || message.sender_name === identityLabel(message.sender_id) ? ' wa-ui-mono' : ''}`}><Identity text={message.sender_name || identityLabel(message.sender_id)} /></span>}
       <p className="wa-ui-message-text">{messageLabel(message)}</p>
       {isMediaMessage(message) && <span className="wa-ui-media-note"><Paperclip size={16} aria-hidden="true" />Media not downloaded</span>}
       <footer className="wa-ui-message-meta"><time dateTime={new Date(message.timestamp_ms).toISOString()} title={new Date(message.timestamp_ms).toLocaleString('en-US')}>{timeLabel(message.timestamp_ms)}</time>{message.source === 'history' && <span>History</span>}{message.from_me && status && <span className="wa-ui-message-delivery"><Check size={16} aria-hidden="true" />{status}</span>}</footer>
@@ -223,7 +224,7 @@ function MessageReader({ host, sessionId, chat, connected, narrow, onBack, onDir
     <header className="wa-ui-detail-header wa-ui-compact-header">
       {narrow && <IconButton label="Back to conversations" onClick={onBack}><ArrowLeft size={16} /></IconButton>}
       <ChatIdentity chat={chat} header />
-      <div className="wa-ui-heading-copy"><h2 className={`wa-ui-title${!chat.title || chat.title === chat.chat_id || chat.title === identityLabel(chat.chat_id) || /^\+?[\d\s()-]+$/.test(chat.title) ? ' wa-ui-mono' : ''}`} title={chat.title || identityLabel(chat.chat_id)}>{chat.title || identityLabel(chat.chat_id)}</h2><span className="wa-ui-note wa-ui-identity" title={chat.chat_id}>{chat.is_group ? 'Group · ' : ''}<span className="wa-ui-mono">{identityLabel(chat.chat_id)}</span></span></div>
+      <div className="wa-ui-heading-copy"><h2 className={`wa-ui-title${!chat.title || chat.title === chat.chat_id || chat.title === identityLabel(chat.chat_id) || /^\+?[\d\s()-]+$/.test(chat.title) ? ' wa-ui-mono' : ''}`} title={tooltip(chat.title || identityLabel(chat.chat_id))}><Identity text={chat.title || identityLabel(chat.chat_id)} /></h2><span className="wa-ui-note wa-ui-identity" title={tooltip(chat.chat_id)}>{chat.is_group ? 'Group · ' : ''}<span className="wa-ui-mono"><Identity text={identityLabel(chat.chat_id)} /></span></span></div>
       <div className="wa-ui-header-actions">
         <IconButton label="Refresh messages" onClick={archive.refresh} disabled={archive.loading}><RefreshCw size={16} /></IconButton>
         <IconButton label={requesting ? 'Requesting older messages' : 'Request older messages'} tooltip={!connected ? 'Connect this account to request older messages.' : archive.items.length === 0 ? 'A stored message is needed before requesting older history.' : 'Request up to 50 older messages from your phone.'} onClick={() => void requestHistory()} disabled={!connected || requesting || sending || archive.items.length === 0} aria-busy={requesting}><History size={16} /></IconButton>
@@ -235,7 +236,7 @@ function MessageReader({ host, sessionId, chat, connected, narrow, onBack, onDir
     <div ref={scroll} className="wa-ui-messages" onScroll={rememberPosition}>
       {archive.loading ? <><Skeleton className="wa-ui-loading" /><Skeleton className="wa-ui-loading" /></> : archive.items.length === 0 ? <EmptyState compact icon={MessageCircle} title="No messages stored yet" description="Messages captured here and received WhatsApp history will appear in this conversation." /> : <>
         {archive.nextCursor && <div className="wa-ui-load-older"><Button variant="ghost" onClick={older} disabled={archive.loadingMore}>{archive.loadingMore ? 'Loading…' : 'Load older messages'}</Button></div>}
-        <div className="wa-ui-message-thread" role="log" aria-label={`Messages in ${chat.title || identityLabel(chat.chat_id)}`} aria-live="off">{archive.items.map((message, index) => <div key={messageKey(message)} className="wa-ui-message-entry">
+        <div className="wa-ui-message-thread" role="log" aria-label={`Messages in ${spoken(chat.title || identityLabel(chat.chat_id))}`} aria-live="off">{archive.items.map((message, index) => <div key={messageKey(message)} className="wa-ui-message-entry">
           {(index === 0 || dateLabel(archive.items[index - 1].timestamp_ms) !== dateLabel(message.timestamp_ms)) && <div className="wa-ui-message-date">{dateLabel(message.timestamp_ms)}</div>}
           <MessageRow message={message} group={chat.is_group} />
         </div>)}</div>
@@ -249,7 +250,7 @@ function MessageReader({ host, sessionId, chat, connected, narrow, onBack, onDir
       <div id={`${instance}-draft`} className="wa-ui-composer-surface" hidden={!draftVisible}>
         <div className="wa-ui-composer-heading"><label htmlFor={`${instance}-composer`} className="wa-ui-composer-label">Message</label><span id={`${instance}-shortcut`} className="wa-ui-note">{sent ? 'Submitted. Delivery updates in the conversation.' : attempt.uncertain ? 'Check the conversation before sending again.' : <>Text message<span className="wa-ui-cloud-send-shortcut"> · Ctrl/Cmd+Enter to send</span></>}</span></div>
         <div className="wa-ui-composer-input" data-uncertain={attempt.uncertain || undefined}>
-          <textarea ref={composer} id={`${instance}-composer`} value={draft} onChange={(event) => { setDraft(event.target.value); if (!attempt.uncertain) setSendError(null); setSent(null) }} disabled={sending} aria-label={`Message to ${chat.title || identityLabel(chat.chat_id)}`} aria-describedby={`${instance}-shortcut`} className="wa-ui-cloud-textarea wa-ui-compose-editor" placeholder="Write a message…" rows={2} onKeyDown={(event) => {
+          <textarea ref={composer} id={`${instance}-composer`} value={draft} onChange={(event) => { setDraft(event.target.value); if (!attempt.uncertain) setSendError(null); setSent(null) }} disabled={sending} aria-label={`Message to ${spoken(chat.title || identityLabel(chat.chat_id))}`} aria-describedby={`${instance}-shortcut`} className="wa-ui-cloud-textarea wa-ui-compose-editor" placeholder="Write a message…" rows={2} onKeyDown={(event) => {
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.repeat && connected && !sending && !requesting && !attempt.uncertain && !!draft.trim()) {
               event.preventDefault()
               void send()

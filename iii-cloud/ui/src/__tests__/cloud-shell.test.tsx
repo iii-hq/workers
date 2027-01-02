@@ -111,6 +111,11 @@ describe('the bell and the account', () => {
     const items = [...el.querySelectorAll('[role=menu][aria-label="Account menu"] [role=menuitem]')].map(
       (i) => i.textContent,
     )
-    expect(items).toEqual(['Switch account', 'Sign out'])
+    // Who is signed in comes first, its email covered until it is chosen.
+    expect(items[0]).toContain('Signed in as')
+    expect(items[0]).toContain('email hidden')
+    expect(items.slice(1)).toEqual(['Switch account', 'Sign out'])
+    await click(el.querySelector('[role=menu][aria-label="Account menu"] [role=menuitem]'))
+    expect(el.querySelector('[role=menu][aria-label="Account menu"]')?.textContent).not.toContain('email hidden')
   })
 })

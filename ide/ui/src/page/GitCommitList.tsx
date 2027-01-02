@@ -24,6 +24,7 @@ import {
   SearchField,
   uiClasses,
 } from '@iii-dev/console-ui'
+import { PrivateEmails, PrivateText, splitEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { CaseSensitive, Check, ChevronDown, RefreshCw, Regex, SlidersHorizontal } from '@iii-workers/icons'
 import { memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { type Glyph, GraphCell, glyphColor, MAX_LANES } from './CommitGraph'
@@ -123,6 +124,18 @@ function Menu({ label, value, children }: { label: string; value: string | null;
         {children}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** An author to choose. The keys show an email as the pointer does: while they
+    are on it. */
+function AuthorItem({ author, chosen, onSelect }: { author: string; chosen: boolean; onSelect(): void }) {
+  const [focused, setFocused] = useState(false)
+  return (
+    <DropdownMenuItem onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onSelect={onSelect}>
+      <PrivateEmails nested shown={focused} text={author} />
+      {chosen ? <Check aria-hidden className="shui-git-filter-check" /> : null}
+    </DropdownMenuItem>
   )
 }
 
@@ -243,8 +256,8 @@ const CommitRow = memo(function CommitRow({
   )
   const byline = (
     <>
-      <span className="shui-git-commit-author" title={commit.email}>
-        {commit.author}
+      <span className="shui-git-commit-author">
+        <PrivateEmails nested text={commit.author} />
       </span>
       <span className="shui-git-commit-date">{when.format(commit.date * 1000)}</span>
     </>
@@ -269,13 +282,19 @@ const CommitRow = memo(function CommitRow({
       <span className="shui-git-commit-main">
         <span className="shui-git-commit-subject">
           <span className="shui-git-commit-text">
-            {speedMarks(commit.subject, query).map((part, at) =>
-              part.hit ? (
-                <mark key={at} className="shui-git-hit">
-                  {part.text}
-                </mark>
+            {splitEmails(commit.subject).map(({ text, hidden }, piece) =>
+              hidden ? (
+                <PrivateText key={piece} nested value={text} what="email" />
               ) : (
-                part.text
+                speedMarks(text, query).map((part, at) =>
+                  part.hit ? (
+                    <mark key={`${piece} ${at}`} className="shui-git-hit">
+                      {part.text}
+                    </mark>
+                  ) : (
+                    part.text
+                  ),
+                )
               ),
             )}
           </span>
@@ -454,13 +473,15 @@ export const GitCommitList = memo(function GitCommitList({
           ))}
         </Menu>
       ) : null}
-      <Menu label="User" value={filter.author ?? null}>
+      <Menu label="User" value={filter.author === undefined ? null : withoutEmails(filter.author)}>
         <DropdownMenuItem onSelect={() => onFilter({ ...filter, author: undefined })}>Anyone</DropdownMenuItem>
         {authors.map((author) => (
-          <DropdownMenuItem key={author} onSelect={() => onFilter({ ...filter, author })}>
-            {author}
-            {filter.author === author ? <Check aria-hidden className="shui-git-filter-check" /> : null}
-          </DropdownMenuItem>
+          <AuthorItem
+            key={author}
+            author={author}
+            chosen={filter.author === author}
+            onSelect={() => onFilter({ ...filter, author })}
+          />
         ))}
       </Menu>
       <Menu label="Date" value={filter.since === undefined ? null : (filter.sinceLabel ?? 'Custom')}>

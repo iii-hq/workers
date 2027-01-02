@@ -2,6 +2,7 @@ import { Badge, Button, EmptyState, IconButton, List, ListItem, PageBody, PageMa
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, ChevronDown, Info, MessageCircle, RefreshCw, UserRound, Users, WifiOff } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Identity, tooltip } from './identity'
 import { identityLabel } from './inbox-model'
 import { requestScope } from './model'
 
@@ -164,7 +165,7 @@ export function GroupBrowser({ host, sessionId, connected, narrow, panelSide, on
         {listLoading && groups === null ? <Skeleton className="wa-ui-loading" /> : groups === null ? <EmptyState compact icon={Users} title={connected ? 'Groups unavailable' : 'Connect your account'} description={connected ? 'Refresh groups to try again.' : 'Groups are available while the account is connected.'} /> : visibleGroups.length === 0 ? <EmptyState compact icon={Users} title={query ? 'No groups found' : 'No groups available'} description={query ? 'Try another name or identifier.' : 'This account did not return any groups.'} /> : <List aria-label="Groups this account belongs to">{visibleGroups.map((item) => <ListItem key={item.id} className="wa-ui-chat-item" ref={(element) => { if (element) rowRefs.current.set(item.id, element); else rowRefs.current.delete(item.id) }} selected={selected === item.id}
           leading={<span className="wa-ui-avatar" data-group aria-hidden="true"><Users size={16} /></span>}
           label={<span className="wa-ui-chat-title">{groupName(item)}</span>}
-          description={<span className="wa-ui-preview" title={item.id}>{item.participant_count !== null ? `${item.participant_count.toLocaleString('en-US')} ${item.participant_count === 1 ? 'member' : 'members'}` : item.id}{item.is_community ? ' · Community' : ''}</span>}
+          description={<span className="wa-ui-preview" title={tooltip(item.id)}>{item.participant_count !== null ? `${item.participant_count.toLocaleString('en-US')} ${item.participant_count === 1 ? 'member' : 'members'}` : <Identity nested text={item.id} />}{item.is_community ? ' · Community' : ''}</span>}
           onClick={() => select(item.id)} />)}</List>}
       </div>
     </PageSidebar>}
@@ -175,7 +176,7 @@ export function GroupBrowser({ host, sessionId, connected, narrow, panelSide, on
           <span className="wa-ui-avatar wa-ui-avatar-header" data-group aria-hidden="true"><Users size={16} /></span>
           <div className="wa-ui-heading-copy">
             <h2 className="wa-ui-title">{group ? groupName(group) : 'Group'}</h2>
-            <span className="wa-ui-note wa-ui-identity" title={selected}>{participantCount !== undefined ? `${participantCount.toLocaleString('en-US')} ${participantCount === 1 ? 'member' : 'members'} · ` : ''}{group?.is_community ? 'Community' : 'Group'}</span>
+            <span className="wa-ui-note wa-ui-identity" title={tooltip(selected)}>{participantCount !== undefined ? `${participantCount.toLocaleString('en-US')} ${participantCount === 1 ? 'member' : 'members'} · ` : ''}{group?.is_community ? 'Community' : 'Group'}</span>
           </div>
           <div className="wa-ui-header-actions">
             <IconButton label="Refresh group details" onClick={() => void refreshDetail()} disabled={!connected || detailLoading}><RefreshCw size={16} /></IconButton>
@@ -192,7 +193,7 @@ export function GroupBrowser({ host, sessionId, connected, narrow, panelSide, on
                 {detail.announcement && <Badge>Only admins can send</Badge>}
                 <p className="wa-ui-group-name">{groupName(detail)}</p>
                 <p className="wa-ui-group-description">{detail.description?.trim() || 'This group has no description.'}</p>
-                <p className="wa-ui-note wa-ui-mono wa-ui-identity">{selected}</p>
+                <p className="wa-ui-note wa-ui-mono wa-ui-identity"><Identity text={selected} /></p>
               </div>
             </details>
             <details className="wa-ui-group-section" open>
@@ -203,7 +204,7 @@ export function GroupBrowser({ host, sessionId, connected, narrow, panelSide, on
                   const name = participant.username?.trim()
                   const identity = participantIdentity(participant)
                   const administrator = participant.participant_type === 'admin' || participant.participant_type === 'superadmin'
-                  return <ListItem as="div" role="listitem" key={participant.jid} className="wa-ui-member-item" leading={<span className="wa-ui-avatar" aria-hidden="true">{name ? Array.from(name).slice(0, 1).join('').toLocaleUpperCase('en-US') : <UserRound size={16} />}</span>} label={<span className="wa-ui-chat-title" title={name || identity}>{name || identity}</span>} description={name && name !== identity ? <span className="wa-ui-participant-meta wa-ui-mono" title={identity}>{identity}</span> : undefined} trailing={administrator ? <Badge>{participantRole(participant)}</Badge> : undefined} />
+                  return <ListItem as="div" role="listitem" key={participant.jid} className="wa-ui-member-item" leading={<span className="wa-ui-avatar" aria-hidden="true">{name ? Array.from(name).slice(0, 1).join('').toLocaleUpperCase('en-US') : <UserRound size={16} />}</span>} label={<span className="wa-ui-chat-title" title={tooltip(name || identity)}><Identity text={name || identity} /></span>} description={name && name !== identity ? <span className="wa-ui-participant-meta wa-ui-mono" title={tooltip(identity)}><Identity text={identity} /></span> : undefined} trailing={administrator ? <Badge>{participantRole(participant)}</Badge> : undefined} />
                 })}</List> : <EmptyState compact title={peopleQuery ? 'No members found' : 'Member list unavailable'} description={peopleQuery ? 'Try another name, phone number or identifier.' : 'WhatsApp did not return members for this group.'} />}
               </div>
             </details>

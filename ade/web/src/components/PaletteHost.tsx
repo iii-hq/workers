@@ -13,6 +13,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
   Keyboard,
   LayoutGrid,
   type LucideIcon,
@@ -36,6 +38,7 @@ import {
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { setBroadcasting, useBroadcasting } from '@/lib/broadcast/store'
 import { hideSideChats } from '@/lib/chat-aside'
 import { requestChatShown } from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
@@ -205,6 +208,7 @@ export function PaletteHost({
     backend,
     presentProviders,
   } = useConversationsCtx()
+  const broadcasting = useBroadcasting()
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -525,6 +529,18 @@ export function PaletteHost({
         run: onOpenShortcuts,
       },
       {
+        id: 'action:broadcast',
+        kind: 'action',
+        title: broadcasting
+          ? 'Turn off broadcast mode'
+          : 'Turn on broadcast mode',
+        detail: 'Hide personal details on a stream or a shared screen',
+        keywords: ['stream', 'share screen', 'privacy', 'hide', 'blur'],
+        shortcut: bindingsFor('app.broadcast', platform)[0],
+        icon: broadcasting ? Eye : EyeOff,
+        run: () => setBroadcasting(!broadcasting),
+      },
+      {
         id: 'action:theme',
         kind: 'action',
         // Named for the intent ("change theme"); the detail says which way.
@@ -561,6 +577,7 @@ export function PaletteHost({
     onOpenShortcuts,
     theme,
     onThemeChange,
+    broadcasting,
     chromiumMissing,
     presentProviders,
     registryProviders,

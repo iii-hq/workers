@@ -49,6 +49,7 @@ export function BrandLogo({
       >
         <img
           alt=""
+          data-broadcast-safe=""
           src={logo.image}
           className="size-full object-contain"
           draggable={false}

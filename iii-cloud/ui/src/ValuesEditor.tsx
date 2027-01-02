@@ -754,6 +754,8 @@ function ValueRow({
           className="iii-cloud-val-area"
           // A secret stays masked until the person shows it (a text area has no password type).
           data-masked={secret && !show ? '' : undefined}
+          // Broadcast mode keeps it covered, also when it is shown.
+          data-broadcast-field={secret ? '' : undefined}
           value={p.value ?? ''}
           rows={4}
           wrap="off"

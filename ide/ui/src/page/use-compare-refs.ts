@@ -5,6 +5,7 @@
 import type { Host, SelectorGroup } from '@iii-dev/console-ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage } from '@iii-dev/console-ui/format'
+import { withoutEmails } from '@iii-dev/console-ui/private-text'
 import { gitRecentCommits, gitRefs } from './git'
 import { gitTags } from './git-actions'
 
@@ -55,7 +56,7 @@ export function useCompareRefs(host: Host, root: string | null, enabled: boolean
             label: 'Commits',
             options: commits.commits.map((commit) => ({
               value: commit.sha,
-              label: commit.subject || commit.sha.slice(0, 8),
+              label: withoutEmails(commit.subject) || commit.sha.slice(0, 8),
               description: commit.sha.slice(0, 8),
               keywords: [commit.sha],
             })),

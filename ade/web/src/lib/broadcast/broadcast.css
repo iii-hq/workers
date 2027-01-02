@@ -1,0 +1,84 @@
+/* Broadcast mode, adopted by the page and every shadow root while it is on
+   (`mask.ts`). The masks are T3 Code's (`apps/web/src/hooks/broadcast.css`).
+   Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`. */
+
+/* A selection is painted over the masks. `currentColor` there is the colour
+   under it, which is none on a mask; the console's own would be white. */
+::selection {
+  color: currentColor;
+  background-color: rgb(75 130 255 / 40%);
+}
+
+/* SVG text takes its colour from `fill`, which a highlight can't change. */
+:is(text, tspan, textPath)[data-broadcast-highlight] {
+  fill: transparent !important;
+  stroke: transparent !important;
+}
+
+[data-broadcast-tip] {
+  pointer-events: none !important;
+}
+
+/* In forced colours Chromium wants the rule on the element itself. */
+::highlight(broadcast),
+[data-broadcast-highlight]::highlight(broadcast) {
+  color: transparent;
+  background-color: #808080;
+  text-shadow: none;
+}
+
+@media (forced-colors: active) {
+  [data-broadcast-highlight] {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background-color: Canvas;
+  }
+
+  :where([data-broadcast-highlight]) > :not([data-broadcast-highlight]) {
+    forced-color-adjust: auto;
+  }
+}
+
+/* A field goes grey. Bullets (`-webkit-text-security`) would be copied in
+   place of the text. */
+:is(input, textarea, select):is([data-broadcast-mask], [data-broadcast-field]) {
+  forced-color-adjust: none;
+  color: transparent !important;
+  /* The browser's own colours for a field it filled in win over `color`. */
+  -webkit-text-fill-color: transparent !important;
+  background-color: #808080 !important;
+  caret-color: white;
+  text-shadow: none !important;
+  /* The console's fields fade from one colour to the next. */
+  transition: none !important;
+  &::selection {
+    color: transparent;
+  }
+  &::placeholder {
+    color: white;
+    -webkit-text-fill-color: white;
+  }
+}
+
+/* A browser without the highlight API hides the whole line instead. */
+[data-broadcast-mask]:not(input, textarea, select) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+/* Nobody reads what is in a picture: all of them become grey boxes, and a
+   terminal or an embedded page goes blank. A logo says
+   `data-broadcast-safe`. */
+:is(img, video, canvas):not([data-broadcast-safe]) {
+  object-position: -100000px -100000px !important;
+  background: #808080 !important;
+}
+
+:is(iframe, embed, object) {
+  visibility: hidden !important;
+}
+
+/* It holds the field the terminal reads keys from, which has to keep focus. */
+.xterm-screen {
+  opacity: 0 !important;
+}

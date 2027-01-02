@@ -11,6 +11,7 @@ import { Button } from '@/components/shadcn/button'
 import { Input } from '@/components/shadcn/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { DotMatrix } from '@/components/ui/DotMatrix'
+import { PrivateText } from '@/components/ui/PrivateText'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
 import {
@@ -210,12 +211,12 @@ export function CloudPanel({ onDone }: { onDone: () => void }) {
 }
 
 /** A team in the Account picker: your own account first, then shared teams. */
-function accountOption(team: CloudTeam, session: CloudSession) {
+function accountOption(team: CloudTeam) {
   if (team.personal) {
     return {
       value: team.id,
       label: 'Personal account',
-      description: session.user?.email,
+      description: undefined,
     }
   }
   const role = team.role
@@ -388,7 +389,18 @@ function SignedIn({
     <div data-cloud-computers className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-3 text-sm">
         <span className="min-w-0 truncate text-ink-faint">
-          Signed in{who ? ` as ${who}` : ''}
+          Signed in
+          {who ? (
+            <>
+              {' '}
+              as{' '}
+              <PrivateText
+                value={who}
+                what="account name"
+                className="align-bottom"
+              />
+            </>
+          ) : null}
         </span>
         <Button
           type="button"
@@ -424,7 +436,7 @@ function SignedIn({
             }}
             options={[...teams]
               .sort((a, b) => Number(!!b.personal) - Number(!!a.personal))
-              .map((t) => accountOption(t, session))}
+              .map((t) => accountOption(t))}
             className="w-full"
           />
         </div>
@@ -476,7 +488,12 @@ function SignedIn({
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm text-ink">{c.name}</span>
                   <span className="truncate text-xs text-ink-faint">
-                    {computerStateLabel(c)} · {computerHost(c)}
+                    {computerStateLabel(c)} ·{' '}
+                    <PrivateText
+                      value={computerHost(c)}
+                      what="engine address"
+                      className="align-bottom"
+                    />
                   </span>
                 </span>
                 <Button

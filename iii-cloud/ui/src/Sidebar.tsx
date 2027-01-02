@@ -13,6 +13,7 @@ import {
   PageBody,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails, splitEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { AlertRows, useAlerts } from './AlertOverlay'
@@ -33,6 +34,7 @@ import {
   type Tone,
   whatWaits,
   whoLine,
+  whoName,
 } from './model'
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Fresh, InShell, moving, NewTabHint, Notice, useSwitch, waitingElsewhere } from './parts'
@@ -50,6 +52,32 @@ type Feed = Cloud<DeploymentList>
 
 const envNameOf = (p: NonNullable<Status['project']>, id: string) =>
   p.environments.find((e) => e.id === id)?.name ?? 'environment'
+
+/** Who is signed in. An entry of the menu, so that the keys, a finger and a screen reader reach it: it shows the email
+ *  and hides it again. A label of a group is hidden from all three. */
+function WhoItem({ lines }: { lines: string[] }) {
+  const [shown, setShown] = useState(false)
+  const isCovered = lines.some((line) => splitEmails(line).some(({ hidden }) => hidden))
+  if (!isCovered)
+    return (
+      <div className="iii-cloud-selwho">
+        <span>Signed in as</span>
+        {lines.map((line) => (
+          <span key={line}>{line}</span>
+        ))}
+      </div>
+    )
+  return (
+    <DropdownMenuItem closeOnClick={false} className="iii-cloud-selwho" onSelect={() => setShown(!shown)}>
+      <span>Signed in as</span>
+      {lines.map((line) => (
+        <span key={line}>
+          <PrivateEmails nested shown={shown} text={line} />
+        </span>
+      ))}
+    </DropdownMenuItem>
+  )
+}
 
 /** Reads one environment's `/deployments` and hands it up: the shell reads each once per refresh. */
 export function FeedReader({
@@ -297,11 +325,12 @@ export function ProjectShell({
           {c.api_key ? (
             <DropdownMenuLabel>{`API key ${c.api_key.secret}`}</DropdownMenuLabel>
           ) : (
-            <DropdownMenuLabel className="iii-cloud-selwho">
-              <span>Signed in as</span>
-              <span>{c.user?.name || c.user?.email || 'you'}</span>
-              {c.user?.name && c.user.email ? <span>{c.user.email}</span> : null}
-            </DropdownMenuLabel>
+            <WhoItem
+              lines={[
+                whoName(c, 'you'),
+                ...(c.user?.name && c.user.email && c.user.name !== c.user.email ? [c.user.email] : []),
+              ]}
+            />
           )}
           {c.teams.map((t) => (
             <DropdownMenuRadioItem
@@ -519,15 +548,19 @@ export function ProjectShell({
   const connected = c.status === 'connected'
   const account = (
     <DropdownMenu defaultOpen={false}>
-      <DropdownMenuTrigger className="cl-avatar" aria-label={`Account: ${whoLine(status)}`}>
+      <DropdownMenuTrigger className="cl-avatar" aria-label={`Account: ${withoutEmails(whoLine(status))}`}>
         {who}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={menuClass} aria-label="Account menu">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="iii-cloud-selwho">
-            <span>{c.api_key ? 'Using' : 'Signed in as'}</span>
-            <span>{c.api_key ? `API key ${c.api_key.secret}` : whoLine(status)}</span>
-          </DropdownMenuLabel>
+          {c.api_key ? (
+            <DropdownMenuLabel className="iii-cloud-selwho">
+              <span>Using</span>
+              <span>{`API key ${c.api_key.secret}`}</span>
+            </DropdownMenuLabel>
+          ) : (
+            <WhoItem lines={[whoLine(status)]} />
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>

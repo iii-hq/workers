@@ -1,4 +1,5 @@
 import { KeyRound, Laptop, UserRound } from '@iii-workers/icons'
+import { PrivateText } from '@/components/ui/PrivateText'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import type { ProviderAccount } from '@/lib/provider-accounts'
 import {
@@ -45,9 +46,12 @@ export function ConnectionIcon({
 /** The account a provider runs on: its colour dot (Claude Code) and name. */
 export function AccountTag({
   account,
+  nested = true,
   className,
 }: {
   account: ProviderAccount | null
+  /** In a button, as on a model's row; see `PrivateText`. */
+  nested?: boolean
   className?: string
 }) {
   if (!account) return null
@@ -61,7 +65,15 @@ export function AccountTag({
       )}
     >
       {account.color ? <AccountDot color={account.color} /> : null}
-      <span className="min-w-0 truncate">{account.label}</span>
+      {account.personal ? (
+        <PrivateText
+          nested={nested}
+          value={account.label}
+          what={account.personal}
+        />
+      ) : (
+        <span className="min-w-0 truncate">{account.label}</span>
+      )}
     </span>
   )
 }

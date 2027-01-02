@@ -19,6 +19,7 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { installBroadcastMode } from '@/lib/broadcast/install'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
@@ -94,6 +95,9 @@ if (!favicon.isConnected) document.head.appendChild(favicon)
 registerServiceWorker()
 reloadOnStaleChunk()
 void initTelemetry()
+
+// Before the first render: a reload in broadcast mode never shows a detail.
+installBroadcastMode()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('missing #root container')

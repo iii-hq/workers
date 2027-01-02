@@ -83,7 +83,7 @@ const details: CommitDetails = {
   committer: 'a',
   committerEmail: 'a@a',
   committerDate: 0,
-  message: 'move index.ts',
+  message: 'ask ana@example.com\n\nSigned-off-by: Ana <ana@example.com>',
   files: [renamed],
   truncated: false,
 }
@@ -117,6 +117,22 @@ describe('the commit details', () => {
     get?.run()
     await vi.waitFor(() => expect(onCommitFiles).toHaveBeenCalledWith('get', details.sha, ['legacy.ts']))
     expect(seen.confirms.at(-1)?.description).toBe('Any uncommitted changes to the file are lost.')
+    pane.unmount()
+  })
+
+  it('covers the emails in the message', () => {
+    const pane = render({ height: null, grouped: true, info: true, preview: false })
+    for (const text of ['ask ana@example.com', 'Signed-off-by: Ana <ana@example.com>']) {
+      expect(propsWhere(pane.result, (props) => props.text === text)).not.toBeNull()
+      expect(propsWhere(pane.result, (props) => hasText(props, text))).toBeNull()
+    }
+    pane.unmount()
+  })
+
+  it("covers the author's email", () => {
+    const pane = render({ height: null, grouped: true, info: true, preview: false })
+    expect(propsWhere(pane.result, (props) => props.value === details.authorEmail)).toMatchObject({ what: 'email' })
+    expect(propsWhere(pane.result, (props) => hasText(props, details.authorEmail))).toBeNull()
     pane.unmount()
   })
 

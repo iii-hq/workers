@@ -5,6 +5,7 @@ import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Check, ChevronDown, Copy, RefreshCw, Send } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { cloudRecipient, cloudTextError } from './cloud-model'
+import { Identity } from './identity'
 import { identityLabel, mergeMessages, type ChatTarget, type MessagePage, type MessageView } from './inbox-model'
 import { normalizeRecipient, requestScope, validateMessage, type SentMessage } from './model'
 
@@ -173,17 +174,18 @@ export function TestMessage({ host, transport, sessionId, ready, onDirty, onOpen
           <div data-confirmed={evidence?.delivered || undefined}><dt>{evidence?.delivered && <Check size={16} aria-hidden="true" />}Delivery</dt><dd>{evidence?.failed ? 'Failed' : evidence?.read ? 'Read' : evidence?.delivered ? 'Delivered' : pollError || attempt !== 'none' ? 'Unverified' : run ? 'Awaiting receipt' : 'Not tested'}</dd></div>
           <div data-confirmed={!!evidence?.incoming || undefined}><dt>{evidence?.incoming && <Check size={16} aria-hidden="true" />}Incoming message</dt><dd>{evidence?.incoming ? 'Captured' : pollError || attempt !== 'none' ? 'Unverified' : run ? 'Reply from the recipient' : 'Not tested'}</dd></div>
         </dl>
-        {error && <StatusPanel className="wa-ui-feedback" role="alert" variant="alert" headline="Test not completed" detail={<>{error}{uncertain && attemptTarget && <p className="wa-ui-note">Attempted recipient: {identityLabel(attemptTarget)}</p>}</>} action={uncertain && attemptTarget && onOpenConversation ? <Button type="button" disabled={sending} onClick={() => onOpenConversation({ chat_id: attemptTarget, title: identityLabel(attemptTarget), is_group: attemptTarget.endsWith('@g.us') || attemptTarget.startsWith('group:') })}>Check this conversation</Button> : undefined} />}
+        {error && <StatusPanel className="wa-ui-feedback" role="alert" variant="alert" headline="Test not completed" detail={error} action={uncertain && attemptTarget && onOpenConversation ? <Button type="button" disabled={sending} onClick={() => onOpenConversation({ chat_id: attemptTarget, title: identityLabel(attemptTarget), is_group: attemptTarget.endsWith('@g.us') || attemptTarget.startsWith('group:') })}>Check this conversation</Button> : undefined} />}
+        {error && uncertain && attemptTarget && <p className="wa-ui-note">Attempted recipient: <Identity text={identityLabel(attemptTarget)} /></p>}
         </div>
         {run ? <div className="wa-ui-test-evidence">
           <label className="wa-ui-composer-label" htmlFor={`${instance}-message-id`}>Message ID</label>
           <div className="wa-ui-test-id"><Input id={`${instance}-message-id`} value={run.message_id} onChange={() => {}} readOnly /><Button variant="ghost" aria-label="Copy test message ID" onClick={copy.copy}><Copy size={16} aria-hidden="true" />{copy.state === 'copied' ? 'Copied' : 'Copy'}</Button></div>
           {copy.state === 'failed' && <p className="wa-ui-note" role="status">Could not copy the message ID. Select it above and copy it manually.</p>}
-          <p className="wa-ui-note">Recipient: {identityLabel(run.chat_id)}</p>
+          <p className="wa-ui-note">Recipient: <Identity text={identityLabel(run.chat_id)} /></p>
           <p id={`${instance}-sent-at`} className="wa-ui-note">Sent at: <time dateTime={new Date(run.startedAt).toISOString()}>{new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' }).format(run.startedAt)}</time></p>
           <label className="wa-ui-composer-label" htmlFor={`${instance}-sent-message`}>Sent message</label>
           <textarea id={`${instance}-sent-message`} className="wa-ui-cloud-textarea wa-ui-test-sent-text" value={run.sentText} readOnly rows={2} wrap="soft" aria-describedby={`${instance}-sent-at`} />
-          {identityLabel(run.chat_id) !== run.chat_id && <details className="wa-ui-cloud-setup"><summary>Recipient ID<ChevronDown size={16} aria-hidden="true" /></summary><Input aria-label="Raw recipient ID" value={run.chat_id} onChange={() => {}} readOnly /></details>}
+          {identityLabel(run.chat_id) !== run.chat_id && <details className="wa-ui-cloud-setup"><summary>Recipient ID<ChevronDown size={16} aria-hidden="true" /></summary><p className="wa-ui-mono"><Identity text={run.chat_id} /></p></details>}
           {evidence?.incoming && <p className="wa-ui-test-incoming">{evidence.incoming.text || 'Incoming message captured.'}</p>}
           {onOpenConversation && <Button variant="ghost" onClick={() => onOpenConversation({ chat_id: run.chat_id, title: identityLabel(run.chat_id), is_group: run.chat_id.endsWith('@g.us') || run.chat_id.startsWith('group:') })}>Open test conversation</Button>}
         </div> : <p className="wa-ui-note">Results come from this test. Stored history does not count as a new incoming message.</p>}
