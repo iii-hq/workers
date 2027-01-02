@@ -291,13 +291,26 @@ export function useDraftAfterBreak(drafts: {
           }
         if (step === 'join') {
           const text = joinTexts(since.confirmed.text, mine.text, there.text)
-          // The other device's words come first. Move local files with their
-          // sentence, or leave them unplaced if it is no longer intact.
-          const start = text.lastIndexOf(mine.text)
+          // A file moves with its sentence. Where that is not whole any more,
+          // it has no place.
+          const moved = (chip: Attachment, words: string) => {
+            const start = text.lastIndexOf(words)
+            return start < 0 || chip.offset === undefined
+              ? withoutPlace(chip)
+              : { ...chip, offset: start + chip.offset }
+          }
           draft = {
             text,
             attachments: [
-              ...(reconcileDraftAttachments(mine.attachments, theirs) ?? []),
+              ...(
+                reconcileDraftAttachments(mine.attachments, theirs) ?? []
+              ).map((chip) => {
+                const isTheirs = theirs.some(
+                  ({ attachmentId: file, offset }) =>
+                    file === chip.attachmentId && offset !== undefined,
+                )
+                return moved(chip, isTheirs ? there.text : mine.text)
+              }),
               ...mine.attachments
                 .filter(
                   ({ attachmentId: file }) =>
@@ -305,11 +318,7 @@ export function useDraftAfterBreak(drafts: {
                     (!there.files.includes(file) &&
                       !since.confirmed.files.includes(file)),
                 )
-                .map((chip) =>
-                  start < 0 || chip.offset === undefined
-                    ? withoutPlace(chip)
-                    : { ...chip, offset: start + chip.offset },
-                ),
+                .map((chip) => moved(chip, mine.text)),
             ],
           }
         }

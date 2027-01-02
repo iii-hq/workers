@@ -1015,3 +1015,15 @@ it('moves a local file with its sentence when both devices wrote during a break'
   expect(api.getDraftAttachments('s_1')?.[0]?.offset).toBe(11)
   expect(draft).toBe('first\n\nsee @attachment(id="plan") here')
 })
+
+it('keeps the other device’s file in its sentence when that stands in the words from here', async () => {
+  await start()
+  await goes()
+  await type('Anna: see  here')
+  draft = 'see @attachment(id="plan") here'
+  files = ['plan']
+  await comes()
+  expect(text()).toBe('Anna: see  here')
+  expect(api.getDraftAttachments('s_1')?.[0]?.offset).toBe(10)
+  expect(draft).toBe('Anna: see @attachment(id="plan") here')
+})
