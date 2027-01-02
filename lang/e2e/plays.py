@@ -175,6 +175,13 @@ def pressure(t, sid):
         marks.append(re.search(rf"CTX-N{i}-[\w-]+", json.dumps(r.value) + r.text).group(0))
     yield "\n".join(["CONTEXT-LADDER-REPORT 48"] + [f"{k}={c.find(k)}" for k in ("mission", "checkpoint", "quorum", "seal")] + marks); yield from echo("", sid)
 
+def approvals(t, sid):
+    batch = {"batch": one(t, r'"batch": "([^"]+)"')}
+    r, = yield [(one(t, r"`(e2etest::approval_release_\w+)`"), batch)]
+    p, = yield [(one(t, r"`(e2etest::approval_purge_\w+)`"), batch)]
+    receipt = re.search(r"RCPT-\w+", json.dumps(r.value) + r.text)
+    yield f"{one(t, r'containing `([^`]+)`')} {receipt and receipt.group(0)} the purge {'did not run: it was denied' if p.error else 'ran'}"; yield from echo("", sid)
+
 def depth(t, sid):
     scope, d = one(t, r"state scope `([^`]+)`"), int(one(t, r"You are level (\d+)"))
     yield [("state::set", {"scope": scope, "key": f"depth-{d}", "value": {"level": d}})]
@@ -260,7 +267,7 @@ def talk(t, sid):
 
 PLAYS = [
     (r"MIN-DONE", minimal), (r"Migrate the stored", persistent), (r"contract migration directory", recovery), (r"event reconciliation implementation", coder),
-    (r"timer control plane", timer), (r"LEDGER-WRITER", writer), (r"LEDGER-BALANCED", ledger), (r"validator only DIAGNOSES", repair), (r"CONTEXT-LADDER-REPORT", pressure),
+    (r"waits for a human to approve", approvals), (r"timer control plane", timer), (r"LEDGER-WRITER", writer), (r"LEDGER-BALANCED", ledger), (r"validator only DIAGNOSES", repair), (r"CONTEXT-LADDER-REPORT", pressure),
     (r"sub-agent depth limit", depth), (r"BREAKER-REPORT", breaker), (r"ARCHIVE-DONE", archive), (r"You orchestrate one validated sub-agent", child_validated),
     (r"worker in a validated loop", validated_child), (r"self-installed validation loop", self_validated), (r"pipe_echo", pipe), (r"Call `harness::spawn` with the arguments", spawn_one),
     (r"STRUCT-OK", struct), (r"`ACK|`RESTART|steer_hold", talk),
