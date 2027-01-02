@@ -25,8 +25,6 @@ interface Found {
 
 /** Stands for all devices that are gone; no udid is empty. */
 const DELETED = ''
-/** Folders and rounding aren't worth one. */
-const WORTH_A_ROW = 1024 * 1024
 
 /** Largest first: that is what somebody short of room looks for. */
 async function readStorage(host: Host, workers: readonly WorkerId[], tenant: string): Promise<Found> {
@@ -40,16 +38,15 @@ async function readStorage(host: Host, workers: readonly WorkerId[], tenant: str
       found.problems.push(errorMessage(answer.reason))
       return
     }
-    const { devices, media_bytes } = answer.value
+    const { devices, left_over } = answer.value
     found.rows.push(...devices.map((device) => ({ ...device, api: apis[i] })))
     // Pictures outlive a device that was deleted in Xcode or Android Studio.
-    const left = media_bytes - devices.reduce((sum, device) => sum + device.media_bytes, 0)
-    if (left > WORTH_A_ROW) {
+    if (left_over.count > 0) {
       found.rows.push({
         udid: DELETED,
         name: 'Deleted devices',
         bytes: 0,
-        media_bytes: left,
+        media_bytes: left_over.bytes,
         ours: false,
         api: apis[i],
       })
@@ -89,6 +86,8 @@ export function StorageDialog({
     const next = await readStorage(host, asked.split(' ').filter(Boolean) as WorkerId[], tenant)
     if (mine === question.current) setFound(next)
   }, [host, asked, tenant])
+  const latest = useRef(read)
+  latest.current = read
 
   useEffect(() => {
     if (!open) return
@@ -109,7 +108,8 @@ export function StorageDialog({
     } catch (err) {
       setProblem(errorMessage(err))
     }
-    await read()
+    // The dialog may show another tenant by now.
+    await latest.current()
     setBusy(false)
   }
 
@@ -118,13 +118,8 @@ export function StorageDialog({
       `Delete the pictures of ${row.name}?`,
       `Its screenshots and recordings, ${formatBytes(row.media_bytes)}, are removed for good.${row.udid === DELETED ? '' : ' The device stays.'}`,
       async () => {
-        const all = row.udid === DELETED
-        const items = await row.api.media(all ? undefined : row.udid)
-        // Read after the pictures: a device made meanwhile keeps its own.
-        const there = new Set(all ? (await row.api.devices()).map((device) => device.udid) : [])
-        for (const item of items) {
-          if (!there.has(item.udid)) await row.api.deleteMedia(item.name)
-        }
+        if (row.udid === DELETED) return row.api.deleteLeftOver()
+        for (const item of await row.api.media(row.udid)) await row.api.deleteMedia(item.name)
       },
     )
   const removeDevice = (row: Row) =>

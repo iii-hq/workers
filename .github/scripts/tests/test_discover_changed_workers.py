@@ -58,8 +58,11 @@ def test_store_screenshots_are_worker_metadata() -> None:
     assert harness_changed(["ade/screenshots/screenshots.yaml", "ade/screenshots/board.png"]) is False
 
 
-def test_harness_runs_for_worker_source_changes() -> None:
-    assert harness_changed(["ade/src/main.rs"]) is True
+@pytest.mark.parametrize(
+    "source", ["ade/src/main.rs", "cron/ui/src/lib/api.ts", "approval-gate/src/main.rs"]
+)
+def test_harness_runs_for_worker_source_changes(source: str) -> None:
+    assert harness_changed([source]) is True
 
 
 def test_harness_runs_for_integration_infrastructure_changes() -> None:
@@ -115,6 +118,7 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
         ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
         ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
         ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+        ("harness/tests/golden/agents-never-call.txt", "code-runner"),
     ],
 )
 def test_a_shared_case_table_runs_the_worker_that_reads_it(
@@ -145,6 +149,18 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     if path == "iii-permissions.yaml":
         assert {"approval-gate", "opengantry", "workflow"} <= set(payload["changed_workers"])
         assert "opengantry" in payload["by_language"]["node"]
+
+
+def test_a_session_manager_change_runs_the_two_chats_of_ios_simulator(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["session-manager/src/main.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"ios-simulator", "session-manager"} <= set(payload["by_language"]["rust"])
+    assert payload["source_changed"] == ["session-manager"]
 
 
 @pytest.mark.parametrize("path", ["fp/Cargo.toml", "fp/src/util.rs"])
@@ -181,9 +197,10 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
         "packages/native-ui/src/list.ts",
         "browser/native-ui/src/app.tsx",
         "crates/native-ui/src/lib.rs",
-        "home/src/widgets.json",
-        "home/src/catalog.rs",
-        "home/tests/say.mjs",
+        "crates/widget-compiler/native-ui/src/iii.ts",
+        "cockpit/src/dashboard/widgets.json",
+        "cockpit/src/dashboard/catalog.rs",
+        "cockpit/tests/dashboard/say.mjs",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         ".github/workflows/ci.yml",
@@ -192,7 +209,8 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
     for path in (
         "browser/src/main.rs",
         "browser/ui/page.tsx",
-        "home/README.md",
+        "cockpit/README.md",
+        "cockpit/src/widgets/broker.rs",
         "packages/console-ui/index.d.ts",
         "README.md",
     ):
@@ -374,6 +392,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "crates/attachment-names/fixtures/sentences.json",
         "acp-client/src/builtin.rs",
         "session-manager/tests/stored-names.json",
         "judge/assets/marks/laya.svg",

@@ -90,7 +90,9 @@ watching.
 
 - **What is under way ends first,** within 5 seconds: a swipe, a long press or a
   long text stops at its next step, and every finger, button and key that is
-  down is lifted.
+  down is lifted. It doesn't go on when control is given back either.
+- **Too late to take it:** a simulator that is being shut down, erased or deleted
+  is nobody's any more. Taking control is refused until that is done.
 - **Control ends by itself:** it lasts at most 60 seconds. The page renews it
   while it is open after **Take control**, and with each touch otherwise.
 - **Who it is** they say with `holder`, a word of the console's own making, in
@@ -128,7 +130,9 @@ begins. It decides who waits, and is no protection of one chat from another.
   deleted to make room. A person can boot it all the same (`anyway`).
 - **Recordings:** none starts when screenshots and recordings together take
   `max_media_gb`.
-- `ios-simulator::storage` tells what each simulator and its media take.
+- `ios-simulator::storage` tells what each simulator and its media take, and what
+  simulators that are gone left behind. `ios-simulator::media::delete-left-over`
+  deletes the latter for good.
 
 ## Configuration
 
@@ -192,7 +196,9 @@ fire-and-forget, and nothing is built for a function nobody observes.
 (`NOT_OBSERVABLE`): they carry what a person types and touches, and the picture
 of their screen. No call of this worker leaves its input or its answer in the
 traces: a span says which function ran, how long it took and how it failed,
-without the error text for these five. An error does not repeat what was typed.
+without the error text for these five. An error does not repeat what was typed,
+and the log never holds the websocket library's own lines, which are whole
+messages, whatever `RUST_LOG` asks for.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|

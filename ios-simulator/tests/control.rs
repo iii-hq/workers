@@ -97,6 +97,7 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
         "ios-simulator::media::list",
         "ios-simulator::media::read",
         "ios-simulator::media::delete",
+        "ios-simulator::media::delete-left-over",
         // Another person may watch.
         "ios-simulator::watch",
     ];

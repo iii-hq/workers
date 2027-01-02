@@ -9,8 +9,14 @@
 //!
 //! Between chats, whoever acts first uses the device, and other chats' agents
 //! wait until that chat did nothing there for a while. Looking is free.
+//!
+//! A turn is the time between two changes of control: it ends when somebody takes
+//! control, gives it back or lets it run out. Every act keeps the turn it began
+//! in, so what belongs to an earlier one is known for good, however control went
+//! on since.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
@@ -32,7 +38,7 @@ const ACT_ENDS_WITHIN: Duration = Duration::from_secs(5);
 const STOPPED: &str = "stopped: a person took control of this device";
 const BUSY: &str = "busy: a person has control of this device. Wait until `control` is gone \
 from this worker's devices::list, then take a new screenshot: they may have changed the screen";
-const ENDING: &str = "this device is being shut down; try again in a moment";
+const ENDING: &str = "this device is being shut down or deleted; try again in a moment";
 /// A device that started has taken its memory by then.
 const SETTLES_WITHIN: Duration = Duration::from_secs(60);
 
@@ -52,6 +58,14 @@ pub struct Caller<'a> {
     pub holder: Option<&'a str>,
 }
 
+impl Caller<'_> {
+    /// Whether it is the person known by this word. No chat is, whatever word it
+    /// says.
+    fn is(self, holder: &str) -> bool {
+        self.chat.is_none() && self.holder == Some(holder)
+    }
+}
+
 /// What a call is about to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doing {
@@ -66,6 +80,17 @@ struct Hold {
     holder: String,
     since_ms: i64,
     until: Instant,
+}
+
+/// The last time somebody took control.
+#[derive(Debug, Clone)]
+struct Taken {
+    holder: String,
+    /// The turn that began with it.
+    turn: u64,
+    /// The turn that began when somebody else than `holder` took it last; 0 when
+    /// nobody did.
+    by_others: u64,
 }
 
 /// Control as it is told: never the word of whoever has it.
@@ -125,6 +150,9 @@ pub struct UseTold {
 #[derive(Default)]
 struct Device {
     hold: Option<Hold>,
+    taken: Option<Taken>,
+    /// Control ran out, which ended this turn, and nobody was told yet.
+    ran_out: Option<u64>,
     /// Acts under way.
     acts: usize,
     in_use: Option<InUse>,
@@ -132,8 +160,8 @@ struct Device {
     agents: Option<Instant>,
     /// It was shut down because nobody used it for so long.
     given_up: Option<Duration>,
-    /// It is being shut down or deleted.
-    ending: bool,
+    /// Acts that shut it down, erase or delete it.
+    ending: usize,
 }
 
 /// Forget a device nothing is known of.
@@ -151,13 +179,33 @@ impl Device {
         self.hold.as_ref().filter(|h| h.until > Instant::now())
     }
 
+    /// Control that ran out ends its turn before anybody else begins something.
+    fn end_what_ran_out(&mut self, turns: &AtomicU64) {
+        if self.hold.is_some() && self.held().is_none() {
+            self.hold = None;
+            self.ran_out = Some(turns.fetch_add(1, Ordering::Relaxed));
+        }
+    }
+
+    /// The turn that began when somebody else than `caller` took control last.
+    fn taken_from(&self, caller: Caller<'_>) -> u64 {
+        match &self.taken {
+            Some(taken) if caller.is(&taken.holder) => taken.by_others,
+            Some(taken) => taken.turn,
+            None => 0,
+        }
+    }
+
     fn used(&self, hold: Duration) -> Option<&InUse> {
         self.in_use.as_ref().filter(|u| !u.is_over(hold))
     }
 
     /// Something has to be remembered of it after everybody left.
     fn is_known(&self) -> bool {
-        self.hold.is_some() || self.agents.is_some() || self.given_up.is_some()
+        self.hold.is_some()
+            || self.ran_out.is_some()
+            || self.agents.is_some()
+            || self.given_up.is_some()
     }
 
     fn is_unused(&self, limit: Duration) -> bool {
@@ -181,6 +229,11 @@ pub struct Asked {
     pub control: Option<ControlTold>,
     /// It is somebody else's now than before.
     pub changed: bool,
+    /// The turn that ended, when it changed: what was pressed until then is to
+    /// be lifted.
+    pub over: u64,
+    /// Why nobody can take it now.
+    pub refused: Option<&'static str>,
 }
 
 /// Control of every device, keyed `<tenant>/<udid>`.
@@ -190,6 +243,9 @@ pub struct Controls {
     devices: StdMutex<HashMap<String, Device>>,
     /// When a device was started, by its key.
     starts: StdMutex<HashMap<String, Instant>>,
+    /// The turn it is, changed only under the lock of `devices`. Counted over all
+    /// devices, so that one that was forgotten meanwhile never starts over.
+    turns: AtomicU64,
     act_ended: Notify,
 }
 
@@ -199,28 +255,35 @@ pub struct Act {
     key: String,
     chat: Option<Chat>,
     holder: Option<String>,
+    /// The turn it began in.
+    turn: u64,
     /// It counts among the acts of the chat that uses the device.
     uses: bool,
     /// It ends the device because nobody did anything since then: anybody who
     /// comes back stops it.
     gives_up: Option<Instant>,
+    /// It is past [`Self::ends_it`].
+    ends: AtomicBool,
 }
 
 impl Act {
-    /// Refuse to go on when somebody took control since it began. Ask after
-    /// everything that takes time, right before the device is touched or
-    /// looked at.
+    /// Refuse to go on when somebody else took control since it began, also when
+    /// they gave it back: the screen is not what it was. Ask after everything that
+    /// takes time, right before the device is touched or looked at.
     pub fn check(&self) -> Result<(), String> {
         self.may_go_on(self.controls.lock().get(&self.key))
     }
 
-    /// [`Self::check`], right before the device is shut down or deleted: from
-    /// here on nobody begins anything on it until this act is over.
+    /// [`Self::check`], right before the device is shut down, erased or
+    /// deleted: from here on nobody begins anything on it, or takes control of it,
+    /// until this act is over.
     pub fn ends_it(&self) -> Result<(), String> {
         let mut devices = self.controls.lock();
         self.may_go_on(devices.get(&self.key))?;
-        if let Some(device) = devices.get_mut(&self.key) {
-            device.ending = true;
+        if let Some(device) = devices.get_mut(&self.key)
+            && !self.ends.swap(true, Ordering::Relaxed)
+        {
+            device.ending += 1;
         }
         Ok(())
     }
@@ -235,7 +298,14 @@ impl Act {
             chat: self.chat.as_ref(),
             holder: self.holder.as_deref(),
         };
-        may(device, caller).map_err(|_| STOPPED.to_string())
+        if device.is_some_and(|d| d.taken_from(caller) > self.turn) {
+            return Err(STOPPED.into());
+        }
+        Ok(())
+    }
+
+    pub fn turn(&self) -> u64 {
+        self.turn
     }
 
     pub fn chat(&self) -> Option<&Chat> {
@@ -263,7 +333,9 @@ impl Drop for Act {
         if let Some(device) = devices.get_mut(&self.key) {
             device.acts = device.acts.saturating_sub(1);
             device.touch();
-            device.ending &= device.acts > 0;
+            if self.ends.load(Ordering::Relaxed) {
+                device.ending = device.ending.saturating_sub(1);
+            }
             let mut in_vain = false;
             if let Some(in_use) = self.uses_of(device) {
                 in_use.acts = in_use.acts.saturating_sub(1);
@@ -290,6 +362,7 @@ impl Controls {
             hold: Box::new(hold),
             devices: StdMutex::default(),
             starts: StdMutex::default(),
+            turns: AtomicU64::default(),
             act_ended: Notify::default(),
         })
     }
@@ -317,7 +390,7 @@ impl Controls {
     ) -> Result<Act, String> {
         let mut devices = self.lock();
         may(devices.get(key), caller)?;
-        if devices.get(key).is_some_and(|d| d.ending) {
+        if devices.get(key).is_some_and(|d| d.ending > 0) {
             return Err(ENDING.into());
         }
         let hold = self.hold();
@@ -333,6 +406,7 @@ impl Controls {
         }
         let (acts, did) = before.map_or((0, false), |b| (b.acts, b.did));
         let device = devices.entry(key.to_string()).or_default();
+        device.end_what_ran_out(&self.turns);
         device.acts += 1;
         device.touch();
         if let Some(chat) = using {
@@ -349,8 +423,10 @@ impl Controls {
             key: key.to_string(),
             chat: caller.chat.cloned(),
             holder: caller.holder.map(str::to_string),
+            turn: self.turns.load(Ordering::Relaxed),
             uses: using.is_some(),
             gives_up: None,
+            ends: AtomicBool::new(false),
         })
     }
 
@@ -475,8 +551,10 @@ impl Controls {
             key: key.to_string(),
             chat: None,
             holder: None,
+            turn: self.turns.load(Ordering::Relaxed),
             uses: false,
             gives_up: device.agents,
+            ends: AtomicBool::new(false),
         })
     }
 
@@ -501,21 +579,23 @@ impl Controls {
     }
 
     /// Take control for `seconds`, or go on with one's own; with 0, give one's
-    /// own back. `if_free` takes it from nobody else. Nothing new begins from
-    /// here on; [`Self::acts_end`] waits for what is under way.
+    /// own back. `if_free` takes it from nobody else, and nobody takes it of a
+    /// device that is being shut down. Nothing new begins from here on;
+    /// [`Self::acts_end`] waits for what is under way.
     pub fn ask(&self, key: &str, holder: &str, seconds: u64, if_free: bool) -> Asked {
         let mut devices = self.lock();
         let device = devices.entry(key.to_string()).or_default();
         device.touch();
         let before = device.held().map(|h| (h.holder == holder, h.since_ms));
         let mine = before.and_then(|(mine, since_ms)| mine.then_some(since_ms));
-        let taken = before.is_some() && mine.is_none();
+        let theirs = before.is_some() && mine.is_none();
+        let refused = (seconds > 0 && mine.is_none() && device.ending > 0).then_some(ENDING);
         let changed = if seconds == 0 {
             if mine.is_some() {
                 device.hold = None;
             }
             mine.is_some()
-        } else if taken && if_free {
+        } else if refused.is_some() || (theirs && if_free) {
             false
         } else {
             device.hold = Some(Hold {
@@ -525,9 +605,28 @@ impl Controls {
             });
             mine.is_none()
         };
+        let over = self.turns.fetch_add(u64::from(changed), Ordering::Relaxed);
+        if changed && seconds > 0 {
+            let by_others = match &device.taken {
+                Some(last) if last.holder == holder => last.by_others,
+                Some(last) => last.turn,
+                None => 0,
+            };
+            device.taken = Some(Taken {
+                holder: holder.to_string(),
+                turn: over + 1,
+                by_others,
+            });
+            device.ran_out = None;
+        }
         let control = device.held().map(|h| h.told(Some(holder)));
         tidy(&mut devices, key, self.hold());
-        Asked { control, changed }
+        Asked {
+            control,
+            changed,
+            over,
+            refused,
+        }
     }
 
     /// Wait until no act is under way, 5 seconds at most.
@@ -547,19 +646,19 @@ impl Controls {
         }
     }
 
-    /// Take out what ended without a word, and tell what it was: `control`, or
-    /// a chat's `use`.
-    pub fn lapse(&self) -> Vec<(String, &'static str)> {
+    /// Take out what ended without a word, and tell what it was: `control`, with
+    /// the turn that ended, or a chat's `use`.
+    pub fn lapse(&self) -> Vec<(String, &'static str, Option<u64>)> {
         let mut lapsed = Vec::new();
         let mut devices = self.lock();
         for (key, device) in devices.iter_mut() {
-            if device.hold.is_some() && device.held().is_none() {
-                device.hold = None;
-                lapsed.push((key.clone(), "control"));
+            device.end_what_ran_out(&self.turns);
+            if let Some(over) = device.ran_out.take() {
+                lapsed.push((key.clone(), "control", Some(over)));
             }
             if device.acts == 0 && device.in_use.is_some() && device.used(self.hold()).is_none() {
                 device.in_use = None;
-                lapsed.push((key.clone(), "use"));
+                lapsed.push((key.clone(), "use", None));
             }
         }
         devices.retain(|_, d| d.acts > 0 || d.in_use.is_some() || d.is_known());
@@ -575,10 +674,7 @@ impl Controls {
 
 fn may(device: Option<&Device>, caller: Caller<'_>) -> Result<(), String> {
     match device.and_then(Device::held) {
-        // No chat has control, whatever word it says.
-        Some(hold) if caller.chat.is_some() || caller.holder != Some(hold.holder.as_str()) => {
-            Err(BUSY.into())
-        }
+        Some(hold) if !caller.is(&hold.holder) => Err(BUSY.into()),
         _ => Ok(()),
     }
 }
@@ -643,6 +739,11 @@ mod tests {
         }
     }
 
+    /// Nobody renewed control.
+    fn run_out(c: &Controls) {
+        c.lock().get_mut(KEY).unwrap().hold.as_mut().unwrap().until = Instant::now();
+    }
+
     #[test]
     fn only_the_holder_acts_until_control_is_given_back() {
         let one = chat("1");
@@ -687,10 +788,10 @@ mod tests {
         let c = controls();
         c.ask(KEY, "a", 30, false);
         assert!(c.lapse().is_empty());
-        c.lock().get_mut(KEY).unwrap().hold.as_mut().unwrap().until = Instant::now();
+        run_out(&c);
         assert!(c.may(KEY, agent(&one)).is_ok());
         assert!(c.told(KEY, Some("a")).is_none());
-        assert_eq!(c.lapse(), [(KEY.to_string(), "control")]);
+        assert_eq!(c.lapse(), [(KEY.to_string(), "control", Some(1))]);
         assert!(c.lapse().is_empty());
     }
 
@@ -722,6 +823,55 @@ mod tests {
             .await
             .expect("it hears the act end")
             .unwrap();
+    }
+
+    #[test]
+    fn an_act_from_before_a_takeover_never_goes_on() {
+        let one = chat("1");
+        let c = controls();
+        let agents = c.begin(KEY, agent(&one), Using).unwrap();
+        let scripts = c.begin(KEY, person("b"), Using).unwrap();
+        let own = c.begin(KEY, person("a"), Using).unwrap();
+        // What happens on another device stops nothing here.
+        c.ask("default/U2", "b", 30, false);
+        assert!(agents.check().is_ok());
+
+        c.ask(KEY, "a", 30, false);
+        c.ask(KEY, "a", 0, false);
+        assert_eq!(agents.check().unwrap_err(), STOPPED);
+        assert_eq!(scripts.ends_it().unwrap_err(), STOPPED);
+        // Nobody else was there, however often they took it.
+        c.ask(KEY, "a", 30, false);
+        assert!(own.check().is_ok());
+        run_out(&c);
+        assert!(agents.check().is_err());
+
+        // It is free again for what begins now.
+        let next = c.begin(KEY, agent(&one), Using).unwrap();
+        assert!(next.check().is_ok());
+        c.ask(KEY, "b", 30, false);
+        c.ask(KEY, "b", 0, false);
+        assert!(next.check().is_err() && own.check().is_err());
+    }
+
+    #[test]
+    fn what_begins_after_control_ended_is_of_a_later_turn() {
+        let one = chat("1");
+        let c = controls();
+        c.ask(KEY, "a", 30, false);
+        let held = c.begin(KEY, person("a"), Using).unwrap();
+        let given = c.ask(KEY, "a", 0, false);
+        let next = c.begin(KEY, agent(&one), Using).unwrap();
+        assert!(held.turn() <= given.over && given.over < next.turn());
+        drop((held, next));
+
+        // Also before anybody noticed that it ran out.
+        c.ask(KEY, "a", 30, false);
+        let held = c.begin(KEY, person("a"), Using).unwrap().turn();
+        run_out(&c);
+        let next = c.begin(KEY, agent(&one), Using).unwrap().turn();
+        let over = c.lapse()[0].2.unwrap();
+        assert!(held <= over && over < next);
     }
 
     #[tokio::test(start_paused = true)]
@@ -759,7 +909,7 @@ mod tests {
         assert!(c.begin(KEY, agent(&two), Using).is_err());
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(c.user(KEY).is_none());
-        assert_eq!(c.lapse(), [(KEY.to_string(), "use")]);
+        assert_eq!(c.lapse(), [(KEY.to_string(), "use", None)]);
         assert!(c.begin(KEY, agent(&two), Using).unwrap().did());
     }
 
@@ -827,6 +977,25 @@ mod tests {
         assert_eq!(error, ENDING);
         drop(ends);
         assert!(c.begin(KEY, agent(&one), Using).is_ok());
+    }
+
+    #[test]
+    fn nobody_takes_control_of_a_device_that_ends() {
+        let c = controls();
+        c.ask(KEY, "a", 30, false);
+        let _hangs = c.begin(KEY, person("a"), Looking).unwrap();
+        let ends = c.begin(KEY, person("a"), Using).unwrap();
+        ends.ends_it().unwrap();
+        let asked = c.ask(KEY, "b", 30, false);
+        assert_eq!((asked.changed, asked.refused), (false, Some(ENDING)));
+        // Whoever has it keeps it and may give it back.
+        let renewed = c.ask(KEY, "a", 30, true);
+        assert!(renewed.refused.is_none() && renewed.control.unwrap().yours);
+        assert!(c.ask(KEY, "a", 0, false).changed);
+        assert!(c.ask(KEY, "a", 30, false).refused.is_some());
+        drop(ends);
+        // Also while another act hangs.
+        assert!(c.ask(KEY, "b", 30, false).changed);
     }
 
     #[tokio::test(start_paused = true)]

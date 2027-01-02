@@ -69,6 +69,8 @@ export interface Storage {
   /** 0 without a limit. */
   media_limit_bytes: number
   free_bytes?: number
+  /** Pictures of simulators that are gone. */
+  left_over: { count: number; bytes: number }
 }
 
 /** How a refusal for lack of memory or disk begins (`device-control`'s `NO_ROOM`). */
@@ -197,6 +199,8 @@ export class DeviceApi {
   storage = () => this.call<Storage>('storage', {}, 120_000)
   media = (udid?: string) => this.call<{ media: Media[] }>('media::list', { udid }).then((r) => r.media)
   deleteMedia = (name: string) => this.call('media::delete', { name })
+  /** The pictures of all simulators that are gone. */
+  deleteLeftOver = () => this.call('media::delete-left-over', {}, 120_000)
   /** Take or renew control, from nobody else with `ifFree`, or give it back (0 seconds). */
   control = (udid: string, seconds: number, ifFree = false) =>
     this.call<{ control?: Control }>('control', { udid, seconds, if_free: ifFree }).then((r) => r.control)

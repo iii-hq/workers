@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use base64::Engine;
-use iii_device_control::room::{self, DeviceStorage, GB, MB, Needs, Storage, gb};
+use iii_device_control::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage, gb};
 use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, keys, now_ms};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -190,6 +190,9 @@ impl Sim {
             self.device(tenant, udid).await?;
         }
         let asked = self.controls.ask(&key, holder, seconds, if_free);
+        if let Some(why) = asked.refused {
+            return Err(why.into());
+        }
         if asked.changed {
             let sim = self.clone();
             let told = key.clone();
@@ -198,16 +201,17 @@ impl Sim {
                 self.controls.acts_end(&key).await;
                 self.end_a_chats_recording(tenant, udid).await;
             }
-            self.let_go(&key).await;
+            self.let_go(&key, asked.over).await;
         }
         Ok(asked)
     }
 
-    /// Whoever pressed something can't lift it any more.
-    async fn let_go(&self, key: &str) {
+    /// Whoever pressed something until the end of turn `over` can't lift it any
+    /// more.
+    async fn let_go(&self, key: &str, over: u64) {
         let (tenant, udid) = key.split_once('/').unwrap_or_default();
         if let Some(bridge) = self.bridges.find(tenant, udid) {
-            bridge.let_go().await;
+            bridge.let_go(over).await;
         }
     }
 
@@ -282,7 +286,7 @@ impl Sim {
     /// What a tenant's simulators and their media take. It reads every file's
     /// entry, so it is asked for and never watched.
     pub async fn storage(&self, tenant: &Tenant) -> Result<Storage, String> {
-        let devices = self.devices(tenant).await?;
+        let (left, devices) = self.left_over(tenant).await?;
         // Unreadable, nothing is offered for deletion.
         let made = tenant.made().unwrap_or_default();
         let private = tenant.set.path.is_some();
@@ -292,6 +296,7 @@ impl Sim {
             free_bytes: room::free_disk(&folder),
             media_bytes: room::folder_size(&media),
             media_limit_bytes: limit_bytes,
+            left_over: LeftOver::of(left.iter().map(|m| m.bytes)),
             devices: devices
                 .into_iter()
                 .map(|d| DeviceStorage {
@@ -407,6 +412,7 @@ impl Sim {
         let lock = self.device_lock(udid);
         let _guard = lock.lock().await;
         let device = self.device(tenant, udid).await?;
+        act.check()?;
         if device.state == "Booted" || device.state == "Booting" {
             return Ok(device);
         }
@@ -494,7 +500,7 @@ impl Sim {
         if device.state != "Shutdown" {
             return Err("shut the simulator down before erasing it".into());
         }
-        act.check()?;
+        act.ends_it()?;
         tenant.set.run(&["erase", udid]).await?;
         self.poke.notify_one();
         self.device(tenant, udid).await
@@ -568,6 +574,7 @@ impl Sim {
                     .await
             }
             None => {
+                act.check()?;
                 self.pbcopy(tenant, udid, text).await?;
                 bridge
                     .play(
@@ -707,6 +714,7 @@ impl Sim {
             .await
             .map_err(|e| format!("create media folder: {e}"))?;
         let path_str = path.to_string_lossy().into_owned();
+        act.check()?;
         let mut child = tenant.set.spawn(&[
             "io",
             udid,
@@ -745,11 +753,18 @@ impl Sim {
         // Keep draining stderr so simctl never blocks on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let mut recordings = self.recordings.lock().await;
-        if recordings.contains_key(&key) {
-            // A concurrent start won; drop ours.
+        let may_stay = if recordings.contains_key(&key) {
+            // A concurrent start won.
+            Err("this simulator is already recording".to_string())
+        } else {
+            // Whoever takes control from here on finds it and ends it.
+            act.check()
+        };
+        if let Err(refused) = may_stay {
+            // Nobody learns its name, so nothing of it is kept.
             let _ = child.kill().await;
             let _ = tokio::fs::remove_file(&path).await;
-            return Err("this simulator is already recording".into());
+            return Err(refused);
         }
         recordings.insert(
             key,
@@ -761,15 +776,6 @@ impl Sim {
                 by_a_chat: act.chat().is_some(),
             },
         );
-        // Whoever took control while it started looked for it in vain.
-        if let Err(stopped) = act.check() {
-            let ours = recordings.remove(&format!("{}/{udid}", tenant.name));
-            drop(recordings);
-            if let Some(recording) = ours {
-                let _ = self.finish_recording(&tenant.name, udid, recording).await;
-            }
-            return Err(stopped);
-        }
         Ok(name)
     }
 
@@ -933,6 +939,29 @@ impl Sim {
         Ok(removed)
     }
 
+    /// The screenshots and recordings of simulators that are gone, and the
+    /// simulators there are. Looked at in this order: one made meanwhile keeps its
+    /// own.
+    async fn left_over(&self, tenant: &Tenant) -> Result<(Vec<MediaInfo>, Vec<Device>), String> {
+        let mut media = self.media_list(tenant, None).await?;
+        let devices = self.devices(tenant).await?;
+        let folder = Self::set_folder(tenant);
+        media.retain(|m| is_gone(&m.udid, &devices, &folder));
+        Ok((media, devices))
+    }
+
+    /// Delete them, and tell how much that was.
+    pub async fn delete_left_over(&self, tenant: &Tenant) -> Result<LeftOver, String> {
+        let (left, _) = self.left_over(tenant).await?;
+        let mut deleted = Vec::new();
+        for media in left {
+            if self.media_delete(tenant, &media.name).await? {
+                deleted.push(media.bytes);
+            }
+        }
+        Ok(LeftOver::of(deleted.into_iter()))
+    }
+
     /// `act` does something: tell live previews that `function` drives this
     /// simulator, and viewers whose it is from now on. Call it in
     /// the handler's own task: it tells whether a chat did it.
@@ -1054,9 +1083,9 @@ impl Sim {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             self.bridges.sweep().await;
-            for (key, change) in self.controls.lapse() {
-                if change == "control" {
-                    self.let_go(&key).await;
+            for (key, change, over) in self.controls.lapse() {
+                if let Some(over) = over {
+                    self.let_go(&key, over).await;
                 }
                 self.tell(&key, change).await;
             }
@@ -1234,6 +1263,15 @@ pub fn content_blocks(image_b64: Option<String>, text: String) -> Value {
     Value::Array(blocks)
 }
 
+/// Whether a simulator is gone for sure, as its pictures can't come back: simctl
+/// doesn't list it, and its own folder in the set's is gone as well. An empty list
+/// alone proves nothing.
+fn is_gone(udid: &str, devices: &[Device], folder: &Path) -> bool {
+    let listed = devices.iter().any(|d| d.udid == udid);
+    let no_folder = matches!(folder.join(udid).try_exists(), Ok(false));
+    !listed && no_folder && (!devices.is_empty() || folder.is_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,6 +1285,23 @@ mod tests {
             device_type: String::new(),
             available: true,
         }
+    }
+
+    #[test]
+    fn a_simulator_is_gone_only_when_its_folder_is_too() {
+        let set = std::env::temp_dir().join(format!("ios-simulator-gone-{}", std::process::id()));
+        let (here, other) = (device(1), device(2));
+        let listed = [here.clone()];
+        // No set yet, and simctl names none: nothing is known.
+        assert!(!is_gone(&other.udid, &[], &set));
+        std::fs::create_dir_all(set.join(&here.udid)).unwrap();
+        assert!(!is_gone(&here.udid, &listed, &set));
+        // simctl doesn't name it for a moment.
+        assert!(!is_gone(&here.udid, &[], &set));
+        assert!(is_gone(&other.udid, &listed, &set));
+        // The last one was deleted, and what it left can still go.
+        assert!(is_gone(&other.udid, &[], &set));
+        std::fs::remove_dir_all(&set).unwrap();
     }
 
     #[test]

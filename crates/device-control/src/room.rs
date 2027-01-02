@@ -109,6 +109,23 @@ pub struct DeviceStorage {
     pub ours: bool,
 }
 
+/// Screenshots and recordings of simulators that are gone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct LeftOver {
+    pub count: u64,
+    pub bytes: u64,
+}
+
+impl LeftOver {
+    /// `bytes`: the size of each file.
+    pub fn of(bytes: impl Iterator<Item = u64>) -> Self {
+        bytes.fold(Self::default(), |all, bytes| Self {
+            count: all.count + 1,
+            bytes: all.bytes + bytes,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Storage {
     pub devices: Vec<DeviceStorage>,
@@ -119,6 +136,8 @@ pub struct Storage {
     /// Room left on the disk, where that can be told.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_bytes: Option<u64>,
+    /// Of simulators that are gone: what `media::delete-left-over` would delete.
+    pub left_over: LeftOver,
 }
 
 /// What a start or a recording needs, 0 for what isn't looked at.

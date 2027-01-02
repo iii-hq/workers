@@ -9,6 +9,9 @@ use clap::Parser;
 use iii_device_control::Chats;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 use ios_simulator::bridge::Bridges;
 use ios_simulator::config::WorkerConfig;
@@ -65,13 +68,23 @@ fn main() -> Result<()> {
         .block_on(run())
 }
 
-async fn run() -> Result<()> {
+/// Logs what `filter` asks for, without the websocket library's own lines,
+/// which stay off whatever it says: they are whole messages, with what is typed
+/// in a simulator and the pictures of its screen.
+fn log_subscriber(filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync {
+    let no_websocket = filter_fn(|meta| {
+        let library = meta.target().split("::").next();
+        !matches!(library, Some("tungstenite" | "tokio_tungstenite"))
+    });
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+        .with_env_filter(filter)
+        .finish()
+        .with(no_websocket)
+}
+
+async fn run() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    log_subscriber(filter).init();
 
     let cli = Cli::parse();
     if cli.manifest {
@@ -156,4 +169,25 @@ async fn run() -> Result<()> {
     sim.shutdown_all().await;
     iii.shutdown_async().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tracing::Level;
+
+    use super::{EnvFilter, log_subscriber};
+
+    #[test]
+    fn the_websocket_librarys_lines_stay_off() {
+        let filter = EnvFilter::new(
+            "trace,tungstenite=trace,tungstenite::protocol=trace,tokio_tungstenite=trace",
+        );
+        tracing::subscriber::with_default(log_subscriber(filter), || {
+            assert!(!tracing::enabled!(target: "tungstenite", Level::ERROR));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tungstenite::protocol::frame", Level::TRACE));
+            assert!(!tracing::enabled!(target: "tokio_tungstenite", Level::DEBUG));
+            assert!(tracing::enabled!(target: "ios_simulator", Level::TRACE));
+        });
+    }
 }

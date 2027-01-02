@@ -3,7 +3,8 @@
 use iii_chat_protocol::api::Proof;
 use iii_chat_protocol::chain::{Chain, LINK_DOMAIN, LinkBody, PersonKey, create};
 use iii_chat_protocol::conversation::{
-    Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name, direct_id,
+    Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name, direct_id, is_unnamed,
+    unnamed,
 };
 use iii_chat_protocol::entry::{Author, Body, Content, Entry, FileRef, Text};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
@@ -319,6 +320,66 @@ fn a_channel_id_is_of_one_creation() {
             Conversation::create(&id, by, 1, &other).is_err(),
             "{other:?}"
         );
+    }
+}
+
+#[test]
+fn only_a_private_channel_is_called_something_in_secret() {
+    let salt = "0123456789abcdef";
+    assert!(is_unnamed(&unnamed(salt)) && unnamed(salt) != unnamed("another"));
+    assert_eq!(
+        channel_name(&unnamed(salt)).unwrap(),
+        unnamed(salt),
+        "every version takes it"
+    );
+    for name in [
+        "private-conversation",
+        "private-0123456789abcde",
+        "private-0123456789ABCDEF",
+    ] {
+        assert!(!is_unnamed(name), "{name}");
+    }
+
+    let called = |name: Option<&str>, topic: Option<&str>| Content::Called {
+        name: name.map(str::to_owned),
+        topic: topic.map(str::to_owned),
+    };
+    called(Some("layoffs"), Some("Who goes")).check().unwrap();
+    called(None, Some("")).check().unwrap();
+    let long = "x".repeat(251);
+    for wrong in [
+        called(Some("No Name"), None),
+        called(Some(""), None),
+        called(Some(&unnamed(salt)), None),
+        called(None, Some(&long)),
+    ] {
+        assert!(wrong.check().is_err(), "{wrong:?}");
+    }
+    let ana = person("ana");
+    let author = Author {
+        keys: &ana.keys,
+        person: "ana",
+        conversation: "c_x",
+        id: "7b0f6c1e-0000-4000-8000-000000000001",
+        at: 1,
+    };
+    let key = DataKey::generate();
+    let name = called(Some("layoffs"), None);
+    assert!(author.content(Kind::Open, None, &name).is_err());
+    assert!(
+        author
+            .content(Kind::Direct, Some((1, &key)), &name)
+            .is_err()
+    );
+    let signed = author
+        .content(Kind::Private, Some((1, &key)), &name)
+        .unwrap();
+    assert!(!signed.payload.contains("layoffs"));
+    let mut conversation = channel(Kind::Private, &["ana", "bia"], false);
+    name.fits(&conversation).unwrap();
+    for kind in [Kind::Open, Kind::Direct] {
+        conversation.kind = kind;
+        assert!(name.fits(&conversation).is_err(), "{kind:?}");
     }
 }
 
