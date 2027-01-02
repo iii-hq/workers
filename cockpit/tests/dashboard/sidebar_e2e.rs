@@ -573,21 +573,21 @@ async fn it_outlives_the_worker_the_engine_and_state() {
     live.kill_state();
     std::thread::sleep(Duration::from_millis(200));
     live.start_state("in_memory");
-    live.until("State has it", async || {
-        live.log("home").contains("the side bar") || call(&app, APPLY, add("tmux")).await.is_ok()
+    // What is answered was written, so State has the whole bar by then.
+    let mut more = add("tmux");
+    more["change_id"] = json!("more");
+    live.until("a change is done", async || {
+        call(&app, APPLY, more.clone()).await.is_ok()
     })
     .await;
-    live.until("the change is there", async || {
-        items(&bar(&app).await).starts_with("chat dashboard cron")
-    })
-    .await;
+    let kept = bar(&app).await;
+    assert_eq!(items(&kept), "chat dashboard cron tmux");
     live.kill_home();
     live.start_home();
     live.until("the worker reads it back", async || {
         call(&app, GET, json!({}))
             .await
-            .is_ok_and(|now| now["items"].is_array())
+            .is_ok_and(|now| now == kept)
     })
     .await;
-    assert!(items(&bar(&app).await).starts_with("chat dashboard cron"));
 }

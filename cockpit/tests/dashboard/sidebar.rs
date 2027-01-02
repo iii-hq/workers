@@ -200,7 +200,7 @@ async fn there_is_none_until_a_device_brings_its_bar() {
     ] {
         let (code, message) = why(refused);
         assert_eq!(code, refusal::NO_SIDEBAR);
-        assert!(message.contains("open the iii app"), "{message}");
+        assert!(message.contains("update the app and open it"), "{message}");
     }
     assert_eq!(store.writes(), 0, "looking writes nothing");
     assert!(bar.told().is_empty());
@@ -474,6 +474,13 @@ async fn a_list_has_room_for_forty() {
     assert!(brought.skipped.iter().all(|one| one.code == refusal::LIMIT));
     let more = bar.import("phone", "more").await.unwrap();
     assert_eq!(more.skipped[0].code, refusal::LIMIT);
+    // And when it comes after more than there is room for.
+    let late = Bar::on(&Arc::new(Store::default()));
+    let said = format!("{} chat", many(0, 41));
+    let late = late.import("mac", &said).await.unwrap();
+    assert_eq!(names(&late.items), format!("{} chat", many(0, 39)));
+    let left: Vec<_> = late.skipped.iter().map(|one| one.index).collect();
+    assert_eq!(left, [Some(39), Some(40)]);
 
     let (code, message) = why(bar.change(&ana("mac"), "+more").await);
     assert_eq!(code, refusal::LIMIT);
@@ -727,6 +734,27 @@ async fn the_last_fifty_changes_can_be_undone_and_no_other() {
     assert_eq!(code(none), refusal::NOTHING_TO_UNDO);
 }
 
+/// Undo and do again, more often than undos are kept.
+#[tokio::test]
+async fn a_change_undone_and_done_again_many_times_can_still_be_undone() {
+    let (_, bar) = Bar::with("chat dashboard").await;
+    let who = ana("mac");
+    let added = bar.change(&who, "+kanban").await.unwrap().change.id;
+    let mut last = added.clone();
+    for n in 0..121 {
+        let done = bar.undo(&who, Some(&last)).await.unwrap();
+        let is = ["chat dashboard", "chat dashboard kanban"][n % 2];
+        assert_eq!(names(&done.items), is, "{n}");
+        last = done.change.id;
+    }
+    // It is undone now, and done again once more.
+    let undone = bar.undo(&who, Some(&added)).await;
+    assert_eq!(code(undone), refusal::NOTHING_TO_UNDO);
+    bar.undo(&who, Some(&last)).await.unwrap();
+    let undone = bar.undo(&who, Some(&added)).await.unwrap();
+    assert_eq!(names(&undone.items), "chat dashboard");
+}
+
 // ---- calls that come twice, or late -------------------------------------------
 
 #[tokio::test]
@@ -807,7 +835,7 @@ async fn nothing_is_answered_or_told_that_is_not_on_disk() {
         store.fails([fault]);
         let (code, message) = why(bar.change_as(&ana("mac"), "+kanban", "a").await);
         assert_eq!(code, refusal::STATE_UNAVAILABLE);
-        assert!(message.contains("same change_id"), "{message}");
+        assert!(message.contains("with the change_id \"a\""), "{message}");
         assert!(bar.told().is_empty(), "{fault:?}");
         // Sent again it is known to be done, is on disk, and was told once.
         let again = bar.change_as(&ana("mac"), "+kanban", "a").await.unwrap();
@@ -820,6 +848,39 @@ async fn nothing_is_answered_or_told_that_is_not_on_disk() {
         let next = bar.change(&ana("mac"), "+cron").await.unwrap();
         assert_eq!(bar.revs_told(), [next.rev]);
     }
+}
+
+/// Whoever isn't told whether it was done reads how to ask again without having
+/// another thing done.
+#[tokio::test]
+async fn an_undo_and_an_import_that_nobody_knows_of_can_be_asked_for_again() {
+    let (store, bar) = Bar::with("chat dashboard").await;
+    let who = ana("mac");
+    bar.change(&who, "+kanban").await.unwrap();
+    let last = bar.change(&who, "+cron").await.unwrap().change.id;
+    store.fails([Fault::Unheard]);
+    let (code, message) = why(bar.undo(&who, None).await);
+    assert_eq!(code, refusal::STATE_UNAVAILABLE);
+    let again = format!("Undo it again with the change_id \"{last}\"");
+    assert!(message.contains(&again), "{message}");
+    let undone = bar.undo(&who, Some(&last)).await.unwrap();
+    assert_eq!(undone.change.undo_of, Some(last));
+    assert_eq!(names(&undone.items), "chat dashboard kanban");
+
+    store.fails([Fault::Unheard]);
+    let (code, message) = why(bar.import("phone", "queue").await);
+    assert_eq!(code, refusal::STATE_UNAVAILABLE);
+    assert!(message.contains("brings its bar once"), "{message}");
+    let brought = bar.import("phone", "queue").await.unwrap();
+    assert_eq!(names(&brought.items), "chat dashboard kanban queue");
+
+    // A change without an id of its own is told the one it was given.
+    store.fails([Fault::Unheard]);
+    let (_, message) = why(bar.change(&who, "+tmux").await);
+    let id = message.split('"').nth(1).unwrap();
+    let again = bar.change_as(&who, "+tmux", id).await.unwrap();
+    assert_eq!(again.change.id, id);
+    assert_eq!(names(&again.items), "chat dashboard kanban queue tmux");
 }
 
 /// A worker that stops in the middle of a change did it or did not, and what it
@@ -956,6 +1017,17 @@ async fn a_record_that_cannot_be_read_is_put_aside_and_what_can_be_is_kept() {
     assert_eq!(mended.shows().await, "chat kanban");
     assert!(mended.rev().await > rev);
     assert_eq!(store.records()["cockpit_sidebar/unreadable"], broken);
+    // Who observes may have had more of it.
+    let [told] = &mended.told()[..] else {
+        panic!("told once");
+    };
+    assert_eq!(told.rev, mended.rev().await);
+    assert_eq!(names(&told.items), "chat kanban");
+    assert!(told.change.did.contains("again"), "{}", told.change.did);
+    let back = mended.undo(&ana("mac"), Some(&told.change.id)).await;
+    assert_eq!(why(back).0, refusal::NOTHING_TO_UNDO);
+    let back = mended.undo(&ana("mac"), None).await;
+    assert_eq!(why(back).0, refusal::NOTHING_TO_UNDO);
     // What was taken off, and who brought theirs, is still known.
     let started = mended.get_started("+cron").await.unwrap();
     assert_eq!(started.skipped.len(), 1);

@@ -114,7 +114,8 @@ pub struct ApplyRequest {
     /// What it is for, in a few words.
     note: Option<String>,
     /// Up to 64 characters of your own that name this change, and no other. The
-    /// same call sent again with the same one is done once.
+    /// same call sent again with the same one is done once, for as long as the
+    /// change is one of the last 50. A call that changed nothing is not kept.
     change_id: Option<String>,
     /// Refuses the change when the bar is at another revision.
     if_rev: Option<u64>,

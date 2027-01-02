@@ -101,15 +101,22 @@ pub struct SideBar {
     asked: Notify,
 }
 
-fn unavailable(Unavailable { why, perhaps_done }: Unavailable) -> Refusal {
-    let message = match perhaps_done {
-        true => format!(
-            "nobody knows whether the side bar was changed: {why}. Send the call again with the same change_id, which is not done twice, or read cockpit::sidebar::get first"
-        ),
-        false => {
-            format!("the side bar cannot be read or changed now: {why}. Nothing was changed")
-        }
-    };
+/// Nothing was asked of State yet but what there is.
+fn unavailable(Unavailable { why, .. }: Unavailable) -> Refusal {
+    let message = format!("the side bar cannot be read or changed now: {why}. Nothing was changed");
+    Refusal::new(STATE_UNAVAILABLE, message)
+}
+
+/// The change was sent to State. `again` says how to ask for it without having it
+/// done twice.
+fn unwritten(error: Unavailable, again: &str) -> Refusal {
+    if !error.perhaps_done {
+        return unavailable(error);
+    }
+    let message = format!(
+        "nobody knows whether the side bar was changed: {}. {again}, or read cockpit::sidebar::get first",
+        error.why
+    );
     Refusal::new(STATE_UNAVAILABLE, message)
 }
 
@@ -120,8 +127,8 @@ fn crowded() -> Refusal {
 fn none() -> Refusal {
     Refusal::new(
         NO_SIDEBAR,
-        "no device has brought its side bar to this engine yet, so there is nothing to change: open the iii app on it \
-         first, and its bar is the one that there is",
+        "no device has brought its side bar to this engine yet, so there is nothing to change. An iii app that knows this \
+         list brings its own when it opens, and an older one doesn't: update the app and open it on this engine first",
     )
 }
 
@@ -287,7 +294,7 @@ impl SideBar {
         }
         let there = self.records.get(SIDEBAR_UNREADABLE).await?;
         let aside = self.records.swap(SIDEBAR_UNREADABLE, &there, &raw).await?;
-        let list = ours.or_else(|| List::of_parts(&raw));
+        let list = ours.or_else(|| List::of_parts(&raw, new_change_id()));
         let mended = list.as_ref().map_or(Value::Null, List::to_raw);
         let swap = self.records.swap(SIDEBAR, &raw, &mended).await?;
         if !aside.stored(&raw) || !swap.stored(&mended) {
@@ -395,11 +402,12 @@ impl SideBar {
         for _ in 0..TRIES {
             let list = self.current(&mut held).await?;
             self.tell_rest(&mut held).await;
-            let (next, answer) = match make(list.as_ref())? {
+            let (next, answer, again) = match make(list.as_ref())? {
                 Next::Same(answer) => return Ok(answer),
-                Next::List(next, answer) => (next, answer),
+                Next::List(next, answer, again) => (next, answer, again),
             };
-            if self.write(&mut held, next).await.map_err(unavailable)? {
+            let written = self.write(&mut held, next).await;
+            if written.map_err(|error| unwritten(error, &again))? {
                 self.tell_rest(&mut held).await;
                 return Ok(answer);
             }
@@ -460,7 +468,10 @@ impl SideBar {
             if !list.differs(&draft) {
                 return Ok(Next::Same(Answer::nothing(list, made)));
             }
-            Ok(Next::made(list.clone().with(draft, made)))
+            let again = format!(
+                "Send the same call again with the change_id \"{id}\", which is not done twice"
+            );
+            Ok(Next::made(list.clone().with(draft, made), again))
         })
         .await
     }
@@ -495,7 +506,7 @@ impl SideBar {
             }
             if change.is_the_first() {
                 return Err(nothing_to_undo(
-                    "that change brought the side bar itself, and there was none before it. Take off what is not wanted",
+                    "that change made the side bar itself, and there is none before it to go back to. Take off what is not wanted",
                 ));
             }
             let TakenBack { draft, left } = list.taken_back(change, &by, &own);
@@ -514,7 +525,11 @@ impl SideBar {
                 whose: own.first().cloned(),
                 quiet: false,
             };
-            Ok(Next::made(list.clone().with(draft, made)))
+            let again = format!(
+                "Undo it again with the change_id \"{}\", which is not taken back twice",
+                change.done.id
+            );
+            Ok(Next::made(list.clone().with(draft, made), again))
         })
         .await
     }
@@ -532,6 +547,7 @@ impl SideBar {
             if let Some(list) = list.filter(|list| list.knows(&device.id)) {
                 return Ok(Next::Same(Imported::of(list, Vec::new())));
             }
+            let again = || "Send the same call again: a device brings its bar once".to_string();
             let now = now_ms();
             let made = Made {
                 id: new_change_id(),
@@ -561,7 +577,7 @@ impl SideBar {
                         let mut next = list.clone();
                         next.brought_by(&device, now);
                         let answer = Imported::of(&next, made.skipped);
-                        return Ok(Next::List(next, answer));
+                        return Ok(Next::List(next, answer, again()));
                     }
                     list.clone().with(draft, made)
                 }
@@ -569,7 +585,7 @@ impl SideBar {
             next.brought_by(&device, now);
             let skipped = next.newest().map(|change| change.skipped.clone());
             let answer = Imported::of(&next, skipped.unwrap_or_default());
-            Ok(Next::List(next, answer))
+            Ok(Next::List(next, answer, again()))
         })
         .await
     }
@@ -579,15 +595,17 @@ impl SideBar {
 enum Next<T> {
     /// Nothing, and there is this to say.
     Same(T),
-    List(List, T),
+    /// Another list, what is answered once it is written, and what to say when
+    /// nobody knows whether it was.
+    List(List, T, String),
 }
 
 impl Next<Answer> {
     /// The list that has just been changed.
-    fn made(list: List) -> Self {
+    fn made(list: List, again: String) -> Self {
         let change = list.newest().expect("the change that made it");
         let answer = Answer::of(&list, change);
-        Self::List(list, answer)
+        Self::List(list, answer, again)
     }
 }
 

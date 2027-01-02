@@ -92,18 +92,8 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 
 ### The side bar
 
-The places and the workers on the bar of the iii app, the same on every device.
-`cockpit::sidebar::get` has them in order. Change it only when the person asks:
-
-```bash
-iii call cockpit::sidebar::apply --json '{ "ops": [
-  { "op": "add", "item": "kanban", "before": "storage" }, { "op": "remove", "item": "cron" } ] }'
-```
-
-An `item` is a worker by its name, or `chat`, `dashboard`, `ide`, `tmux`,
-`storage`, `agents`, `workers`; a `move` always says `before`, `null` for the end.
-You can't take `chat` or `dashboard` off. `COCKPIT_NO_SIDEBAR`: no device brought
-its bar yet, so ask the person to open the iii app once.
+What stands on the bar of the iii app is another list, the same on every device:
+`cockpit::sidebar::get`, `apply` and `undo`. Change it only when the person asks.
 
 ## Boundaries
 

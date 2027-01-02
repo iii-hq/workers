@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_sdk::InvocationCtx;
 use serde_json::{Value, json};
@@ -114,8 +114,9 @@ impl Caller {
     }
 
     /// Who arranges what is the person's, over a connection called `name`: the
-    /// person, or an agent itself. `None`: a worker, or what somebody wrote down
-    /// before, also when an agent had it run.
+    /// person, or an agent itself. Who says a chat is its agent, as everywhere
+    /// here: some agents call over the connection of a worker. `None`: a worker, or
+    /// what somebody wrote down before, also when an agent had it run.
     fn arranging(
         metadata: Option<&Value>,
         name: Option<&str>,
@@ -189,8 +190,8 @@ fn who(name: Option<&str>) -> Who {
 pub struct Callers {
     bus: Arc<dyn Bus>,
     harnesses: Mutex<HashMap<String, String>>,
-    /// By the name of the app's connection.
-    devices: Mutex<HashMap<String, DeviceName>>,
+    /// By the name of the app's connection, each with when it said so last.
+    devices: Mutex<HashMap<String, (Instant, DeviceName)>>,
 }
 
 impl Callers {
@@ -253,17 +254,22 @@ impl Callers {
 
     fn app_runs_on(&self, app: String, device: DeviceName) {
         let mut known = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        // An app that is in use says it every minute, so the one that said it
+        // longest ago is one that left.
         if known.len() >= MOST && !known.contains_key(&app) {
-            known.clear();
+            let oldest = known.iter().min_by_key(|(_, (said, _))| *said);
+            if let Some(oldest) = oldest.map(|(app, _)| app.clone()) {
+                known.remove(&oldest);
+            }
         }
-        known.insert(app, device);
+        known.insert(app, (Instant::now(), device));
     }
 
     /// The device that the app called `app` said it runs on, since this worker
     /// started.
     pub fn device_of(&self, app: &str) -> Option<DeviceName> {
         let known = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(app).cloned()
+        known.get(app).map(|(_, device)| device.clone())
     }
 
     async fn name_behind(&self, call: Option<InvocationCtx>) -> Option<String> {
@@ -445,6 +451,7 @@ mod tests {
         }
         for worker in [Some("kanban"), Some("cockpit"), None] {
             assert_eq!(of(json!({}), worker, None), None, "{worker:?}");
+            assert_eq!(of(json!({}), worker, Some("s-1")), agent, "{worker:?}");
         }
         // What an agent has run is no agent, whatever it says.
         for script in ["code-runner", "sandbox-code-runner:run", "fp", "iii-engine"] {
@@ -454,6 +461,37 @@ mod tests {
         }
         let other = Caller::arranging(Some(&mark), Some("harness"), Some("s-2"));
         assert!(other.is_err(), "nobody is another chat");
+    }
+
+    #[test]
+    fn of_many_apps_the_one_that_was_silent_longest_is_forgotten() {
+        use crate::dashboard::bus::{Answer, Event};
+        use iii_sdk::errors::Error;
+
+        struct Nobody;
+        impl Bus for Nobody {
+            fn call(&self, _: Outgoing) -> Answer<'_, Result<Value, Error>> {
+                unreachable!("nothing is called")
+            }
+            fn emit(&self, _: Event) {}
+        }
+        let callers = Callers::new(Arc::new(Nobody));
+        let says = |app: usize| {
+            let device = DeviceName {
+                id: format!("d{app}"),
+                name: "Ana's".to_string(),
+            };
+            callers.app_runs_on(format!("iii-desktop-{app}"), device);
+            // Two at one moment would be as old as one another.
+            std::thread::sleep(Duration::from_micros(1));
+        };
+        let known = |app: usize| callers.device_of(&format!("iii-desktop-{app}"));
+        (0..MOST).for_each(says);
+        says(0);
+        (MOST..MOST + 5).for_each(says);
+        assert_eq!(known(0).unwrap().id, "d0", "it said it again since");
+        assert!((1..=5).all(|app| known(app).is_none()));
+        assert!((6..MOST + 5).all(|app| known(app).is_some()));
     }
 
     /// The names an engine 0.28.1 has for each of them.

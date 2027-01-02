@@ -184,9 +184,19 @@ pub struct Change {
     quiet: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undone: bool,
+    /// Of an undo: the change that it is about in the end, however many undid
+    /// one another between the two, and whether that one is undone by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    about: Option<About>,
     /// The items before it, in their order.
     stood: Vec<String>,
     touched: Vec<Touch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct About {
+    id: String,
+    undone: bool,
 }
 
 /// A change that is being made, but for what it touches.
@@ -425,9 +435,12 @@ impl List {
         if place_of(&draft.items, &one.item).is_some() {
             return;
         }
-        if draft.items.len() >= MOST {
-            let message =
-                format!("the side bar has {MOST} items, which is the most there is room for");
+        // The Chat has its place, wherever in the bar it comes.
+        let chat = one.item == CHAT || place_of(&draft.items, CHAT).is_some();
+        if draft.items.len() + usize::from(!chat) >= MOST {
+            let message = format!(
+                "the side bar has room for {MOST} items, the Chat among them, and it is full"
+            );
             let why = Refusal::new(LIMIT, message);
             skipped.push(Skipped::new(Some(one.index), &one.item, &why, None));
             return;
@@ -592,9 +605,7 @@ impl List {
                 None => self.last.remove(&touch.item),
             };
         }
-        if let Some(target) = &made.undo_of {
-            self.take_back(target);
-        }
+        let about = made.undo_of.as_ref().map(|target| self.take_back(target));
         let stood: Vec<_> = self.items.iter().map(|one| one.item.clone()).collect();
         let mut change = Change {
             n,
@@ -612,6 +623,7 @@ impl List {
             whose: made.whose,
             quiet: made.quiet,
             undone: false,
+            about,
             stood,
             touched,
         };
@@ -644,8 +656,20 @@ impl List {
     }
 
     /// The change `target` is undone. If it was an undo itself, the one that it
-    /// took back holds again, and so on.
-    fn take_back(&mut self, target: &str) {
+    /// took back holds again, and so on. Those between may be forgotten already,
+    /// so the one that it is about in the end is marked by what the undo says.
+    fn take_back(&mut self, target: &str) -> About {
+        let before = self.change(target).and_then(|change| change.about.clone());
+        let about = match before {
+            Some(About { id, undone }) => About {
+                id,
+                undone: !undone,
+            },
+            None => About {
+                id: target.to_string(),
+                undone: true,
+            },
+        };
         let (mut next, mut undone) = (Some(target.to_string()), true);
         while let Some(id) = next.take() {
             let mut changes = self.changes.iter_mut().rev();
@@ -655,6 +679,14 @@ impl List {
                 undone = !undone;
             }
         }
+        let root = self
+            .changes
+            .iter_mut()
+            .find(|change| change.done.id == about.id);
+        if let Some(root) = root {
+            root.undone = about.undone;
+        }
+        about
     }
 
     // ---- devices -------------------------------------------------------------
@@ -736,8 +768,9 @@ impl List {
     }
 
     /// What can be read of a list that as a whole cannot. Its changes are not
-    /// told from what is broken, so none of them can be taken back.
-    pub fn of_parts(broken: &Value) -> Option<Self> {
+    /// told from what is broken, so none of them can be taken back. That it was
+    /// made again is a change, called `id`: who observes may have had more of it.
+    pub fn of_parts(broken: &Value, id: String) -> Option<Self> {
         fn part<T: DeserializeOwned + Default>(broken: &Value, key: &str) -> T {
             T::deserialize(&broken[key]).unwrap_or_default()
         }
@@ -761,14 +794,41 @@ impl List {
         items.truncate(MOST);
         // Apps have the revision there was.
         let rev = broken["rev"].as_u64().unwrap_or_default().max(now_ms());
+        let rev = rev.saturating_add(1);
+        let n = part::<u64>(broken, "next").max(1);
+        let again = Change {
+            n,
+            rev,
+            done: Done {
+                id,
+                did: "Made the side bar again of what could be read of it".to_string(),
+                by: By {
+                    kind: Who::Worker,
+                    device: None,
+                    session_id: None,
+                    harness: None,
+                },
+                at: now_ms(),
+                note: None,
+                undo_of: None,
+            },
+            skipped: Vec::new(),
+            asked: None,
+            whose: None,
+            quiet: true,
+            undone: false,
+            about: None,
+            stood: Vec::new(),
+            touched: Vec::new(),
+        };
         Some(Self {
             v: VERSION,
-            rev: rev.saturating_add(1),
+            rev,
             items,
             off: each(broken, "off"),
             last: BTreeMap::new(),
-            changes: Vec::new(),
-            next: part::<u64>(broken, "next").max(1),
+            changes: vec![again],
+            next: n.saturating_add(1),
             devices: each(broken, "devices"),
             extra: Map::new(),
         })
@@ -807,7 +867,7 @@ impl Change {
         self.undone
     }
 
-    /// The one that made the list, which has none to go back to.
+    /// One that made the list, or made it again: there is none to go back to.
     pub fn is_the_first(&self) -> bool {
         self.quiet && self.touched.is_empty()
     }
