@@ -40,3 +40,19 @@ it("leaves another worker's entry of the same name alone", async () => {
   await storePartChoice(id, 'ade:t3')
   expect(set).toHaveBeenCalledWith({ id, value: 'ade:t3' })
 })
+
+it("keeps only the console's hidden models out of Workers", () => {
+  const id = partEntries.hiddenModels
+  expect(
+    isOperatorConfiguration({ id, metadata: { iii_console: 'hidden-models' } }),
+  ).toBe(false)
+  expect(
+    isOperatorConfiguration({ id, metadata: { iii_console: 'part' } }),
+  ).toBe(true)
+  expect(
+    isOperatorConfiguration({
+      ...ours,
+      metadata: { iii_console: 'hidden-models' },
+    }),
+  ).toBe(true)
+})

@@ -4,22 +4,25 @@ import {
   setConfiguration,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 
-/** The entries that say which look of a part is drawn (parts.rs). */
+/** The picker preferences registered in parts.rs. */
 export const partEntries = {
   modelPicker: 'console-model-picker',
+  hiddenModels: 'console-hidden-models',
 } as const
 
 export function isPartConfiguration(entry: { id: string; metadata?: unknown }) {
   return (
-    Object.values<string>(partEntries).includes(entry.id) &&
     entry.metadata !== null &&
     typeof entry.metadata === 'object' &&
     'iii_console' in entry.metadata &&
-    entry.metadata.iii_console === 'part'
+    ((entry.id === partEntries.modelPicker &&
+      entry.metadata.iii_console === 'part') ||
+      (entry.id === partEntries.hiddenModels &&
+        entry.metadata.iii_console === 'hidden-models'))
   )
 }
 
-async function checkEntry(id: string) {
+export async function checkEntry(id: string) {
   const entry = await getConfigurationSchema(id)
   if (entry.id !== id || !isPartConfiguration(entry))
     throw new Error(`The entry ${id} belongs to another worker.`)
