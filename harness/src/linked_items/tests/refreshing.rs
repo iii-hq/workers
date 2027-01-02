@@ -296,7 +296,9 @@ async fn what_was_read_is_recorded_with_one_write_and_told_when_it_changed() {
     let ids = [open(1).id, open(2).id];
     assert_eq!(event["session_id"], "s");
     assert_eq!(event["item_ids"], json!(ids));
-    assert_eq!(event.as_object().unwrap().len(), 3, "{event}");
+    // Which items, and never how they stand.
+    let says: Vec<&String> = event.as_object().unwrap().keys().collect();
+    assert_eq!(says, ["event_id", "item_ids", "session_id", "timestamp"]);
 
     // The same answer again: only the time is new, and nobody has to know.
     let read_at = |fixture: &Fixture| fixture.links("s").standings[&ids[0]].read_at_ms;
