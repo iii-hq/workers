@@ -22,7 +22,7 @@ fn is_remote_scoped(id: String): Bool =
   !is_scoped_function(id) && tails(id).any(t => is_scoped_function(t)) || !carries_scoped_steps(id) && tails(id).any(t => carries_scoped_steps(t))
 
 /// The grants that a call may carry: none outside of the namespace that the function has by itself.
-fn session_grants_in(namespace: String, implicit: String, grants: String[]): String[] = if namespace == implicit { grants } else { [] }
+fn session_grants_in(c: PreCall, grants: String[]): String[] = if names_ours(c) { grants } else { [] }
 
 /// Puts the harness's own stamp on the arguments in place of whatever the model wrote there.
 fn stamp_scope(id: String, args: Json, root: String?, grants: String[], boundary: FilesystemBoundary): Json {

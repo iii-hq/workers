@@ -95,7 +95,7 @@ fn without_calls(r: TurnRecord, strategy: OutputStrategy, m: Message, cut: Bool)
 fn submitted(r: TurnRecord, strategy: OutputStrategy, c: PlannedCall): StepDone throws HarnessError execution { in_order } {
   const misfit = misfit_of(c.arguments, schema_in(strategy))
   append_result(r, c.id, c.function_id, { content: [said(misfit.or("result recorded"))], is_error: misfit != None, details: null }, {})
-  const next: TurnRecord = { ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, c.id, no_updates()) }
+  const next: TurnRecord = { ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, c.id, map()) }
   return misfit ?> { None => end_checked(next, c.arguments), Some(why) => ask_again(next, why, c.arguments, None) }
 }
 /// The reply made no call: its text is the result, or must hold it.

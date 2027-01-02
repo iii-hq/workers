@@ -1,43 +1,5 @@
 // The calls of a reply, one after the other: each is checked, answered or run, and written down before the next.
 
-const APPEND_TRIES = 10
-const APPEND_PAUSE = 250
-
-/// Writes a result down. Right after a restart the sessions may not be there yet.
-fn append_result(r: TurnRecord, call_id: String, id: String, d: ResultData, origin: Json) throws HarnessError execution { in_order } {
-  const message = result_message(call_id, id, consult_masked(r, d.content), d.details, d.is_error)
-  let tries = 1
-  while true {
-    append_message(r.session_id, message, Some(function_result_entry_id(r.turn_id, call_id)), None, Some(origin.and("turn_id", r.turn_id))) ?> {
-      Ok(_) => { return }
-      Err(e) => {
-        if tries >= APPEND_TRIES || !is_sessions_missing(e.message) { throw e }
-        log.warn("function result append raced dependency registration; retrying", { session_id: r.session_id, turn_id: r.turn_id, call_id, attempt: tries, error: e.message })
-      }
-    }
-    tries += 1
-    sleep(APPEND_PAUSE)
-  }
-}
-fn is_sessions_missing(message: String): Bool =
-  message.lower().starts_with("harness/dependency: session::append:") && ["function_not_found", "not connected", "timed out"].any(m => message.lower().contains(m))
-fn call_state(state: CallState, id: String?, namespace: String?): CallCheckpoint = { state, function_id: id, namespace, child_session_reused: false }
-fn with_call_done(r: TurnRecord, call_id: String): TurnRecord {
-  const before = r.calls.get(call_id)
-  return r.with_call(call_id, { ..call_state(Done, before.then(c => c.function_id), before.then(c => c.namespace)), entry_id: Some(function_result_entry_id(r.turn_id, call_id)) })
-}
-/// A call with its result: in the conversation first, then in the record.
-fn answered_call(r: TurnRecord, c: PlannedCall, s: Settled_, updates: Map<String, ContractRow>): TurnRecord throws HarnessError execution { in_order } {
-  append_result(r, c.id, c.function_id, s.result, s.origin)
-  return with_call_done({ ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, c.id, updates) }, c.id)
-}
-fn answer_and_store(r: TurnRecord, c: PlannedCall, s: Settled_): TurnRecord throws HarnessError execution { in_order } {
-  const done = answered_call(r, c, s, no_updates())
-  put_turn(done)
-  return done
-}
-fn plainly(d: ResultData): Settled_ = { result: d, origin: {} }
-
 // ── all of a step
 
 type StepCalls = { calls: PlannedCall[], content: ContentBlock[], stop_reason: StopReason, has_contract: Bool }
@@ -56,27 +18,39 @@ fn run_calls(turn_: TurnRecord, s: StepCalls): CallsRun throws HarnessError exec
 }
 fn went_on(r: TurnRecord): CallsRun = { record: r, stopped: false }
 
-/// A call on its way through the checks. `arguments`: as they were mended. `failures`: the key of the same call, should it fail again and again.
-type CallInHand = { call: PlannedCall, namespace: String, implicit: String, arguments: Json, changes: Repair[]?, description: String?, failures: String }
-fn is_ours(h: CallInHand, id: String): Bool = h.call.function_id == id && h.namespace == h.implicit
+fn answer_and_store(r: TurnRecord, c: PlannedCall, d: ResultData): CallsRun throws HarnessError { return stored(answered_call(r, c.id, c.function_id, plainly(d))) }
+fn stored(r: TurnRecord): CallsRun throws HarnessError {
+  put_turn(r)
+  return went_on(r)
+}
 
 fn run_call(r: TurnRecord, c: PlannedCall, s: StepCalls, grants: String[]): CallsRun throws HarnessError execution { in_order } {
   const before = r.calls.get(c.id).map(x => x.state)
   if before == Some(Done) || before == Some(Pending) { return went_on(r) }
-  if before == Some(Dispatched) { return went_on(answer_and_store(r, c, plainly(interrupted_result()))) }
+  if before == Some(Dispatched) { return answer_and_store(r, c, interrupted_result()) }
   const early = unusable_call(r, c, s) ?> { Some(d) => Some(d), None => not_permitted(r, c) }
-  early ?> { Some(d) => { return went_on(answer_and_store(r, c, plainly(d))) }, None => {} }
+  early ?> { Some(d) => { return answer_and_store(r, c, d) }, None => {} }
   const namespace = resolve_namespace(c.function_id, c.namespace)
   const failures = call_digest(namespace, c.function_id, c.arguments)
-  repeated_failure(r.failed_calls, failures, c.function_id) ?> { Some(d) => { return went_on(answer_and_store(r, c, plainly(d))) }, None => {} }
+  repeated_failure(r.failed_calls, failures, c.function_id) ?> { Some(d) => { return answer_and_store(r, c, d) }, None => {} }
   const description = call_description(s.content, c.id)
   const mended = reconcile(namespace, c.function_id, c.arguments, description)
-  const h = CallInHand {
-    call: c, namespace, implicit: resolve_namespace(c.function_id), arguments: mended.map(m => m.arguments).or(c.arguments), changes: mended.map(m => m.changes), description, failures,
+  const call_ = PreCall { step: r.step, call_id: c.id, function_id: c.function_id, namespace, arguments: mended.map(m => m.arguments).or(c.arguments), description }
+  const x = RunningCall { call: call_, named: c.namespace, changes: mended.map(m => m.changes), failures: Some(failures) }
+  if names_ours(call_) && (TURN_ANSWERS.contains(c.function_id) || reads_source(r, c.function_id)) { return stored(own_answer(r, x, s)) }
+  refused_target(r, x) ?> { Some(a) => { return answer_and_store(a.record, c, a.result) }, None => {} }
+  const reach = CallReach { root: r.options.filesystem_root(), grants: session_grants_in(call_, grants), boundary: filesystem_boundary(c.function_id, Some(r.options)) }
+  const aimed_ = stamped(call_, reach)
+  const done = carry_out(r, { ..x, call: aimed_ }, reach, limits_pre_call(r, aimed_, true))
+  return done ?> {
+    HasResult { record, moved_from } => {
+      put_turn(record)
+      mirror_moved_root(record, moved_from)
+      went_on(record)
+    }
+    IsHeld { record } => went_on(record)
+    CutOff { record } => { record: { ..record, abort: true }, stopped: true }
   }
-  if answers_itself(h) || is_ours(h, c.function_id) && reads_source(r, c.function_id) { return went_on(own_answer(r, h, s)) }
-  refused_target(r, h) ?> { Some(x) => { return went_on(answer_and_store(x.record, c, plainly(x.result))) }, None => {} }
-  return dispatch_call(r, h, grants)
 }
 fn unusable_call(r: TurnRecord, c: PlannedCall, s: StepCalls): ResultData? {
   if is_agent_call(c.function_id) { return Some(no_target_result(c.arguments)) }
@@ -94,40 +68,33 @@ fn not_permitted(r: TurnRecord, c: PlannedCall): ResultData? throws HarnessError
   return Some(denied_result(c.function_id, r.options.keeps_to_folder(), closest_permitted(namespace, c.function_id, policy, known), permitted_namespaces(c.function_id, policy, known)))
 }
 fn interrupted_result(): ResultData = { content: [said("interrupted: executed at most once, result unknown (restart during execution)")], is_error: true, details: { error: "interrupted" } }
-/// The engine can't reach the worker that runs it, so what it did is unknown, and not undone.
-fn stopped_result(id: String): ResultData {
-  const message = "${id} was stopped by the user before it returned. Its result was discarded and it may still be running on its worker: do not assume it completed, and do not assume its side effects were undone."
-  return { content: [said(message)], is_error: true, details: { error: "cancelled", cancelled_by: "user", message } }
-}
-
 // ── what the turn answers itself
 
 const ASK_ID = "harness::ask"
 const TURN_ANSWERS = [ASK_ID, SET_DESCRIPTION_ID, TODO_ID, AGENT_EXTEND_ID]
-fn answers_itself(h: CallInHand): Bool = h.namespace == h.implicit && TURN_ANSWERS.contains(h.call.function_id)
 type OwnAnswer = { record: TurnRecord, result: ResultData }
-fn own_answer(r: TurnRecord, h: CallInHand, s: StepCalls): TurnRecord throws HarnessError execution { in_order } {
-  const a = h.call.function_id ?> {
-    "harness::ask" => ask_answer(r, h, s.has_contract)
-    "harness::set-description" => OwnAnswer { record: r, result: describe_session(r.session_id, h.arguments) }
-    "harness::todo" => noting_failures(r, h, keep_todo(r.session_id, h.arguments))
-    "harness::agent::extend" => extend_answer(r, h)
-    _ => noting_failures(r, h, source_answer(r, h.call.function_id, h.arguments).or(denied_result(h.call.function_id, r.options.keeps_to_folder(), None, [])))
+fn own_answer(r: TurnRecord, x: RunningCall, s: StepCalls): TurnRecord throws HarnessError execution { in_order } {
+  const c = x.call
+  const a = c.function_id ?> {
+    "harness::ask" => ask_answer(r, c, s.has_contract)
+    "harness::set-description" => OwnAnswer { record: r, result: describe_session(r.session_id, c.arguments) }
+    "harness::todo" => noting_failures(r, x, keep_todo(r.session_id, c.arguments))
+    "harness::agent::extend" => extend_answer(r, x)
+    _ => noting_failures(r, x, source_answer(r, c.function_id, c.arguments).or(denied_result(c.function_id, r.options.keeps_to_folder(), None, [])))
   }
-  const settled_ = settle_result(plainly(a.result), a.record, h.changes, h.namespace, h.call.function_id, h.arguments)
   // The longer prompt is stored before the model is told of it.
   if a.record.options != r.options { put_turn(a.record) }
-  return answer_and_store(a.record, h.call, settled_)
+  return answered_call(a.record, c.call_id, c.function_id, settle_result(plainly(a.result), a.record, x.changes, c.namespace, c.function_id, c.arguments))
 }
-fn noting_failures(r: TurnRecord, h: CallInHand, d: ResultData): OwnAnswer = { record: { ..r, failed_calls: with_call_result(r.failed_calls, h.failures, d) }, result: d }
+fn noting_failures(r: TurnRecord, x: RunningCall, d: ResultData): OwnAnswer = { record: with_failure(r, x, d), result: d }
 /// Every ask that is decided uses up the one of its step, so the model always sees why the first was refused.
-fn ask_answer(r: TurnRecord, h: CallInHand, has_contract: Bool): OwnAnswer throws HarnessError execution { in_order } {
+fn ask_answer(r: TurnRecord, c: PreCall, has_contract: Bool): OwnAnswer throws HarnessError execution { in_order } {
   const seen = { ..r, ask_seen_step: Some(r.step) }
-  return decide_ask(r.depth, has_contract, r.ask_seen_step == Some(r.step), h.arguments) ?> {
+  return decide_ask(r.depth, has_contract, r.ask_seen_step == Some(r.step), c.arguments) ?> {
     NotShown { why } => OwnAnswer { record: seen, result: { content: [said(why)], is_error: true, details: null } }
     Show { request } => {
-      accept_card(r.session_id, r.turn_id, h.call.id, request, {}, None)
-      OwnAnswer { record: { ..seen, ask_step: Some(r.step) }, result: { content: [said(AWAITING)], is_error: false, details: ask_shown(r.session_id, r.turn_id, h.call.id, request) } }
+      accept_card(r.session_id, r.turn_id, c.call_id, request, {}, None)
+      OwnAnswer { record: { ..seen, ask_step: Some(r.step) }, result: { content: [said(AWAITING)], is_error: false, details: ask_shown(r.session_id, r.turn_id, c.call_id, request) } }
     }
   }
 }
@@ -146,118 +113,31 @@ fn keep_todo(session_id: String, arguments: Json): ResultData {
   const stored = keep_or_drop_todo(session_id, carried(before, list)) ?> { Ok(_) => None, Err(e) => Some(e.message) }
   return stored ?> { Some(why) => todo_not_saved(why), None => todo_result(list) }
 }
-fn extend_answer(r: TurnRecord, h: CallInHand): OwnAnswer {
-  const profile = decide_extend(r.options, h.arguments) ?> {
-    ExtendRefused { why } => { return noting_failures(r, h, extend_refused(why)) }
-    ExtendedBefore { answer } => { return noting_failures(r, h, extend_result(answer)) }
+fn extend_answer(r: TurnRecord, x: RunningCall): OwnAnswer {
+  const profile = decide_extend(r.options, x.call.arguments) ?> {
+    ExtendRefused { why } => { return noting_failures(r, x, extend_refused(why)) }
+    ExtendedBefore { answer } => { return noting_failures(r, x, extend_result(answer)) }
     ExtendWith { profile } => profile
   }
   return resolve_extension(profile, compiled(r.options.functions), r.options.preloaded_contracts, r.options.skill_context != None) ?> {
     Ok(a) => {
       const e = extended_by(r.options, a)
-      noting_failures({ ..r, options: e.options }, h, extend_result(e.answer))
+      noting_failures({ ..r, options: e.options }, x, extend_result(e.answer))
     }
-    Err(e) => noting_failures(r, h, extend_refused(e.message))
+    Err(e) => noting_failures(r, x, extend_refused(e.message))
   }
 }
 
 // ── what can't run at all
 
 /// Refused before any hook: an approval must not wait for a call that can never run.
-fn refused_target(r: TurnRecord, h: CallInHand): OwnAnswer? {
-  const id = h.call.function_id
-  const gate = if h.namespace != h.implicit && approval_gate_bound() { Some(approval_gate_calls_namespaces()) } else { None }
-  return old_gate_refusal(id, h.namespace, h.implicit, gate) ?> {
-    Some(d) => Some({ record: r, result: d })
-    None => unregistered_call(r, h).map(d => noting_failures(r, h, d))
-  }
+fn refused_target(r: TurnRecord, x: RunningCall): OwnAnswer? = gate_refusal(x.call) ?> {
+  Some(d) => Some({ record: r, result: d })
+  None => unregistered_call(r, x.call).map(d => noting_failures(r, x, d))
 }
 /// The list of functions can be late, so only the engine's own word refuses.
-fn unregistered_call(r: TurnRecord, h: CallInHand): ResultData? {
-  const id = h.call.function_id
-  if is_harness_control(id) || !function_known_absent(id) || !function_not_found(h.namespace, id) { return None }
-  return Some(unregistered_result(id, h.namespace, closest_permitted(h.namespace, id, r.options.functions, functions_snapshot())))
-}
-
-// ── the rest runs over the mesh
-
-fn dispatch_call(r: TurnRecord, h: CallInHand, grants: String[]): CallsRun throws HarnessError execution { in_order } {
-  const id = h.call.function_id
-  const boundary = filesystem_boundary(id, Some(r.options))
-  const own_grants = session_grants_in(h.namespace, h.implicit, grants)
-  const root = filesystem_root(r.options)
-  const asked_ = PreCall { step: r.step, call_id: h.call.id, function_id: id, namespace: h.namespace, arguments: stamp_scope(id, h.arguments, root, own_grants, boundary), description: h.description }
-  return limits_pre_call(r, asked_, true) ?> {
-    Continue { arguments, annotations } => run_passed(r, h, { ..asked_, arguments: stamp_scope(id, arguments, root, own_grants, boundary) }, annotations)
-    Deny { why } => went_on(answer_and_store(r, h.call, with_repairs(plainly(hook_denied(why)), h.changes, id)))
-    Held { held_by, arguments } => went_on(parked_call(r, h, held_by, arguments))
-  }
-}
-fn parked_call(r: TurnRecord, h: CallInHand, held_by: String, arguments: Json): TurnRecord throws HarnessError {
-  const held = r.with_call(h.call.id, { ..call_state(Pending, Some(h.call.function_id), h.call.namespace), held_by: Some(held_by), held_arguments: Some(arguments), reconciled: h.changes, pending_at: Some(now()) })
-  put_turn(held)
-  return held
-}
-fn run_passed(r: TurnRecord, h: CallInHand, call_: PreCall, annotations: Map<String, Json>): CallsRun throws HarnessError execution { in_order } {
-  if is_ours(h, "harness::spawn") { return went_on(spawn_in_step(r, h, call_, annotations)) }
-  if is_ours(h, "coder::update-file") { check_before_edit(r, call_.arguments) }
-  const sent = r.with_call(h.call.id, call_state(Dispatched, Some(h.call.function_id), h.call.namespace))
-  put_turn(sent)
-  const raw = invoke_unless_stopped(sent, call_, h.call.namespace) ?> {
-    Some(d) => d
-    None => {
-      const told = append_stopped(sent, call_)
-      return { record: { ..told, abort: true }, stopped: true }
-    }
-  }
-  return run_post_call(sent, call_, raw) ?> {
-    HeldBack { held_by } => went_on(parked_call(sent, h, held_by, call_.arguments))
-    Kept_ { result, annotations: later, root } => went_on(keep_result(sent, h, call_, raw, { result, origin: annotations.merge(later) }, root))
-  }
-}
-fn keep_result(r: TurnRecord, h: CallInHand, call_: PreCall, raw: ResultData, s: Settled_, root: String?): TurnRecord throws HarnessError execution { in_order } {
-  const id = h.call.function_id
-  const prepared = if id == FUNCTIONS_INFO { prepare_info_result(h.call.id, call_.arguments, s.result, r.function_contract_ledger, raw == s.result) } else { Prepared { result: s.result, updates: no_updates() } }
-  const noted = { ..r, failed_calls: with_call_result(r.failed_calls, h.failures, prepared.result) }
-  const told = settle_result({ ..s, result: prepared.result }, noted, h.changes, h.namespace, id, h.arguments)
-  const moved = moved_to(noted, told.result, root)
-  append_result(moved.record, h.call.id, id, moved.result, told.origin)
-  if h.namespace == h.implicit { record_file_result(r.session_id, id, call_.arguments, moved.result, function_result_entry_id(r.turn_id, h.call.id), filesystem_root(moved.record.options)) }
-  const done = with_call_done({ ..moved.record, function_contract_ledger: with_contract_updates(r.function_contract_ledger, h.call.id, prepared.updates) }, h.call.id)
-  put_turn(done)
-  moved.from ?> { Some(f) => mirror_moved_root(done, f), None => {} }
-  return done
-}
-fn spawn_in_step(r: TurnRecord, h: CallInHand, call_: PreCall, annotations: Map<String, Json>): TurnRecord throws HarnessError execution { in_order } {
-  const spawned = spawn_from_turn(r, h.call.id, call_.arguments, false)
-  const child = spawned ?> { Child { child } => Some(child), NotSpawned => None }
-  const result = spawned ?> { Child { child } => spawned_result(child), NotSpawned { result } => result }
-  const s = settle_result({ result, origin: annotations }, r, h.changes, h.namespace, h.call.function_id, h.arguments)
-  const done = answered_call(r, h.call, s, no_updates()).with_call(h.call.id, {
-    ..call_state(Done, Some(h.call.function_id), h.call.namespace), entry_id: Some(function_result_entry_id(r.turn_id, h.call.id)),
-    child_session_id: child.map(x => x.session_id), child_turn_id: child.map(x => x.turn_id), child_session_reused: child.map(x => x.reused).or(false),
-  })
-  put_turn(done)
-  return done
-}
-
-// ── a call that a stop can cut off
-
-/// A target that never answers would keep the turn of the session, which the stop waits for. So the call runs aside, and a stop leaves it there.
-fn invoke_unless_stopped(r: TurnRecord, c: PreCall, namespace: String?): ResultData? execution { in_order } {
-  const by = AgentCaller { session_id: r.session_id, policy: r.options.functions, holds_lock: true }
-  // These write by themselves, and are quick: they must not be cut off halfway.
-  if c.namespace == resolve_namespace(c.function_id) && is_locally_intercepted(c.function_id, c.arguments, r.session_id, true) { return Some(invoke_for_agent(by, c.function_id, namespace, c.arguments)) }
-  if is_fired(r.turn_id) { return None }
-  const answer: Mailbox<ResultData> = mailbox()
-  using waiting = answer then waiting.close()
-  wake_on_stop(r.turn_id, answer.name)
-  invoke_for(answer, by, c, namespace) with { wait: false }
-  while !is_fired(r.turn_id) { answer.take(int(config.dispatch_timeout_ms)) ?> { Some(d) => { return Some(d) }, None => {} } }
-  return None
-}
-fn invoke_for(answer: Mailbox<ResultData>, by: AgentCaller, c: PreCall, namespace: String?) { answer.put(invoke_for_agent(by, c.function_id, namespace, c.arguments)) }
-fn append_stopped(r: TurnRecord, c: PreCall): TurnRecord throws HarnessError execution { in_order } {
-  append_result(r, c.call_id, c.function_id, stopped_result(c.function_id), {})
-  return with_call_done({ ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, c.call_id, no_updates()) }, c.call_id)
+fn unregistered_call(r: TurnRecord, c: PreCall): ResultData? {
+  const id = c.function_id
+  if is_harness_control(id) || !function_known_absent(id) || !function_not_found(c.namespace, id) { return None }
+  return Some(unregistered_result(id, c.namespace, closest_permitted(c.namespace, id, r.options.functions, functions_snapshot())))
 }

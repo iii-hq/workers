@@ -1,0 +1,165 @@
+// The way of one call: what the hooks said of it, over the mesh, and its result into the conversation. A step takes its calls this way, and
+// so does a held call that is let go.
+
+/// `named`: the namespace that the model gave. `changes`: how its arguments were mended. `failures`: the key of the same call, should it fail
+/// again and again. `by_gate`: the approval gate let it go.
+type RunningCall = { call: PreCall, named: String?, changes: Repair[]?, failures: String?, by_gate: Bool = false }
+/// The files that a call may reach.
+type CallReach = { root: String?, grants: String[], boundary: FilesystemBoundary }
+fn stamped(c: PreCall, to: CallReach): PreCall = { ..c, arguments: stamp_scope(c.function_id, c.arguments, to.root, to.grants, to.boundary) }
+/// No other namespace was named than the one that the id means here.
+fn names_ours(c: PreCall): Bool = c.namespace == resolve_namespace(c.function_id)
+/// An old gate never sees the namespace, so it would allow another function than the one that runs.
+fn gate_refusal(c: PreCall): ResultData? {
+  const implicit = resolve_namespace(c.function_id)
+  const gate = if c.namespace != implicit && approval_gate_bound() { Some(approval_gate_calls_namespaces()) } else { None }
+  return old_gate_refusal(c.function_id, c.namespace, implicit, gate)
+}
+
+enum CarriedOut {
+  /// Its result is in the conversation, and the caller stores the record. `moved_from`: the folder that the session left.
+  HasResult { record: TurnRecord, moved_from: String? }
+  /// A hook holds it. That is stored.
+  IsHeld { record: TurnRecord }
+  /// The person stopped the turn meanwhile. The caller stores the record.
+  CutOff { record: TurnRecord }
+}
+fn carry_out(r: TurnRecord, x: RunningCall, reach: CallReach, told: PreCallOutcome): CarriedOut throws HarnessError = told ?> {
+  Continue { arguments, annotations } => run_passed(r, { ..x, call: stamped({ ..x.call, arguments }, reach) }, annotations)
+  Deny { why } => HasResult { record: answered_call(r, x.call.call_id, x.call.function_id, with_repairs(plainly(hook_denied(why)), x.changes, x.call.function_id)) }
+  Held { held_by, arguments } => IsHeld { record: held_call(r, x, held_by, arguments) }
+}
+fn held_call(r: TurnRecord, x: RunningCall, held_by: String, arguments: Json): TurnRecord throws HarnessError {
+  const at = now()
+  const c = { ..call_state(Pending, Some(x.call.function_id), x.named), held_by: Some(held_by), held_arguments: Some(arguments), reconciled: x.changes, pending_at: Some(at) }
+  const held = { ..r.with_call(x.call.call_id, c), updated_at: at }
+  put_turn(held)
+  return held
+}
+fn run_passed(r: TurnRecord, x: RunningCall, annotations: Map<String, Json>): CarriedOut throws HarnessError execution { in_order } {
+  const c = x.call
+  if names_ours(c) && c.function_id == "coder::update-file" { check_before_edit(r, c.arguments) }
+  // Stored before it runs: after a crash it is not run a second time.
+  const sent = r.with_call(c.call_id, call_state(Dispatched, Some(c.function_id), x.named))
+  put_turn(sent)
+  if names_ours(c) && c.function_id == "harness::spawn" { return HasResult { record: spawn_call(sent, x, annotations) } }
+  const raw = invoke_unless_stopped(sent, c, x.named) ?> {
+    Some(d) => d
+    None => { return CutOff { record: answered_call(sent, c.call_id, c.function_id, plainly(stopped_result(c.function_id))) } }
+  }
+  return run_post_call(sent, c, raw) ?> {
+    HeldBack { held_by } => IsHeld { record: held_call(sent, x, held_by, c.arguments) }
+    Kept_ { result, annotations: later, root } => with_result(sent, x, raw, { result, origin: annotations.merge(later) }, root)
+  }
+}
+/// `raw`: the result before the hooks. `root`: the folder that one of them moved the session to.
+fn with_result(r: TurnRecord, x: RunningCall, raw: ResultData, s: Settled_, root: String?): CarriedOut throws HarnessError execution { in_order } {
+  const c = x.call
+  const id = c.function_id
+  const prepared = if id == FUNCTIONS_INFO { prepare_info_result(c.call_id, c.arguments, s.result, r.function_contract_ledger, raw == s.result) } else { Prepared { result: s.result, updates: map() } }
+  const noted = with_failure(r, x, prepared.result)
+  const told = settle_result({ ..s, result: prepared.result }, noted, x.changes, c.namespace, id, c.arguments.without(FS_SCOPE))
+  const moved = moved_to(noted, told.result, root)
+  const record = answered_call(moved.record, c.call_id, id, { ..told, result: moved.result }, prepared.updates)
+  if names_ours(c) { record_file_result(r.session_id, id, c.arguments, moved.result, function_result_entry_id(r.turn_id, c.call_id), record.options.filesystem_root()) }
+  return HasResult { record, moved_from: moved.from }
+}
+fn with_failure(r: TurnRecord, x: RunningCall, d: ResultData): TurnRecord = x.failures ?> { Some(key) => { ..r, failed_calls: with_call_result(r.failed_calls, key, d) }, None => r }
+fn spawn_call(r: TurnRecord, x: RunningCall, annotations: Map<String, Json>): TurnRecord throws HarnessError execution { in_order } {
+  const c = x.call
+  const spawned = spawn_from_turn(r, c.call_id, c.arguments, x.by_gate)
+  const child = spawned ?> { Child { child } => Some(child), NotSpawned => None }
+  const result = spawned ?> { Child { child } => spawned_result(child), NotSpawned { result } => result }
+  const done = answered_call(r, c.call_id, c.function_id, settle_result({ result, origin: annotations }, r, x.changes, c.namespace, c.function_id, c.arguments))
+  return done.with_call(c.call_id, {
+    ..call_state(Done, Some(c.function_id), x.named), entry_id: Some(function_result_entry_id(r.turn_id, c.call_id)),
+    child_session_id: child.map(s => s.session_id), child_turn_id: child.map(s => s.turn_id), child_session_reused: child.map(s => s.reused).or(false),
+  })
+}
+
+// ── a result into the conversation
+
+const APPEND_TRIES = 10
+const APPEND_PAUSE = 250
+
+/// Writes a result down. Right after a restart the sessions may not be there yet.
+fn append_result(r: TurnRecord, call_id: String, id: String, d: ResultData, origin: Json) throws HarnessError execution { in_order } {
+  const message = result_message(call_id, id, consult_masked(r, d.content), d.details, d.is_error)
+  let tries = 1
+  while true {
+    append_message(r.session_id, message, Some(function_result_entry_id(r.turn_id, call_id)), None, Some(origin.and("turn_id", r.turn_id))) ?> {
+      Ok(_) => { return }
+      Err(e) => {
+        if tries >= APPEND_TRIES || !is_sessions_missing(e.message) { throw e }
+        log.warn("function result append raced dependency registration; retrying", { session_id: r.session_id, turn_id: r.turn_id, call_id, attempt: tries, error: e.message })
+      }
+    }
+    tries += 1
+    sleep(APPEND_PAUSE)
+  }
+}
+fn is_sessions_missing(message: String): Bool =
+  message.lower().starts_with("harness/dependency: session::append:") && ["function_not_found", "not connected", "timed out"].any(m => message.lower().contains(m))
+fn call_state(state: CallState, id: String?, namespace: String?): CallCheckpoint = { state, function_id: id, namespace, child_session_reused: false }
+fn with_call(r: TurnRecord, call_id: String, c: CallCheckpoint): TurnRecord {
+  let calls = r.calls
+  calls.set(call_id, c)
+  return { ..r, calls }
+}
+fn with_call_done(r: TurnRecord, call_id: String): TurnRecord =
+  r.with_call(call_id, { ..r.calls.get(call_id).or(call_state(Done, None, None)).let_loose(), state: Done, entry_id: Some(function_result_entry_id(r.turn_id, call_id)) })
+fn let_loose(c: CallCheckpoint): CallCheckpoint = { ..c, held_by: None, held_arguments: None, reconciled: None, pending_at: None }
+/// A call with its result: in the conversation first, then in the record.
+fn answered_call(r: TurnRecord, call_id: String, id: String, s: Settled_, updates: Map<String, ContractRow> = map()): TurnRecord throws HarnessError execution { in_order } {
+  append_result(r, call_id, id, s.result, s.origin)
+  return with_call_done({ ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, call_id, updates) }, call_id)
+}
+fn plainly(d: ResultData): Settled_ = { result: d, origin: {} }
+
+// ── a call that a stop can cut off
+
+/// A target that never answers would keep the turn of the session, which the stop waits for. So the call runs aside, and a stop leaves it there.
+fn invoke_unless_stopped(r: TurnRecord, c: PreCall, namespace: String?): ResultData? execution { in_order } {
+  const by = AgentCaller { session_id: r.session_id, policy: r.options.functions, holds_lock: true }
+  // These write by themselves, and are quick: they must not be cut off halfway.
+  if c.namespace == resolve_namespace(c.function_id) && is_locally_intercepted(c.function_id, c.arguments, r.session_id, true) { return Some(invoke_for_agent(by, c.function_id, namespace, c.arguments)) }
+  if is_fired(r.turn_id) { return None }
+  const answer: Mailbox<ResultData> = mailbox()
+  using waiting = answer then waiting.close()
+  wake_on_stop(r.turn_id, answer.name)
+  invoke_for(answer, by, c, namespace) with { wait: false }
+  while !is_fired(r.turn_id) { answer.take(int(config.dispatch_timeout_ms)) ?> { Some(d) => { return Some(d) }, None => {} } }
+  return None
+}
+fn invoke_for(answer: Mailbox<ResultData>, by: AgentCaller, c: PreCall, namespace: String?) { answer.put(invoke_for_agent(by, c.function_id, namespace, c.arguments)) }
+/// The engine can't reach the worker that runs it, so what it did is unknown, and not undone.
+fn stopped_result(id: String): ResultData {
+  const message = "${id} was stopped by the user before it returned. Its result was discarded and it may still be running on its worker: do not assume it completed, and do not assume its side effects were undone."
+  return { content: [said(message)], is_error: true, details: { error: "cancelled", cancelled_by: "user", message } }
+}
+
+// ── the folder that a hook moved the session to
+
+type Moved = { record: TurnRecord, result: ResultData, from: String? }
+/// A failed call, a relative path and a session without a folder never move it.
+fn moved_to(r: TurnRecord, d: ResultData, proposed: String?): Moved {
+  const stays = Moved { record: r, result: d }
+  const before = filesystem_root(r.options) ?> { Some(b) => b, None => { return stays } }
+  const root = proposed.filter(p => !d.is_error && p.starts_with("/") && p != before) ?> { Some(p) => p, None => { return stays } }
+  if r.calls.values().any(c => c.state == Pending && c.held_by != None) {
+    const why = "The session's working directory did not move to ${root}: another call of this turn is awaiting approval. Use absolute paths or `cwd` to work there."
+    return { ..stays, result: { ..d, content: d.content.concat([said(why)]) } }
+  }
+  return { record: { ..r, options: with_root(r.options, root), failed_calls: map() }, result: d, from: Some(before) }
+}
+/// `moved_from` is there for a client, which compares it with the folder it shows before it follows.
+fn mirror_moved_root(r: TurnRecord, moved_from: String?) {
+  const from = moved_from ?> { Some(f) => f, None => { return } }
+  const root = filesystem_root(r.options) ?> { Some(x) => x, None => { return } }
+  mirror_root(r.session_id, { root, moved_from: from }) ?> { Ok(_) => {}, Err(e) => log.warn("could not mirror the moved working directory into session metadata", { session_id: r.session_id, error: e.message }) }
+}
+fn mirror_root(session_id: String, scope: Json) throws HarnessError {
+  let about = session_metadata(session_id).or(map())
+  about.set(FS_SCOPE, scope)
+  set_metadata(session_id, about)
+}
