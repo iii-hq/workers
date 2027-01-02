@@ -79,6 +79,8 @@ A server name matches `^[a-z0-9][a-z0-9-]{0,23}$`. Each entry is checked on its 
 
 An entry with `command` instead of `url` runs a local process: see stdio servers below.
 
+Beside `mcpServers` the value may hold `answer_first`, the functions that see a server's form before a person does: see [Functions that are asked first](#functions-that-are-asked-first).
+
 **References.** `secret://NAME` reads the vault; `env://NAME` reads the secrets worker's env store (the project's `.env`, or the secrets worker's own environment). `NAME` matches `^[A-Za-z_][A-Za-z0-9_.-]{0,127}$`. A reference is the whole value, never part of a longer string: `"Bearer secret://X"` is a literal, and a literal is refused where a credential belongs. The secret must be shared with `mcp-client` (`"consumers": ["mcp-client"]`).
 
 `${VAR}` is rejected anywhere in an entry: write `env://VAR` instead. Unknown fields are ignored, and `mcp-client::config::validate` reports each one as a warning, so an entry copied from another client still loads. `headersHelper` is never run.
@@ -97,6 +99,8 @@ An entry with `command` instead of `url` runs a local process: see stdio servers
 | `needs_login` | The server asks for a sign-in, or its stored session ended or was signed out | a sign-in finishes, or the entry changes |
 
 A server that leaves `ready` keeps its functions registered. Until it is back, a call answers `` `<server>` MCP unavailable (`<state>`) `` with how long it has been so.
+
+**Protocol version.** An http server is asked with `server/discover` whether it speaks MCP 2026-07-28, and is spoken to in it when it does. Any other server gets the `initialize` it always got. So does one that has not answered within 3 s: once it took the `initialize` it is not asked again until Reconnect or a change of its entry, and if it refused it, the next try waits longer for its answer. One that answered `server/discover` before and now reports an internal error counts as down and is tried again, until Reconnect, a sign-in or a changed secret starts afresh. A stdio server always gets the `initialize`.
 
 **Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
@@ -296,7 +300,7 @@ The same path works when the http worker is not installed. The worker then logs 
 
 **What is stored, and where.**
 
-- A signed-in session is one vault secret per server, `MCP_CLIENT_<SERVER>_OAUTH` (the server name upper-cased, `-` as `_`), readable only by `mcp-client`. A `client_credentials` token is never stored: it stays in the worker's memory.
+- A signed-in session is one vault secret per server, `MCP_CLIENT_<SERVER>_OAUTH` (the server name upper-cased, `-` as `_`), readable only by `mcp-client`. It holds an id of the sign-in, `generation`, that a token refresh keeps and a new sign-in replaces: a connection made with one sign-in never uses the tokens of another. A `client_credentials` token is never stored: it stays in the worker's memory.
 - Sign out (`mcp-client::login::sign-out`) clears the stored session. It does not revoke it at the provider.
 - Removing a server clears its session; disabling it does not.
 - Without `client_id` or `client_metadata_url`, each sign-in registers a new client with the provider.
@@ -329,6 +333,71 @@ The worker announces the [MCP Apps](https://modelcontextprotocol.io/extensions/a
 
 The worker does not show views itself.
 
+## Calls that wait for a person
+
+A server may want a person to approve or complete a tool call before it runs, as Google's Workspace servers do for sending mail, sharing and trashing. In MCP 2026-07-28 it then answers the call with a form (`input_required`), and the client repeats the call with the person's answer.
+
+- A server that speaks MCP 2026-07-28 (see [Configuration](#configuration)) is told that the worker shows forms. No other server is.
+- A call that needs a form returns an error at once: `waiting_for_person: nothing was done yet`. The form waits on the MCP client page. The worker never answers it by itself, and an agent cannot; a function you name in `answer_first` can decline it (see below).
+- `mcp-client::forms::list` returns the open forms. `mcp-client::forms::answer` takes `{id, action, content}`: `accept` with the values as `content.<part>.<field>`, checked against the form, or `decline` or `cancel` without them.
+
+```bash
+iii call mcp-client::forms::answer --json '{"id": "<id>", "action": "accept", "content": {"approval_choice": {"approval_choice": "ALLOW_ONCE"}}}'
+```
+
+```json
+{"outcome": "done", "message": null, "result": {"content": [{"type": "text", "text": "…"}]}}
+```
+
+- An answer goes out with the call's own arguments, only as the account that was asked, and never to a server that is connected without forms by then: it would take the answer, a refusal too, for the bare call. The server reads it once at most: it is sent again only after a 401, with the credential renewed, as any call is.
+- `outcome` is `done`, `failed`, `asked_again` (the server wants one more form, five at most for one call), `not_sent` (the answer did nothing; `message` says why and whether the form stays open) or `unknown`: the answer went out and no usable reply came within 120 s, or the server answered 429. Check before calling the tool again; the worker does not.
+- A form is dropped when the entry changes, is removed or loses its approval, when a value behind one of its references changes, when someone signs out, and when a new sign-in succeeds, whoever signs in. A sign-in that is started, cancelled or refused drops nothing, and neither does a reconnect. When the vault does not say whether it stored a new session, the server connects again and goes by what the vault holds.
+- The same call made again while its form is open (same tool, same arguments) is not sent to the server and opens no second form: it answers `waiting_for_person` too, or `waiting_for_outcome` while an answer is on its way.
+- When the call came from a chat, the chat is told that the form was answered and how the call ended, or that it expired or was dropped, in this worker's own words. While no harness is there to take that message, the worker tries again for about twelve minutes, from memory. The result itself goes to whoever answered and is not kept: the page shows it until it is closed or reloaded.
+- The worker's log keeps each answer: a line with the outcome `sending` before it goes out, and one with what came of it. Both have the form's id, the server, the tool, the stored sign-in's id where there is one, the action, and `by`, the connection the answer came through as the engine names it. No person is named: the MCP client page is `browser:` and a random id. `sending` without a second line means that the worker died and the outcome is unknown; a second line alone, that nothing was sent. Nothing of the arguments, the form or the values is in them. They are at level `info`, so `RUST_LOG=warn` leaves them out.
+- Forms are kept in the worker's memory only, 20 per server at most, for seven days by the clock. A restart loses them, and the call has to be made again.
+- The forms of a managed account are listed for, and answered by, the worker that manages it alone. The MCP client page does not show them.
+- `mcp-client::on-forms-changed` is raised when a form opens and when it is answered, expires or is dropped, with its id, server and tool and nothing it says.
+- Text, choices, several choices, numbers, whole numbers and yes/no fields are supported. A request to open a web page, a field of another kind and a server that only asks for the call to be repeated later are refused with the reason. A default the server suggests is not shown. A choice the server describes in a way this client cannot read, such as values that are not text or options without titles, is shown as a plain field. The server still checks the answer.
+- `mcp-client::managed::invoke` never waits for a person: it answers `TOOL_REFUSED`.
+
+### Functions that are asked first
+
+`answer_first` in this worker's configuration entry names functions that get a server's form before a person is asked. Each may decline it or leave it to the person. None can accept one: that is for a person. Without the list, or with an empty one, every form waits for a person.
+
+```json
+{"mcpServers": {…}, "answer_first": [
+  {"function_id": "policy::outgoing-mail", "servers": ["google-mail"], "tools": ["send_message"], "timeout_ms": 2000}
+]}
+```
+
+**None of it counts until a person approved the list**, as with a server's entry: whoever may write the configuration must not name who sees these forms and declines them in your place. Read the list with its fingerprint, then approve exactly that one:
+
+```bash
+iii call mcp-client::answer-first::get
+iii call mcp-client::answer-first::approve --json '{"fingerprint": "<fingerprint>"}'
+```
+
+A changed list has to be approved again, and one that was taken out loses its approval. Until then every form waits for a person, and the worker's log says so. The approval stands with those of the servers in the vault secret `MCP_CLIENT_APPROVALS`.
+
+| Field | Meaning |
+|---|---|
+| `function_id` | The function to call, in this worker's namespace. Not an `mcp::*` or `mcp-client::*` function. |
+| `servers` | Only the forms of these servers; `*` stands for any text. Without it, those of every server in `mcpServers`. |
+| `tools` | Only the forms of these tools, by the name the server gives them; `*` stands for any text. Without it, those of every tool. |
+| `timeout_ms` | How long it has, 5000 by default and 30000 at most. |
+
+All functions that match are called at the same time with `{server, tool, parts}`, where `parts` has the texts and fields as `mcp-client::forms::list` shows them. The call's arguments are not in it. The answer is `{action, reason}`:
+
+- `decline` ends the call: the server is told, and the caller gets the function's id and its `reason`, cut at 500 characters. One is enough, whatever the others say.
+- `ask` leaves the form to the person. So does no answer, an error, a late answer, an `accept` and one that cannot be read.
+
+When a function declines, no form opens and `mcp-client::on-forms-changed` is not raised. A further form of the same call goes to the functions first too, also when a person answered the one before. If the server is not connected any more or turns the refusal away unread, the call fails and nothing was done. The log has the same two lines as for a person's answer, with `function` and its id in place of `by`; a form that never opened has an id there that is listed nowhere.
+
+A list with a mistake in it, such as an unknown field, is not used at all: the worker logs an error and every form waits for a person. Every other change takes effect once it is approved and reconnects nothing; a function taken off the list is asked no more at once. The forms of managed accounts are never sent to these functions.
+
+Name only functions of workers you run yourself: they see what the server asks.
+
 ## Resources and prompts
 
 - A server that advertises `resources` gets `mcp::<server>::resources::list` and `mcp::<server>::resources::read`, and `mcp::<server>::resources::templates` when it lists a resource template.
@@ -349,10 +418,12 @@ The page has three columns, and their heads spell the function id: `mcp::` over 
 | Column | Shows | Answers |
 |---|---|---|
 | 1, `mcp::` | Every configured server with a state dot, one line of state (`mcp.linear.app · API key`, `stdio · pid 48213`, "Needs sign-in"), and its tool count or the one action that fixes it | Which servers work, and what to do about each one that does not |
-| 2, `<server>::` | The pinned rows Connection, Process (stdio only) and Agent access, then the groups Tools, Resources and Prompts with a search field and a count. A tool that writes carries a "Writes" or "Destructive" chip. | What the server offers, under which ids, and what agents may call on it without asking |
+| 2, `<server>::` | The pinned rows Forms (while a call waits for a person), Connection, Process (stdio only) and Agent access, then the groups Tools, Resources and Prompts with a search field and a count. A tool that writes carries a "Writes" or "Destructive" chip. | What the server offers, under which ids, and what agents may call on it without asking |
 | 3, `<function>` | The selected function's description, its inputs and a Test tab, or the selected pinned row's view | What a function does, and what it returns for real inputs |
 
 **Test** calls the real `mcp::*` function. Run tool sends the form's payload; a tool that writes asks first, with the payload shown, and the note under the button says whether the server marked the tool or its name was guessed. The result shows its time, size and blocks, with the raw reply behind a disclosure. Under it, a CLI line with the same payload (`iii call mcp::linear::list_issues limit=5`) copies to the clipboard. `resources::read` replaces the form with a uri field and a picker over `resources::list`; a template puts its text into the field with the first `{variable}` selected for you to fill in. A prompt shows its arguments as a form, and Get prompt shows the messages with their roles. Mod+Enter runs all three.
+
+**When a call waits for a person**, the server's row in column 1 carries Answer with the number of its forms, and the status bar counts all that can still be answered. The form's own choices are its buttons when it asks one thing; otherwise its fields are filled in and sent. None is chosen in advance, and Decline is always there. What the call returned then shows in place of the form. The server's own words are shown as plain text.
 
 **When a server is broken**, its row in column 1 carries the one next step: Sign in, Update key, Share, Fix, Retry, Restart, Review or Turn on. Pressing it selects the server and its Connection view in column 3, where the stage track (Config, Approval, Secret, Connect, Authorize, Tools) shows how far the connection got. Column 2 says what is wrong in a panel above Connection, with the worker's own error text. A ready server whose approval-gate rules let an agent run one of its writes without asking carries Review access instead, which opens its Agent access view. A stdio server's Process view shows the command line, the restarts against the budget, the last exit and the redacted stderr tail.
 
@@ -394,12 +465,12 @@ References are rewritten into the two forms this worker reads, because the confi
 
 - An entry runs only after an operator approved exactly that entry. A changed entry is `unapproved` until `mcp-client::servers::approve`: nothing connects and no secret is read. Turning `disabled` on or off needs no new approval. Approvals live in the vault secret `MCP_CLIENT_APPROVALS`.
 - Agents cannot call `mcp-client::*`: the harness, `fp::pipe`, `fp::batch` and `code-runner` refuse the prefix, so an agent cannot approve an entry. This is the protection. An external MCP client reaches these functions only as far as `mcp-server`'s access policy allows: keep `mcp-client::*` out of it.
-- The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. Such a change takes effect at once, with no new approval and no warning.
+- The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. Such a change takes effect at once, with no new approval and no warning. Only a function it names in `answer_first` is not asked before a person approved the list.
 - A change to `MCP_CLIENT_APPROVALS` that the worker did not make puts every server back to `unapproved` and logs a warning. This lasts until the worker restarts: at start it trusts what is stored.
 - Inside `fp::pipe`, `fp::batch` and code-runner guest code, the approval gate sees only the outer call. Approving it, or answering "always" for it, approves every MCP write in it.
 - `fp::pipe` and `fp::batch` check every `::` suffix of a step id, so an MCP tool is refused as a step when `<server>::<tool>` is itself an id `fp` refuses (the list is `forbidden_unprefixed_step` in [`fp/src/pipe.rs`](https://github.com/iii-hq/workers/blob/main/fp/src/pipe.rs)). Every tool of a server named `harness`, `configuration`, `oauth`, `router`, `provider`, `run`, `approval`, `stream`, `iii`, `hook-fanout`, `mesh-node` or `mcp-client` is refused, and every tool of `session` other than its reads. Single ids are refused too, among them `workflow::start`, `workflow-result::submit`, `state::claim-namespace`, `database` tools other than `query` while the approval gate runs, and any tool named `on-config-change`. Such a server works everywhere else: pick another name to use its tools as steps.
 - Secrets never appear in the configuration, in this worker's logs and traces, in `mcp-client::servers::list` or in error texts. A URL that is a reference is shown as the reference.
-- Tool descriptions, tool results, resource bodies and prompt messages are untrusted text from a third party. Do not give one agent MCP tools together with shell or secret access without the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md).
+- Tool descriptions, tool results, forms, resource bodies and prompt messages are untrusted text from a third party. Do not give one agent MCP tools together with shell or secret access without the [approval gate](https://github.com/iii-hq/workers/blob/main/approval-gate/README.md).
 - `readOnlyHint` is the server's word. A server can mark a tool that writes as read-only, and the page then counts it among the reads. A rule is written only after a person confirms a list of every function with where its class came from, and a tool that appears later, or that a server newly marks read-only, is held until a person updates the rules.
 - An allow rule stays in force until a person presses Update rules, even after the server stops marking that tool read-only. The page shows it as "1 write allowed without asking" and the worker logs one warning, but nobody is told while the page is closed.
 - Writes are held for a person only where the approval gate runs; elsewhere the harness default allow `*` leaves them open, and the page says "No approval gate · writes open". `https://mcp.linear.app/mcp/readonly` is the hard switch: Linear itself serves only its read tools there, on every stack.
@@ -415,6 +486,14 @@ While the approval gate is restarting, the page reads it as absent, so a save ma
 A child agent that should only read takes allow `mcp::linear::*` with deny globs for the writes, such as `mcp::linear::save_*`. A child narrows its parent's allow list only to an exact id or a `<prefix>::*` glob, so a verb glob such as `mcp::linear::list_*` does not carry over to it, while a deny glob does ([harness](https://github.com/iii-hq/workers/blob/main/harness/README.md)).
 
 By default an agent reaches every function through the harness's one `agent_call` tool, so a server's functions cost no tool tokens however many there are: every Linear tool included. Do not combine `expose: native` with allow `*`: every allowed function, each MCP tool of each server among them, then goes to the model as a tool with its schema.
+
+## Tests on an engine
+
+`tests/engine.rs` runs a call that waits for a person across a real engine. It connects to the engine `III_ENGINE_WS_URL` names and is skipped without one; `III_E2E_REQUIRE=1` makes it fail instead. Give it an engine of its own: it registers stand-ins for `secrets` and `harness`, and refuses one that runs them.
+
+```bash
+cd mcp-client && III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --all-features --test engine
+```
 
 ## Live tests
 

@@ -744,6 +744,21 @@
 [data-iii-ui="mcp-client"] .mcp-ui-input-error {
   color: var(--color-alert-strong);
 }
+/* ── column 3, Forms: a card per tool call that waits for a person ── */
+[data-iii-ui="mcp-client"] .mcp-ui-forms {
+  gap: 16px;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-form-message {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+[data-iii-ui="mcp-client"] .mcp-ui-form-actions {
+  flex-wrap: wrap;
+}
 /* As tall as the Form / JSON switch in the Input card's head, so both heads line up. */
 [data-iii-ui="mcp-client"] .mcp-ui-result-status {
   display: flex;

@@ -1,4 +1,6 @@
-use mcp_client::functions::{CONFIG_VALIDATE, ON_SERVERS_CHANGED, SERVERS_LIST, catalog, flags};
+use mcp_client::functions::{
+    CONFIG_VALIDATE, ON_FORMS_CHANGED, ON_SERVERS_CHANGED, SERVERS_LIST, catalog, flags,
+};
 use serde_json::Value;
 
 /// The keys `collect_worker_interface.py` takes as a typed schema.
@@ -22,6 +24,8 @@ fn every_operator_function_has_typed_schemas() {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }
     for (id, request, response) in &catalog {
+        // The prefix keeps agents out: harness (`agent_call_forbidden`), fp
+        // (`forbidden_step`) and code-runner (`validate_function`) refuse it.
         assert!(id.starts_with("mcp-client::"), "{id}");
         for (side, schema) in [("request", request), ("response", response)] {
             let typed = schema
@@ -75,7 +79,9 @@ fn the_servers_list_schema_names_every_field_the_page_reads() {
 
 #[test]
 fn registration_flags_carry_the_security_rules() {
-    const NOT_OBSERVABLE: [&str; 9] = [
+    const NOT_OBSERVABLE: [&str; 11] = [
+        "mcp-client::forms::list",
+        "mcp-client::forms::answer",
         "mcp-client::managed::binding",
         "mcp-client::managed::invoke",
         "mcp-client::managed::put",
@@ -90,7 +96,8 @@ fn registration_flags_carry_the_security_rules() {
         let f = flags(id);
         assert!(f.internal, "{id}");
         assert_eq!(f.observable, !NOT_OBSERVABLE.contains(&id), "{id}");
-        assert_eq!(f.private, id == ON_SERVERS_CHANGED, "{id}");
+        let event = [ON_SERVERS_CHANGED, ON_FORMS_CHANGED].contains(&id);
+        assert_eq!(f.private, event, "{id}");
     }
 }
 

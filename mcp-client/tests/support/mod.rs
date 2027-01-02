@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mcp_client::config::{RawConfig, fingerprint};
-use mcp_client::host::{FunctionDef, Handler, Host, Registration, SecretError, ServerEvent};
+use mcp_client::host::{
+    FormEvent, FunctionDef, Handler, Host, Registration, SecretError, ServerEvent,
+};
 use mcp_client::server::{Manager, ManagerOptions, Timings};
 use serde_json::{Value, json};
 
@@ -60,6 +62,7 @@ pub fn fast_timings() -> Timings {
     let ms = Duration::from_millis;
     Timings {
         http_handshake: ms(3_000),
+        discover: ms(1_000),
         stdio_start: ms(6_000),
         list: ms(3_000),
         call: ms(1_000),
@@ -72,6 +75,7 @@ pub fn fast_timings() -> Timings {
         stop_grace: ms(500),
         relist_min_interval: ms(300),
         callback_wait: ms(6_000),
+        form: Duration::from_secs(60),
     }
 }
 
@@ -198,6 +202,30 @@ pub async fn server(manager: &Arc<Manager>, name: &str) -> Value {
         .unwrap_or_else(|| panic!("no server `{name}` in {list}"))
 }
 
+/// How the next swap goes wrong.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SwapReply {
+    /// Written, and answered as if the vault could not be reached.
+    Lost,
+    /// Written, and never answered.
+    Never,
+    /// Written and answered after this long.
+    Slow(Duration),
+    /// Answered as if unreachable, and written this long after.
+    Late(Duration),
+}
+
+/// Writes `value` when the secret `name` holds `expected`.
+fn swap(state: &Mutex<State>, name: &str, expected: Option<&str>, value: &str) -> bool {
+    let mut s = state.lock().unwrap();
+    let key = vault_key(name);
+    let fits = s.secrets.get(&key).map(String::as_str) == expected;
+    if fits {
+        s.secrets.insert(key, value.into());
+    }
+    fits
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegOp {
     Register(String),
@@ -208,6 +236,7 @@ pub enum RegOp {
 struct State {
     manual: Value,
     refuse_swap: bool,
+    swap_reply: Option<SwapReply>,
     /// Keyed by reference text: a vault name `K` lives at `secret://K`.
     secrets: HashMap<String, String>,
     forbidden: HashSet<String>,
@@ -218,6 +247,13 @@ struct State {
     handlers: HashMap<String, Handler>,
     ops: Vec<RegOp>,
     events: Vec<ServerEvent>,
+    form_events: Vec<FormEvent>,
+    /// What a function answers; one with `None` never does.
+    functions: HashMap<String, Option<Value>>,
+    /// The functions called and what they were sent.
+    asked: Vec<(String, Value)>,
+    /// What the chats were told: session and text.
+    told: Vec<(String, String)>,
     port: Option<u16>,
     unreachable: bool,
 }
@@ -311,12 +347,32 @@ impl FakeHost {
         self.state().events.clone()
     }
 
+    pub fn form_events(&self) -> Vec<FormEvent> {
+        self.state().form_events.clone()
+    }
+
+    pub fn told(&self) -> Vec<(String, String)> {
+        self.state().told.clone()
+    }
+
+    pub fn set_function(&self, id: &str, reply: Option<Value>) {
+        self.state().functions.insert(id.into(), reply);
+    }
+
+    pub fn asked(&self) -> Vec<(String, Value)> {
+        self.state().asked.clone()
+    }
+
     pub fn set_manual(&self, value: Value) {
         self.state().manual = value;
     }
 
     pub fn refuse_next_swap(&self) {
         self.state().refuse_swap = true;
+    }
+
+    pub fn next_swap(&self, reply: SwapReply) {
+        self.state().swap_reply = Some(reply);
     }
 
     pub fn set_http_port(&self, port: Option<u16>) {
@@ -328,6 +384,24 @@ impl FakeHost {
 impl Host for FakeHost {
     async fn manual_config(&self) -> Result<RawConfig, String> {
         Ok(RawConfig::from_value(&self.state().manual))
+    }
+
+    async fn ask_function(
+        &self,
+        id: &str,
+        payload: Value,
+        _limit: Duration,
+    ) -> Result<Value, &'static str> {
+        let reply = {
+            let mut s = self.state();
+            s.asked.push((id.into(), payload));
+            s.functions.get(id).cloned()
+        };
+        match reply {
+            Some(Some(reply)) => Ok(reply),
+            Some(None) => std::future::pending().await,
+            None => Err("it is not there"),
+        }
     }
 
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
@@ -372,23 +446,49 @@ impl Host for FakeHost {
         expected: Option<&str>,
         value: &str,
     ) -> Result<bool, SecretError> {
-        let mut s = self.state();
-        if s.unreachable {
-            return Err(SecretError::Unreachable("engine unreachable".into()));
+        let reply = {
+            let mut s = self.state();
+            if s.unreachable {
+                return Err(SecretError::Unreachable("engine unreachable".into()));
+            }
+            if std::mem::take(&mut s.refuse_swap) {
+                return Ok(false);
+            }
+            s.swap_reply.take()
+        };
+        let lost = || SecretError::Unreachable("no answer".into());
+        match reply {
+            Some(SwapReply::Slow(by)) => tokio::time::sleep(by).await,
+            Some(SwapReply::Late(by)) => {
+                let state = self.state.clone();
+                let (name, expected) = (name.to_string(), expected.map(String::from));
+                let value = value.to_string();
+                tokio::spawn(async move {
+                    tokio::time::sleep(by).await;
+                    swap(&state, &name, expected.as_deref(), &value);
+                });
+                return Err(lost());
+            }
+            _ => {}
         }
-        if std::mem::take(&mut s.refuse_swap) {
-            return Ok(false);
+        let written = swap(&self.state, name, expected, value);
+        match reply {
+            Some(SwapReply::Lost) => Err(lost()),
+            Some(SwapReply::Never) => std::future::pending().await,
+            _ => Ok(written),
         }
-        let key = vault_key(name);
-        if s.secrets.get(&key).map(String::as_str) != expected {
-            return Ok(false);
-        }
-        s.secrets.insert(key, value.into());
-        Ok(true)
     }
 
     fn emit(&self, event: ServerEvent) {
         self.state().events.push(event);
+    }
+
+    fn emit_form(&self, event: FormEvent) {
+        self.state().form_events.push(event);
+    }
+
+    fn tell_chat(&self, session: &str, text: String) {
+        self.state().told.push((session.into(), text));
     }
 
     async fn http_port(&self) -> Option<u16> {

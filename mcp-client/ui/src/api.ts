@@ -4,8 +4,11 @@ import { errorCode } from '@iii-dev/console-ui/format'
 import { heldSecret, mergeConsumers } from './importer'
 import type {
   EngineFunction,
+  FormAction,
+  FormAnswered,
   FunctionInfo,
   LoginStart,
+  OpenForm,
   ProcessLogs,
   ServerState,
   ServersList,
@@ -15,6 +18,8 @@ import type {
 const WORKER = 'mcp-client'
 /** Past the worker's own 120 s call timeout, so its error arrives first. */
 const CALL_TIMEOUT_MS = 130000
+/** The worker answers within one call's 120 s once it has read who may answer: well past both. */
+const ANSWER_TIMEOUT_MS = 150000
 const SECRETS = { timeoutMs: 10000 }
 
 type Json = Record<string, unknown>
@@ -107,6 +112,9 @@ export function createApi(iii: ExtensionIii) {
     loginComplete: (callbackUrl: string) =>
       iii.call<{ server: string; state: ServerState }>(`${WORKER}::login::complete`, { callback_url: callbackUrl }),
     loginCancel: (server: string) => iii.call<Json>(`${WORKER}::login::cancel`, { server }),
+    listForms: async () => (await iii.call<{ forms: OpenForm[] }>(`${WORKER}::forms::list`, {})).forms,
+    answerForm: (id: string, action: FormAction, content: Json) =>
+      iii.call<FormAnswered>(`${WORKER}::forms::answer`, { id, action, content }, { timeoutMs: ANSWER_TIMEOUT_MS }),
     signOut: (server: string) => iii.call<{ state: ServerState }>(`${WORKER}::login::sign-out`, { server }),
     listFunctions: async (server?: string): Promise<EngineFunction[]> => {
       const { functions } = await iii.call<{ functions: EngineFunction[] }>('engine::functions::list', {

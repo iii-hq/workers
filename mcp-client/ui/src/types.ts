@@ -140,6 +140,42 @@ export interface ProcessLogs {
   dropped: number
 }
 
+export interface FormField {
+  name: string
+  label: string
+  description: string | null
+  required: boolean
+  kind: 'string' | 'number' | 'integer' | 'boolean' | 'choice' | 'choices'
+  options: { value: string; label: string }[]
+  format: string | null
+  min: number | null
+  max: number | null
+}
+
+export interface FormPart {
+  key: string
+  message: string
+  fields: FormField[]
+}
+
+/** One row of `forms::list`: a tool call that waits for a person. */
+export interface OpenForm {
+  id: string
+  server: string
+  tool: string
+  asked_at: number
+  expires_at: number
+  parts: FormPart[]
+}
+
+export type FormAction = 'accept' | 'decline' | 'cancel'
+
+export interface FormAnswered {
+  outcome: 'done' | 'failed' | 'asked_again' | 'unknown' | 'not_sent'
+  message: string | null
+  result: unknown
+}
+
 export interface LoginStart {
   authorize_url: string
   redirect_uri: string
@@ -193,6 +229,7 @@ export type Item =
   | { kind: 'connection' }
   | { kind: 'process' }
   | { kind: 'access' }
+  | { kind: 'forms' }
   | { kind: 'function'; functionId: string }
 
 /** The page's place: the server of column 1 and the item of column 2. */

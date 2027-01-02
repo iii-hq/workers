@@ -91,6 +91,16 @@ fn generation(text: &str) -> Option<String> {
     .then(|| id.to_owned())
 }
 
+/// 128 random bits as 32 lower-case hex characters.
+pub(crate) fn random_id() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 16];
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| "no random bytes to be had")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
 /// The OAuth session of one server. Clones share one refresh mutex, so one
 /// store per server, cloned into every rmcp manager, makes the guard per
 /// server. No `Debug`: it reads and writes tokens.
@@ -129,14 +139,10 @@ impl VaultCredentialStore {
     }
 
     fn new_generation() -> Result<String, AuthError> {
-        let mut bytes = [0u8; 16];
-        rustls::crypto::ring::default_provider()
-            .secure_random
-            .fill(&mut bytes)
-            .map_err(|_| store_error("could not start a login"))?;
-        Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+        random_id().map_err(|_| store_error("could not start a login"))
     }
 
+    /// For a sign-in: its first save replaces whatever sign-in is stored.
     pub(crate) fn for_login(mut self) -> Result<Self, AuthError> {
         let id = Self::new_generation()?;
         self.generation = Some(Arc::new(Generation {
@@ -146,6 +152,8 @@ impl VaultCredentialStore {
         Ok(self)
     }
 
+    /// For the sign-in that is stored now: it reads and refreshes that one
+    /// only, and gets `SESSION_CHANGED` once another one, or none, is there.
     pub(crate) async fn for_restore(mut self) -> Result<Self, AuthError> {
         let id = self.restore_generation().await?;
         self.generation = Some(Arc::new(Generation {
@@ -155,31 +163,32 @@ impl VaultCredentialStore {
         Ok(self)
     }
 
-    // Older managed sessions have no generation. Attach a fresh one to
-    // the same vault record before loading it. No grant carries forward.
+    /// The generation of the stored row, signed in or not. A sign-in from
+    /// before generations gets one here. No grant carries forward. Several
+    /// sessions that do so at once agree on the first one written.
     async fn restore_generation(&self) -> Result<Option<String>, AuthError> {
-        let Some(text) = self.read().await? else {
-            return Ok(None);
-        };
-        let Some(credentials) = decode(&text, &self.resource) else {
-            return Ok(None);
-        };
-        if !credentials["token_response"].is_object() {
-            return Ok(None);
+        for _ in 0..3 {
+            let Some(text) = self.read().await? else {
+                return Ok(None);
+            };
+            let held = generation(&text);
+            let signed_in = decode(&text, &self.resource)
+                .is_some_and(|credentials| credentials["token_response"].is_object());
+            if held.is_some() || !signed_in {
+                return Ok(held);
+            }
+            let mut row: Value =
+                serde_json::from_str(&text).map_err(|_| store_error("invalid session"))?;
+            if row.get("generation").is_some() {
+                return Err(store_error("invalid session generation"));
+            }
+            let id = Self::new_generation()?;
+            row["generation"] = json!(id);
+            if self.swap(Some(&text), &row.to_string()).await? {
+                return Ok(Some(id));
+            }
         }
-        let mut row: Value =
-            serde_json::from_str(&text).map_err(|_| store_error("invalid session"))?;
-        if row.get("generation").is_some() {
-            return generation(&text)
-                .map(Some)
-                .ok_or_else(|| store_error("invalid session generation"));
-        }
-        let id = Self::new_generation()?;
-        row["generation"] = json!(id);
-        if !self.swap(Some(&text), &row.to_string()).await? {
-            return Err(store_error("the sign-in changed during restore"));
-        }
-        Ok(Some(id))
+        Err(store_error("the sign-in kept changing during the restore"))
     }
 
     pub(crate) fn generation(&self) -> Option<String> {
@@ -281,10 +290,11 @@ impl VaultCredentialStore {
 #[async_trait::async_trait]
 impl CredentialStore for VaultCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let Some(text) = self.read().await? else {
+        let text = self.read().await?;
+        self.check_generation(text.as_deref())?;
+        let Some(text) = text else {
             return Ok(None);
         };
-        self.check_generation(Some(&text))?;
         // A session this version cannot read is no session: sign in again.
         let Some(c) = self.session(&text) else {
             return Ok(None);
@@ -386,5 +396,98 @@ mod tests {
             None
         );
         assert_eq!(decode("not json", RES), None);
+    }
+
+    fn session(token: &str) -> StoredCredentials {
+        let token = json!({"access_token": token, "token_type": "bearer"});
+        let stored = json!({"client_id": "c", "token_response": token, "granted_scopes": []});
+        serde_json::from_value(stored).unwrap()
+    }
+
+    async fn token(store: &VaultCredentialStore) -> Option<Value> {
+        let credentials = store.load().await.unwrap()?;
+        Some(json!(credentials)["token_response"]["access_token"].clone())
+    }
+
+    fn memory() -> (Arc<crate::host::MemoryHost>, VaultCredentialStore) {
+        let host = Arc::new(crate::host::MemoryHost::default());
+        let store = VaultCredentialStore::new(host.clone(), "srv", RES, Arc::new(|| {}));
+        (host, store)
+    }
+
+    fn changed<T>(result: Result<T, AuthError>) -> bool {
+        matches!(result, Err(AuthError::CredentialStoreError(why)) if why == SESSION_CHANGED)
+    }
+
+    #[tokio::test]
+    async fn sessions_of_one_sign_in_share_a_refresh_and_read_nothing_of_the_next() {
+        let (host, store) = memory();
+        let login = store.clone().for_login().unwrap();
+        login.save(session("one")).await.unwrap();
+        let a = store.clone().for_restore().await.unwrap();
+        let b = store.clone().for_restore().await.unwrap();
+        a.save(session("two")).await.unwrap();
+        for s in [&login, &a, &b] {
+            assert_eq!(s.generation(), login.generation());
+            assert_eq!(token(s).await, Some(json!("two")));
+        }
+
+        let next = store.clone().for_login().unwrap();
+        next.save(session("three")).await.unwrap();
+        assert_ne!(next.generation(), login.generation());
+        for s in [&login, &a, &b] {
+            assert!(changed(s.load().await));
+            assert!(changed(s.save(session("four")).await));
+        }
+        assert_eq!(token(&next).await, Some(json!("three")));
+
+        store.sign_out().await.unwrap();
+        assert_eq!(
+            generation(&host.vault.lock().unwrap().clone().unwrap()),
+            None
+        );
+        let none = store.for_restore().await.unwrap();
+        assert_eq!((none.generation(), token(&none).await), (None, None));
+
+        // The secret itself deleted: a session of it is over as well.
+        *host.vault.lock().unwrap() = None;
+        assert!(changed(next.load().await));
+        assert_eq!(token(&none).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_without_a_generation_gets_one_that_all_agree_on() {
+        let (host, store) = memory();
+        let credentials = json!(session("one"));
+        let old = encode(RES, Some(&credentials));
+        *host.vault.lock().unwrap() = Some(old.clone());
+        host.refuse_next.store(true, Ordering::SeqCst);
+        let a = store.clone().for_restore().await.unwrap();
+        let b = store.for_restore().await.unwrap();
+        assert!(a.generation().is_some());
+        assert_eq!(a.generation(), b.generation());
+        assert_eq!(token(&b).await, Some(json!("one")));
+        // What a version without generations reads is as it was.
+        let text = host.vault.lock().unwrap().clone().unwrap();
+        assert_eq!(decode(&text, RES), Some(credentials));
+        let mut row: Value = serde_json::from_str(&text).unwrap();
+        row.as_object_mut().unwrap().remove("generation");
+        assert_eq!(row, serde_json::from_str::<Value>(&old).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_row_that_holds_no_sign_in_for_this_address_is_no_session() {
+        let (host, store) = memory();
+        let login = store.clone().for_login().unwrap();
+        login.save(session("one")).await.unwrap();
+        let other = "https://other.example/mcp";
+        let elsewhere = VaultCredentialStore::new(host, "srv", other, Arc::new(|| {}));
+        assert_eq!(token(&elsewhere.for_restore().await.unwrap()).await, None);
+        // rmcp keeps the client and drops the tokens of another issuer.
+        let bare = StoredCredentials::new("c".into(), None, vec![], None);
+        login.save(bare).await.unwrap();
+        let restored = store.for_restore().await.unwrap();
+        let kept = restored.load().await.unwrap().unwrap();
+        assert!(kept.token_response.is_none());
     }
 }

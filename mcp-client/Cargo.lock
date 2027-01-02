@@ -1089,6 +1089,7 @@ dependencies = [
  "iii-console-ui",
  "iii-sdk",
  "libc",
+ "opentelemetry",
  "process-wrap",
  "reqwest 0.13.5",
  "rmcp",

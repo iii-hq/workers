@@ -490,6 +490,37 @@ jobs:
         if: matrix.worker == 'browser'
         run: cargo test --locked
 
+      # mcp-client: a tool call that waits for a person, across an engine of its
+      # own on a free port. Without one the suite above skips the test.
+      - name: Install pinned iii engine (mcp-client)
+        if: matrix.worker == 'mcp-client'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
+      - name: Held calls on a real engine (mcp-client)
+        if: matrix.worker == 'mcp-client'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: |
+          set -euo pipefail
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          dir=$(mktemp -d)
+          printf 'workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: %s\n' "$port" > "$dir/config.yaml"
+          (cd "$dir" && exec "$III_ENGINE_BIN" --no-update-check --config config.yaml) > "$dir/engine.log" 2>&1 &
+          engine=$!
+          trap 'kill "$engine" 2>/dev/null || true' EXIT
+          III_ENGINE_WS_URL="ws://127.0.0.1:$port" cargo test --locked --all-features --test engine \
+            || { cat "$dir/engine.log"; exit 1; }
+
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
       - name: Install pinned iii engine and build State (cron, cockpit)
