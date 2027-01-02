@@ -119,7 +119,7 @@ fn check_tls(e: Entry) throws ConnectError {
   throw NoWay { stage: AtTls, message: "${missing} is not in this worker yet: it only knows the certificates that the system trusts", class: "tls" }
 }
 
-/// An SSH tunnel stands here. See /home/user/gaps/database.md.
+/// An SSH tunnel stands here.
 fn through_tunnel(e: Entry, m: Material): Entry throws ConnectError {
   if e.ssh == None { return e }
   throw NoWay { stage: AtSsh, message: "this worker can not open SSH tunnels yet: use the database worker of the registry, or a tunnel of your own", class: "network" }

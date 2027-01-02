@@ -1,12 +1,11 @@
 # database, in iii
 
-SQL on PostgreSQL and MySQL for the other workers, with the functions, settings, errors and events of the Rust worker beside it. `sh build.sh` builds it; the page comes from `../ui`.
+SQL on PostgreSQL, MySQL and SQLite for the other workers, with the functions, settings, errors and events of the Rust worker beside it. `sh build.sh` builds it; the page comes from `../ui`.
 
-Both protocols are written here, each in a file of its own: `postgres.iii` with `scram.iii`, and `mysql.iii` with `binlog.iii`. What is stored in `state` and `configuration` keeps its keys and its form.
+The protocols of PostgreSQL and MySQL are written here, each in a file of its own: `postgres.iii` with `scram.iii`, and `mysql.iii` with `binlog.iii`. SQLite files are opened by the worker `sqlite`, one call per statement. What is stored in `state` and `configuration` keeps its keys and its form.
 
 ## Not there yet
 
-- SQLite. The rules for it are written, and `sqlite_file.iii` stands for the calls the language lacks. Each of them answers `DRIVER_ERROR` and says so. The default connection is a SQLite file, so a worker without settings answers that too.
 - SSH tunnels. An entry with `ssh` has the error `this worker can not open SSH tunnels yet`, at the stage `ssh`.
 - `tls.ca_cert`, `tls.client_cert`, and `tls.trust_native: false` with PostgreSQL. Such an entry is refused at the stage `tls`. It never connects with less than it asks for.
 - MySQL accounts that prove a password with RSA over a connection without TLS. With TLS they work.

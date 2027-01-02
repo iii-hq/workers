@@ -54,13 +54,15 @@ fn read_binlog(p: Pool, l: MyLink) throws CaptureError {
   log.info("native capture streaming binlog", { db: p.name, file: from.file, pos: from.at })
   let tables: Map<Int, LoggedTable> = map()
   let open: RowRun? = None
+  let tail = 0
   while true {
     const b = my_next(l, 0 - 1) ?> { Ok(b) => b, Err(Failed { body }) => throw NoCapture { why: told(body) } }
     if b.at(0) == 254 { tell_run(p.name, open); return }
     if b.at(0) == 255 { throw NoCapture { why: "${told(body_of(my_refusal(b)))}; ${GRANT_HINT}" } }
     const event = b.slice(1, b.len())
     const kind = int(event.at(4))
-    const body = event.slice(19, event.len())
+    if kind == LOG_BEGINS { tail = checksum_size(event) }
+    const body = event.slice(19, event.len() - tail)
     if kind == TABLE_MAP { const t = logged_table(body); if tables.len() > 1000 { tables = map() }; tables.set(t.id, t) }
     const rows = if is_rows(kind) { rows_of(kind, body, tables, p) } else { None }
     const goes_on = same_run(open, rows)
@@ -69,7 +71,7 @@ fn read_binlog(p: Pool, l: MyLink) throws CaptureError {
   }
 }
 fn ask_binlog(l: MyLink, from: Position, id: Int) throws DbError {
-  for name in ["master_binlog_checksum", "source_binlog_checksum"] { my_simple(l, "SET @${name} = 'NONE'") }
+  for name in ["master_binlog_checksum", "source_binlog_checksum"] { my_simple(l, "SET @${name} = @@global.binlog_checksum") }
   my_send(l, joined([bytes_of([21]), little(id, 4), bytes_of([0, 0, 0]), little(0, 2), little(0, 4), little(0, 4)]))
   const said = my_next(l, uptime() + 30000)
   if said.at(0) == 255 { throw my_refusal(said) }
@@ -86,7 +88,10 @@ fn tell_run(db: String, run: RowRun?) {
   tell_rows(db, Some(r.table), r.op, r.count, r.keys, r.keys.len() > 0 && r.keys.len() < r.count)
 }
 
+const LOG_BEGINS = 15
 const TABLE_MAP = 19
+/// The bytes of the checksum that every event of this log ends with. The first event says so, before a checksum of its own.
+fn checksum_size(event: Bytes): Int = if event.len() > 5 && event.at(event.len() - 5) == 1 { 4 } else { 0 }
 fn is_rows(kind: Int): Bool = kind >= 23 && kind <= 25 || kind >= 30 && kind <= 32 || kind == 39
 fn op_of(kind: Int): Op = if kind == 23 || kind == 30 { Insert } else if kind == 25 || kind == 32 { Delete } else { Update }
 
@@ -269,6 +274,10 @@ fn logged_decimal(mut r: Reader, precision: Int, scale: Int): Json {
 fn logged(kind: Int, meta: Int[], hex: String, unsigned: Bool = false): Json {
   let r = reader(hex.from_hex().or("".bytes()))
   return logged_value({ kind, meta, unsigned, binary: false, name: "x", in_key: true }, mut r)
+}
+test "a log says whether its events end with a checksum" {
+  expect checksum_size("1234000a280000018df3116f".from_hex().or("".bytes())) == 4
+  expect checksum_size("1234000a280000008df3116f".from_hex().or("".bytes())) == 0
 }
 test "values in the binary log" {
   expect logged(3, [], "feffffff") == -2

@@ -73,7 +73,7 @@ fn is_ready(link: Link, until: Int): Bool = link ?> {
 fn open_link(p: Pool, until: Int): Link throws ConnectError = p.plan ?> {
   ToPostgres { plan } => Pg { l: pg_connect(plan, p.id, until) }
   ToMysql { plan } => My { l: my_connect(plan, until) }
-  ToFile { path, journal } => Lite { l: lite_start(path, journal) ?> { Ok(l) => l, Err(Failed { body }) => throw NoWay { stage: AtConfig, message: told(body) } } }
+  ToFile { path, journal } => Lite { l: lite_open(path, journal) ?> { Ok(l) => l, Err(e) => throw NoWay { stage: AtConfig, message: e.message } } }
 }
 /// What a caller hears says the class and no more: the log has the rest.
 fn no_link(p: Pool, class: String, message: String, until: Int): DbError {

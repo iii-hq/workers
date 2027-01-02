@@ -13,6 +13,8 @@ dependencies:
   configuration: "latest"
   # Query history, saved queries and table views.
   state: "latest"
+  # Opens the SQLite files.
+  sqlite: "latest"
   # Connection passwords, keys and passphrases are referenced as
   # secret://NAME (encrypted vault) or env://NAME and resolved through it.
   secrets: "latest"

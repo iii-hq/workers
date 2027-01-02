@@ -37,9 +37,8 @@ fn read_from(p: Pool, link: Link, sql: String, params: Json[], until: Int, most:
 fn read_with(p: Pool, link: Link, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError = link ?> {
   Pg { l } => pg_read(l, sql, params, until, most)
   My { l } => my_read(l, sql, params, until, most)
-  Lite { l } => lite_rows(lite_read(l, keeps_journal(p), sql, params, most.or(KEEP_ALL)))
+  Lite { l } => lite_rows(lite_read(l, sql, params, most.or(KEEP_ALL)))
 }
-fn keeps_journal(p: Pool): Bool = p.plan ?> { ToFile { path: _, journal } => journal, _ => false }
 fn lite_rows(a: LiteAnswer): Rows = { columns: a.columns, rows: a.rows, truncated: a.more, elapsed_ms: 0 }
 
 fn pg_read(l: PgLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
@@ -127,7 +126,7 @@ fn rows_on(link: Link, sql: String, params: Json[]): Rows throws DbError {
     Lite { l } => return { ..lite_rows(lite_plain(l, sql, params)), truncated: false }
   }
 }
-fn lite_plain(l: LiteLink, sql: String, params: Json[]): LiteAnswer throws DbError = lite_run(l, sql, params, KEEP_ALL) ?> { Ok(a) => a, Err(Failed { body }) => throw Failed { body: with_schema_hint(l, sql, body) } }
+fn lite_plain(l: LiteLink, sql: String, params: Json[]): LiteAnswer throws DbError = lite_ask(l, { sql, params }) ?> { Ok(a) => a, Err(NotRun { code, why }) => throw lite_error(code, with_schema_hint(l, sql, why)) }
 
 // A transaction
 
@@ -141,7 +140,7 @@ fn begin_on(link: Link, isolation: Isolation?) throws DbError {
     }
     Lite { l } => {
       if isolation != None && isolation != Some(Serializable) { log.warn("sqlite ignores requested isolation; using BEGIN DEFERRED (always serializable in practice)") }
-      lite_run(l, if isolation == Some(Serializable) { "BEGIN IMMEDIATE" } else { "BEGIN DEFERRED" }, [], 0)
+      lite_run(l, if isolation == Some(Serializable) { "BEGIN IMMEDIATE" } else { "BEGIN DEFERRED" })
     }
   }
 }
@@ -151,7 +150,7 @@ fn commit_on(link: Link) throws DbError {
 }
 fn rollback_on(link: Link) throws DbError { end_with(link, "ROLLBACK") }
 fn end_with(link: Link, sql: String) throws DbError {
-  link ?> { Pg { l } => { pg_simple(l, sql) }, My { l } => { my_simple(l, sql) }, Lite { l } => { lite_run(l, sql, [], 0) } }
+  link ?> { Pg { l } => { pg_simple(l, sql) }, My { l } => { my_simple(l, sql) }, Lite { l } => { lite_run(l, sql) } }
 }
 fn try_rollback(link: Link): Bool = rollback_on(link) ?> { Ok(_) => true, Err(_) => false }
 

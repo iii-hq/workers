@@ -11,9 +11,9 @@ enum NotObserved {
 export event on_row_changed as "on-row-changed"(
   db: String,
   /// The table's schema, lowercased, when the SQL or the driver named one; `null` otherwise.
-  schema: String?,
+  schema: String??,
   /// Canonical table name: bare, unquoted, lowercased. `null` when the statement was recognisably a write but its table could not be read out of the SQL (a CTE-wrapped write, for example): such an event reaches only observers whose args name no table. Always set on a `capture: native` database.
-  table: String?,
+  table: String??,
   op: Op,
   /// Rows the statement changed. Exact even when `returning` is capped.
   affected_rows: Int,
@@ -30,13 +30,13 @@ export event on_row_changed as "on-row-changed"(
   table: String?,
   /// Operations. Omit to hear every operation.
   ops: Op[]?,
-) if asked.db == db && (asked.table == None || asked.table == table) && (asked.ops == None || asked.ops.or([]).contains(op))
+) if asked.db == db && (asked.table == None || asked.table == table.or(None)) && (asked.ops == None || asked.ops.or([]).contains(op))
 joins (id, asked) => {
   admit(id, asked.db, asked.table)
   log.info("row-changed observer added", { observer: id, db: asked.db, table: asked.table })
 }
 leaves (id, asked) => {
-  Observing.delete(id)
+  release(id)
   log.info("row-changed observer removed", { observer: id })
 } metadata { title: "Rows were changed" }
 
@@ -58,6 +58,13 @@ fn admit(id: String, db: String, table: String?) throws NotObserved {
     hold(db, on)
   }
   Observing.set(id, Observer { db, table })
+}
+/// With the last observer of a table goes what is known of its triggers: the table may be another one the next time.
+fn release(id: String) {
+  using t = turn("admission") then t.give()
+  const o = Observing.get(id) ?> { Some(o) => o, None => { return } }
+  Observing.delete(id)
+  o.table ?> { Some(t) => { if !Observing.list().any(x => x == o) { Installed.delete(o.db, t) } }, None => {} }
 }
 fn hold(db: String, table: String) throws NotObserved {
   const pool = Pools.get(db) ?> { Some(p) => p, None => throw InstallFailed { why: "db `${db}`: no pool available for native capture" } }
@@ -86,7 +93,7 @@ fn unserved(db: String, table: String?): String? {
 
 fn tell_rows(db: String, table: String?, op: Op, affected_rows: Int, rows: Map<String, Json>[], truncated: Bool) {
   const named = table.map(t => split_table(t))
-  on_row_changed(db: db, schema: named.then(t => t.schema), table: named.map(t => t.table), op, affected_rows, returning: if rows.len() == 0 { None } else { Some(rows) }, truncated: if truncated { Some(true) } else { None }, at: now())
+  on_row_changed(db: db, schema: Some(named.then(t => t.schema)), table: Some(named.map(t => t.table)), op, affected_rows, returning: if rows.len() == 0 { None } else { Some(rows) }, truncated: if truncated { Some(true) } else { None }, at: now())
 }
 
 type Change = { db: String, table: String?, op: Op, affected_rows: Int, rows: Map<String, Json>[] }

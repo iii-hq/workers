@@ -131,7 +131,7 @@ fn my_login(c: Connection, plan: MyPlan, until: Int): MyLink throws ConnectError
   const own = CAP_LONG_PASSWORD | CAP_LONG_FLAG | CAP_PROTOCOL_41 | CAP_TRANSACTIONS | CAP_SECURE_CONNECTION | CAP_MULTI_RESULTS | CAP_PS_MULTI_RESULTS | CAP_PLUGIN_AUTH | CAP_LENENC_AUTH | CAP_DEPRECATE_EOF
   const more = (if plan.found_rows { CAP_FOUND_ROWS } else { 0 }) | (if plan.database != None { CAP_WITH_DB } else { 0 }) | (if secure { CAP_SSL } else { 0 })
   const caps = (own | more) & (g.caps | CAP_FOUND_ROWS)
-  const head = joined([little(caps, 4), little(1 << 30, 4), bytes_of([UTF8MB4]), little(0, 23)])
+  const head = joined([little(caps, 4), little(1 << 30, 4), bytes_of([UTF8MB4].concat((0..23).map(_ => 0)))])
   let seq = g.seq + 1
   if secure {
     my_tell(c, head, seq)

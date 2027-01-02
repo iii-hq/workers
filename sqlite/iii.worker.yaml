@@ -1,0 +1,9 @@
+iii: v1
+name: sqlite
+language: rust
+deploy: binary
+manifest: Cargo.toml
+license: Apache-2.0
+bin: sqlite
+tags: [sqlite, sql, files]
+description: SQLite files for other workers, one statement per call. The database worker in iii opens its files through it.

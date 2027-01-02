@@ -1,0 +1,36 @@
+# The tests of the Rust worker, as they are, against the worker in iii: see run.sh.
+[workspace]
+
+[package]
+name = "database-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "database"
+path = "src/lib.rs"
+
+[dependencies]
+real = { package = "database", path = "real" }
+iii-sdk = "=0.28.1-alpha.3"
+iii-helpers = "=0.28.1-alpha.3"
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+mysql_async = { version = "0.34", default-features = false, features = ["minimal-rust", "rustls-tls", "binlog"] }
+rusqlite = { version = "0.41", features = ["bundled", "chrono", "column_decltype", "limits", "hooks"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+
+[[test]]
+name = "integration"
+path = "../../../tests/integration.rs"
+
+[[test]]
+name = "read_only"
+path = "../../../tests/read_only.rs"

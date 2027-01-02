@@ -1,26 +1,52 @@
-// SQLite itself. These few functions stand for what the library does not have yet; the rest of the worker knows nothing else
-// of it. See /home/user/gaps/database.md for what each of them has to do.
+// SQLite itself is in the worker `sqlite`: a connection there has the name that this worker gives it, and is opened again when that
+// worker is another one. Only a transaction can not go on then.
 
-type LiteLink = { id: String, path: String }
-/// `changed`: the rows that a write was about. `reads_only`: the statement writes nothing. `more`: there are more rows than `most`.
-type LiteAnswer = { columns: Column[], rows: Json[][], changed: Int, reads_only: Bool, more: Bool }
-/// What the connection lets a statement do, asked for each thing that it is about to do.
-enum LiteRules {
-  /// Everything but ATTACH, DETACH and the pragmas that open a hole in the file.
-  Writing
-  /// The same, and the journal stays as it is.
-  WritingWithJournal
-  /// Only reads: no pragma that changes or does something.
-  Reading
+/// `journal`: the file of the journal stays between two writes, as a sealed run may write it and not delete it.
+type LiteLink = { id: String, path: String, journal: Bool }
+type LiteAnswer = {
+  columns: Column[],
+  /// A blob is base64.
+  rows: Json[][],
+  /// There are more rows than `most`.
+  more: Bool,
+  /// How many rows a statement without rows of its own has written.
+  changed: Int,
+  last_id: Int,
+  in_transaction: Bool,
 }
-fn no_sqlite(): DbError = driver_error("sqlite", None, "this worker can not open SQLite files yet: use the database worker of the registry for them, or a postgres or mysql connection")
+type LiteAsk = { sql: String, params: Json[] = [], read_only: Bool = false, most: Int?, wants_rows: Bool = false }
+enum LiteTrouble { NotRun { code: String, why: String } says "${why}" }
+/// The connections with an open transaction.
+resource Open = memory<Bool>() aside
 
-/// Opens the file and makes it when it is not there, without ATTACH and without texts in double quotes.
-fn lite_open(path: String, rules: LiteRules): LiteLink throws DbError { throw no_sqlite() }
-fn lite_close(l: LiteLink) {}
-fn lite_rules(l: LiteLink, rules: LiteRules) throws DbError { throw no_sqlite() }
-/// One statement. `columns` is there without running it when `most` is -1. Cells come as JSON: a blob as base64.
-fn lite_run(l: LiteLink, sql: String, params: Json[], most: Int): LiteAnswer throws DbError { throw no_sqlite() }
-fn lite_last_id(l: LiteLink): Int throws DbError { throw no_sqlite() }
+/// A statement may run for as long as its caller waits.
+const NO_END = 86400000
+
+fn lite_open(path: String, journal: Bool): LiteLink throws LiteTrouble {
+  const l = LiteLink { id: uuid(), path, journal }
+  call("sqlite::open", { path, connection: l.id, journal }) with { timeout: NO_END } ?> { Ok(_) => return l, Err(e) => throw not_run(e.code, e.message) }
+}
+fn lite_close(l: LiteLink) {
+  Open.delete(l.id)
+  call("sqlite::close", { connection: l.id }) with { timeout: 5000 } ?> { Ok(_) => {}, Err(e) => log.warn("a sqlite connection may still be open", { path: l.path, error: e.message }) }
+}
+fn lite_ask(l: LiteLink, ask: LiteAsk): LiteAnswer throws LiteTrouble {
+  const goes_on = Open.get(l.id).or(false)
+  const a = call("sqlite::run", { path: l.path, connection: l.id, journal: l.journal, goes_on, sql: ask.sql, params: ask.params, read_only: ask.read_only, most: ask.most, wants_rows: ask.wants_rows }) with { timeout: NO_END } ?> {
+    Ok(a) => a
+    Err(e) => throw not_run(e.code, e.message)
+  }
+  const answer = a.read<LiteAnswer>() ?> { Some(a) => a, None => throw NotRun { code: "Failed", why: "the worker `sqlite` gave an answer that can not be read" } }
+  if answer.in_transaction != goes_on { if answer.in_transaction { Open.set(l.id, true) } else { Open.delete(l.id) } }
+  return answer
+}
+fn not_run(code: String, message: String): LiteTrouble {
+  if ["function_not_found", "worker_unavailable"].contains(code.lower()) { return NotRun { code: "Failed", why: "the worker `sqlite` is not running: the database worker opens SQLite files through it" } }
+  return NotRun { code, why: message }
+}
+fn lite_error(code: String, why: String): DbError = driver_error("sqlite", if code == "Failed" { None } else { Some(code) }, why)
+
+/// One statement of this worker itself.
+fn lite_run(l: LiteLink, sql: String, params: Json[] = []): LiteAnswer throws DbError = lite_ask(l, { sql, params }) ?> { Ok(a) => a, Err(NotRun { code, why }) => throw lite_error(code, why) }
 /// No transaction is open on it.
-fn lite_is_free(l: LiteLink): Bool = true
+fn lite_is_free(l: LiteLink): Bool = !Open.get(l.id).or(false)

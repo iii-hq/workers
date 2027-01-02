@@ -53,6 +53,7 @@ export fn mention_get as "mention::get"(
   id: String,
   ..
 ): MentionView? metadata {
+  internal: true, trace_hidden: true,
   mention: { v: 1, name: "database", label: "Databases", description: "A database connection, by name", icon: "database", color: "teal", search: "database::mention::search", details: { function_id: "database::listTables", id_field: "db" } },
 } execution { idempotent } {
   const name = id.trim()

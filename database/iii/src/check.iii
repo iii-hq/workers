@@ -137,7 +137,7 @@ fn ask_version(label: String, e: Entry, m: Material, until: Int): String throws 
 fn version_on(link: Link, sql: String, until: Int): String? throws DbError = link ?> {
   Pg { l } => pg_simple(l, sql, until)
   My { l } => my_simple(l, sql, until).rows.first().then(r => r.first()).then(v => v.string())
-  Lite { l } => lite_run(l, sql, [], KEEP_ALL).rows.first().then(r => r.first()).then(v => v.string())
+  Lite { l } => lite_run(l, sql).rows.first().then(r => r.first()).then(v => v.string())
 }
 /// A driver can quote a password in what it says.
 fn scrubbed(message: String, e: Entry, m: Material): String {

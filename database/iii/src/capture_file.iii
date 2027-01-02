@@ -1,20 +1,21 @@
-// Native capture of a SQLite file: triggers write each change into a table of the file, which this worker reads on. It works
-// as soon as `sqlite_file.iii` does.
+// Native capture of a SQLite file: triggers write each change into a table of the file, and this worker reads on there when
+// `sqlite::on-changed` says that somebody has committed.
 
 const CHANGELOG = "_iii_row_changes"
-const LOOK_EVERY = 2000
+/// Only for the case that nobody said anything.
+const LOOK_EVERY = 10000
 
 fn install_file(l: LiteLink, table: String) throws DbError {
   const target = quote_target(table)
   ensure_changelog(l)
   const name = table.trim().split(".").last().or(table).trim()
   const bare = if name.len() > 1 && name.starts_with("\"") && name.ends_with("\"") { name.slice(1, name.len() - 1).replace("\"\"", "\"") } else { name }
-  const keys = lite_run(l, "SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk", [bare], KEEP_ALL).rows.map(r => r[0].string().or(""))
-  lite_run(l, "BEGIN IMMEDIATE", [], 0)
+  const keys = lite_run(l, "SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk", [bare]).rows.map(r => r[0].string().or(""))
+  lite_run(l, "BEGIN IMMEDIATE")
   for sql in file_triggers(table, target, keys) {
-    lite_run(l, sql, [], 0) ?> { Ok(_) => {}, Err(Failed { body }) => { lite_run(l, "ROLLBACK", [], 0) ?> { Ok(_) => {}, Err(_) => {} }; throw Failed { body } } }
+    lite_run(l, sql) ?> { Ok(_) => {}, Err(Failed { body }) => { lite_run(l, "ROLLBACK") ?> { Ok(_) => {}, Err(_) => {} }; throw Failed { body } } }
   }
-  lite_run(l, "COMMIT", [], 0)
+  lite_run(l, "COMMIT")
 }
 fn file_triggers(table: String, target: String, keys: String[]): String[] {
   const spelling = table.trim().lower()
@@ -37,20 +38,32 @@ fn key_sql(row: String, keys: String[]): String {
   return "json_object(${parts.join(", ")})"
 }
 fn ensure_changelog(l: LiteLink) throws DbError {
-  lite_run(l, "CREATE TABLE IF NOT EXISTS ${CHANGELOG} (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, op TEXT NOT NULL, key TEXT)", [], 0)
-  lite_run(l, "ALTER TABLE ${CHANGELOG} ADD COLUMN key TEXT", [], 0) ?> { Ok(_) => {}, Err(Failed { body }) => { if !words_of(body, "message").contains("duplicate column") { throw Failed { body } } } }
+  lite_run(l, "CREATE TABLE IF NOT EXISTS ${CHANGELOG} (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, op TEXT NOT NULL, key TEXT)")
+  lite_run(l, "ALTER TABLE ${CHANGELOG} ADD COLUMN key TEXT") ?> { Ok(_) => {}, Err(Failed { body }) => { if !words_of(body, "message").contains("duplicate column") { throw Failed { body } } } }
 }
 
 fn follow_file(p: Pool) throws CaptureError {
   const link = own_link(p)
   const l = link ?> { Lite { l } => l, _ => throw NoCapture { why: "native capture needs a file-backed sqlite url" } }
+  const id = "file ${l.id}"
+  observe(id, "sqlite::on-changed", to: file_changed, args: { path: l.path }, capture: [])
+  using watch = id then end_watch(watch)
   read_changes(p, l) ?> { Ok(_) => {}, Err(Failed { body }) => { close_link(link); throw NoCapture { why: told(body) } } }
+}
+fn end_watch(id: String) { const _gone = unobserve(id) }
+fn file_changed(all call: Observed) metadata { internal: true } {
+  const box: Mailbox<Bool> = mailbox(call.observer_id.or(""))
+  box.put(true)
 }
 fn read_changes(p: Pool, l: LiteLink) throws DbError {
   ensure_changelog(l)
-  let at = lite_run(l, "SELECT COALESCE(MAX(id), 0) FROM ${CHANGELOG}", [], 1).rows.first().then(r => r[0].int()).or(0)
+  let at = lite_run(l, "SELECT COALESCE(MAX(id), 0) FROM ${CHANGELOG}").rows.first().then(r => r[0].int()).or(0)
   while is_wanted(p) {
-    const rows = lite_run(l, "SELECT id, tbl, op, key FROM ${CHANGELOG} WHERE id > ?1 ORDER BY id", [at], KEEP_ALL).rows
+    const rows = lite_run(l, "SELECT id, tbl, op, key FROM ${CHANGELOG} WHERE id > ?1 ORDER BY id", [at]) ?> {
+      Ok(a) => a.rows
+      // Somebody dropped the table, or made an older one: the next observer puts it right.
+      Err(Failed { body }) => if ["no such table", "no such column"].any(w => words_of(body, "message").contains(w)) { [] } else { throw Failed { body } }
+    }
     let open: RowRun? = None
     for r in rows {
       const op = ["insert", "update", "delete"].index_of(r[2].string().or("")) ?> { Some(0) => Insert, Some(1) => Update, Some(_) => Delete, None => continue }
@@ -61,8 +74,10 @@ fn read_changes(p: Pool, l: LiteLink) throws DbError {
     }
     tell_run(p.name, open)
     const last = rows.last().then(r => r[0].int()).or(at)
-    if last != at { at = last; lite_run(l, "DELETE FROM ${CHANGELOG} WHERE id <= ?1", [at], 0) ?> { Ok(_) => {}, Err(_) => {} } }
-    sleep(LOOK_EVERY)
+    if last != at { at = last; lite_run(l, "DELETE FROM ${CHANGELOG} WHERE id <= ?1", [at]) ?> { Ok(_) => {}, Err(_) => {} } }
+    const changed: Mailbox<Bool> = mailbox("file ${l.id}")
+    const _told = changed.take(within: LOOK_EVERY)
+    changed.clear()
   }
 }
 fn key_in_log(text: String): Map<String, Json>? {

@@ -1,0 +1,6 @@
+# Agent permissions for the sqlite worker.
+version: 1
+
+rules:
+  # It opens whatever file it is given. Agents go through `database::*`, where only the configured connections are.
+  - '!sqlite::*'
