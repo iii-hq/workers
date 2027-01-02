@@ -1,0 +1,87 @@
+// The limits of a conversation that count: how many steps a turn has, and what the conversation and its sub-agents may use together.
+
+/// The turn ends where it is. A hook may still find that not good enough.
+fn at_most_turns(t: Talk): Int = t.options.max_turns.or(config.max_turns)
+fn out_of_steps(t: Talk): Talk throws Lost {
+  const notice = "max_turns (${at_most_turns(t)}) reached; ending the turn."
+  add_custom(t.session_id, "e_${t.turn_id}_max_turns", "notice", { reason: "max_turns", message: notice })
+  return now_as(t, n => Some({ ..n, replied: true, answered: true, calls: [], ended_by: Some("max_turns"), result: if n.sent_back > 0 { either(n.result, Some(notice)) } else { Some(notice) } }))
+}
+
+const BUDGETS = "harness_budget"
+/// What a generation may use at the most. It is taken first and settled after, so that sub-agents side by side do not use the same room twice.
+type Claim_ = { tokens: Int, cost_microusd: Int, .. }
+/// Kept under the conversation at the top, for all below it. `open`: by the step that claimed it, so a step that runs again claims the same.
+type Budget = { root_session_id: String, max_total_tokens: Int?, max_cost_microusd: Int?, used_tokens: Int = 0, used_cost_microusd: Int = 0, open: Map<String, Claim_> = {}, .. }
+fn micro(usd: Float): Int = int((usd * 1000000.0).ceil())
+fn usd(micro: Int): String = "$${float(micro) / 1000000.0}"
+
+/// What is wrong with the limits of a send.
+fn misbudgeted(o: SendOptions, t: Talk?): String? {
+  if o.max_total_tokens == None && o.max_cost_usd == None { return None }
+  if o.max_cost_usd.map(c => c < 0.0).or(false) { return Some("max_cost_usd must be a finite non-negative number") }
+  if o.max_total_tokens.map(n => n < 0).or(false) { return Some("max_total_tokens must not be negative") }
+  const t = t?
+  const b = t.budget.then(id => budget_at(id)) ?> { Some(b) => b, None => { return Some("cannot add an execution budget to an existing unmetered session; start a new session") } }
+  const other = o.max_total_tokens != None && o.max_total_tokens != b.max_total_tokens || o.max_cost_usd != None && o.max_cost_usd.map(c => micro(c)) != b.max_cost_microusd
+  return if other { Some("execution budgets are frozen when a root session starts and cannot be changed") } else { None }
+}
+fn budget_at(id: String): Budget? = owned(BUDGETS, id).read<Budget>()
+/// The budget that a new conversation counts on: its own, or that of who started it.
+fn budget_for(id: String, o: SendOptions, model: String, provider: String?, parent: ParentLink?): String? throws SendError {
+  parent.then(p => load(p.session_id)).then(p => p.budget) ?> { Some(b) => { return Some(b) }, None => {} }
+  if o.max_total_tokens == None && o.max_cost_usd == None { return None }
+  if o.max_cost_usd != None && price_of(model, provider) == None { throw InvalidRequest { why: unpriced(model) } }
+  swap(BUDGETS, id, null, Budget { root_session_id: id, max_total_tokens: o.max_total_tokens, max_cost_microusd: o.max_cost_usd.map(c => micro(c)) })
+  return Some(id)
+}
+
+/// Takes room for one generation. None when there is enough, or no limit.
+fn claim_budget(t: Talk, fit: Json): TurnFailure? {
+  const id = t.budget?
+  const b = budget_at(id) ?> { Some(b) => b, None => { return Some({ code: "harness.budget_unavailable", message: "the budget of this conversation is missing" }) } }
+  const input = number_at(fit, "token_count")
+  const output = number_at(fit, "effective_max_output_tokens")
+  const cost = if b.max_cost_microusd == None { Some(0) } else { most_cost(t, input, output) } ?> { Some(c) => c, None => { return Some({ code: "harness.budget_unavailable", message: unpriced(t.options.model) }) } }
+  let why: String? = None
+  rewrite(BUDGETS, id, was => {
+    const b = was.read<Budget>() ?> { Some(b) => b, None => { return was } }
+    const others = b.open.filter((k, _) => k != claim_of(t)).values()
+    const tokens_left = b.max_total_tokens.map(m => max(m - b.used_tokens - others.map(o => o.tokens).sum(), 0))
+    const cost_left = b.max_cost_microusd.map(m => max(m - b.used_cost_microusd - others.map(o => o.cost_microusd).sum(), 0))
+    why = if tokens_left.map(l => input + output > l).or(false) { Some("generation requires up to ${input + output} tokens, but only ${tokens_left.or(0)} remain in the shared ${b.max_total_tokens.or(0)}-token budget") }
+      else if cost_left.map(l => cost > l).or(false) { Some("generation requires up to ${usd(cost)}, but only ${usd(cost_left.or(0))} remain in the shared ${usd(b.max_cost_microusd.or(0))} budget") }
+      else { None }
+    if why != None { return was }
+    let open = b.open
+    open.set(claim_of(t), { tokens: input + output, cost_microusd: cost })
+    return was.and("open", open)
+  })
+  return why.map(message => TurnFailure { code: "harness.budget_exceeded", message })
+}
+fn claim_of(t: Talk): String = "${t.turn_id}:${t.step}"
+fn unpriced(model: String): String = "cannot enforce max_cost_usd for model ${model} because no pricing is configured in the model catalog; configure input/output pricing or remove max_cost_usd"
+fn price_of(model: String, provider: String?): Json? {
+  const one: Json = { id: model }
+  return call("router::models::get", one.also("provider", provider)) with { timeout: 10000 } ?> { Ok(m) => m.get("model").then(m => m.get("pricing")).filter(p => p.get("input") != None && p.get("output") != None), Err(_) => None }
+}
+/// Prices are in dollars for a million tokens, so a token times its price is in millionths of a dollar.
+fn most_cost(t: Talk, input: Int, output: Int): Int? {
+  const p = price_of(t.options.model, t.options.provider)?
+  const dearest = max(price_at(p, "input"), max(price_at(p, "cache_read"), price_at(p, "cache_write")))
+  return Some(int((float(input) * dearest + float(output) * price_at(p, "output")).ceil()))
+}
+fn price_at(pricing: Json, key: String): Float = pricing.get(key).then(r => r.float()).or(0.0)
+/// What it really used. A reply of which nobody says that counts as all that was claimed, and one that never came as nothing.
+fn settle_budget(t: Talk, usage: Json?, came: Bool) {
+  const id = t.budget ?> { Some(id) => id, None => { return } }
+  rewrite(BUDGETS, id, was => {
+    const b = was.read<Budget>() ?> { Some(b) => b, None => { return was } }
+    const claimed = b.open.get(claim_of(t)) ?> { Some(c) => c, None => { return was } }
+    const used = usage.filter(u => u.is_object()) ?> {
+      Some(u) => Claim_ { tokens: billed(Some(u)) + number_at(u, "output"), cost_microusd: u.get("cost_usd").then(c => c.float()).map(c => micro(c)).or(claimed.cost_microusd) }
+      None => if came { claimed } else { Claim_ { tokens: 0, cost_microusd: 0 } }
+    }
+    return was.and("open", b.open.filter((k, _) => k != claim_of(t))).and("used_tokens", b.used_tokens + used.tokens).and("used_cost_microusd", b.used_cost_microusd + used.cost_microusd)
+  })
+}

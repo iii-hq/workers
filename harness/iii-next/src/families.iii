@@ -176,7 +176,6 @@ fn keep_ran(session_id: String, family: String, account: String) {
 }
 /// What `session::on-deleted` tells.
 type Gone = { session_id: String }
-session::on-deleted ~> (gone: Gone) => { put(RAN, gone.session_id, null) }
 fn ran_on(family: String): Ran[] = all_owned(RAN).map(r => r.read<Ran>()).compact().filter(r => r.family == family)
 
 // ── what anybody may read

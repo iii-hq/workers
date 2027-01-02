@@ -8,15 +8,18 @@ enum SendError {
   Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
   Rejected "invocation_failed" { more: String } says "harness/rejected ${more}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
+  WrongRole "invocation_failed" { role: String } says "harness/invalid_message_role: message role must be `user` or `custom`, got `${role}`"
   Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
 }
 
 const SENT = "harness_idem"
 
+/// A text, or a whole message: with files, or a `custom` one.
+enum Incoming by fields { Words(String), Whole { role: String?, content: Json, timestamp: Int?, custom_type: String?, display: String?, details: Json? } }
 /// Entry point: ensure the session, persist the incoming message, and kick off a turn; returns fast (or merges into a running turn).
 export fn send(
   /// The incoming user message text.
-  message: Json,
+  message: Incoming,
   /// Omit to create a new session.
   session_id: String?,
   /// Required on a new session; an existing session inherits its last turn's model when omitted.
@@ -31,7 +34,8 @@ export fn send(
   /// The harness that runs the conversation. Omit it for the one that it is in, or `iii` for a new one.
   harness: String?,
 ): Sent throws SendError | Refusal {
-  const text = text_sent(message)?
+  const whole: Json = message
+  const text = text_sent(whole)?
   const id = session_id.or("s_${uuid()}")
   if asks(options.then(o => o.functions)) && baggage("iii.session.id") != None { throw Forbidden { code: "limits_not_yours", why: "an agent sets no limits that ask the person" } }
   // Two sends with one key wait for each other, and the second finds what the first wrote.
@@ -56,8 +60,9 @@ export fn send(
     }
     _ => {}
   }
-  const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
+  const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: (if whole.text_at("role") == Some("custom") { whole.and("content", text).and("timestamp", now()) } else { { role: "user", content: text, timestamp: now() } }), queued_at: now() }
   const said = preview_of(text)
+  trace_note({ "iii.tag.message": trace_name(said) })
   const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None, harness)?
   idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
   return sent
@@ -79,6 +84,7 @@ fn sent_before(key: String, id: String): Sent? {
   return Some({ session_id: id, turn_id: "" })
 }
 fn text_sent(message: Json): Json throws SendError = message ?> {
+  Object(_) if !["user", "custom"].contains(message.text_at("role").or("user")) => throw WrongRole { role: message.text_at("role").or("") }
   Text(s) if s.trim() != "" => said(s)
   Object(_) if !message.items_at("content").is_empty() => message.get("content").or([])
   _ => throw InvalidRequest { why: "`message` has no text" }
@@ -92,6 +98,7 @@ type Parentage = { link: ParentLink?, depth: Int, leaf: Bool, who: Self?, task: 
 fn entry_of_key(key: String): String = "e_idem_${key.url_encode()}"
 /// `person`: a person wrote it, so it answers an open question.
 fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
+  if is_gone(id) || child.then(c => c.link).map(p => is_gone(p.session_id)).or(false) { throw InvalidRequest { why: "this conversation was deleted" } }
   const before = load(id)
   const runner = runner_for(id, harness, preview)? ?> { Some(r) => Some(instructed(r, options.or(SendOptions {}), before.then(t => t.runner))?), None => None }
   const a = if runner == None { came } else { { ..came, by_person: Some(person && options.then(o => o.voice) == None) } }
@@ -100,6 +107,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   const consults = before.filter(t => t.turn_count == 0).then(t => consults_of(t))
   const wants = consults ?> { Some(x) => with_instructions(options.or(SendOptions {}), x), None => options.or(SendOptions {}) }
   beyond_hold(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  misbudgeted(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   const limits = policy_after(old.then(o => o.functions), wants.functions)
   runner.then(r => not_held(limits, r, child != None)) ?> { Some(no) => throw no, None => {} }
@@ -108,6 +116,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   // Another harness has a model of its own when nobody names one.
   const route = if runner != None && either(model, old.map(o => o.model)) == None { Route { model: "", provider } } else { route_of(agent, model, provider, old)? }
   const pick = picked(wants, route)?
+  const budget = if before == None { budget_for(id, wants, route.model, route.provider, child.then(c => c.link))? } else { None }
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
   const about = if before == None { Some(new_session(id, session.or(SessionInit {}), begun_with(options, if runner == None { Some(route) } else { None }), shown, runner)) } else { settings_of(id, old) }
@@ -140,7 +149,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
         const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
         return Some(came_in(as_child(heard, child), late, o, preview))
       }
-      None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, runner, prompt, inbox: [a], created_at: now(), updated_at: now() }, child)
+      None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, budget, options: o, runner, prompt, inbox: [a], created_at: now(), updated_at: now() }, child)
     }
     go_on(t, Some(preview))
     return Some(t)
@@ -205,6 +214,29 @@ export fn edit_queued(session_id: String, entry_id: String, message: Json): { up
   })
   return { updated }
 }
+/// Move a message that still waits before another one, or to the end.
+export fn move_queued(session_id: String, entry_id: String, before_entry_id: String?): { moved: Bool } {
+  let moved = false
+  change(session_id, t => {
+    const order = reordered(t.inbox, entry_id, before_entry_id)
+    moved = order != None
+    return order.filter(o => o != t.inbox).map(inbox => { ..t, inbox })
+  })
+  return { moved }
+}
+/// None when one of them does not wait any more. The messages swap their times too, because clients sort by them.
+fn reordered(inbox: Arrival[], entry_id: String, before: String?): Arrival[]? {
+  const it = inbox.find(a => waits_still(a, entry_id))?
+  if before == Some(entry_id) { return Some(inbox) }
+  const rest = inbox.filter(a => a.entry_id != entry_id)
+  const at = before ?> { Some(b) => rest.find_index(a => waits_still(a, b))?, None => rest.len() }
+  const times = inbox.map(a => a.queued_at).sorted()
+  let last = 0
+  return Some(rest.take(at).concat([it]).concat(rest.skip(at)).indexed().map(a => {
+    last = max(last + 1, times[a.index])
+    return { ..a.value, queued_at: last }
+  }))
+}
 /// Take back a message that still waits.
 export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
   let removed = false
@@ -220,6 +252,9 @@ export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
   queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, account: AccountRef?,
+  max_turns: Int?, max_total_tokens: Int?, max_cost_usd: Float?,
+  /// Why a `completed` turn stopped when the model did not end it itself (`max_turns`).
+  stop_reason: String?,
   transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, context: Snapshot?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
@@ -230,6 +265,8 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => put_plainly(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
   account: if verbose { t.account } else { None },
+  max_turns: if verbose { Some(at_most_turns(t)) } else { None }, max_total_tokens: if verbose { t.options.max_total_tokens } else { None }, max_cost_usd: if verbose { t.options.max_cost_usd } else { None },
+  stop_reason: t.ended_by,
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
   partial_result_available: if verbose { Some(t.partial) } else { None }, todo: if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) },
   context: if verbose { t.context } else { None },

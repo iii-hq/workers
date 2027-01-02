@@ -7,9 +7,12 @@ fn result_id(turn_id: String, call_id: String): String = "e_${turn_id}_${call_id
 
 /// The conversation in its order, from the place that `start` names. All of it when there is no such place.
 fn rows_from(session_id: String, start: Json? = None): Row[] {
-  let all: Row[] = []
   const first: Json = { session_id, limit: 500, include_custom: true }
-  let ask = first.also("start_at", start)
+  return pages_of(first.also("start_at", start))
+}
+fn pages_of(first: Json): Row[] {
+  let all: Row[] = []
+  let ask = first
   while true {
     const page: Json = ask("session::messages", ask)
     all = all.concat(page.items_at("messages").map(m => m.read<Row>()).compact())

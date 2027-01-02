@@ -50,7 +50,6 @@ fn at_head(content: Json[], head: String): Json {
   return content.take(at).concat([first.and("text", "${head}${first.text_at("text").or("")}")]).concat(content.skip(at + 1))
 }
 fn aloud_told(session_id: String, aloud: String?) { if aloud != None { put(ALOUD, session_id, null) } }
-session::on-deleted ~> (gone: Gone) => { put(ALOUD, gone.session_id, null) }
 
 test "only the last of what was said is kept, and a message that has a picture first keeps it there" {
   expect last_lines("aaa\nbbb\nccc", 7) == "bbb\nccc" && last_lines("aaaa", 2) == "aa"

@@ -82,10 +82,8 @@ export fn side_chat_close as "side-chat::close"(session_id: String, ..): { delet
 }
 fn forget(session_id: String) {
   ask("session::delete", { session_id })
-  put(TALKS, session_id, null)
+  clear_kept(session_id)
 }
-/// The side chats of a conversation go with it.
-session::on-deleted ~> (gone: Gone) => { for c in conversations(Some({ side_chat_of: gone.session_id }), side_chats: true) { forget(c.session_id) } }
 
 /// Make an ordinary conversation of a side chat, in the project of the one that it came from.
 export fn side_chat_keep as "side-chat::keep"(session_id: String, ..): { meta: Json } throws Refusal metadata { internal: true } {

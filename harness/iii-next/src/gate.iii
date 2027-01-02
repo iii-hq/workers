@@ -72,6 +72,8 @@ fn of_harness(c: Call, t: Talk): Came {
   if c.function_id == SPAWN {
     return begin_child(c.arguments.read<SpawnAsk>() ?> { Some(a) => a, None => { return no_such(c, t) } }, Some(t.session_id), c.id) ?> { Ok(s) => with_note(came_of(s), about_spawn(s)), Err(e) => failed(e.message, e.code) }
   }
+  // A field that nobody knows would be lost in silence: a deadline under a wrong name, for one.
+  c.arguments.misread<ObserveAsk>() ?> { Some(why) => { return failed("invalid harness::observe arguments: ${why}", "invalid_request") }, None => {} }
   return begin_to_observe(c.arguments.read<ObserveAsk>() ?> { Some(a) => a, None => { return no_such(c, t) } }, t.session_id) ?> { Ok(o) => came_of(o), Err(e) => failed(e.message, e.code) }
 }
 fn no_such(c: Call, t: Talk): Came = failed([Some("`${c.function_id}` does not take these arguments. Nothing ran."), misfit(c, t)].compact().join("\n\n"), "invalid_arguments")

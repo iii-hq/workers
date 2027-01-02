@@ -7,8 +7,16 @@ const TRIES = 3
 /// Asks the queue to run the step that `t` is at. Do it before `t` is written: after a crash in between, who wanted it does it again.
 /// The other way round nobody would.
 fn go_on(t: Talk, preview: String?) throws Never {
-  turn_step(t.session_id, t.turn_id, t.step, t.depth, preview) with { queue: TURNS, baggage: { "iii.session.id": t.session_id, "iii.message.id": t.turn_id } }
+  turn_step(t.session_id, t.turn_id, t.step, t.depth, preview) with { queue: TURNS, baggage: trace_tags(t, preview) }
 }
+/// What the ADE finds a turn's trace by, and shows as its name. A later step of the same turn keeps the words of the first one.
+fn trace_tags(t: Talk, preview: String?): Map<String, String> {
+  const words = either(preview.map(p => trace_name(p)), baggage("iii.tag.message")).filter(w => w != "")
+  let tags: Map<String, String> = { "iii.session.id": t.session_id, "iii.message.id": t.turn_id, "iii.tag.kind": if t.depth > 0 { "harness.subagent" } else { "harness.turn" } }
+  words ?> { Some(w) => tags.set("iii.tag.message", w), None => {} }
+  return tags
+}
+fn trace_name(words: String): String = one_line(words).take(30)
 
 /// Runs one step of a turn. The queue calls it. A message for a step that is over does nothing.
 export fn turn_step as "turn"(session_id: String, turn_id: String, step: Int, depth: Int = 0, message_preview: String?) metadata { internal: true } execution { in_order } {
@@ -103,6 +111,7 @@ fn take(t: Talk): Talk throws Lost {
   return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message), person: marked.inbox.first().then(a => a.by_person).or(false) }) }))
 }
 fn think(t: Talk): Talk throws Lost {
+  if t.step >= at_most_turns(t) { return out_of_steps(t)? }
   files_told(t)
   const ready = with_setting(source_told(told(t)?)?)?
   const reply = vetoed(ready) ?> {
@@ -203,7 +212,7 @@ fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
   inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, runner: t.runner.map(r => runner_again(r)), side: t.side.map(s => { ..s, sums: None }), owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
-  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0,
+  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0, ended_by: None,
   setting: None, compacting: None, compaction_stopped: false, settled: false, no_inline: false,
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

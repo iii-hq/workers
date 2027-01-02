@@ -239,6 +239,22 @@ export fn ask_withdraw as "ask::withdraw"(
   no_longer_waits(id)
   return a
 }
+// Cards that are not the harness's own: an agent asked in a way of its own, and only the card says what became of it.
+
+const SETTLED = "harness_settled"
+const SETTLED_MOST = 32
+export enum CardEnd { WasAnswered "answered", WasDismissed "dismissed" }
+export type Settlement = { question_id: String, outcome: CardEnd, settled_at: Int }
+/// Record that a card was answered or dismissed, so that every client shows it settled.
+export fn settle_shown as "ask::settle"(session_id: String, question_id: String, outcome: CardEnd, turn_id: String?, ..): { settlements: Settlement[] } throws SendError metadata { internal: true } {
+  not_an_agent()?
+  if question_id.trim() == "" { throw InvalidRequest { why: "`question_id` says which card" } }
+  rewrite(SETTLED, session_id, was => was.read<Settlement[]>().or([]).filter(s => s.question_id != question_id).concat([{ question_id, outcome, settled_at: now() }]).reverse().take(SETTLED_MOST).reverse())
+  return settlements(session_id)
+}
+/// Which cards of a conversation were answered or dismissed.
+export fn settlements as "ask::settlements"(session_id: String, ..): { settlements: Settlement[] } metadata { internal: true } = { settlements: owned(SETTLED, session_id).read<Settlement[]>().or([]) }
+
 const REASONS = ["answered_in_terminal", "turn_stopped", "hook_gone", "expired"]
 fn withdrawn(a: Ask, reason: String?, detail: String?): Ask = {
   ..a, state: Withdrawn, outcome: Some("withdrawn"),

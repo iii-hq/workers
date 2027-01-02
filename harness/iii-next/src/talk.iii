@@ -63,6 +63,10 @@ type Talk = {
   tries: Int = 0,
   turn_count: Int = 0,
   depth: Int = 0,
+  /// The conversation whose budget this one uses.
+  budget: String?,
+  /// Why the turn ended when the model did not end it.
+  ended_by: String?,
   options: Options,
   account: AccountRef?,
   /// Another harness runs this conversation.
