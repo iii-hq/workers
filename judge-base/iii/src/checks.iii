@@ -1,5 +1,4 @@
-// Whether a request is one that a judge can answer, and whether an answer is one to its question. The same file is in each
-// `judge-<provider>`.
+// Whether a request is one that a judge can answer, and whether an answer is one to its question.
 
 const MOST_EVALUATIONS = 512
 const MOST_TIMEOUT = 300000
@@ -14,8 +13,8 @@ fn is_answerable(q: Question): Bool = q ?> {
 }
 fn is_evaluation(e: Evaluation): Bool = e.id.trim() != "" && !e.questions.is_empty() && is_level(e.state) && e.questions.values().all(q => is_answerable(q))
 /// Each one is good, and has an id of its own.
-fn are_good(all: Evaluation[], model: String?): Bool =
-  model.map(m => m.trim() != "").or(true) && !all.is_empty() && all.len() <= MOST_EVALUATIONS && all.all(e => is_evaluation(e)) && all.map(e => e.id).unique().len() == all.len()
+fn are_good(all: Evaluation[], model: String): Bool =
+  model.trim() != "" && !all.is_empty() && all.len() <= MOST_EVALUATIONS && all.all(e => is_evaluation(e)) && all.map(e => e.id).unique().len() == all.len()
 
 fn is_probability(x: Float): Bool = x.is_finite() && x >= 0.0 && x <= 1.0
 /// They come rounded, so their sum is only nearly 1.
@@ -47,16 +46,16 @@ fn legend_of(levels: Json[]): Map<String, Json> {
 fn asked(questions: Json): Evaluation = Evaluation { id: "ticket", state: "state", questions: questions.read<Map<String, Question>>().or(map()) }
 test "a request is checked before anything is sent" {
   const noul: Json = { type: "noul" }
-  expect are_good([asked({ q: noul })], None)
-  expect !are_good([], None)
-  expect !are_good([asked({ q: noul }), asked({ q: noul })], None)
-  expect !are_good([asked({ q: noul })], Some(" "))
-  expect !are_good([Evaluation { ..asked({ q: noul }), state: 3 }], None)
-  expect !are_good([asked({ q: { type: "noul", instructions: 3 } })], None)
-  expect !are_good([asked({ q: { type: "noul", criteria: { maybe: "x" } } })], None)
-  expect !are_good([asked({ q: { type: "choice", criteria: {} } })], None)
-  expect !are_good([asked({ q: { type: "score", criteria: ["one"] } })], None)
-  expect !are_good([asked({ q: { type: "score", criteria: ["one", null] } })], None)
+  expect are_good([asked({ q: noul })], "m")
+  expect !are_good([], "m")
+  expect !are_good([asked({ q: noul }), asked({ q: noul })], "m")
+  expect !are_good([asked({ q: noul })], " ")
+  expect !are_good([Evaluation { ..asked({ q: noul }), state: 3 }], "m")
+  expect !are_good([asked({ q: { type: "noul", instructions: 3 } })], "m")
+  expect !are_good([asked({ q: { type: "noul", criteria: { maybe: "x" } } })], "m")
+  expect !are_good([asked({ q: { type: "choice", criteria: {} } })], "m")
+  expect !are_good([asked({ q: { type: "score", criteria: ["one"] } })], "m")
+  expect !are_good([asked({ q: { type: "score", criteria: ["one", null] } })], "m")
 }
 test "an answer covers each option once" {
   const q = Choice { criteria: asked({ q: { type: "choice", criteria: { a: null, b: "x" } } }).questions.get("q")? ?> { Choice { criteria, instructions: _ } => criteria, _ => map() } }

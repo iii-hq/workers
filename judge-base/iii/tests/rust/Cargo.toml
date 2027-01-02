@@ -1,0 +1,5 @@
+# The tests of the Rust judges, as they are, against the workers in iii. `typesafe` and `openai` hand on the crates of the Rust
+# workers, except for the client and `register`, which go to the built programs over the engine in `III_ENGINE_WS_URL`.
+[workspace]
+members = ["mesh", "typesafe", "openai"]
+resolver = "3"

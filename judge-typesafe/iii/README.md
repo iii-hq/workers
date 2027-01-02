@@ -1,22 +1,14 @@
 # judge-typesafe in iii
 
-The same functions, fields, settings, retries, limits and page as the Rust worker, from `src/`. Files that another judge also
-has are copies: change them in all of them. `build.sh` builds the page first. No request was made to TypeSafe, and no engine ran it:
-only its own tests did.
+The same functions, fields, settings, limits and page as the Rust worker. `judge-base` does what the judges share: requests, retries,
+limits, cancelling and error texts. Here is only what TypeSafe has for itself. `build.sh` builds the page first.
+
+`JUDGE_TYPESAFE_URL` in the environment of its process puts another machine in the place of TypeSafe, for tests. No setting and no caller
+can. No request was made to TypeSafe: the tests of the Rust worker run against it in `judge-base/iii/tests/rust`, with a server of their own.
 
 ## What differs
-- HTTP/1.1 over TLS, and a connection for each request. Cancelling counts within about 100 ms; while a connection is being
-  made it can take up to 10 s.
-- When one evaluation fails, the others stop the same way.
-- The size limit counts the spaces of a `state` that came with some.
-- The key is not wiped from memory after use, because a text can not be.
-
-## Requests that are none
-A request that does not fit its schema throws the code `invalid_request`, without quoting it. The original answers
-`{"status":"error","code":"invalid_request",..}` as a normal result: `misread` can only throw (gap 1 in `gaps/judge.md`).
-The same goes for `timeout_ms: 0`. The schemas do not say `additionalProperties: false`, the largest sizes of lists and maps,
-or which kinds of JSON a description may be; the handler checks all of it.
-
-## What is not there yet
-- A proxy of the environment (`HTTPS_PROXY`) is not used.
-- Dates in `Retry-After` are read in the usual form only (`Wed, 21 Oct 2015 07:28:00 GMT`).
+- A request that does not fit its schema, such as `timeout_ms: 0`, throws the code `invalid_request` without quoting it. The Rust
+  worker answers `{"status":"error","code":"invalid_request",..}` as a normal result
+- A secret is asked for with each call and not kept. While the secrets worker is away, calls fail with `missing_key`
+- The size limit counts the spaces of a `state` that came with some
+- Dates in `Retry-After` are read in the usual form only (`Wed, 21 Oct 2015 07:28:00 GMT`)

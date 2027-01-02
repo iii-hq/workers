@@ -1,6 +1,8 @@
 // `auth: codex`: the key is the token of somebody's ChatGPT sign-in, which `provider-openai-codex` holds. It is asked for
 // with each call and never written down. One that OpenAI refuses is renewed once, and that at most every five minutes.
 
+enum NoSession { Unusable { why: String } says "${why}" }
+
 const RENEW_EVERY = 300000
 const NOT_SIGNED_IN = "not signed in to Codex; sign in with ChatGPT in the provider-openai-codex settings"
 /// `replaces`: the token that a renewal put this one in the place of. None when it was found, as it may be somebody else's.
@@ -18,7 +20,7 @@ fn advice_for(code: String): String = code ?> {
   _ => unreadable(if code.starts_with("provider/") { code.slice(9, code.len()) } else { code })
 }
 fn unreadable(code: String): String = "could not read the Codex session (${code}); retry"
-fn token_after(rejected: String?): String throws NoKey {
+fn token_after(rejected: String?): String throws NoSession {
   const said = call("provider::openai-codex::auth::token", { rejected_token: rejected }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw Unusable { why: advice_for(e.code) } }
   return said.get("access_token") ?> {
     Some(Text(t)) => if t.trim() == "" { throw Unusable { why: NOT_SIGNED_IN } } else { t }
@@ -27,14 +29,15 @@ fn token_after(rejected: String?): String throws NoKey {
   }
 }
 /// The token as it is now. One that was renewed meanwhile stays.
-fn sign_in() throws NoKey {
+fn signed_in(): String throws NoSession {
   const before = session().renewals
   const token = token_after(None)
   const s = session()
   if s.renewals == before && s.token != Some(token) { Signed.set("", Session { ..s, token: Some(token), replaces: None }) }
+  return session().token.or(token)
 }
 /// Another token than the refused one: what another call renewed, or a new one. None when there is nothing new to try.
-fn renewed(rejected: String): String? throws NoKey {
+fn renewed(rejected: String): String? throws NoSession {
   using t = turn("renew the Codex token") then t.give()
   const s = session()
   if s.token != Some(rejected) {

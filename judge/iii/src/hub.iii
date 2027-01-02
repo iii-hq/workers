@@ -1,6 +1,14 @@
 // Hands each call on to the `judge-<provider>` worker that it is for. This worker has no key, no limit and no cancellation of
 // its own: it looks at who the call is for and from whom it comes, and at whether the answer is one.
 
+import { Evaluation, EvaluateReply, ModelsReply, CancelReply, ErrorCode, RequestOptions, Positive, Stats } from judge-base
+
+/// A request that is none. What was sent is not repeated here: it is the caller's content, and an error goes to the traces.
+enum BadRequest { Unreadable "invalid_request" says "the request isn't what its schema asks for" }
+fn no_stats(): Stats = { attempts: 0, requests: 0, questions: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, usage_complete: false }
+fn not_judged(code: ErrorCode): EvaluateReply = NotJudged { code, stats: no_stats() }
+fn not_listed(code: ErrorCode): ModelsReply = NotListed { code, stats: no_stats() }
+
 /// What the caller's deadline gets on top, for the way: the provider keeps the deadline itself.
 const SLACK = 5000
 const LISTING = 30000

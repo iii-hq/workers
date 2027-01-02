@@ -1,0 +1,12 @@
+iii: v1
+name: judge-base
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [evaluation, judge, noul, choice, score]
+description: What the judges share. Checks an evaluation, sends each part of it to the service of a judge, tries again when that helps, and checks the answers. Owns the types that the judge hub and every judge speak.
+scripts:
+  build: iiic build .
+  start: ./build/judge-base
+dependencies:
+  http-client: "latest"

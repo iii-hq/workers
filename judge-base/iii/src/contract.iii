@@ -1,5 +1,4 @@
-// What the judge hub and every `judge-<provider>` worker say to each other. The same file is in each of them: change it in
-// all of them together.
+// What the judge hub and every `judge-<provider>` worker say to each other.
 
 /// A yes or no, one of some options, or a level of a scale. `instructions` and what stands for an option is a text, an
 /// object, a list or null. A level of a scale is no null.
@@ -28,11 +27,11 @@ type Evaluation = {
   questions: Map<String, Question>,
 }
 /// Per-call transport controls. Retry policy is the provider's, not the caller's.
-type RequestOptions = {
+export type RequestOptions = {
   /// Bounds each network attempt separately from the whole-call deadline.
   attempt_timeout_ms: Positive?,
 }
-type Positive = U64 where it >= 1
+export type Positive = U64 where it >= 1
 
 enum Answer by "type" {
   SaidNoul "noul" { noul: Float }
@@ -89,9 +88,4 @@ enum CancelReply by "status" {
   Signalled "ok" { cancelled: Bool }
   NotSignalled "error" { code: ErrorCode }
 }
-/// A request that is none. What was sent is not repeated here: it is the caller's content, and an error goes to the traces.
-enum BadRequest { Unreadable "invalid_request" says "the request isn't what its schema asks for" }
-
 fn no_stats(): Stats = { attempts: 0, requests: 0, questions: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, usage_complete: false }
-fn not_judged(code: ErrorCode): EvaluateReply = NotJudged { code, stats: no_stats() }
-fn not_listed(code: ErrorCode): ModelsReply = NotListed { code, stats: no_stats() }

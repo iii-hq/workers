@@ -1,4 +1,30 @@
 // What this worker does for the `judge` hub, which checks what comes back. So it is left out where functions are looked for.
+// `judge-base` does the asking, and has `read` and `read_models` read what OpenAI answers.
+
+import { evaluate as evaluate_with, models, cancel as cancel_with, status as status_of, Evaluation, EvaluateReply, Failing, ModelsReply, ModelCard, CancelReply, Positive, RequestOptions, Service, Call, Part, Read, Stats } from judge-base
+
+enum BadRequest { Unreadable "invalid_request" says "the request isn't what its schema asks for" }
+const NO_STATS = Stats { attempts: 0, requests: 0, questions: 0, input_tokens: 0, output_tokens: 0, elapsed_ms: 0, usage_complete: false }
+
+/// The machine of OpenAI. Only who starts this worker can name another one, and no setting or caller can.
+fn machine(): String = env("JUDGE_OPENAI_URL").or("https://api.openai.com")
+/// With a sign-in the key is its token, which can be renewed.
+fn service(): Service throws NoSession = {
+  judge: WORKER,
+  url: "${machine()}/v1/decisions",
+  models_url: "${machine()}/v1/models",
+  key: if config.auth == Codex { { own: Some(signed_in()), variable: VARIABLE } } else { key() },
+  limits: { request: config.max_request_bytes, response: config.max_response_bytes, timeout: config.max_timeout_ms },
+  read: Some("${WORKER}::read"),
+  read_models: Some("${WORKER}::read-models"),
+  renew: if config.auth == Codex { Some("${WORKER}::renew") } else { None },
+  quotes_keys: true,
+}
+/// The longest of a call, and some more for the way. The call keeps its own time.
+fn patience(ms: Int): Int = min(ms, config.max_timeout_ms) + 5000
+fn asked(request_id: String?, timeout_ms: Positive, until: U64?, options: RequestOptions?): Call = { caller: who(), request_id, timeout_ms, expires_at_unix_ms: until.map(at => int(at)), attempt_timeout_ms: options.then(o => o.attempt_timeout_ms) }
+fn who(): String? = caller().then(c => c.worker_id)
+fn no_key(why: String): Failing = { code: MissingKey, provider_error: Some({ message: Some(why), truncated: Some(false) }) }
 
 /// Evaluate Noul, Choice and Score questions against arbitrary JSON state using the OpenAI Decisions API. Results are atomic; stats retain known accepted usage and mark unknown counters incomplete. No credentials are accepted in the request.
 export fn evaluate(
@@ -10,10 +36,11 @@ export fn evaluate(
   /// 1 to 512 of them, each with an id of its own.
   evaluations: Evaluation[],
 ): EvaluateReply metadata { internal: true } misread (_) => (Unreadable) {
-  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return refused(no_key(why), no_stats()) } }
-  const l = limits()
-  const c = begin_call(request_id, int(timeout_ms), expires_at_unix_ms, options, l) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
-  return judged(c, { evaluations, model, a, l, began: uptime() })
+  const s = service() ?> { Ok(s) => s, Err(Unusable { why }) => { return NotJudged { ..no_key(why), stats: NO_STATS } } }
+  const name = model.or("${config.model}")
+  if !is_served(name) { return NotJudged { code: InvalidRequest, stats: NO_STATS } }
+  if evaluations.any(e => to_ask(e).len() > MOST_QUESTIONS) { return NotJudged { code: PayloadTooLarge, stats: NO_STATS } }
+  return evaluate_with(s, asked(request_id, timeout_ms, expires_at_unix_ms, options), name, evaluations.map(e => Part { evaluation: e, body: body_of(name, e) })) with { timeout: patience(timeout_ms) }
 }
 
 /// List the Decisions models this key can use (only supported ones), with descriptions and release dates; empty when none is visible. Shares evaluation credentials, transport limits and permits; performs no inference. With auth: codex it returns the built-in catalog without HTTP: success means a Codex session reaches the worker, not that OpenAI accepts it.
@@ -23,18 +50,15 @@ export fn list_models as "models::list"(
   timeout_ms: Positive = 30000,
   expires_at_unix_ms: U64?,
 ): ModelsReply metadata { internal: true } misread (_) => (Unreadable) {
-  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return NotListed { code: MissingKey, provider_error: no_key(why).provider_error, stats: no_stats() } } }
-  const l = limits()
-  const c = begin_call(request_id, int(timeout_ms), expires_at_unix_ms, options, l) ?> { Ok(c) => c, Err(Stopped { failure }) => { return not_listed(failure.code) } }
-  return listed(c, a, l, uptime())
+  const s = service() ?> { Ok(s) => s, Err(Unusable { why }) => { return NotListed { ..no_key(why), stats: NO_STATS } } }
+  // The token of a sign-in may not read the list, so then it is the one that this program knows.
+  if config.auth == Codex { return Listed { models: [card("gpt-6-luna", None)], stats: Stats { ..NO_STATS, usage_complete: true } } }
+  return models(s, asked(request_id, timeout_ms, expires_at_unix_ms, options)) with { timeout: patience(timeout_ms) }
 }
 
 /// Signal cancellation of an active evaluation or model listing owned by the calling worker. Returns whether a signal was accepted; does not roll back provider work. Requires the same worker replica as the original call.
-export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) {
-  return cancel_named(who(), request_id) ?> { Ok(cancelled) => Signalled { cancelled }, Err(Stopped { failure }) => NotSignalled { code: failure.code } }
-}
+export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) = cancel_with(WORKER, who(), request_id)
 
-const MISSING = "no API key: save one in the judge-openai settings, or export OPENAI_API_KEY in its process and restart it"
 /// Whether evaluations hold a usable key (api_key, a secret:// reference or OPENAI_API_KEY at boot; with auth: codex, a Codex session from provider-openai-codex), with the fix when they do not. No call to OpenAI; never returns the key.
 export fn status(): {
   /// An evaluation would get past credentials. Says nothing about whether the upstream accepts it.
@@ -42,7 +66,17 @@ export fn status(): {
   /// Why not, naming the fix and never a value.
   reason: String?,
 } metadata { internal: true } {
-  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return { configured: false, reason: Some(why) } } }
-  if a.codex { return sign_in() ?> { Ok(_) => { configured: true, reason: None }, Err(Unusable { why }) => { configured: false, reason: Some(why) } } }
-  return if a.key != None { { configured: true, reason: None } } else { { configured: false, reason: Some(MISSING) } }
+  if config.auth == ApiKey { return status_of(WORKER, key()) }
+  return signed_in() ?> { Ok(_) => { configured: true, reason: None }, Err(Unusable { why }) => { configured: false, reason: Some(why) } }
 }
+
+/// Internal: what an answer of the Decisions API says, for `judge-base`. Without a reply, the answers that need nobody.
+export fn read(evaluation: Evaluation, reply: Decisions?): Read metadata { internal: true } execution { unobservable } throws Odd = reply ?> {
+  Some(d) => understood(evaluation, d)
+  None => Understood { model: "", answers: answered_here(evaluation), usage: { input_tokens: Some(0), output_tokens: Some(0) } }
+}
+/// Internal: the models of a list that the Decisions API serves, for `judge-base`.
+export fn read_models as "read-models"(reply: ModelList): { models: ModelCard[] } metadata { internal: true } execution { unobservable } =
+  { models: reply.data.filter(m => is_served(m.id)).map(m => card(m.id, m.created)) }
+/// Internal: another token than the one that OpenAI refused, for `judge-base`.
+export fn renew(refused: String): { key: String? } metadata { internal: true } execution { unobservable } throws NoSession = { key: renewed(refused) }

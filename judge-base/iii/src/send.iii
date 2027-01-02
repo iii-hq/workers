@@ -1,0 +1,259 @@
+// One request to the service of a judge: bounded in bytes and in time, tried again when that can help, and with what it says of a
+// failure told without the key.
+
+import { request, Header, Said } from http-client
+
+const MOST_ERROR = 65536
+/// A `Retry-After` that is longer ends the call.
+const LONGEST_HINT = 60000
+/// Requests of all calls at one time.
+const AT_ONCE = 4
+/// On a 429 these say that somebody has to pay or to raise a limit first.
+const BILLING = ["insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_usage_limit_exceeded"]
+/// On top of the time of a request, for the way to who sends it.
+const SLACK = 5000
+
+type Limits = {
+  /// Bytes of a request.
+  request: Int,
+  /// Bytes of an answer.
+  response: Int,
+  /// The longest that a call may take, in milliseconds.
+  timeout: Int,
+}
+/// How often a request is sent again, and how long it waits before: each time twice as long, up to `last_ms`.
+type Retries = { most: Int = 2, first_ms: Int = 500, last_ms: Int = 5000 }
+/// The service of a judge, as the judge says it.
+type Service = {
+  /// The worker: `judge-openai`.
+  judge: String,
+  /// Where an evaluation goes, and who lists its models.
+  url: String,
+  models_url: String,
+  key: Key,
+  limits: Limits,
+  retries: Retries?,
+  /// A function of the judge that reads an answer of the service: `{ evaluation, reply }` to `Read`. Without one, an answer is read as `Read` has it.
+  read: String?,
+  /// A function of the judge that reads the list of its models: `{ reply }` to `{ models }`. Without one, the list has this form.
+  read_models: String?,
+  /// A function of the judge that gets a new key when the service refuses one: `{ refused }` to `{ key }`, and no `key` when there is none.
+  renew: String?,
+  /// What it says of a key that it refuses quotes a part of it, so only the type and the code of that are told.
+  quotes_keys: Bool = false,
+}
+
+resource Flying = memory<Int>() aside
+fn take_permit(id: String) throws Trouble {
+  while Flying.get("").or(0) >= AT_ONCE { pause(id, 10) }
+  Flying.set("", Flying.get("").or(0) + 1)
+}
+fn give_permit() { Flying.set("", Flying.get("").or(1) - 1) }
+
+/// Sends it, and once more with another key when this one was refused. What comes back is the JSON of a good answer.
+fn ask(id: String, s: Service, url: String, body: String?): Json throws Trouble {
+  const key = key_in(s.judge, s.key) ?> { Ok(k) => k, Err(Unusable { why }) => throw no_key(why) }
+  const first = send(id, s, url, key, body) ?> { Ok(j) => { return j }, Err(Stopped { failure }) => failure }
+  if first.http_status == Some(401) {
+    renewed(s, key)? ?> { Some(other) => { return send(id, s, url, other, body) }, None => {} }
+  }
+  throw Stopped { failure: first }
+}
+fn renewed(s: Service, refused: String): String? throws Trouble {
+  const said = call(s.renew?, { refused }) with { timeout: 15000 } ?> { Ok(v) => v, Err(e) => throw no_key(e.message) }
+  return said.get("key").then(k => k.string())
+}
+/// `missing_key`, with what somebody has to do about it.
+fn no_key(why: String): Trouble = Stopped { failure: { code: MissingKey, provider_error: Some({ message: Some(why), truncated: Some(false) }) } }
+
+fn send(id: String, s: Service, url: String, key: String, body: String?): Json throws Trouble {
+  const how = s.retries.or({})
+  let n = 0
+  while true {
+    take_permit(id)
+    const began = uptime()
+    // The permit is given back before a wait.
+    const f = attempt(id, s, url, key, body) ?> { Ok(j) => { return j }, Err(Stopped { failure }) => failure }
+    const r = going(id)
+    const hint = f.retry_after_ms.map(ms => int(ms))
+    if n == how.most || !is_worth_another(f) || hint.map(h => h > min(r.until - uptime(), LONGEST_HINT)).or(false) { throw Stopped { failure: f } }
+    const wait = hint.or(backoff(how, n))
+    log.warn("provider attempt failed; retrying", { judge: s.judge, attempt: n + 1, code: f.code, http_status: f.http_status, attempt_ms: uptime() - began, retry_after_ms: hint, delay_ms: wait })
+    pause(id, wait)
+    n += 1
+  }
+}
+fn backoff(r: Retries, n: Int): Int {
+  const base = min(r.first_ms * 2.pow(n), r.last_ms)
+  return base - random_int(0, base / 4)
+}
+fn is_worth_another(f: Failing): Bool = f.code ?> {
+  Http => f.http_status.map(s => if s == 429 { !is_billing(f) } else { s == 408 || s >= 500 && s <= 599 }).or(false)
+  Transport | AttemptTimeout => true
+  _ => false
+}
+fn is_billing(f: Failing): Bool {
+  const e = f.provider_error.then(p => p.detail).then(d => d.get("error")).or(null)
+  return e.get("type") == Some("insufficient_quota") || e.get("code").then(c => c.string()).map(c => BILLING.contains(c)).or(false)
+}
+
+/// Sends it once. What was sent and not answered to the end may have been used.
+fn attempt(id: String, s: Service, url: String, key: String, body: String?): Json throws Trouble {
+  using p = uptime() then give_permit()
+  const r = going(id)
+  const ms = max(min(r.until - uptime(), r.attempt_ms.or(MOST_TIMEOUT)), 1)
+  const until = uptime() + ms
+  const name = uuid()
+  using f = name then landed(id, f)
+  fly(id, name)
+  const said = request({
+    method: if body == None { "GET" } else { "POST" }, url, id: name, timeout_ms: ms, most_bytes: s.limits.response, body: body.or(""),
+    headers: Some([Header { name: "authorization", value: "Bearer ${key}" }].concat(if body == None { [] } else { [Header { name: "content-type", value: "application/json" }] })),
+  }) with { timeout: ms + SLACK } ?> {
+    Ok(said) => said
+    Err(HttpClientInvalidHeader) => throw failed(InvalidRequest)
+    Err(e) => {
+      lose_usage(id)
+      throw lost(id, until, e.code == "http-client/timeout")
+    }
+  }
+  if said.status < 200 || said.status > 299 { throw Stopped { failure: refusal(said, key, min(s.limits.response, MOST_ERROR), s.quotes_keys) } }
+  return said.body.json().filter(j => said.whole && !has_twins(said.body, j)) ?> {
+    Some(j) => j
+    None => {
+      lose_usage(id)
+      throw failed(InvalidResponse)
+    }
+  }
+}
+/// Why nothing came: somebody ended the call, or its time is up, or that of the attempt, or the line broke.
+fn lost(id: String, until: Int, too_slow: Bool): Trouble {
+  const r = Calls.get(id) ?> { Some(r) => r, None => { return failed(Cancelled) } }
+  if r.cancelled || r.why != None { return failed(Cancelled) }
+  const late = too_slow || uptime() >= until
+  return failed(if !late { Transport } else if until >= r.until { Deadline } else { AttemptTimeout })
+}
+/// Whether an object in it has a name twice, which would leave open what was meant. Reading it keeps only one of them.
+fn has_twins(text: String, j: Json): Bool = text.match_all(r"\x22(?:[^\x22\\]|\\.)*\x22(?<name>\s*:)?").filter(m => m.name != None).len() != names_in(j)
+fn names_in(j: Json): Int throws Never = j ?> {
+  Object(all) => all.len() + all.values().map(x => names_in(x)).sum()
+  List(all) => all.map(x => names_in(x)).sum()
+  _ => 0
+}
+
+// ── what a failure says
+
+fn refusal(said: Said, key: String, most: Int, quotes_keys: Bool): Failing {
+  const truncated = !said.whole || said.body.len() > most
+  const text = said.body.slice(0, whole_to(said.body, most))
+  const error = if text == "" && !truncated { None } else { Some(diagnosis(text, key, truncated, most)) }
+  const discreet = quotes_keys && (said.status == 401 || said.status == 403)
+  return { code: Http, http_status: Some(u64(said.status)), provider_error: if discreet { error.map(e => only_type(e)) } else { error }, retry_after_ms: retry_after(said.headers).map(ms => u64(ms)) }
+}
+fn only_type(p: ProviderError): ProviderError = {
+  detail: p.detail.then(d => d.get("error")).map(e => ({ error: { type: e.get("type").or(null), code: e.get("code").or(null) } })),
+  truncated: p.truncated,
+}
+/// So many bytes of a text, or up to three less, so that no character is cut.
+fn whole_to(text: String, most: Int): Int = if text.len() <= most { text.len() } else { [0, 1, 2, 3].map(n => max(most - n, 0)).find(at => text.bytes().slice(0, at).text() != None).or(0) }
+
+fn value_of(headers: Header[], name: String): String? = headers.find(h => h.name == name).map(h => h.value.trim())
+fn retry_after(headers: Header[]): Int? {
+  const ms = value_of(headers, "retry-after-ms").then(v => whole_number(v))
+  if ms != None { return ms }
+  const v = value_of(headers, "retry-after")?
+  const s = whole_number(v)
+  return if s != None { s.map(s => if s > 9000000000000 { 9000000000000000 } else { s * 1000 }) } else { http_date(v).map(at => max(at - now(), 0)) }
+}
+fn whole_number(v: String): Int? = if v.matches(r"^\d+$") { Some(v.int().or(9000000000000000)) } else { None }
+/// `Wed, 21 Oct 2015 07:28:00 GMT`.
+fn http_date(v: String): Int? {
+  const m = v.find_match(r"^[A-Z][a-z]{2}, (?<day>\d\d) (?<month>[A-Z][a-z]{2}) (?<year>\d{4}) (?<time>\d\d:\d\d:\d\d) GMT$")?
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].index_of(m.month)? + 1
+  return "${m.year}-${"${month}".pad_start(2, "0")}-${m.day}T${m.time}Z".time()
+}
+
+const HIDDEN = "[REDACTED]"
+/// The ways in which a key can stand in a text: as it is, and as JSON writes it.
+fn spellings(key: String): String[] {
+  const j: Json = key
+  return [j.text().slice(1, j.text().len() - 1), key].unique()
+}
+/// Without the key. A text that was cut off can end in the middle of it.
+fn without_key(text: String, key: String, truncated: Bool): String {
+  const out = spellings(key).fold(text, (t, k) => t.replace(k, HIDDEN))
+  if !truncated { return out }
+  // Half a character at the cut would hide that a part of a key stands before it.
+  const end = out.replace_match("\u{FFFD}+$", "")
+  const cut = spellings(key).flat_map(k => (1..k.len()).filter(n => end.ends_with(k.slice(0, n)))).fold(0, (a, b) => max(a, b))
+  return if cut > 0 { "${end.slice(0, end.len() - cut)}${HIDDEN}" } else { out }
+}
+fn clean(j: Json, key: String): Json throws Never = j ?> {
+  Text(s) => without_key(s, key, false)
+  List(all) => all.map(x => clean(x, key))
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { out.set(without_key(e.key, key, false), clean(e.value, key)) }
+    out
+  }
+  Null => j
+  _ => if without_key(j.text(), key, false) == j.text() { j } else { without_key(j.text(), key, false) }
+}
+fn diagnosis(text: String, key: String, truncated: Bool, most: Int): ProviderError {
+  text.json() ?> {
+    Some(j) => {
+      const said = clean(j, key)
+      const detail = said.get("detail").or(said)
+      return if detail.text().len() <= most { { detail: Some(detail), truncated: Some(truncated) } } else { bounded(detail.text(), true, most) }
+    }
+    None => {}
+  }
+  // What is no JSON can still hold a key that is spelled with escapes of any kind.
+  return if text.contains("\\") { { truncated: Some(true) } } else { bounded(without_key(text, key, truncated), truncated, most) }
+}
+/// As much of it as JSON writes in so many bytes.
+fn bounded(text: String, truncated: Bool, most: Int): ProviderError {
+  if most < 2 { return { truncated: Some(true) } }
+  let left = most - 2
+  let out: String[] = []
+  for c in text.chars() {
+    const j: Json = c
+    left -= j.text().len() - 2
+    if left < 0 { break }
+    out.push(c)
+  }
+  return { message: Some(out.join("")), truncated: Some(truncated || left < 0) }
+}
+
+test "no failure tells the key" {
+  const key = "sk-\"x\"-1234"
+  expect diagnosis("{\"detail\":{\"m\":\"bad sk-\\\"x\\\"-1234!\"},\"n\":1}", key, false, 1000) == ProviderError { detail: Some({ m: "bad [REDACTED]!" }), truncated: Some(false) }
+  expect diagnosis("no sk-abcd here, sk-ab", "sk-abcd", true, 1000) == ProviderError { message: Some("no [REDACTED] here, [REDACTED]"), truncated: Some(true) }
+  expect diagnosis("{\"a\": \"\\u0073k\"", "sk", false, 1000) == ProviderError { truncated: Some(true) }
+  expect diagnosis("abcdef", "zz", false, 5) == ProviderError { message: Some("abc"), truncated: Some(true) }
+}
+test "a refused key is not quoted" {
+  const f = refusal({ status: 401, reason: "", headers: [], body: "{\"error\":{\"message\":\"key sk-..9\",\"type\":\"a\",\"code\":\"b\"}}", whole: true }, "zz", 1000, true)
+  expect f.provider_error.then(p => p.detail) == Some({ error: { type: "a", code: "b" } })
+}
+test "what is worth another try" {
+  const http = Failing { code: Http, http_status: Some(429) }
+  expect is_worth_another(http)
+  expect !is_worth_another(Failing { ..http, provider_error: Some({ detail: Some({ error: { type: "insufficient_quota" } }) }) })
+  expect !is_worth_another(Failing { ..http, provider_error: Some({ detail: Some({ error: { code: "credit_balance_exhausted" } }) }) })
+  expect !is_worth_another(Failing { ..http, http_status: Some(401) })
+  expect is_worth_another(Failing { ..http, http_status: Some(503) })
+  expect !is_worth_another(Failing { code: InvalidResponse })
+}
+test "how long it asks to wait" {
+  const after = Header { name: "retry-after", value: "2" }
+  expect retry_after([after]) == Some(2000)
+  expect retry_after([after, { name: "retry-after-ms", value: "150" }]) == Some(150)
+  expect http_date("Wed, 21 Oct 2015 07:28:00 GMT") == Some(1445412480000)
+  for n in 0..3 { expect backoff({}, n) <= 500 * 2.pow(n) && backoff({}, n) >= 375 * 2.pow(n) }
+}
+fn twins(t: String): Bool? = t.json().map(j => has_twins(t, j))
+test "a name that is there twice" {
+  expect twins("{\"a\":1,\"b\":{\"a\":1,\"a\":2}}") == Some(true)
+  expect twins("{\"a\":\"x:\",\"b\":[{\"a\\\"\" : 1}, \"c\"]}") == Some(false)
+}

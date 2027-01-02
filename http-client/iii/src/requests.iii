@@ -28,7 +28,11 @@ export fn request(
   timeout_ms: Int = 30000,
   /// Refuse a URL that is not on this machine.
   local_only: Bool = false,
-): { status: Int, reason: String, headers: Header[], body: String } execution { unobservable } throws Trouble {
+  /// The most bytes of a body that are read. What comes after them is dropped.
+  most_bytes: Int?,
+  /// A name to end it by, with `http-client::cancel`.
+  id: String?,
+): Said execution { unobservable } throws Trouble {
   const r = form ?> {
     Some(parts) => {
       const mark = uuid()
@@ -37,16 +41,22 @@ export fn request(
     None => request_to(method, url, headers, body.bytes(), local_only)
   }
   const until = uptime() + timeout_ms
-  return exchange(r, until) ?> { Ok(a) => a, Err(NoAnswer) => throw TooSlow { ms: timeout_ms }, Err(e) => throw Unreached { why: e.message } }
+  return exchange(r, until, most_bytes, id) ?> { Ok(a) => a, Err(NoAnswer) => throw TooSlow { ms: timeout_ms }, Err(e) => throw Unreached { why: e.message } }
 }
-fn exchange(r: Request, until: Int): { status: Int, reason: String, headers: Header[], body: String } throws NetError | HttpError {
+/// `whole`: false when the body goes on after `most_bytes`, or when one without success broke off. Its status is known by then.
+type Said = { status: Int, reason: String, headers: Header[], body: String, whole: Bool }
+fn exchange(r: Request, until: Int, most: Int?, id: String?): Said throws NetError | HttpError {
   const to = connection_to(r.url)
   // One that was given back stays open.
   using c = to.c then done_with(c)
+  const name = id.or("${c.id}")
+  using n = name then Streams.delete(n)
+  Streams.set(name, c)
   send_to(c, r, to.proxied)
   let a = begun(c, to.place, left_until(until))
   const head = a.head
-  return { status: head.status, reason: head.reason, headers: head.headers, body: rest_of(mut a, until) }
+  const b = rest_of(mut a, until, most)
+  return { status: head.status, reason: head.reason, headers: head.headers, body: b.text, whole: b.whole }
 }
 
 /// What is told of an answer, in this order.

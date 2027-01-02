@@ -1,11 +1,7 @@
 // The Decisions API of OpenAI: one evaluation is one `POST /v1/decisions`, and its answers come back by the names of the
 // questions.
 
-const MACHINE = "api.openai.com"
-const EVALUATE_PATH = "/v1/decisions"
-/// Only this machine, and none that a caller could name.
-resource OpenAI = tls("api.openai.com:443")
-fn reach(within: Int): Connection throws NetError = OpenAI.connect(within: within)
+import { Question, Answer, Usage, ProviderError } from judge-base
 
 /// The most input tokens of gpt-6-luna: an evaluation is all input.
 const CONTEXT = 922000
@@ -15,37 +11,6 @@ const JSON_DEPTH = 32
 const JSON_VALUES = 10000
 const JSON_BYTES = 262144
 const MOST_REFUSED = 32
-
-/// How a call shows who it is.
-type Access = { key: String?, codex: Bool }
-fn access(): Access throws NoKey = config.auth ?> {
-  Codex => { key: None, codex: true }
-  ApiKey => { key: key_of_settings(config.api_key, env("OPENAI_API_KEY")), codex: false }
-}
-/// The key that is sent now.
-fn current_key(a: Access): String throws Trouble = (if a.codex { session().token } else { a.key }) ?> { Some(k) => k, None => throw failed(MissingKey) }
-fn ready(a: Access) throws Trouble {
-  if a.codex { sign_in() ?> { Ok(_) => {}, Err(Unusable { why }) => throw Stopped { failure: no_key(why) } } }
-  current_key(a)
-}
-fn send_as(id: String, path: String, a: Access, l: Limits, body: () => String?): Bytes {
-  const key = current_key(a)
-  const first = send(id, path, key, l, body) ?> { Ok(b) => { return b }, Err(Stopped { failure }) => failure }
-  if !a.codex || first.http_status != Some(401) { throw Stopped { failure: discreet(first) } }
-  const again = renewed(key) ?> { Ok(k) => k, Err(Unusable { why }) => throw Stopped { failure: no_key(why) } }
-  const token = again ?> { Some(t) => t, None => throw Stopped { failure: discreet(first) } }
-  return send(id, path, token, l, body) ?> { Ok(b) => b, Err(Stopped { failure }) => throw Stopped { failure: discreet(failure) } }
-}
-/// What OpenAI says of a refused key quotes a part of it: only its type and its code stay.
-fn discreet(f: Failing): Failing {
-  if f.http_status != Some(401) && f.http_status != Some(403) { return f }
-  const said = f.provider_error.map(p => {
-    const e = p.detail.then(d => d.get("error"))
-    return ProviderError { detail: e.map(e => only_type(e)), truncated: p.truncated }
-  })
-  return Failing { ..f, provider_error: said }
-}
-fn only_type(e: Json): Json = { error: { type: e.get("type").or(null), code: e.get("code").or(null) } }
 
 fn is_served(model: String): Bool = model == "gpt-6-luna"
 
@@ -85,16 +50,10 @@ fn is_container(j: Json): Bool = j ?> { List(_) | Object(_) => true, _ => false 
 fn is_deeper(j: Json, levels: Int): Bool throws Never = is_container(j) && (levels == 0 || inside(j).any(x => is_deeper(x, levels - 1)))
 fn values_in(j: Json): Int throws Never = 1 + inside(j).map(x => values_in(x)).sum()
 
-fn body_of(model: String, e: Evaluation): String throws Trouble {
-  const questions = e.questions.entries().filter(q => alone(q.value) == None).map(q => decision(q.key, q.value))
-  if questions.len() > MOST_QUESTIONS { throw failed(PayloadTooLarge) }
-  const body: Json = { model, input: input_of(e.state), questions }
-  return body.text()
-}
-
-/// The API takes two options and more, so a choice that has only one is answered here.
+/// The questions that need somebody. The API takes two options and more, so a choice that has only one is answered here.
+fn to_ask(e: Evaluation): { key: String, value: Question }[] = e.questions.entries().filter(q => alone(q.value) == None)
 fn alone(q: Question): Answer? = q ?> {
-  Choice { instructions: _, criteria } => {
+  Choice { criteria } => {
     const only = criteria.keys()
     let one: Map<String, Float> = map()
     for k in only { one.set(k, 1.0) }
@@ -102,7 +61,11 @@ fn alone(q: Question): Answer? = q ?> {
   }
   _ => None
 }
-fn is_remote(e: Evaluation): Bool = e.questions.values().any(q => alone(q) == None)
+/// None when nobody has to be asked.
+fn body_of(model: String, e: Evaluation): Json? {
+  const questions = to_ask(e).map(q => decision(q.key, q.value))
+  return if questions.is_empty() { None } else { Some({ model, input: input_of(e.state), questions }) }
+}
 fn answered_here(e: Evaluation): Map<String, Answer> {
   let out: Map<String, Answer> = map()
   for q in e.questions.entries() { alone(q.value) ?> { Some(a) => out.set(q.key, a), None => {} } }
@@ -118,7 +81,8 @@ enum Decided by "type" {
   Rated "score" { name: String?, score: Float, probabilities: Likely[], confidence: Float, .. }
   Declined "refusal" { name: String?, .. }
 }
-type Decisions = { model: String, answers: Decided[], usage: { input_tokens: U64?, output_tokens: U64?, .. }?, .. }
+type Decisions = { model: String, answers: Decided[], usage: { input_tokens: Count?, output_tokens: Count?, .. }?, .. }
+type Count = Int where it >= 0
 fn name_of(d: Decided): String? = d ?> {
   IsTrue { name } => name
   Picked { name } => name
@@ -135,40 +99,36 @@ fn by_name(all: Likely[], name: (Json) => String?): Map<String, Float>? {
   }
   return Some(out)
 }
-/// As it was said, without putting anything right: `answers` looks at that.
+/// As it was said, without putting anything right: `judge-base` looks at that.
 fn answer_of(q: Question, d: Decided): Answer? = d ?> {
-  IsTrue { name: _, probability } => Some(SaidNoul { noul: probability })
-  Picked { name: _, choice, probabilities, confidence } => {
-    const p = by_name(probabilities, v => v.string())
-    const c = choice.string()
-    if p == None || c == None { None } else { Some(SaidChoice { choice: c.or(""), probabilities: p.or(map()), confidence }) }
+  IsTrue { probability } => Some(SaidNoul { noul: probability })
+  Picked { choice, probabilities, confidence } => {
+    const c = choice.string()?
+    by_name(probabilities, v => v.string()).map(p => SaidChoice { choice: c, probabilities: p, confidence })
   }
-  Rated { name: _, score, probabilities, confidence } => {
-    const levels = q ?> { Score { instructions: _, criteria } => criteria, _ => [] }
-    by_name(probabilities, v => v.int().map(n => "${n}")).map(p => SaidScore { score, probabilities: p, confidence, legend: legend_of(levels) })
+  Rated { score, probabilities, confidence } => {
+    let legend: Map<String, Json> = map()
+    q ?> { Score { criteria } => { for l in criteria.indexed() { legend.set("${l.index}", l.value) } }, _ => {} }
+    by_name(probabilities, v => v.int().map(n => "${n}")).map(p => SaidScore { score, probabilities: p, confidence, legend })
   }
   Declined { name: _ } => None
 }
-fn accepted(e: Evaluation, body: Bytes): Accepted throws Trouble {
-  const odd = failed(InvalidResponse)
-  const d = reply_of(body).then(j => j.read<Decisions>()) ?> { Some(d) => d, None => throw odd }
-  if d.model.trim() == "" { throw odd }
+/// An answer that leaves open what it is one to.
+enum Odd { Unclear says "the answer does not fit the questions" }
+fn understood(e: Evaluation, d: Decisions): Read throws Odd {
   const usage = Usage { input_tokens: d.usage.then(u => u.input_tokens), output_tokens: d.usage.then(u => u.output_tokens) }
   let all = answered_here(e)
-  let refused_: String[] = []
+  let refused: String[] = []
   for a in d.answers {
-    const name = name_of(a) ?> { Some(n) => n, None => throw odd }
-    const q = e.questions.get(name) ?> { Some(q) => q, None => throw odd }
-    if all.has(name) || refused_.contains(name) { throw odd }
-    a ?> {
-      Declined { name: _ } => refused_.push(name)
-      _ => answer_of(q, a).filter(x => answers(q, x)) ?> { Some(x) => all.set(name, x), None => throw odd }
-    }
+    const name = name_of(a) ?> { Some(n) => n, None => throw Unclear }
+    const q = e.questions.get(name) ?> { Some(q) => q, None => throw Unclear }
+    if all.has(name) || refused.contains(name) { throw Unclear }
+    if is_declined(a) { refused.push(name) } else { all.set(name, answer_of(q, a) ?> { Some(x) => x, None => throw Unclear }) }
   }
-  if all.len() + refused_.len() != e.questions.len() { throw odd }
-  if !refused_.is_empty() { throw Stopped { failure: declined(e.id, refused_.sorted(), usage) } }
-  return { id: e.id, model: d.model, answers: all, usage }
+  if all.len() + refused.len() != e.questions.len() { throw Unclear }
+  return if refused.is_empty() { Understood { model: d.model, answers: all, usage } } else { NotUnderstood { failure: declined(e.id, refused.sorted(), usage) } }
 }
+fn is_declined(d: Decided): Bool = d ?> { Declined { name: _ } => true, _ => false }
 /// One question that the model declines fails the whole evaluation.
 fn declined(id: String, names: String[], usage: Usage): Failing = {
   code: InvalidResponse,
@@ -181,23 +141,13 @@ fn declined(id: String, names: String[], usage: Usage): Failing = {
 
 // ── the models
 
-fn card(name: String, created: Int?): ModelCard = { name, description: "OpenAI Decisions", release_date: created.map(s => (s * 1000).iso().take(10)).or(""), context_window: Some(u32(CONTEXT)) }
+fn card(name: String, created: Int?): ModelCard = { name, description: "OpenAI Decisions", release_date: created.map(s => (s * 1000).iso().take(10)).or(""), context_window: Some(CONTEXT) }
 type ModelList = { data: { id: String, created: Int?, .. }[], .. }
-fn cards_in(body: Bytes): ModelCard[] throws Trouble {
-  const all = reply_of(body).then(j => j.read<ModelList>()) ?> { Some(l) => l, None => throw failed(InvalidResponse) }
-  return all.data.filter(m => is_served(m.id)).map(m => card(m.id, m.created))
-}
-/// The token of a sign-in may not read the list, so then it is the one that this program knows.
-fn models_of(id: String, a: Access, l: Limits): { models: ModelCard[], requests: Int } throws Trouble {
-  if a.codex {
-    ready(a)
-    return { models: [card("gpt-6-luna", None)], requests: 0 }
-  }
-  return { models: cards_in(send_as(id, "/v1/models", a, l, () => None)), requests: 1 }
-}
 
-fn sent(state: Json, questions: Json): Json throws Trouble = body_of("gpt-6-luna", Evaluation { ..asked(questions), state }).json().or(null)
-fn mixed(): Evaluation = asked({
+/// For the tests: questions from JSON.
+fn questioned(questions: Json): Evaluation = Evaluation { id: "ticket", state: "state", questions: questions.read<Map<String, Question>>().or(map()) }
+fn sent(state: Json, questions: Json): Json = body_of("gpt-6-luna", Evaluation { ..questioned(questions), state }).or(null)
+fn mixed(): Evaluation = questioned({
   urgent: { type: "noul", instructions: "Is this urgent?" },
   team: { type: "choice", criteria: { web: "Browser bugs", api: null, infra: "Servers" } },
   severity: { type: "score", criteria: ["Cosmetic", "Workaround available", "Fully blocked"] },
@@ -207,9 +157,9 @@ fn mixed_answers(): Json[] = [
   { type: "choice", name: "team", choice: "web", probabilities: [{ value: "web", probability: 0.9 }, { value: "api", probability: 0.08 }, { value: "infra", probability: 0.02 }], confidence: 0.85 },
   { type: "score", name: "severity", score: 1.1, probabilities: [{ value: 0, label: "x", probability: 0.1 }, { value: 1, probability: 0.7 }, { value: 2, probability: 0.2 }], confidence: 0.55 },
 ]
-fn reply(all: Json[]): Bytes {
+fn replied(all: Json[]): Read throws Odd {
   const j: Json = { model: "gpt-6-luna", answers: all, usage: { input_tokens: 785, output_tokens: 0, total_tokens: 785 } }
-  return j.text().bytes()
+  return j.read<Decisions>() ?> { Some(d) => understood(mixed(), d), None => throw Unclear }
 }
 test "questions become decisions" {
   const b = sent({ message: "x", tags: [1, 2] }, {
@@ -234,30 +184,24 @@ test "what is too much for a JSON part goes as a text" {
   expect input_of({ text: "x".repeat(JSON_BYTES) }).string() != None
 }
 test "answers are matched by name, and nothing is made up" {
-  const a = accepted(mixed(), reply(mixed_answers().reverse()))
-  expect a.answers.keys() == ["severity", "team", "urgent"]
-  expect a.answers.get("urgent") == Some(SaidNoul { noul: 0.7 })
-  expect a.usage.input_tokens == Some(785)
   const all = mixed_answers()
-  expect accepted(mixed(), reply(all.take(2))) throws Stopped
-  expect accepted(mixed(), reply([all[0], all[1], all[0]])) throws Stopped
-  const bool_: Json = { choice: true }
-  expect accepted(mixed(), reply([all[0], bool_.over(all[1]), all[2]])) throws Stopped
-  const high: Json = { score: 2.01 }
-  expect accepted(mixed(), reply([all[0], all[1], high.over(all[2])])) throws Stopped
+  replied(all.reverse())? ?> {
+    Understood { answers, usage } => { expect answers.keys() == ["severity", "team", "urgent"] && answers.get("urgent") == Some(SaidNoul { noul: 0.7 }) && usage.input_tokens == Some(785) }
+    _ => { expect false }
+  }
+  expect replied(all.take(2)) throws Unclear
+  expect replied([all[0], all[1], all[0]]) throws Unclear
+  const no_name: Json = { choice: true }
+  expect replied([all[0], no_name.over(all[1]), all[2]]) throws Unclear
 }
 test "one option needs nobody" {
-  const e = asked({ pick: { type: "choice", criteria: { "state::get": null } } })
-  expect !is_remote(e)
+  const e = questioned({ pick: { type: "choice", criteria: { "state::get": null } } })
+  expect body_of("gpt-6-luna", e) == None
   expect answered_here(e).get("pick") ?> { Some(SaidChoice { choice, confidence, probabilities: _ }) => choice == "state::get" && confidence == 1.0, _ => false }
 }
 test "a declined question fails them all" {
   const no: Json = { type: "refusal", name: "urgent" }
-  const why = accepted(mixed(), reply([no, mixed_answers()[1], mixed_answers()[2]])) ?> { Ok(_) => None, Err(Stopped { failure }) => failure.provider_error.then(p => p.message) }
+  const why = replied([no, mixed_answers()[1], mixed_answers()[2]])? ?> { NotUnderstood { failure } => failure.provider_error.then(p => p.message), _ => None }
   expect why == Some("OpenAI refused 1 question(s) in evaluation ticket")
-}
-test "a refused key is not quoted" {
-  const f = Failing { code: Http, http_status: Some(401), provider_error: Some({ detail: Some({ error: { message: "key sk-..9", type: "a", code: "b" } }), truncated: Some(false) }) }
-  expect discreet(f).provider_error.then(p => p.detail) == Some({ error: { type: "a", code: "b" } })
 }
 test "a model and its day" { expect card("gpt-6-luna", Some(1445412480)).release_date == "2015-10-21" }

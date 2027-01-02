@@ -1,0 +1,133 @@
+// Evaluations, all or none: one request to the service of a judge for each of them, side by side.
+
+/// What a judge was asked with, and by whom: `caller().worker_id` of its own call.
+type Call = { caller: String?, request_id: String?, timeout_ms: U64, expires_at_unix_ms: U64?, attempt_timeout_ms: U64? }
+/// An evaluation, and what goes to the service for it. Without a `body` nothing is sent, and the judge answers it by itself.
+type Part = { evaluation: Evaluation, body: Json? }
+/// What a service answered to one of them.
+export enum Read by "status" {
+  Understood "ok" { model: String, answers: Map<String, Answer>, usage: Usage }
+  NotUnderstood "error" { failure: Failing }
+}
+
+/// What is known of a call so far.
+type Tally = { model: String?, results: Map<String, EvaluationResult>, requests: Int, questions: Int, input: Int, output: Int, complete: Bool }
+fn nothing_yet(): Tally = { results: map(), requests: 0, questions: 0, input: 0, output: 0, complete: true }
+/// No counter goes above this, so that their sum can be told.
+const MOST_TOKENS = u64(4000000000000000)
+fn is_countable(n: U64?): Bool = n.map(n => n <= MOST_TOKENS).or(true)
+type Accepted = { id: String, sent: Bool, model: String, answers: Map<String, Answer>, usage: Usage }
+/// Counts it in. False when it comes of another model than the others, or when its counters can not be.
+fn count(mut t: Tally, a: Accepted): Bool {
+  const u = a.usage
+  if a.sent && t.model.map(m => m != a.model).or(false) || !is_countable(u.input_tokens) || !is_countable(u.output_tokens) { return false }
+  if a.sent {
+    t.model = Some(a.model)
+    t.requests += 1
+  }
+  t.questions += a.answers.len()
+  t.input += int(u.input_tokens.or(u64(0)))
+  t.output += int(u.output_tokens.or(u64(0)))
+  if u.input_tokens == None || u.output_tokens == None { t.complete = false }
+  t.results.set(a.id, { answers: a.answers, usage: Some(u) })
+  return true
+}
+fn stats_of(t: Tally, id: String, began: Int, good: Bool): Stats {
+  const r = Calls.get(id)
+  return {
+    attempts: u64(r.map(r => r.attempts).or(0)),
+    requests: u64(t.requests),
+    questions: u64(t.questions),
+    input_tokens: u64(t.input),
+    output_tokens: u64(t.output),
+    elapsed_ms: u64(max(uptime() - began, 0)),
+    usage_complete: good && t.complete && !r.map(r => r.unknown_usage).or(false),
+  }
+}
+
+/// Answers evaluations with the service of a judge, or none of them. `parts`: each evaluation with what the judge makes of it.
+export fn evaluate(service: Service, call: Call, model: String, parts: Part[]): EvaluateReply execution { unobservable } {
+  const began = uptime()
+  const c = begin(service, call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
+  using open = c then finish(open)
+  let t = nothing_yet()
+  const f = run(c.id, service, model, parts, mut t) ?> { Ok(_) => None, Err(Stopped { failure }) => Some(ended(c.id, failure)) }
+  const stats = stats_of(t, c.id, began, f == None)
+  return f ?> { Some(f) => refused(f, stats), None => Judged { model: t.model.or(model), results: t.results, stats } }
+}
+fn refused(f: Failing, stats: Stats): EvaluateReply = NotJudged { ..f, stats }
+
+fn run(id: String, s: Service, model: String, parts: Part[], mut t: Tally) throws Trouble {
+  // Everything that can be wrong is found before anything is sent.
+  if !are_good(parts.map(p => p.evaluation), model) { throw failed(InvalidRequest) }
+  for p in parts {
+    going(id)
+    if p.body.map(b => b.text().len() > s.limits.request).or(false) { throw failed(PayloadTooLarge) }
+  }
+  key_in(s.judge, s.key) ?> { Ok(_) => {}, Err(Unusable { why }) => throw no_key(why) }
+  let odd = false
+  for a in parts.at_once(p => one(id, s, p)).compact() { if !count(mut t, a) { odd = true } }
+  Calls.get(id).then(r => r.why) ?> { Some(f) => throw Stopped { failure: f }, None => {} }
+  going(id)
+  if odd { throw failed(InvalidResponse) }
+}
+/// One of them. What goes wrong with it ends the others too.
+fn one(id: String, s: Service, p: Part): Accepted? = answered(id, s, p) ?> {
+  Ok(a) => Some(a)
+  Err(Stopped { failure }) => {
+    break_off(id, failure)
+    None
+  }
+}
+fn answered(id: String, s: Service, p: Part): Accepted throws Trouble {
+  const reply = p.body ?> { Some(b) => Some(ask(id, s, s.url, Some(b.text()))), None => None }
+  const r = read_by(s, p.evaluation, reply)? ?> { Understood { model, answers, usage } => Accepted { id: p.evaluation.id, sent: reply != None, model, answers, usage }, NotUnderstood { failure } => throw Stopped { failure } }
+  const questions = p.evaluation.questions
+  const fits = (!r.sent || r.model.trim() != "") && r.answers.keys() == questions.keys() && questions.entries().all(q => r.answers.get(q.key).map(a => answers(q.value, a)).or(false))
+  if !fits { throw failed(InvalidResponse) }
+  return r
+}
+fn read_by(s: Service, evaluation: Evaluation, reply: Json?): Read throws Trouble {
+  const said = s.read ?> {
+    Some(f) => call(f, { evaluation, reply }) ?> { Ok(v) => v, Err(_) => throw failed(InvalidResponse) }
+    None => {
+      const ok: Json = { status: "ok" }
+      reply.map(r => ok.over(r)).or(null)
+    }
+  }
+  return said.read<Read>() ?> { Some(r) => r, None => throw failed(InvalidResponse) }
+}
+/// Who ended a call counts before what went wrong with it.
+fn ended(id: String, f: Failing): Failing = if Calls.get(id).map(r => r.cancelled).or(false) { { code: Cancelled } } else { f }
+
+/// The models that the service of a judge lists. Uses nothing that is billed.
+export fn models(service: Service, call: Call): ModelsReply execution { unobservable } {
+  const began = uptime()
+  const c = begin(service, call) ?> { Ok(c) => c, Err(Stopped { failure }) => { return NotListed { ..failure, stats: no_stats() } } }
+  using open = c then finish(open)
+  return cards(c.id, service) ?> {
+    Ok(all) => Listed { models: all, stats: Stats { ..stats_of(Tally { ..nothing_yet(), requests: 1 }, c.id, began, true), usage_complete: true } }
+    Err(Stopped { failure }) => NotListed { ..ended(c.id, failure), stats: stats_of(nothing_yet(), c.id, began, false) }
+  }
+}
+fn cards(id: String, s: Service): ModelCard[] throws Trouble {
+  const reply = ask(id, s, s.models_url, None)
+  const said = s.read_models ?> { Some(f) => call(f, { reply }) ?> { Ok(v) => v, Err(_) => throw failed(InvalidResponse) }, None => reply }
+  return said.read<{ models: ModelCard[], .. }>() ?> { Some(m) => m.models, None => throw failed(InvalidResponse) }
+}
+
+/// Ends a call that a worker made to a judge, by the `request_id` that it gave it.
+export fn cancel(judge: String, caller: String?, request_id: String): CancelReply execution { unobservable } {
+  return cancel_named(judge, caller, request_id) ?> { Ok(cancelled) => Signalled { cancelled }, Err(Stopped { failure }) => NotSignalled { code: failure.code } }
+}
+
+test "what a call used is counted, and one model answers all of it" {
+  let t = nothing_yet()
+  const a = Accepted { id: "a", sent: true, model: "m", answers: map(), usage: { input_tokens: Some(u64(11)), output_tokens: Some(u64(3)) } }
+  expect count(mut t, a)
+  expect !count(mut t, Accepted { ..a, id: "b", model: "other" })
+  expect count(mut t, Accepted { ..a, id: "c", usage: { input_tokens: Some(u64(1)) } })
+  expect !count(mut t, Accepted { ..a, id: "d", usage: { input_tokens: Some(u64(9000000000000000000)) } })
+  expect t.input == 12 && t.output == 3 && t.requests == 2 && !t.complete
+  expect t.results.keys() == ["a", "c"]
+}

@@ -1,0 +1,36 @@
+[package]
+name = "openai-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "judge_openai"
+path = "lib.rs"
+
+[dependencies]
+mesh = { path = "../mesh" }
+real = { package = "judge-openai", path = "../../../../../judge-openai", default-features = false }
+judge-contract = { path = "../../../../../crates/judge-contract" }
+iii-sdk = "=0.27.0"
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+tempfile = "3"
+tokio-tungstenite = "0.28"
+wiremock = "0.6"
+
+[[test]]
+name = "client"
+path = "../../../../../judge-openai/tests/client.rs"
+
+[[test]]
+name = "engine"
+path = "../../../../../judge-openai/tests/engine.rs"
+
+[[test]]
+name = "consumers"
+path = "../../../../../judge-openai/tests/consumers.rs"

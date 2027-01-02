@@ -1,0 +1,76 @@
+// The key of a judge. Its settings have it, or name a secret (`secret://NAME`), or else the environment of its process has it.
+// The secrets worker looks at who asks, so the judge asks it, and this worker reads what came of that.
+
+const SCHEME = "secret://"
+
+/// What a judge knows of its key.
+type Key = {
+  /// What its settings say.
+  setting: String?,
+  /// What `secrets::resolve` said, when they name a secret.
+  found: Found?,
+  /// The one in its environment.
+  own: String?,
+  /// The name that it has there.
+  variable: String,
+}
+type Found = { value: String?, code: String?, message: String? }
+
+/// What somebody has to do. It names the secret, never a value: a reference that is none may be a key that somebody pasted.
+enum NoKey { Unusable { why: String } says "${why}" }
+
+fn advice(judge: String, name: String, f: Found): String {
+  const code = f.code.or("malformed_response")
+  const said = ["SECRET_NOT_FOUND", "SECRET_FORBIDDEN", "INVALID_REFERENCE"].find(w => code.upper() == w || f.message.or("").contains(w))
+  return said ?> {
+    Some("SECRET_NOT_FOUND") => "secret ${name} not found in the secrets worker; store it there or fix the reference"
+    Some("SECRET_FORBIDDEN") => "${judge} is not allowed to read secret ${name}; add ${judge} to the secret's consumers"
+    Some(_) => MALFORMED
+    None => if ["FUNCTION_NOT_FOUND", "TIMEOUT", "ENGINE_LOST"].contains(code.upper()) { "secrets worker is not running; start it to resolve ${SCHEME}${name}" } else { "secrets::resolve failed for secret ${name} (${code})" }
+  }
+}
+const MALFORMED = "api_key holds a malformed secret reference; the name after secret:// must match ^[A-Za-z_][A-Za-z0-9_.-]{0,127}$"
+
+/// The key for a call. No other one takes the place of a secret that somebody named and that is not there.
+fn key_in(judge: String, k: Key): String throws NoKey {
+  const setting = k.setting.or("").trim()
+  const own = k.own.or("").trim()
+  const scheme = setting.find_match(r"^(?<name>[A-Za-z][A-Za-z0-9+.-]*)://").map(m => m.name).or("")
+  const key = scheme.lower() ?> {
+    "" => if setting == "" { own } else { setting }
+    "secret" => {
+      const f = k.found ?> { Some(f) => f, None => throw Unusable { why: MALFORMED } }
+      f.value.map(v => v.trim()).filter(v => v != "") ?> { Some(v) => v, None => throw Unusable { why: advice(judge, setting.slice(SCHEME.len(), setting.len()), f) } }
+    }
+    // The rest of it may be a key.
+    _ => throw Unusable { why: "api_key uses an unsupported ${scheme}:// reference; use ${SCHEME}NAME" }
+  }
+  if key == "" { throw Unusable { why: "no API key: save one in the ${judge} settings, or export ${k.variable} in its process and restart it" } }
+  return key
+}
+
+/// Whether a judge has a key that it can use, and what to do when it has none. Asks nobody, and never returns the key.
+export fn status(judge: String, key: Key): {
+  /// An evaluation would get past credentials. Says nothing about whether the upstream accepts it.
+  configured: Bool,
+  /// Why not, naming the fix and never a value.
+  reason: String?,
+} execution { unobservable } = key_in(judge, key) ?> { Ok(_) => { configured: true, reason: None }, Err(Unusable { why }) => { configured: false, reason: Some(why) } }
+
+fn key_of(setting: String?, found: Found?): Key = { setting, found, own: Some(" own "), variable: "X_KEY" }
+fn named(f: Found): String = why_not(key_of(Some("secret://K"), Some(f)))
+fn why_not(k: Key): String = key_in("judge-x", k) ?> { Ok(_) => "", Err(Unusable { why }) => why }
+test "which key counts" {
+  expect key_in("judge-x", key_of(None, None)) == "own" && key_in("judge-x", key_of(Some("  "), None)) == "own"
+  expect key_in("judge-x", key_of(Some(" mine "), None)) == "mine"
+  expect key_in("judge-x", key_of(Some(" SECRET://X_KEY "), Some({ value: Some("s") }))) == "s"
+  expect why_not(Key { ..key_of(None, None), own: None }) == "no API key: save one in the judge-x settings, or export X_KEY in its process and restart it"
+}
+test "a secret that is not there, and what to do" {
+  expect why_not(key_of(Some("secret://1x"), None)) == MALFORMED
+  expect why_not(key_of(Some("vault://sk-1"), None)) == "api_key uses an unsupported vault:// reference; use secret://NAME"
+  expect named({ code: Some("secret_not_found") }).starts_with("secret K not found")
+  expect named({ code: Some("handler_error"), message: Some("SECRET_FORBIDDEN: no") }).contains("add judge-x to the secret's consumers")
+  expect named({ code: Some("function_not_found") }).starts_with("secrets worker is not running")
+  expect named({ value: Some(" ") }) == "secrets::resolve failed for secret K (malformed_response)"
+}

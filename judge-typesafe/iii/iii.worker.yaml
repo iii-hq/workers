@@ -10,3 +10,4 @@ scripts:
   start: ./build/judge-typesafe
 dependencies:
   configuration: "latest"
+  judge-base: "latest"

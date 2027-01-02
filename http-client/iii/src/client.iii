@@ -11,6 +11,8 @@ resource Idle = memory<IdleOne[]>() aside
 type IdleOne = { c: Connection, since: Int }
 const IDLE = 90000
 const CONNECT = 10000
+/// More than any body has.
+const MOST_BODY = 9000000000000000
 
 type Url = { tls: Bool, host: String, port: Int, path: String }
 /// An `http` or `https` URL, or None when it is something else.
@@ -163,12 +165,19 @@ fn next_piece(mut a: Answer, within: Int): Bytes? throws NetError | HttpError {
   }
   return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
 }
-/// All of it, as text: what is no UTF-8 in it is shown as such. `until`: on the clock of `uptime`.
-fn rest_of(mut a: Answer, until: Int): String throws NetError | HttpError {
+/// All of it, as text, or its first `most` bytes: what is no UTF-8 in it is shown as such. `until`: on the clock of `uptime`.
+fn rest_of(mut a: Answer, until: Int, most: Int?): { text: String, whole: Bool } throws NetError | HttpError {
   let all: Bytes[] = []
-  while true { next_piece(mut a, max(until - uptime(), 0))? ?> { Some(b) => { all.push(b) }, None => break } }
+  let left = most.or(MOST_BODY)
+  while left >= 0 {
+    next_piece(mut a, max(until - uptime(), 0)) ?> {
+      Ok(Some(b)) => { all.push(if b.len() > left { b.slice(0, left) } else { b }); left -= b.len() }
+      Ok(None) => break
+      Err(e) => { if is_good(a.head) { throw e }; left = -1 }
+    }
+  }
   give_back(a)
-  return lossy(joined(all))
+  return { text: lossy(joined(all)), whole: left >= 0 }
 }
 /// Text, with a mark in place of each byte that belongs to none.
 fn lossy(b: Bytes): String {

@@ -1,4 +1,19 @@
 // What this worker does for the `judge` hub, which checks what comes back. So it is left out where functions are looked for.
+// `judge-base` does the asking: an evaluation goes to TypeSafe as it is, and its answers have the form of the answers here.
+
+import { evaluate as evaluate_with, models, cancel as cancel_with, status as status_of, Evaluation, EvaluateReply, ModelsReply, CancelReply, Positive, RequestOptions, Service, Call, Part } from judge-base
+
+enum BadRequest { Unreadable "invalid_request" says "the request isn't what its schema asks for" }
+
+/// The machine of TypeSafe. Only who starts this worker can name another one, and no setting or caller can.
+fn machine(): String = env("JUDGE_TYPESAFE_URL").or("https://api.typesafe.ai")
+fn service(): Service = {
+  judge: WORKER,
+  url: "${machine()}/v1/systemone",
+  models_url: "${machine()}/v1/models",
+  key: key(),
+  limits: { request: config.max_request_bytes, response: config.max_response_bytes, timeout: config.max_timeout_ms },
+}
 
 /// Evaluate Noul, Choice and Score questions against arbitrary JSON state using JEV. Results are atomic; stats retain known accepted usage and mark unknown counters incomplete. No credentials are accepted in the request.
 export fn evaluate(
@@ -10,11 +25,19 @@ export fn evaluate(
   /// 1 to 512 of them, each with an id of its own.
   evaluations: Evaluation[],
 ): EvaluateReply metadata { internal: true } misread (_) => (Unreadable) {
-  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return refused(no_key(why), no_stats()) } }
-  const l = limits()
-  const c = begin_call(request_id, int(timeout_ms), expires_at_unix_ms, options, l) ?> { Ok(c) => c, Err(Stopped { failure }) => { return refused(failure, no_stats()) } }
-  return judged(c, { evaluations, model, a, l, began: uptime() })
+  const name = model.or("${config.model}")
+  const parts = evaluations.map(e => Part { evaluation: e, body: Some({ model: name, state: e.state, questions: e.questions.map_values(q => with_instructions(q)) }) })
+  return evaluate_with(service(), asked(request_id, timeout_ms, expires_at_unix_ms, options), name, parts) with { timeout: patience(timeout_ms) }
 }
+/// TypeSafe gets them also when there are none, as null.
+fn with_instructions(q: Json): Json {
+  const none: Json = { instructions: null }
+  return q.over(none)
+}
+/// The longest of a call, and some more for the way. The call keeps its own time.
+fn patience(ms: Int): Int = min(ms, config.max_timeout_ms) + 5000
+fn asked(request_id: String?, timeout_ms: Positive, until: U64?, options: RequestOptions?): Call = { caller: who(), request_id, timeout_ms, expires_at_unix_ms: until.map(at => int(at)), attempt_timeout_ms: options.then(o => o.attempt_timeout_ms) }
+fn who(): String? = caller().then(c => c.worker_id)
 
 /// List the provider's available model names, descriptions and release dates. Shares evaluation credentials, transport limits and permits; performs no inference.
 export fn list_models as "models::list"(
@@ -22,26 +45,16 @@ export fn list_models as "models::list"(
   request_id: String?,
   timeout_ms: Positive = 30000,
   expires_at_unix_ms: U64?,
-): ModelsReply metadata { internal: true } misread (_) => (Unreadable) {
-  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return NotListed { code: MissingKey, provider_error: no_key(why).provider_error, stats: no_stats() } } }
-  const l = limits()
-  const c = begin_call(request_id, int(timeout_ms), expires_at_unix_ms, options, l) ?> { Ok(c) => c, Err(Stopped { failure }) => { return not_listed(failure.code) } }
-  return listed(c, a, l, uptime())
-}
+): ModelsReply metadata { internal: true } misread (_) => (Unreadable) =
+  models(service(), asked(request_id, timeout_ms, expires_at_unix_ms, options)) with { timeout: patience(timeout_ms) }
 
 /// Signal cancellation of an active evaluation or model listing owned by the calling worker. Returns whether a signal was accepted; does not roll back provider work. Requires the same worker replica as the original call.
-export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) {
-  return cancel_named(who(), request_id) ?> { Ok(cancelled) => Signalled { cancelled }, Err(Stopped { failure }) => NotSignalled { code: failure.code } }
-}
+export fn cancel(request_id: String): CancelReply metadata { internal: true } misread (_) => (Unreadable) = cancel_with(WORKER, who(), request_id)
 
-const MISSING = "no API key: save one in the judge-typesafe settings, or export TYPESAFE_API_KEY in its process and restart it"
 /// Whether evaluations hold a usable key (api_key, a secret:// reference or TYPESAFE_API_KEY at boot), with the fix when they do not. No network call; never returns the key.
 export fn status(): {
   /// An evaluation would get past credentials. Says nothing about whether the upstream accepts it.
   configured: Bool,
   /// Why not, naming the fix and never a value.
   reason: String?,
-} metadata { internal: true } {
-  const a = access() ?> { Ok(a) => a, Err(Unusable { why }) => { return { configured: false, reason: Some(why) } } }
-  return if a.key != None { { configured: true, reason: None } } else { { configured: false, reason: Some(MISSING) } }
-}
+} metadata { internal: true } = status_of(WORKER, key())

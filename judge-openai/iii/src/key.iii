@@ -1,0 +1,17 @@
+import { Key, Found } from judge-base
+
+const VARIABLE = "OPENAI_API_KEY"
+fn key(): Key = { setting: config.api_key, found: found_for(config.api_key), own: env("OPENAI_API_KEY"), variable: VARIABLE }
+/// The secret that the settings name. Its consumers are workers, so this one asks for it, each time anew.
+fn found_for(setting: String?): Found? {
+  const name = setting?.find_match(r"^\s*(?i:secret)://(?<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})\s*$")?.name
+  return Some(call("secrets::resolve", { ref: "secret://${name}" }) with { timeout: 3000 } ?> {
+    Ok(v) => { value: v.get("value").then(v => v.string()) }
+    Err(e) => { code: Some(e.code), message: Some(e.message) }
+  })
+}
+test "only a good reference is asked for" {
+  for s in ["sk-1", "secret://1x", "secret://a b", "vault://x"] { expect found_for(Some(s)) == None }
+  with secrets::resolve = (ref: String) => { name: "K.1", value: "the value of ${ref}" }
+  expect found_for(Some(" SECRET://K.1 ")) == Some({ value: Some("the value of secret://K.1") })
+}
