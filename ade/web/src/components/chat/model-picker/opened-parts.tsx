@@ -34,12 +34,8 @@ function subscribe(listener: () => void) {
   }
 }
 
-const useParts = () =>
-  useSyncExternalStore(
-    subscribe,
-    () => parts ?? (hasFailed ? 'failed' : null),
-    () => null,
-  )
+const read = () => parts ?? (hasFailed ? 'failed' : null)
+const useParts = () => useSyncExternalStore(subscribe, read, read)
 
 /** Whether there is something to show; asks for it while `wanted`. */
 export function useOpenedParts(wanted: boolean): boolean {
