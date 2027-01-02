@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { methodLabel } from '@/lib/merge-button'
+import { methodLabel } from '@/lib/merge-methods'
 import { MERGE_METHODS, type MergeMethod } from '@/lib/repository-settings'
 import { ProjectSegments } from './ProjectSegments'
 

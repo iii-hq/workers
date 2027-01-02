@@ -1429,6 +1429,7 @@ async fn only_a_matching_automatic_default_switch_changes_the_wait() {
                             account: Some(json!({ "mode": "pinned", "account_id": "work" })),
                             autocompact: None,
                             skip_permissions: None,
+                            repositories: None,
                         },
                         None,
                     )

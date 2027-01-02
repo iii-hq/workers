@@ -1,5 +1,12 @@
 import { ArrowUpRight } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
@@ -75,11 +82,19 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
-import { DiffsSection } from './DiffsSection'
 import { HarnessesSection } from './HarnessesSection'
-import { RepositoriesSection } from './RepositoriesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
+
+// They come with this page and not with the console: most visits never open it.
+const DiffsSection = lazy(() =>
+  import('./DiffsSection').then((module) => ({ default: module.DiffsSection })),
+)
+const RepositoriesSection = lazy(() =>
+  import('./RepositoriesSection').then((module) => ({
+    default: module.RepositoriesSection,
+  })),
+)
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -348,13 +363,15 @@ export function ConsoleSettingsTab({
         </SettingsList>
       </SettingsSection>
 
-      <DiffsSection />
+      <Suspense fallback={<div className="min-h-[34rem]" />}>
+        <DiffsSection />
 
-      <RepositoriesSection
-        chatSettings={chatSettings}
-        projects={chatProjects.projects}
-        onOpenProject={(project) => setProjectDialog({ project })}
-      />
+        <RepositoriesSection
+          chatSettings={chatSettings}
+          projects={chatProjects.projects}
+          onOpenProject={(project) => setProjectDialog({ project })}
+        />
+      </Suspense>
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}

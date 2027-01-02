@@ -21,7 +21,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import type { ChatSettingsApi } from '@/hooks/use-chat-settings'
 import type { ChatProject } from '@/lib/backend/projects'
 import { errText } from '@/lib/errors'
-import { methodLabel } from '@/lib/merge-button'
+import { methodLabel } from '@/lib/merge-methods'
 import {
   MERGE_METHODS,
   type MergeMethod,
