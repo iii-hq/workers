@@ -1,0 +1,105 @@
+{
+  "description": "List runs across chats for the console, approvals first, then active runs, then ended runs.",
+  "function_id": "workflow::list-all",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "offset": {
+        "default": 0,
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "title": "PageRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RunStatus": {
+        "enum": [
+          "running",
+          "awaiting_nodes",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "Summary": {
+        "properties": {
+          "caller_session_id": {
+            "type": ["string", "null"]
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "done": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "kept_until": {
+            "description": "For an ended run: when it is deleted at the latest (epoch ms).",
+            "format": "int64",
+            "type": ["integer", "null"]
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "result_error": {
+            "type": ["string", "null"]
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/definitions/RunStatus"
+          },
+          "steps": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "title": {
+            "type": ["string", "null"]
+          },
+          "waiting_approval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "created_at",
+          "done",
+          "paused",
+          "run_id",
+          "status",
+          "steps",
+          "waiting_approval"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "approvals_unknown": {
+        "type": "boolean"
+      },
+      "runs": {
+        "items": {
+          "$ref": "#/definitions/Summary"
+        },
+        "type": "array"
+      },
+      "total": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": ["runs", "total"],
+    "title": "Page",
+    "type": "object"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "run_changed": { "function_id": "workflow::on-run-changed" },
+  "observer_state": {
+    "function_id": "engine::on-observers-changed",
+    "filters": { "input.observer_id": { "$eq": "{target}" } }
+  },
+  "approvals": [
+    {
+      "function_id": "approval::on-pending-created",
+      "filters": {
+        "$or": [
+          { "input.session_id": { "$prefix": "wf_" } },
+          { "input.session_metadata.parent_session_id": { "$prefix": "wf_" } }
+        ]
+      },
+      "capture": []
+    },
+    {
+      "function_id": "approval::on-pending-resolved",
+      "filters": {
+        "$or": [
+          { "input.session_id": { "$prefix": "wf_" } },
+          { "input.session_metadata.parent_session_id": { "$prefix": "wf_" } }
+        ]
+      },
+      "capture": []
+    }
+  ],
+  "turns": [
+    {
+      "function_id": "harness::on-turn-started",
+      "filters": { "input.session_id": { "$prefix": "wf_{run_id}_" } },
+      "capture": []
+    },
+    {
+      "function_id": "harness::on-turn-completed",
+      "filters": { "input.session_id": { "$prefix": "wf_{run_id}_" } },
+      "capture": []
+    }
+  ]
+}

@@ -281,6 +281,8 @@ const FORBIDDEN: &[&str] = &[
     "home::state::get",
     "home::state::compare-and-set",
     "palette::picked",
+    "workflow::list-all",
+    "workflow::on-run-changed",
     "home::import",
     "home::here",
     "home::on-engine-change",

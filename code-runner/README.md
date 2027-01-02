@@ -254,8 +254,10 @@ refused, as is `kanban::working::*`, by which kanban hears who works. Nor does i
 say who shares a board or what goes there: `kanban::team::*`,
 `kanban::member::{invite,remove}`, `kanban::board::rekey`,
 `kanban::backup::{create,restore}`, `kanban::inbox::read` and
-`kanban::on-team-change`. What only the person
-does in iii cloud is refused too:
+`kanban::on-team-change`. The `workflow::list-all` list and its
+`workflow::on-run-changed` event are refused to agents and guests, like the
+other lists over all chats. What only the person does in iii cloud is refused
+too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and
 `iii-cloud::handoff::{reach,bind,stop}`,

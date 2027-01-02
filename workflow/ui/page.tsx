@@ -6,6 +6,7 @@
  *
  * `setup(host)` composes the worker's console contributions:
  *
+ * - src/page/                  — the Workflows page across chats.
  * - src/function-call-message/ — the `workflow::*` chat cards (start, status,
  *   node-result, stop).
  * - src/context-section/       — the Workflow section of the chat's Context
@@ -23,9 +24,16 @@ import type { Host } from '@iii-dev/console-ui'
 import { registerWorkflowSection } from './src/context-section'
 import { registerWorkflowRenderer } from './src/function-call-message'
 import { registerWorkflowInputBlock } from './src/message-block'
+import { WorkflowsPage } from './src/page'
 
 export default function setup(host: Host) {
   const removers = [
+    host.pages.register({
+      id: 'workflow',
+      title: 'Workflows',
+      configurationId: 'workflow',
+      render: (props) => <WorkflowsPage host={host} {...props} />,
+    }),
     registerWorkflowRenderer(host),
     registerWorkflowSection(host),
     registerWorkflowInputBlock(host),

@@ -39,7 +39,7 @@ interface RunEntry {
 // By run id, for every panel: a run id is never reused, and the aside
 // unmounts the panel on each tab switch.
 const runCache = new Map<string, RunEntry>()
-const inFlight = new Map<string, { details: boolean; done: Promise<void> }>()
+const inFlight = new Map<string, { details: boolean; done: Promise<boolean> }>()
 // The runs `workflow::list` named, by chat: a reply never shows under another chat.
 const listCache = new Map<string, WorkflowRunRef[]>()
 const listing = new Map<string, { sent: boolean; done: Promise<void> }>()
@@ -111,7 +111,7 @@ function store(runId: string, snapshot: Snapshot | null, details: boolean) {
   })
 }
 
-function readRun(iii: Iii, runId: string, details: boolean): Promise<void> {
+function readRun(iii: Iii, runId: string, details: boolean): Promise<boolean> {
   const pending = inFlight.get(runId)
   // A read on its way serves this one too, unless it leaves out the details this one needs.
   if (pending && (pending.details || !details)) return pending.done
@@ -120,14 +120,50 @@ function readRun(iii: Iii, runId: string, details: boolean): Promise<void> {
     .then(() => iii.call('workflow::status', { run_id: runId, details }, { timeoutMs: READ_TIMEOUT_MS }))
     // A failed call is not kept: the next read asks again.
     .then(
-      (reply) => store(runId, parseRunDetails(reply), details),
-      () => {},
+      (reply) => {
+        store(runId, parseRunDetails(reply), details)
+        return true
+      },
+      () => false,
     )
     .finally(() => {
       if (inFlight.get(runId)?.done === done) inFlight.delete(runId)
     })
   inFlight.set(runId, { details, done })
   return done
+}
+
+/** Whether an ended run's figures still need the one read that follows a partial one. */
+export function needsLastRead(runId: string): boolean {
+  const entry = runCache.get(runId)
+  return !!entry && !entry.final && !isLive(entry)
+}
+
+/** Whether the last read of a live run left out what a started step's session
+ *  says: a live read that failed. Figures still growing are no gap. */
+export function hasGaps(runId: string): boolean {
+  const entry = runCache.get(runId)
+  if (!isLive(entry)) return false
+  return Object.values(entry?.snapshot?.node_details ?? {}).some(
+    (node) =>
+      node.session_id != null &&
+      node.started_at != null &&
+      (node.usage == null || (node.state === 'running' && node.harness_status == null)),
+  )
+}
+
+/** A read in flight can predate the event. Only the latest visible row reads again. */
+export async function readWorkflowDetails(iii: Iii, ref: WorkflowRunRef, visible: () => boolean) {
+  const pending = inFlight.get(ref.runId)
+  if (pending) await pending.done
+  if (!visible()) return null
+  const entry = runCache.get(ref.runId)
+  if (!entry?.final) {
+    const ok = await readRun(iii, ref.runId, true)
+    if (!ok) throw new Error('Could not load steps')
+  }
+  const snapshot = runCache.get(ref.runId)?.snapshot
+  return snapshot ? buildRunView(ref, snapshot) : null
 }
 
 function readList(iii: Iii, sessionId: string): Promise<void> {

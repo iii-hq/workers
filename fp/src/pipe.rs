@@ -822,6 +822,7 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::picture"
                 // The names a widget's settings offer in the iii app.
                 | "queue::options"
+                | "workflow::list-all"
                 // The files a message of the Chat draws, in parts.
                 | "storage::readForMessage"
                 | "ios-simulator::touch"
@@ -1724,7 +1725,7 @@ pub(crate) mod tests {
         .unwrap();
         assert!(validate(&mcp).is_ok());
 
-        // Only workflow::start is refused: reading or stopping a run is harmless.
+        // Reading or stopping one known run is still allowed.
         let wf = parse(json!({ "through": [
             { "function": "workflow::status", "payload": { "run_id": "r" } },
             { "function": "workflow::stop", "payload": { "run_id": "r" } },
@@ -2409,6 +2410,8 @@ pub(crate) mod tests {
             ("computer::look", "console UI"),
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
+            ("workflow::list-all", "console UI"),
+            ("workflow::on-run-changed", "lifecycle"),
             ("queue::native-ui", "console UI"),
             ("storage::native-ui", "console UI"),
             ("storage::readForMessage", "console UI"),

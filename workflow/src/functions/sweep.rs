@@ -43,11 +43,30 @@ pub struct SweepResponse {
     pub swept: u64,
 }
 
-/// How long a terminal run's records are retained before the sweep GCs them.
-/// `workflow::status` / `workflow::node-result` return null for a run after this
-/// window. ponytail: fixed 24h; lift to a WorkerConfig knob if operators ever need
-/// to tune run-history retention.
-pub(crate) const TERMINAL_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
+/// The shortest an ended run stays.
+pub(crate) const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Each sweep reads every stored run in one reply, so past its first day an ended run
+/// stays only among the newest of these, however many days are set.
+const KEPT_PAST_A_DAY: usize = 200;
+
+/// Until when an ended run stays at the latest (`keep_runs_days`). After that
+/// `workflow::status` and `workflow::node-result` return null for it.
+pub(crate) fn kept_until(run: &WorkflowRunRecord, days: u16) -> i64 {
+    run.updated_at.saturating_add(i64::from(days) * DAY_MS)
+}
+
+/// The ended runs that go now. Pure.
+fn collectable(runs: &[WorkflowRunRecord], days: u16, now: i64) -> Vec<&WorkflowRunRecord> {
+    let mut old: Vec<_> = runs
+        .iter()
+        .filter(|run| run.status.is_terminal() && kept_until(run, 1) < now)
+        .collect();
+    old.sort_unstable_by(|a, b| (b.updated_at, &b.run_id).cmp(&(a.updated_at, &a.run_id)));
+    let newest = old.iter().take(KEPT_PAST_A_DAY);
+    let stay = newest.filter(|run| kept_until(run, days) >= now).count();
+    old.split_off(stay)
+}
 
 pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, WorkflowError> {
     let runs = state::list_runs(&deps.iii).await?;
@@ -84,11 +103,7 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Wo
     // unbounded history every cycle (terminal runs are otherwise never deleted). Uses
     // the snapshot taken above, so a run that finalized THIS cycle (updated_at ~= now)
     // is never reaped here. Best-effort; a failed delete is retried next sweep.
-    let cutoff = now - TERMINAL_RETENTION_MS;
-    for run in runs
-        .iter()
-        .filter(|r| r.status.is_terminal() && r.updated_at < cutoff)
-    {
+    for run in collectable(&runs, cfg.keep_runs_days, now) {
         match gc_run(deps, run).await {
             Ok(()) => swept += 1,
             Err(e) => {
@@ -246,4 +261,52 @@ async fn sweep_one_run(
     }
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: i64 = 400 * DAY_MS;
+
+    fn run(id: &str, status: &str, ended_days_ago: f64) -> WorkflowRunRecord {
+        let at = NOW - (ended_days_ago * DAY_MS as f64) as i64;
+        serde_json::from_value(
+            json!({ "run_id": id, "step": 1, "status": status, "def_ref": id,
+            "input": {}, "created_at": at, "updated_at": at }),
+        )
+        .unwrap()
+    }
+
+    fn gone(runs: &[WorkflowRunRecord], days: u16) -> Vec<&str> {
+        let gone = collectable(runs, days, NOW);
+        gone.iter().map(|run| run.run_id.as_str()).collect()
+    }
+
+    // Prevents: a result that goes before the days that are set, and a live run that goes at all.
+    #[test]
+    fn an_ended_run_stays_for_the_days_that_are_set() {
+        let runs = [
+            run("live", "awaiting_nodes", 390.0),
+            run("old", "completed", 31.0),
+            run("month", "failed", 29.0),
+            run("yesterday", "cancelled", 1.5),
+            run("today", "completed", 0.5),
+        ];
+        assert_eq!(gone(&runs, 1), ["yesterday", "month", "old"]);
+        assert_eq!(gone(&runs, 30), ["old"]);
+        assert!(gone(&runs, 365).is_empty());
+    }
+
+    // Prevents: so many runs kept that the sweep can't read them in one reply, and so never
+    // deletes one again. What ended within a day stays, as `next`'s observer counts on it.
+    #[test]
+    fn past_a_day_only_the_newest_stay() {
+        let mut runs: Vec<_> = (0..KEPT_PAST_A_DAY + 3)
+            .map(|n| run(&format!("r{n:03}"), "completed", 2.0 + n as f64 / 1000.0))
+            .collect();
+        runs.extend((0..300).map(|n| run(&format!("t{n}"), "completed", 0.5)));
+        assert_eq!(gone(&runs, 30), ["r200", "r201", "r202"]);
+    }
 }

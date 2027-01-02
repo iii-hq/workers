@@ -113,7 +113,7 @@ struct RequestWire {
     /// call from an agent turn, the `workflow::stamp-reply` hook fills it from
     /// the call's description.
     title: Option<String>,
-    /// An ended run (completed, failed or cancelled, kept 24 hours after it ends)
+    /// An ended run (completed, failed or cancelled, kept for a day or longer after it ends)
     /// to resume: a node it finished (`done`) settles with that result instead of
     /// running again when its id, task, reads, schema, model, provider, profile,
     /// system_prompt, functions, folder, effort, fanout, when and call are
@@ -1169,7 +1169,7 @@ pub struct StartResponse {
 
 /// How long the `next` observer waits: an hour under the run's retention, so an
 /// observer that expires always finds its run still stored.
-const NEXT_EXPIRES_IN_MS: i64 = super::sweep::TERMINAL_RETENTION_MS - 3_600_000;
+const NEXT_EXPIRES_IN_MS: i64 = super::sweep::DAY_MS - 3_600_000;
 
 /// What the `next` observer's notification says to a person: the run's title when it
 /// has one, never its id (the `label` keeps the id for the agent). Pure.
@@ -2855,7 +2855,7 @@ fn reuse_source(
     def: Result<Option<WorkflowDef>, WorkflowError>,
 ) -> Result<(WorkflowRunRecord, WorkflowDef), WorkflowError> {
     let refuse = |why: String| Err(WorkflowError::InvalidDef(format!("from_run `{id}`{why}")));
-    let gone = ": no such run. A run is deleted 24 hours after it ends; start without \
+    let gone = ": no such run. A run is deleted a day or more after it ends; start without \
                 `from_run` to run every node";
     let run = match run {
         Ok(Some(run)) => run,
@@ -3671,10 +3671,7 @@ mod tests {
                 "lifecycle": { "expires_in_ms": 82_800_000 },
             })
         );
-        assert_eq!(
-            NEXT_EXPIRES_IN_MS,
-            super::super::sweep::TERMINAL_RETENTION_MS - 3_600_000
-        );
+        assert_eq!(NEXT_EXPIRES_IN_MS, super::super::sweep::DAY_MS - 3_600_000);
         let then = next["then"].as_str().unwrap();
         assert!(then.starts_with("END YOUR TURN"), "{then}");
         assert!(

@@ -867,6 +867,21 @@ fn agents_cannot_call_the_run_budget_ledger_functions() {
     }
 }
 
+/// Prevents: exposing the console's cross-chat list or change event to agents.
+#[test]
+fn cross_chat_workflows_are_denied() {
+    let permissions = repository_permissions();
+    for id in ["workflow::list-all", "workflow::on-run-changed"] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id}"
+        );
+    }
+}
+
 /// Raising an objective's budget lifts a limit a person set (MOT-6192).
 #[test]
 fn an_agent_waits_for_a_person_to_raise_an_objectives_budget() {

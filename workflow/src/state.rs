@@ -57,6 +57,15 @@ async fn state_set(
     key: &str,
     value: Value,
 ) -> Result<(), WorkflowError> {
+    state_set_result(iii, scope, key, value).await.map(|_| ())
+}
+
+async fn state_set_result(
+    iii: &IIIClient,
+    scope: &str,
+    key: &str,
+    value: Value,
+) -> Result<Value, WorkflowError> {
     iii.call(CallRequest {
         function_id: "state::set".into(),
         payload: json!({ "scope": scope, "key": key, "value": value }),
@@ -64,7 +73,6 @@ async fn state_set(
         timeout_ms: Some(dispatch_timeout_ms()),
     })
     .await
-    .map(|_| ())
     .map_err(|e| WorkflowError::State(format!("state::set {scope}/{key}: {e}")))
 }
 
@@ -151,7 +159,9 @@ pub async fn get_run(
 /// keeps a single writer per run instead.
 pub async fn put_run(iii: &IIIClient, record: &WorkflowRunRecord) -> Result<(), WorkflowError> {
     let v = serde_json::to_value(record)?;
-    state_set(iii, SCOPE_RUN, &record.run_id, v).await
+    let written = state_set_result(iii, SCOPE_RUN, &record.run_id, v).await?;
+    crate::events::emit_run_changed(iii, record, &written).await;
+    Ok(())
 }
 
 pub async fn list_runs(iii: &IIIClient) -> Result<Vec<WorkflowRunRecord>, WorkflowError> {
@@ -185,7 +195,9 @@ pub async fn delete_run(iii: &IIIClient, record: &WorkflowRunRecord) -> Result<(
         }
     }
     state_delete(iii, SCOPE_DEF, &def_key(&record.run_id)).await?;
-    state_delete(iii, SCOPE_RUN, &record.run_id).await
+    state_delete(iii, SCOPE_RUN, &record.run_id).await?;
+    crate::events::announce_run(iii, record).await;
+    Ok(())
 }
 
 /// The session id of every attempt `0..=retries` of a node. Pure.

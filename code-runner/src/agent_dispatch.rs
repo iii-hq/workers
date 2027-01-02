@@ -389,6 +389,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // The runs of every chat, for the console's page. An agent lists those
+        // of its own chat with `workflow::list`.
+        || matches!(function_id, "workflow::list-all" | "workflow::on-run-changed")
         // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
         || function_id == "storage::readForMessage"
         || [

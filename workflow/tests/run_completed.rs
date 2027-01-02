@@ -8,6 +8,10 @@
 //! engine-only config on an ephemeral port. A test worker stands in for the
 //! state worker's `state::get` and `state::set`. Without an engine the tests skip;
 //! `III_E2E_REQUIRE=1` makes a missing or unreachable engine a failure.
+//!
+//! What depends on the state worker's own replies runs against the real one too:
+//! `III_STATE_BIN`, or this repository's own debug build, with the same rule when
+//! there is none.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -31,7 +35,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use workflow::events::{
-    EventDeliverer, ON_RUN_COMPLETED_FN, RunCompletedEvent, emit_run_completed,
+    EventDeliverer, ON_RUN_CHANGED_FN, ON_RUN_COMPLETED_FN, RunCompletedEvent, emit_run_completed,
 };
 use workflow::functions::{self, Deps, TickRequest};
 use workflow::types::{NodeCheckpoint, NodeState, RunStatus, WorkflowRunRecord};
@@ -456,6 +460,15 @@ impl Received {
             assert!(Instant::now() < deadline, "{what}: received {all:?}");
             sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Exactly `count` so far, and no more follow.
+    async fn settle_at(&self, count: usize) -> Vec<Value> {
+        self.wait_for("the events so far", count).await;
+        sleep(QUIET).await;
+        let all = self.all();
+        assert_eq!(all.len(), count, "{all:?}");
+        all
     }
 }
 
@@ -1091,7 +1104,7 @@ async fn a_refire_whose_old_session_is_held_keeps_the_node_on_its_attempt() {
 
 /// A worker standing in for the state worker: values under `scope/key` in the
 /// returned map, every set and delete appended to the log as `set|del scope/key`.
-/// Sets of run records fail while `fail_runs` is on.
+/// Sets and deletes of run records fail while `fail_runs` is on.
 async fn kv_state(
     url: &str,
     fail_runs: Arc<AtomicBool>,
@@ -1118,22 +1131,25 @@ async fn kv_state(
             )
         }),
     );
-    let (s, l) = (store.clone(), log.clone());
+    let (s, l, fail_set) = (store.clone(), log.clone(), fail_runs.clone());
     state.register_function(
         "state::set",
         RegisterFunction::new(move |req: Value| {
-            if fail_runs.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
+            if fail_set.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
                 return Err(Error::Handler("run writes are off".into()));
             }
             l.lock().unwrap().push(format!("set {}", at(&req)));
-            s.lock().unwrap().insert(at(&req), req["value"].clone());
-            Ok::<_, Error>(json!({}))
+            let old = s.lock().unwrap().insert(at(&req), req["value"].clone());
+            Ok::<_, Error>(json!({"old_value": old, "new_value": req["value"]}))
         }),
     );
     let (s, l) = (store.clone(), log.clone());
     state.register_function(
         "state::delete",
         RegisterFunction::new(move |req: Value| {
+            if fail_runs.load(Ordering::SeqCst) && req["scope"] == workflow::state::SCOPE_RUN {
+                return Err(Error::Handler("run writes are off".into()));
+            }
             l.lock().unwrap().push(format!("del {}", at(&req)));
             s.lock().unwrap().remove(&at(&req));
             Ok::<_, Error>(json!({}))
@@ -1780,6 +1796,488 @@ async fn first_tick(deps: &Deps, run_id: &str) {
 
 fn run_key(run_id: &str) -> String {
     format!("{}/{run_id}", workflow::state::SCOPE_RUN)
+}
+
+/// Prevents: publishing a failed write, repeated housekeeping or chat details.
+#[tokio::test]
+async fn run_changes_follow_visible_writes_once_each() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let fail = Arc::new(AtomicBool::new(false));
+    let (state, _, _) = kv_state(&engine.url, fail.clone()).await;
+    let (host, _deps) = workflow_host(&engine.url);
+    let observer = register_worker(&engine.url, named("workflow-test-changes"));
+    wait_registered(&observer, ON_RUN_CHANGED_FN).await;
+    let info = call(
+        &observer,
+        "engine::functions::info",
+        json!({"function_id": ON_RUN_CHANGED_FN}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(info["private"], true);
+    for schema in ["request_schema", "response_schema"] {
+        let fields = info[schema]["properties"].as_object().unwrap();
+        assert_eq!(fields.len(), 4);
+        for key in ["run_id", "status", "paused", "revision"] {
+            assert!(fields.contains_key(key), "{schema}: {fields:?}");
+        }
+    }
+    let target = "test::run-changed";
+    let received = recorder(&observer, target);
+    let handle = observe(
+        &observer,
+        Source::function(ON_RUN_CHANGED_FN),
+        target,
+        ObserverOptions::default(),
+    )
+    .await
+    .expect("observe run changes");
+    wait_until("the change observer", || {
+        host.is_observed(ON_RUN_CHANGED_FN)
+    })
+    .await;
+
+    let mut run = record("r-changes", RunStatus::Running);
+    run.caller_session_id = Some("chat-a".into());
+    run.title = Some("Draft a report".into());
+    run.input = json!({"topic": "weather"});
+    let save = workflow::state::put_run;
+    save(&host, &run).await.unwrap();
+    run.step += 1;
+    run.updated_at += 1;
+    save(&host, &run).await.unwrap();
+
+    run.nodes.insert(
+        "a".into(),
+        NodeCheckpoint {
+            state: NodeState::Running,
+            session_id: Some("wf_r-changes_a@r0".into()),
+            pending_at: Some(1),
+            ..Default::default()
+        },
+    );
+    save(&host, &run).await.unwrap();
+    run.nodes.get_mut("a").unwrap().held_ms = 100;
+    save(&host, &run).await.unwrap();
+    run.paused = true;
+    received.settle_at(2).await;
+    fail.store(true, Ordering::SeqCst);
+    assert!(save(&host, &run).await.is_err());
+    received.settle_at(2).await;
+    fail.store(false, Ordering::SeqCst);
+    save(&host, &run).await.unwrap();
+    run.paused = false;
+    save(&host, &run).await.unwrap();
+    run.nodes.get_mut("a").unwrap().state = NodeState::Skipped;
+    save(&host, &run).await.unwrap();
+    run.status = RunStatus::Failed;
+    run.result_error = Some("No result".into());
+    save(&host, &run).await.unwrap();
+    save(&host, &run).await.unwrap();
+    // Collecting it: nothing while the store is away, one event once it is gone.
+    received.settle_at(6).await;
+    fail.store(true, Ordering::SeqCst);
+    assert!(workflow::state::delete_run(&host, &run).await.is_err());
+    received.settle_at(6).await;
+    fail.store(false, Ordering::SeqCst);
+    workflow::state::delete_run(&host, &run).await.unwrap();
+
+    let expected = [
+        ("running", false),
+        ("running", false),
+        ("running", true),
+        ("running", false),
+        ("running", false),
+        ("failed", false),
+        ("failed", false),
+    ];
+    let mut events = received.settle_at(expected.len()).await;
+    events.sort_by_key(|e| e["output"]["revision"].as_u64().unwrap());
+    let mut previous = 0;
+    for (event, (status, paused)) in events.iter().zip(expected) {
+        let revision = event["output"]["revision"].as_u64().unwrap();
+        assert!(revision > previous);
+        previous = revision;
+        assert_eq!(
+            event["output"],
+            json!({
+                "run_id": run.run_id, "status": status, "paused": paused, "revision": revision
+            })
+        );
+    }
+    handle.dispose().await.unwrap();
+    observer.shutdown_async().await;
+    state.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// The repository's own state worker, keeping everything in memory.
+struct StateWorker(Child);
+
+impl Drop for StateWorker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `None`: there is no state worker to test with here.
+fn real_state(engine: &Engine) -> Option<StateWorker> {
+    let built = concat!(env!("CARGO_MANIFEST_DIR"), "/../state/target/debug/state");
+    let bin: PathBuf = std::env::var_os("III_STATE_BIN").map_or_else(|| built.into(), Into::into);
+    if !bin.is_file() {
+        assert!(
+            !e2e_required(),
+            "e2e requires a state worker (III_STATE_BIN)"
+        );
+        eprintln!("skipped: no state worker (III_STATE_BIN)");
+        return None;
+    }
+    // It starts in another folder, and a relative path counts from this one.
+    let bin = bin.canonicalize().expect("the state worker's path");
+    let config = engine.dir.join("state.yaml");
+    let memory = json!({"adapter": {"name": "kv", "config": {"store_method": "in_memory"}}});
+    std::fs::write(&config, memory.to_string()).expect("the state worker's config");
+    let child = Command::new(&bin)
+        .args(["--url", &engine.url, "--config"])
+        .arg(&config)
+        .current_dir(&engine.dir)
+        .env("III_TELEMETRY_ENABLED", "false")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    Some(StateWorker(child.expect("start the state worker")))
+}
+
+/// Prevents: an event that hangs on replies only the stand-in gives.
+#[tokio::test]
+async fn run_changes_follow_visible_writes_of_the_real_state_worker() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let Some(_state) = real_state(&engine) else {
+        return;
+    };
+    let (host, _deps) = workflow_host(&engine.url);
+    for id in ["state::get", "state::set", "state::delete"] {
+        wait_registered(&host, id).await;
+    }
+    let observer = register_worker(&engine.url, named("workflow-test-real-changes"));
+    wait_registered(&observer, ON_RUN_CHANGED_FN).await;
+    let target = "test::real-run-changed";
+    let received = recorder(&observer, target);
+    let handle = observe(
+        &observer,
+        Source::function(ON_RUN_CHANGED_FN),
+        target,
+        ObserverOptions::default(),
+    )
+    .await
+    .expect("observe run changes");
+    wait_until("the change observer", || {
+        host.is_observed(ON_RUN_CHANGED_FN)
+    })
+    .await;
+
+    let save = workflow::state::put_run;
+    let mut run = record("r-real", RunStatus::Running);
+    save(&host, &run).await.unwrap();
+    // Housekeeping: nothing of it shows.
+    run.step += 1;
+    run.updated_at += 1;
+    save(&host, &run).await.unwrap();
+    let node = NodeCheckpoint {
+        state: NodeState::Running,
+        pending_at: Some(1),
+        ..Default::default()
+    };
+    run.nodes.insert("a".into(), node);
+    save(&host, &run).await.unwrap();
+    run.nodes.get_mut("a").unwrap().held_ms = 100;
+    save(&host, &run).await.unwrap();
+    run.paused = true;
+    save(&host, &run).await.unwrap();
+    save(&host, &run).await.unwrap();
+    run.paused = false;
+    run.status = RunStatus::Failed;
+    save(&host, &run).await.unwrap();
+
+    let expected = [
+        ("running", false),
+        ("running", false),
+        ("running", true),
+        ("failed", false),
+    ];
+    received
+        .wait_for("the visible writes", expected.len())
+        .await;
+    sleep(QUIET).await;
+    let mut events = received.all();
+    events.sort_by_key(|e| e["output"]["revision"].as_u64().unwrap());
+    let told: Vec<_> = events
+        .iter()
+        .map(|e| {
+            let output = &e["output"];
+            (output["status"].as_str(), output["paused"].as_bool())
+        })
+        .collect();
+    let expected = expected.map(|(status, paused)| (Some(status), Some(paused)));
+    assert_eq!(told, expected, "{events:?}");
+
+    handle.dispose().await.unwrap();
+    observer.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// Prevents: a Workflows page whose observers a real engine refuses, or whose
+/// filters let nothing through, or every chat's events.
+#[tokio::test]
+async fn the_pages_observers_hear_their_events_and_no_others() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (state, _, _) = kv_state(&engine.url, Arc::default()).await;
+    let (host, _deps) = workflow_host(&engine.url);
+    let target = "test::workflows-page";
+    let sources = include_str!("../ui/src/page/sources.json")
+        .replace("{target}", target)
+        .replace("{run_id}", "r-page");
+    let sources: Value = serde_json::from_str(&sources).unwrap();
+    let source = |of: &Value| {
+        let mut source = Source::function(of["function_id"].as_str().unwrap());
+        if let Some(filters) = of.get("filters") {
+            source = source.filters(filters.clone());
+        }
+        match of.get("capture") {
+            Some(_) => source.capture([]),
+            None => source.capture([Capture::Output]),
+        }
+    };
+    let many = |key: &str| sources[key].as_array().unwrap().clone();
+    let calls: Vec<Value> = [many("approvals"), many("turns")].concat();
+
+    // Stand-ins for approval-gate's and the harness's events.
+    let others = register_worker(&engine.url, named("workflow-test-events"));
+    for of in &calls {
+        let id = of["function_id"].as_str().unwrap();
+        others.register_function(id, RegisterFunction::new(|v: Value| Ok::<_, Error>(v)));
+        wait_registered(&others, id).await;
+    }
+    let page = register_worker(&engine.url, named("workflow-test-page"));
+    wait_registered(&page, ON_RUN_CHANGED_FN).await;
+    let ready = async |handle: ObserverHandle| {
+        timeout(Duration::from_secs(10), handle.ready())
+            .await
+            .expect("the observer settles")
+            .expect("the engine accepts it");
+        handle
+    };
+
+    // The changes, and that the page's observer of them stands.
+    let changes = recorder(&page, target);
+    let of_state = source(&sources["observer_state"]);
+    let mut handles =
+        vec![ready(page.observe_with(of_state, target, ObserverOptions::default())).await];
+    let of_runs = source(&sources["run_changed"]);
+    let options = ObserverOptions::default().id(target);
+    handles.push(ready(page.observe_with(of_runs, target, options)).await);
+    wait_until("the page to hear that its observer stands", || {
+        changes.all().iter().any(|event| {
+            event["output"]["observer_id"] == target && event["output"]["state"] == "active"
+        })
+    })
+    .await;
+    workflow::state::put_run(&host, &record("r-page", RunStatus::Running))
+        .await
+        .unwrap();
+    wait_until("the stored run", || {
+        let all = changes.all();
+        all.iter()
+            .any(|event| event["output"]["run_id"] == "r-page")
+    })
+    .await;
+
+    // The bells of the approvals and of an unfolded run's turns.
+    let bell = "test::workflows-page-bell";
+    let bells = recorder(&page, bell);
+    for of in &calls {
+        handles.push(ready(page.observe_with(source(of), bell, ObserverOptions::default())).await);
+    }
+    let of_a_chat = json!({ "session_id": "s_other", "session_metadata": {} });
+    let of_a_step = json!({ "session_id": "wf_r-page_a@r0", "session_metadata": {} });
+    let below_a_step = json!({
+        "session_id": "s_sub", "session_metadata": { "parent_session_id": "wf_r-page_a@r0" }
+    });
+    let of_another_run = json!({ "session_id": "wf_r-other_a@r0", "session_metadata": {} });
+    let send = async |sources: &str, input: &Value| {
+        for of in many(sources) {
+            let id = of["function_id"].as_str().unwrap();
+            call(&host, id, input.clone()).await.unwrap();
+        }
+    };
+    send("approvals", &of_a_chat).await;
+    send("turns", &of_a_chat).await;
+    send("turns", &of_another_run).await;
+    send("approvals", &of_a_step).await;
+    send("approvals", &below_a_step).await;
+    send("turns", &of_a_step).await;
+    bells.wait_for("the bells", 6).await;
+    sleep(QUIET).await;
+    assert_eq!(bells.all().len(), 6, "{:?}", bells.all());
+
+    for handle in handles {
+        handle.dispose().await.unwrap();
+    }
+    for client in [&page, &others, &state] {
+        client.shutdown_async().await;
+    }
+    host.shutdown_async().await;
+}
+
+/// Prevents: accepting a chat observer of changes across all chats.
+#[tokio::test]
+async fn run_changes_refuse_a_chat_observer() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let (host, _deps) = workflow_host(&engine.url);
+    let agent = register_worker(&engine.url, named("harness"));
+    let target = "harness::observer::deliver";
+    let _received = recorder(&agent, target);
+    wait_registered(&agent, ON_RUN_CHANGED_FN).await;
+    wait_registered(&agent, target).await;
+    let direct = call(
+        &agent,
+        ON_RUN_CHANGED_FN,
+        json!({
+            "run_id": "r", "status": "running", "paused": false, "revision": 1
+        }),
+    )
+    .await;
+    assert!(matches!(direct, Err(Error::Remote { code, .. }) if code == "FORBIDDEN"));
+    let result = observe(
+        &agent,
+        Source::function(ON_RUN_CHANGED_FN),
+        target,
+        ObserverOptions::default(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::Remote { message, .. }) if message.contains("Run changes are for the console"))
+    );
+    assert!(!host.is_observed(ON_RUN_CHANGED_FN));
+    agent.shutdown_async().await;
+    host.shutdown_async().await;
+}
+
+/// Prevents: burying a held run, hiding a failed approval check or showing
+/// another chat's runs to an agent.
+#[tokio::test]
+async fn list_all_orders_two_chats_by_approval_and_reports_a_failed_check() {
+    let Some(engine) = engine_or_skip().await else {
+        return;
+    };
+    let stack = objective_stack(&engine.url).await;
+    let (host, deps) = workflow_host(&engine.url);
+    let caller = register_worker(&engine.url, named("workflow-test-list"));
+    let list = functions::list_all::ID;
+    wait_registered(&caller, list).await;
+
+    for chat in ["chat-a", "chat-b"] {
+        stack.store.lock().unwrap().insert(
+            format!("harness_turn/{chat}"),
+            json!({"session_id": chat, "options": {"functions": {"allow": ["shell::*"]}}}),
+        );
+    }
+    let start = |extra: Value| functions::start::handle(&deps, objective_start(extra));
+    let older = start(json!({
+        "caller_session_id": "chat-a", "title": "Draft a report",
+        "nodes": {
+            "a": {"task": "Read", "model": "m"},
+            "b": {"task": "Write", "model": "m", "reads": "a"}
+        }
+    }))
+    .await
+    .unwrap()
+    .run_id;
+    first_tick(&deps, &older).await;
+    let newer = start(json!({"caller_session_id": "chat-b", "title": "Check tests"}))
+        .await
+        .unwrap()
+        .run_id;
+    first_tick(&deps, &newer).await;
+    // Keep the order independent of the clock's resolution.
+    for (id, at) in [(&older, 100), (&newer, 200)] {
+        stack.store.lock().unwrap().get_mut(&run_key(id)).unwrap()["created_at"] = json!(at);
+    }
+
+    let page = || call(&caller, list, json!({}));
+    let no_gate = page().await.unwrap();
+    assert!(no_gate.get("approvals_unknown").is_none(), "{no_gate}");
+    assert_eq!(no_gate["runs"][0]["run_id"], newer);
+    assert_eq!(no_gate["runs"][1]["run_id"], older);
+    assert_eq!(no_gate["runs"][0]["waiting_approval"], false);
+    assert_eq!(no_gate["runs"][1]["waiting_approval"], false);
+
+    let failing = Arc::new(AtomicBool::new(false));
+    let fail = failing.clone();
+    let held = workflow::ids::attempt_session_id(&older, "a", 0);
+    stack.client.register_function(
+        workflow::holds::LIST_PENDING_FN,
+        RegisterFunction::new(move |_: Value| {
+            if fail.load(Ordering::SeqCst) {
+                return Err(Error::Handler("approval check failed".into()));
+            }
+            Ok(json!({"pending": [{
+                "session_id": held, "function_call_id": "fc", "function_id": "shell::run",
+                "pending_at": 300
+            }]}))
+        }),
+    );
+    wait_registered(&caller, workflow::holds::LIST_PENDING_FN).await;
+    let checked = page().await.unwrap();
+    assert_eq!(
+        checked,
+        json!({
+            "total": 2,
+            "runs": [
+                {
+                    "run_id": older, "caller_session_id": "chat-a", "title": "Draft a report",
+                    "created_at": 100, "status": "awaiting_nodes", "paused": false,
+                    "waiting_approval": true, "done": 0, "steps": 2, "result_error": null
+                },
+                {
+                    "run_id": newer, "caller_session_id": "chat-b", "title": "Check tests",
+                    "created_at": 200, "status": "awaiting_nodes", "paused": false,
+                    "waiting_approval": false, "done": 0, "steps": 1, "result_error": null
+                }
+            ]
+        })
+    );
+
+    failing.store(true, Ordering::SeqCst);
+    let mut expected = no_gate;
+    expected["approvals_unknown"] = json!(true);
+    assert_eq!(page().await.unwrap(), expected);
+    failing.store(false, Ordering::SeqCst);
+    assert_eq!(page().await.unwrap(), checked);
+
+    let refused = caller
+        .call(CallRequest::new(list, json!({})).metadata(json!({"__harness_session": "chat-a"})))
+        .await
+        .expect_err("a chat must use its own list");
+    assert!(
+        refused
+            .to_string()
+            .contains("Use workflow::list from a chat"),
+        "{refused}"
+    );
+
+    caller.shutdown_async().await;
+    host.shutdown_async().await;
+    stack.client.shutdown_async().await;
 }
 
 /// T7. Real: the engine, the worker's start, tick and status. Stand-ins: the

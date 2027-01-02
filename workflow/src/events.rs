@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,6 +16,86 @@ use crate::error::WorkflowError;
 use crate::functions::Deps;
 use crate::locks::WorkflowLocks;
 use crate::types::{Acceptance, LoopEnd, NodeState, RunStatus, WorkflowRunRecord};
+
+pub const ON_RUN_CHANGED_FN: &str = "workflow::on-run-changed";
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RunChangedEvent {
+    pub run_id: String,
+    pub status: RunStatus,
+    pub paused: bool,
+    /// Increasing within one worker lifetime.
+    pub revision: u64,
+}
+
+pub(crate) fn register_run_changed(iii: &IIIClient) {
+    iii.on_observer_added_for(ON_RUN_CHANGED_FN, |observer: Observer| async move {
+        if observer.target() == "harness::observer::deliver" {
+            return Err(ObserveRejection::new(
+                "FORBIDDEN",
+                "Run changes are for the console.",
+            ));
+        }
+        Ok(())
+    });
+    iii.register_function(
+        ON_RUN_CHANGED_FN,
+        RegisterFunction::new(|event: RunChangedEvent| Ok::<_, iii_sdk::Error>(event))
+            .description("A run or one of its steps changed. Refresh the Workflows page.")
+            .metadata(serde_json::json!({ "internal": true }))
+            .private(),
+    );
+}
+
+// state::set returns the two versions of this write. A tick can advance the
+// dequeue guard, timestamps or usage without changing anything on the page.
+fn visible_change(old: &Value, new: &Value) -> bool {
+    if old.is_null() || old["status"] != new["status"] || old["paused"] != new["paused"] {
+        return true;
+    }
+    // An empty fanout removes its pending step without adding a checkpoint.
+    let groups = |row: &Value| row["fanout_src"].as_object().map_or(0, |map| map.len());
+    if groups(old) != groups(new) {
+        return true;
+    }
+    let (Some(before), Some(after)) = (old["nodes"].as_object(), new["nodes"].as_object()) else {
+        return true;
+    };
+    before.len() != after.len()
+        || after.iter().any(|(uid, node)| {
+            before.get(uid).is_none_or(|prior| {
+                prior["state"] != node["state"] || prior["session_id"] != node["session_id"]
+            })
+        })
+}
+
+pub(crate) async fn emit_run_changed(iii: &IIIClient, record: &WorkflowRunRecord, written: &Value) {
+    if visible_change(&written["old_value"], &written["new_value"]) {
+        announce_run(iii, record).await;
+    }
+}
+
+/// Best effort: whoever observes reads again, so it carries no more than which
+/// run it was. A collected run is announced with the status it ended with.
+pub(crate) async fn announce_run(iii: &IIIClient, record: &WorkflowRunRecord) {
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    if !iii.is_observed(ON_RUN_CHANGED_FN) {
+        return;
+    }
+    let event = RunChangedEvent {
+        run_id: record.run_id.clone(),
+        status: record.status,
+        paused: record.paused,
+        revision: REVISION.fetch_add(1, Ordering::Relaxed) + 1,
+    };
+    iii.deliver(CallRequest {
+        function_id: ON_RUN_CHANGED_FN.into(),
+        payload: serde_json::json!(event),
+        action: Some(CallAction::Void),
+        timeout_ms: None,
+    })
+    .await;
+}
 
 /// The event function every terminal run calls. Private: only this worker
 /// calls it; anyone may observe it.
@@ -320,7 +401,7 @@ fn admit(run_id: &str, found: Option<bool>) -> Result<(), ObserveRejection> {
     if found == Some(false) {
         return Err(ObserveRejection::new(
             "UNKNOWN_RUN",
-            format!("no run {run_id}: unknown, or it ended more than 24 h ago and was collected"),
+            format!("no run {run_id}: unknown, or it ended and was collected since"),
         ));
     }
     Ok(())
@@ -457,6 +538,18 @@ mod tests {
     use super::*;
     use crate::types::NodeCheckpoint;
     use serde_json::json;
+
+    /// Prevents: an empty fanout or a replacement attempt leaving the old steps on screen.
+    #[test]
+    fn changes_include_empty_fanouts_and_replaced_attempts() {
+        let old = json!({"nodes": {"a": {"state": "running", "session_id": "first"}}});
+        let mut next = old.clone();
+        next["fanout_src"] = json!({"b": []});
+        assert!(visible_change(&old, &next));
+        let mut next = old.clone();
+        next["nodes"]["a"]["session_id"] = json!("second");
+        assert!(visible_change(&old, &next));
+    }
 
     #[tokio::test]
     async fn emit_skips_an_unobserved_function() {

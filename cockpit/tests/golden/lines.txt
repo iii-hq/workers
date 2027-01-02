@@ -987,6 +987,7 @@ tmux::windows::select  each time
 widget::call  asks
 widget::feed  asks
 widget::native-ui  asks
+workflow::list-all  asks
 worktree::claim  asks
 worktree::create  asks
 worktree::get  read

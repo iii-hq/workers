@@ -482,3 +482,102 @@
   overflow: auto;
   border: 1px solid var(--color-edge);
 }
+
+/* Workflows page. Wrap the summary in a narrow pane, even on a wide screen. */
+[data-iii-ui="workflow"] .wf-runs {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.75rem;
+  font-size: 14px;
+  color: var(--color-ink);
+}
+[data-iii-ui="workflow"] .wf-run {
+  min-width: 0;
+  border-bottom: 1px solid var(--color-edge);
+  padding-block: 0.375rem;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="workflow"] .wf-run-toggle {
+  align-items: flex-start;
+  white-space: normal;
+}
+[data-iii-ui="workflow"] .wf-run-toggle > svg,
+[data-iii-ui="workflow"] .wf-run-chat svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="workflow"] .wf-run-toggle > svg {
+  margin-top: 0.125rem;
+}
+[data-iii-ui="workflow"] .wf-run-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.25rem;
+  text-align: left;
+}
+[data-iii-ui="workflow"] .wf-run-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+[data-iii-ui="workflow"] .wf-run-line strong {
+  font-weight: var(--font-weight-semibold);
+  margin-right: auto;
+}
+[data-iii-ui="workflow"] .wf-run-line.wf-faint,
+[data-iii-ui="workflow"] .wf-run-chat,
+[data-iii-ui="workflow"] .wf-run-pages {
+  font-size: 13px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+[data-iii-ui="workflow"] .wf-run-chat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 1rem;
+  padding-inline: 2.5rem 0.75rem;
+}
+[data-iii-ui="workflow"] .wf-run-chat button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  max-width: 100%;
+  text-align: left;
+  color: var(--color-accent-ink);
+  cursor: pointer;
+}
+[data-iii-ui="workflow"] .wf-run-chat button:hover {
+  text-decoration: underline;
+}
+[data-iii-ui="workflow"] .wf-run-chat button:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 2px;
+}
+[data-iii-ui="workflow"] .wf-run-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding-block: 0.75rem;
+}
+@container (max-width: 28rem) {
+  [data-iii-ui="workflow"] .wf-runs {
+    padding: 0.375rem;
+  }
+  [data-iii-ui="workflow"] .wf-run-chat button {
+    min-height: 2.75rem;
+  }
+  [data-iii-ui="workflow"] .wf-run .wf-ctx-row-meta {
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+  }
+}
