@@ -4625,4 +4625,153 @@
     "undo": [
       {"op":"remove_view","view":"page0001"}]
   }
+}, {
+  "name": "a page: a place nobody knows yet is kept beside the computer",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "ids": ["page0001"],
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"items":[],"name":"The winter sale","on":["computer","phone-page"],"op":"add_view","page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]}}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
+        {"created_at":5000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer","phone-page"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":5000}]
+    },
+    "ops": [
+      {"at":2,"id":"page0001","items":[],"name":"The winter sale","on":["computer","phone-page"],"op":"add_view","page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]}}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"page0001"}]
+  }
+}, {
+  "name": "a page: its places are said again, and its undo has the one nobody knows",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
+      {"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer","phone-page"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":1000}]
+  },
+  "ops": [
+    {"on":["computer"],"op":"set_view","view":"page0001"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
+        {"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":5000}]
+    },
+    "ops": [
+      {"on":["computer"],"op":"set_view","view":"page0001"}],
+    "skipped": [],
+    "undo": [
+      {"on":["computer","phone-page"],"op":"set_view","view":"page0001"}]
+  }
+}, {
+  "name": "a page: it goes, and its undo has the place nobody knows",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
+      {"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer","phone-page"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":1000}]
+  },
+  "ops": [
+    {"op":"remove_view","view":"page0001"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+    },
+    "ops": [
+      {"op":"remove_view","view":"page0001"}],
+    "skipped": [],
+    "undo": [
+      {"at":2,"created_at":1000,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer","phone-page"],"op":"add_view","page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]}}]
+  }
+}, {
+  "name": "undo: a page comes back with the place nobody knows",
+  "strict": false,
+  "undo": true,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"at":2,"created_at":77,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer","phone-page"],"op":"add_view","page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]}}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
+        {"created_at":77,"id":"page0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"The winter sale","on":["computer","phone-page"],"page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]},"updated_at":5000}]
+    },
+    "ops": [
+      {"at":2,"id":"page0001","items":[],"name":"The winter sale","on":["computer","phone-page"],"op":"add_view","page":"widgets/w_1","saw":{"calls":["shop::sales"],"observes":[]}}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"page0001"}]
+  }
+}, {
+  "name": "add_view: a place nobody knows is kept leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},
+  "ids": ["shop0001"],
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"items":[],"name":"Shop","on":["computer","phone-page"],"op":"add_view"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000},
+        {"created_at":5000,"id":"shop0001","items":[],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Shop","on":["computer","phone-page"],"updated_at":5000}]
+    },
+    "ops": [
+      {"at":2,"id":"shop0001","items":[],"name":"Shop","on":["computer","phone-page"],"op":"add_view"}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"shop0001"}]
+  }
 }]
