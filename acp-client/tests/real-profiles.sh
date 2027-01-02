@@ -7,6 +7,7 @@ export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOM
 case "$2" in
   qwen) package=@qwen-code/qwen-code version=0.31.1 ;;
   kimi) package=@moonshot-ai/kimi-code version=2.11.0 ;;
+  vibe) version=3.2.8 ;;
   cline) package=cline version=3.0.77 ;;
   *) exit 2 ;;
 esac
@@ -18,8 +19,22 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tmp"
-npm install --no-audit --no-fund --prefix "$work/npm" "$package@$version"
-npm ls --prefix "$work/npm" --depth 0
+if [[ $2 == vibe ]]; then
+  if [[ $version == latest ]]; then
+    version=$(curl -fsSL --retry 3 https://api.github.com/repos/mistralai/mistral-vibe/releases/latest | jq -er '.tag_name | ltrimstr("v")')
+  fi
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  archive=vibe-acp-linux-x86_64-$version.tar.gz
+  curl -fsSL --retry 3 "https://github.com/mistralai/mistral-vibe/releases/download/v$version/$archive" -o "$work/vibe.tgz"
+  if [[ $1 == pinned ]]; then
+    echo "4a07c2ac9741ba27055e121c6d52bc4786944f114f3b75e4092f856d36b8283e  $work/vibe.tgz" | sha256sum -c -
+  fi
+  mkdir -p "$work/npm/node_modules/.bin"
+  tar xzf "$work/vibe.tgz" -C "$work/npm/node_modules/.bin"
+else
+  npm install --no-audit --no-fund --prefix "$work/npm" "$package@$version"
+  npm ls --prefix "$work/npm" --depth 0
+fi
 export HOME="$work" TMPDIR="$work/tmp" PATH="$work/npm/node_modules/.bin:$PATH"
 export XDG_CONFIG_HOME="$work/.config" XDG_DATA_HOME="$work/.local/share" XDG_STATE_HOME="$work/.local/state" XDG_CACHE_HOME="$work/.cache"
 export REAL_AGENT="$2" TOLD_GATEWAY_KEY=test-gateway-only ACP_TEST_PATIENCE_S=120

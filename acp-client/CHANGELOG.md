@@ -11,6 +11,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   (`harness::tell`, `harness::peers`). Needs a harness that has them.
 - **Qwen Code can use gateway models** in chats on Full.
 - **Kimi Code can use gateway models** in chats on Full.
+- **Mistral Vibe can use gateway models** in chats on Full.
 - **Cline can use gateway models** in chats on Full, in a separate profile.
 - **Goose follows Manual and Auto** with `approve` at the start of the
   process and in the session. A card allows one call. Tools you always

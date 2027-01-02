@@ -8,6 +8,7 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
     Some(match agent {
         "qwen" => json!({"command":"qwen","args":["--acp","--experimental-skills"]}),
         "kimi" => json!({"command":"kimi","args":["acp"]}),
+        "vibe" => json!({"command":"vibe-acp","args":[]}),
         "cline" => json!({"command":"cline","args":["--acp"]}),
         _ => return None,
     })

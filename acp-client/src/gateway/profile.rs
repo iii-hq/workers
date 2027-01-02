@@ -62,6 +62,7 @@ pub(crate) struct Kind {
 const PROFILES: &[&Kind] = &[
     &super::qwen::PROFILE,
     &super::kimi::PROFILE,
+    &super::vibe::PROFILE,
     &cline::PROFILE,
     &fx::PROFILE,
     &goose::PROFILE,

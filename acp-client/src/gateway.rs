@@ -33,6 +33,7 @@ pub(crate) mod pi;
 pub(crate) mod profile;
 mod qwen;
 mod relay;
+mod vibe;
 
 use relay::{Pass, Relay};
 
