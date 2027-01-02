@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use iii_renamed_functions::{goes_by, other_name};
+use iii_renamed_functions::{all_that_go_by_another, goes_by, other_name};
 use serde_json::{Value, json};
 
 use crate::types::content::ContentBlock;
@@ -198,6 +198,18 @@ pub enum Verdict {
     Refuse,
 }
 
+impl Verdict {
+    /// How much it lets a call do.
+    fn freedom(self) -> u8 {
+        match self {
+            Self::Refuse => 0,
+            Self::Ask { each: true } => 1,
+            Self::Ask { each: false } => 2,
+            Self::Run => 3,
+        }
+    }
+}
+
 /// One list of a policy, compiled, with the namespace qualifier of each glob
 /// by its index in the set.
 #[derive(Clone, Default)]
@@ -305,6 +317,13 @@ impl CompiledPolicy {
         if let Some(ask) = &mut policy.ask {
             *ask = self.ask.restrict(function_ids);
         }
+    }
+
+    /// The namespaces that its globs name.
+    fn namespaces(&self) -> impl Iterator<Item = &str> {
+        let lists = [&self.allow, &self.ask, &self.ask_each, &self.deny];
+        let named = lists.into_iter().flat_map(|list| &list.qualifiers);
+        named.filter_map(Option::as_deref)
     }
 
     /// Whether the policy reaches no function at all.
@@ -467,6 +486,7 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     let Some(p) = functions.as_mut().filter(|p| compiles(p)) else {
         return;
     };
+    let sides = [&*p, ceiling].map(|side| CompiledPolicy::from(Some(side)));
     let allow = meet(&p.allow, &ceiling.allow);
     if p.asks() || ceiling.asks() {
         let mut ask = meet(p.asked(), &ceiling.reach());
@@ -478,6 +498,42 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     p.allow = allow;
     add_missing(&mut p.ask_each, &ceiling.ask_each);
     add_missing(&mut p.deny, &ceiling.deny);
+    hold_by_name(p, &sides);
+}
+
+/// As two policies are put together, a glob that is about a function alone which goes by
+/// another ([`goes_by`]) may be left out: the other side doesn't have it, or `allow`
+/// covers it. The function would then go by the other again. So it is named where
+/// `joined` lets it do more than one of `sides` does, or refuses it and each of them
+/// asks at least.
+fn hold_by_name(joined: &mut FunctionPolicy, sides: &[CompiledPolicy]) {
+    let named = sides.iter().flat_map(CompiledPolicy::namespaces);
+    // First where no glob names the namespace: what is said there holds in all.
+    let namespaces: BTreeSet<&str> = std::iter::once("").chain(named).collect();
+    for id in all_that_go_by_another() {
+        for namespace in &namespaces {
+            let said = sides.iter().map(|side| side.verdict(namespace, id));
+            let most = said.min_by_key(|said| said.freedom());
+            let most = most.unwrap_or(Verdict::Refuse);
+            let is = CompiledPolicy::from(Some(joined)).verdict(namespace, id);
+            let more = is.freedom() > most.freedom();
+            // Its name is left in `ask_each`, which grants nothing by itself.
+            let lost = is == Verdict::Refuse && matches!(most, Verdict::Ask { .. });
+            if !more && !lost {
+                continue;
+            }
+            let own = match *namespace {
+                "" => id.to_string(),
+                namespace => format!("{namespace}/{id}"),
+            };
+            // `ask_each` has the globs of all of `sides`: one that fits it holds again.
+            let list = match most {
+                Verdict::Refuse => &mut joined.deny,
+                _ => joined.ask.get_or_insert_default(),
+            };
+            add_missing(list, &[own]);
+        }
+    }
 }
 
 /// The globs of each side that the other covers.
@@ -2293,16 +2349,6 @@ mod tests {
         assert_eq!(verdict(&old, "laptop", "shell::exec"), each);
     }
 
-    /// How much a verdict lets a call do.
-    fn freedom(verdict: Verdict) -> u8 {
-        match verdict {
-            Verdict::Refuse => 0,
-            Verdict::Ask { each: true } => 1,
-            Verdict::Ask { each: false } => 2,
-            Verdict::Run => 3,
-        }
-    }
-
     // Prevents: a sub-agent, a profile's ceiling or a narrowed turn that runs
     // what one of the two policies would have asked about or refused.
     #[test]
@@ -2312,7 +2358,7 @@ mod tests {
             let compiled = CompiledPolicy::from(Some(p));
             let of = |namespace: &'static str| {
                 let compiled = compiled.clone();
-                IDS.map(move |id| freedom(compiled.verdict(namespace, id)))
+                IDS.map(move |id| compiled.verdict(namespace, id).freedom())
             };
             [of("default"), of("laptop")].concat()
         };
@@ -2331,6 +2377,15 @@ mod tests {
                     policies.push(asking(allow, None, each, deny));
                 }
             }
+        }
+        // By name in a list that the other policy says it all without.
+        const LAPTOPS: &str = "laptop/cockpit::widgets::push";
+        for own in [PUSH, WRITE, LAPTOPS] {
+            policies.push(asking(&["*"], Some(&[own]), &["*"], &[]));
+            policies.push(asking(&["*"], None, &[own], &[]));
+            policies.push(asking(&[WRITE], Some(&[own]), &[], &[]));
+            policies.push(asking(&[WRITE], None, &[own], &[]));
+            policies.push(asking(&["*", own], None, &["*"], &[]));
         }
         let policies: Vec<_> = policies.iter().map(|p| (p, judged(p))).collect();
         for (one, alone) in &policies {
@@ -2354,6 +2409,62 @@ mod tests {
                     };
                     assert!(child[call] <= own, "{one:?} {other:?} {call}");
                 }
+            }
+        }
+    }
+
+    // Prevents: a push that two policies together refuse, or ask about more than
+    // either of them does, and one named in a policy where neither named it.
+    #[test]
+    fn two_policies_together_ask_about_a_push_as_the_stricter_of_them() {
+        let asked = Verdict::Ask { each: false };
+        let each = Verdict::Ask { each: true };
+        for (one, other, expected) in [
+            (
+                asking(&["*"], Some(&[PUSH]), &["*"], &[]),
+                policy(&["*"], &[]),
+                each,
+            ),
+            (
+                asking(&[WRITE], Some(&[PUSH]), &[], &[]),
+                policy(&[WRITE], &[]),
+                asked,
+            ),
+            (
+                asking(&[WRITE], Some(&[PUSH]), &[], &[]),
+                policy(&["*"], &[]),
+                asked,
+            ),
+            (
+                asking(&["*", PUSH], None, &["*"], &[]),
+                policy(&[WRITE], &[]),
+                each,
+            ),
+            (
+                asking(&["*"], None, &[PUSH], &[]),
+                policy(&[WRITE], &[]),
+                each,
+            ),
+            (
+                asking(&[WRITE, PUSH], Some(&["a::*"]), &[], &[]),
+                policy(&[WRITE], &[]),
+                Verdict::Run,
+            ),
+            (
+                asking(&["*"], None, &["*"], &[]),
+                policy(&["*"], &[]),
+                Verdict::Run,
+            ),
+        ] {
+            for (send, ceiling) in [(&one, &other), (&other, &one)] {
+                let mut both = Some(send.clone());
+                clamp_to(&mut both, ceiling);
+                let joined = both.clone().unwrap();
+                assert_eq!(verdict(&joined, "default", PUSH), expected, "{joined:?}");
+                let names_it = |p: &FunctionPolicy| format!("{p:?}").contains(PUSH);
+                assert!(!names_it(&joined) || names_it(&one), "{joined:?}");
+                clamp_to(&mut both, ceiling);
+                assert_eq!(both.unwrap(), joined, "a later send is held to the same");
             }
         }
     }

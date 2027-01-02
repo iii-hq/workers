@@ -42,6 +42,11 @@ pub fn goes_by(function_id: &str) -> Option<&'static str> {
     lines.find_map(|(id, other)| (*id == function_id).then_some(*other))
 }
 
+/// Every function that [`goes_by`] another.
+pub fn all_that_go_by_another() -> impl Iterator<Item = &'static str> {
+    GOES_BY.iter().map(|(id, _)| *id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
