@@ -138,7 +138,7 @@ async fn asking_for_the_status_leaves_what_the_lists_say() {
         }
         let request = json!({ "session_id": "s1" });
         let request = serde_json::from_value(request).unwrap();
-        let answer = crate::functions::status::handle(&stack.deps, request).await;
+        let answer = crate::functions::status::answer(&stack.deps, request).await;
         let waits = answer.unwrap().unwrap().waits_for;
         assert_eq!(waits, Some(WaitsFor::Observer));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
