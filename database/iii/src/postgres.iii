@@ -221,7 +221,7 @@ fn pg_said(l: PgLink, until: Int): String? throws DbError {
 type PgColumn = { name: String, type: PgType }
 /// A statement that the server has read, under the one name that this worker uses on a connection.
 type Prepared = { params: PgType[], columns: PgColumn[] }
-/// With `first`, what `pg_first` gives.
+/// `first`: what `pg_first` gives.
 fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii", first: Bytes? = None): Prepared throws DbError {
   pg_send(l, joined([first.or("".bytes()), pg_parse(sql, name), message("S", "".bytes())]))
   let params: Int[] = []
@@ -268,14 +268,31 @@ fn columns_of(l: PgLink, shape: NamesAndTypes, until: Int): PgColumn[] throws Db
 /// What goes before a statement in the same trip to the server. The server skips the statement when this fails.
 fn pg_first(sql: String): Bytes = joined([message("P", zero_ended("").concat(zero_ended(sql)).concat(big2(0))), pg_bind("", big2(0), big2(0)), message("E", zero_ended("").concat(big4(0)))])
 fn pg_bind(name: String, formats: Bytes, values: Bytes): Bytes = message("B", joined([zero_ended(""), zero_ended(name), formats, values, big2(1), big2(BINARY_FORMAT)]))
+/// `most` is 0 for every row.
+fn pg_execute(most: Int): Bytes = message("E", zero_ended("").concat(big4(min(most, 2147483647)))).concat(message("S", "".bytes()))
+/// A statement without parameters, whole.
+fn pg_plain(sql: String, most: Int): Bytes = joined([pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), pg_execute(most)])
+/// One that the server has under this name.
+fn pg_again(p: Prepared, params: Json[], most: Int, name: String): Bytes throws DbError {
+  if params.len() != p.params.len() { throw driver_error("postgres", None, "expected ${p.params.len()} parameters but got ${params.len()}") }
+  let formats = big2(params.len())
+  let values = big2(params.len())
+  for i in 0..params.len() {
+    const v = pg_param(p.params[i], params[i]) ?> { Ok(v) => v, Err(BadValue { why }) => throw driver_error("postgres", None, "error serializing parameter ${i}: ${why}") }
+    formats = formats.concat(big2(if v.binary { BINARY_FORMAT } else { TEXT_FORMAT }))
+    values = v.data ?> { Some(d) => values.concat(big4(d.len())).concat(d), None => values.concat(big4(0 - 1)) }
+  }
+  return pg_bind(name, formats, values).concat(pg_execute(most))
+}
 
+/// `count`: how many rows the server says it was about. `more`: there are more than `most`.
+type PgAnswer = { rows: Json[][], count: Int, more: Bool }
 type PgWhole = { columns: PgColumn[], answer: PgAnswer }
-/// A statement without parameters, in one trip. Rows of a type that has to be asked for first wait until the server is done.
-fn pg_at_once(l: PgLink, sql: String, most: Int, until: Int, first: Bytes? = None): PgWhole throws DbError {
-  const is_read = first != None
-  pg_send(l, joined([first.or("".bytes()), pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), message("E", zero_ended("").concat(big4(min(most, 2147483647)))), message("S", "".bytes()), pg_last(is_read)]))
+/// What the server said to one statement. `later`: rows with a type that it has to be asked about first, when it is done.
+type PgHeard = { shape: NamesAndTypes, columns: PgColumn[]?, later: Bytes[], answer: PgAnswer, wrong: DbError? }
+fn pg_hear(l: PgLink, known: PgColumn[]?, until: Int): PgHeard throws DbError {
   let shape = NamesAndTypes { names: [], types: [] }
-  let columns: PgColumn[]? = Some([])
+  let columns: PgColumn[]? = Some(known.or([]))
   let rows: Json[][] = []
   let later: Bytes[] = []
   let count = 0
@@ -289,16 +306,30 @@ fn pg_at_once(l: PgLink, sql: String, most: Int, until: Int, first: Bytes? = Non
       "D" => columns ?> { Some(c) => rows.push(pg_row(m.body, c)), None => later.push(m.body) }
       "s" => { more = true }
       "C" => { count = pg_count(m.body) }
+      // It waits for the rows of a COPY, and hears nothing else before it is told that there are none.
+      "G" => pg_send(l, message("f", zero_ended("this worker sends no rows with COPY")).concat(message("S", "".bytes())))
       "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
       "Z" => { pg_ready(l, m); break }
       _ => {}
     }
   }
-  if is_read { pg_cleaned(l, until) }
-  wrong ?> { Some(e) => throw e, None => {} }
-  const all = columns ?> { Some(c) => c, None => columns_of(l, shape, until) }
-  for b in later { rows.push(pg_row(b, all)) }
-  return { columns: all, answer: { rows, count, more } }
+  return { shape, columns, later, answer: { rows, count, more }, wrong }
+}
+fn pg_whole_of(l: PgLink, h: PgHeard, until: Int): PgWhole throws DbError {
+  h.wrong ?> { Some(e) => throw e, None => {} }
+  h.columns ?> { Some(columns) => return { columns, answer: h.answer }, None => {} }
+  const columns = columns_of(l, h.shape, until)
+  return { columns, answer: { ..h.answer, rows: h.later.map(b => pg_row(b, columns)) } }
+}
+/// There and back once. A read takes along what the connection needs after it, and waits for that.
+fn pg_trip(l: PgLink, asks: Bytes, known: PgColumn[]?, until: Int, is_read: Bool = false): PgWhole throws DbError {
+  pg_send(l, if is_read { asks.concat(message("Q", zero_ended(PG_CLEAN))) } else { asks })
+  const heard = pg_hear(l, known, until)
+  if is_read {
+    pg_said(l, until)
+    Links.set(l.id, { good: true, in_transaction: false, clean: true })
+  }
+  return pg_whole_of(l, heard, until)
 }
 fn known_columns(l: PgLink, shape: NamesAndTypes): PgColumn[]? {
   let out: PgColumn[] = []
@@ -307,38 +338,46 @@ fn known_columns(l: PgLink, shape: NamesAndTypes): PgColumn[]? {
 }
 fn pg_count(tag: Bytes): Int = tag.lossy().replace("\u{0}", "").words().last().then(n => n.int()).or(0)
 
-/// `count`: how many rows the server says it was about. `more`: there are more than `most`.
-type PgAnswer = { rows: Json[][], count: Int, more: Bool }
-/// Runs what was prepared last. `most` is 0 for every row.
-fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: String = "iii", is_read: Bool = false): PgAnswer throws DbError {
-  if params.len() != p.params.len() { throw driver_error("postgres", None, "expected ${p.params.len()} parameters but got ${params.len()}") }
-  let formats = big2(params.len())
-  let values = big2(params.len())
-  for i in 0..params.len() {
-    const v = pg_param(p.params[i], params[i]) ?> { Ok(v) => v, Err(BadValue { why }) => throw driver_error("postgres", None, "error serializing parameter ${i}: ${why}") }
-    formats = formats.concat(big2(if v.binary { BINARY_FORMAT } else { TEXT_FORMAT }))
-    values = v.data ?> { Some(d) => values.concat(big4(d.len())).concat(d), None => values.concat(big4(0 - 1)) }
-  }
-  const bind = pg_bind(name, formats, values)
-  const execute = message("E", zero_ended("").concat(big4(min(most, 2147483647))))
-  pg_send(l, joined([bind, execute, message("S", "".bytes()), pg_last(is_read)]))
-  let rows: Json[][] = []
-  let count = 0
-  let more = false
-  let wrong: DbError? = None
-  while true {
-    const m = pg_next(l, until)
-    m.kind ?> {
-      "D" => rows.push(pg_row(m.body, p.columns))
-      "s" => { more = true }
-      "C" => { count = pg_count(m.body) }
-      "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
-      "Z" => { pg_ready(l, m); break }
-      _ => {}
+/// The statements with parameters that the server still has from before, by the connection: such a one takes one trip and not
+/// two. Only outside of a transaction, where one that no longer fits the tables can be prepared again.
+type KeptStatement = { sql: String, name: String, prepared: Prepared, since: Int }
+resource Kept = memory<KeptStatement[]>() aside
+const MOST_KEPT = 64
+const KEPT_FOR = 300000
+
+fn pg_kept(l: PgLink, sql: String): KeptStatement? = Kept.get(l.id).or([]).find(k => k.sql == sql && uptime() - k.since < KEPT_FOR)
+/// A name for one more. The oldest gives its name away when there are enough.
+fn pg_name(l: PgLink, sql: String): String {
+  const all = Kept.get(l.id).or([])
+  all.find(k => k.sql == sql) ?> { Some(k) => return k.name, None => {} }
+  return if all.len() < MOST_KEPT { "iii_${all.len()}" } else { all[0].name }
+}
+fn pg_keep(l: PgLink, k: KeptStatement) { Kept.set(l.id, Kept.get(l.id).or([]).filter(o => o.name != k.name).concat([k])) }
+/// What the tables were when it was prepared may be no longer so: a refusal that is about the statement itself is not its last word.
+fn is_stale(l: PgLink, body: Json): Bool = link_works(l.id) && ["", "0A", "26", "42"].contains(words_of(body, "inner_code").take(2))
+
+/// A statement, in one trip where it can be. With `first`, a read.
+fn pg_whole(l: PgLink, sql: String, params: Json[], most: Int, until: Int, first: Bytes? = None): PgWhole throws DbError {
+  const is_read = first != None
+  const before = first.or("".bytes())
+  if params.len() == 0 { return pg_trip(l, before.concat(pg_plain(sql, most)), None, until, is_read) }
+  const alone = link_works(l.id)
+  if alone {
+    pg_kept(l, sql) ?> {
+      Some(k) => pg_repeat(l, k, before, params, most, until, is_read) ?> { Ok(w) => return w, Err(Failed { body }) => { if !is_stale(l, body) { throw Failed { body } } } }
+      None => {}
     }
   }
-  if is_read { pg_cleaned(l, until) }
-  wrong ?> { Some(e) => throw e, None => return { rows, count, more } }
+  const name = if alone { pg_name(l, sql) } else { "iii" }
+  const p = pg_prepare(l, sql, until, name, first)
+  if alone { pg_keep(l, { sql, name, prepared: p, since: uptime() }) }
+  check_nulls(l, p, params, until)
+  return pg_trip(l, pg_again(p, params, most, name), Some(p.columns), until, is_read)
+}
+fn pg_repeat(l: PgLink, k: KeptStatement, before: Bytes, params: Json[], most: Int, until: Int, is_read: Bool): PgWhole throws DbError {
+  const asks = pg_again(k.prepared, params, most, k.name)
+  check_nulls(l, k.prepared, params, until)
+  return pg_trip(l, before.concat(asks), Some(k.prepared.columns), until, is_read)
 }
 fn pg_row(body: Bytes, columns: PgColumn[]): Json[] {
   let r = reader(body)
@@ -354,6 +393,7 @@ fn pg_row(body: Bytes, columns: PgColumn[]): Json[] {
 /// Ends the connection, and what it still runs. The server hears of that on a connection of its own.
 fn pg_discard(l: PgLink, cancel: Bool) {
   Links.delete(l.id)
+  Kept.delete(l.id)
   l.c.close()
   if cancel && l.pid != 0 { pg_cancel(l) with { wait: false } }
 }
@@ -365,9 +405,3 @@ fn pg_cancel(l: PgLink) {
 /// What a caller left on the connection goes before the next one has it, an open transaction too.
 const PG_CLEAN = "ROLLBACK; CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES;"
 fn pg_clean(l: PgLink, until: Int) throws DbError { pg_simple(l, PG_CLEAN, until) }
-/// A read takes that along in its own trip. Its answer waits for it: a lock that the read took is free by then.
-fn pg_last(is_read: Bool): Bytes = if is_read { message("Q", zero_ended(PG_CLEAN)) } else { "".bytes() }
-fn pg_cleaned(l: PgLink, until: Int) throws DbError {
-  pg_said(l, until)
-  Links.set(l.id, { good: true, in_transaction: false, clean: true })
-}

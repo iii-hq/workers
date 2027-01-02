@@ -50,7 +50,7 @@ fn fields_of_type(l: PgLink, relation: String, until: Int, deep: Int): PgField[]
 /// A question about the catalog, under a name of its own: the statement of the caller stays prepared.
 fn pg_ask(l: PgLink, sql: String, params: Json[], until: Int): Json[][] throws DbError {
   const p = pg_prepare(l, sql, until, "iii_types")
-  return pg_run(l, p, params, 0, until, "iii_types").rows
+  return pg_trip(l, pg_again(p, params, 0, "iii_types"), Some(p.columns), until).answer.rows
 }
 
 /// A cell as JSON. What this worker can not read is there as its text, or as `\x…`.

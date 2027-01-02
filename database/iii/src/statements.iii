@@ -49,13 +49,6 @@ fn pg_rows(l: PgLink, sql: String, params: Json[], until: Int, most: Int?, first
   const rows = a.answer.rows
   return { columns: pg_columns(a.columns), rows: most ?> { Some(n) => rows.take(n), None => rows }, truncated: most ?> { Some(n) => rows.len() > n, None => false }, elapsed_ms: 0 }
 }
-/// Parameters need a second trip: the server says first which types it wants.
-fn pg_whole(l: PgLink, sql: String, params: Json[], most: Int, until: Int, first: Bytes? = None): PgWhole throws DbError {
-  if params.len() == 0 { return pg_at_once(l, sql, most, until, first) }
-  const p = pg_prepare(l, sql, until, first: first)
-  check_nulls(l, p, params, until)
-  return { columns: p.columns, answer: pg_run(l, p, params, most, until, is_read: first != None) }
-}
 fn pg_columns(columns: PgColumn[]): Column[] = columns.map(c => Column { name: c.name, type: c.type.name })
 /// The text form of a list writes its nulls, and a server can be set to read that as a word.
 fn check_nulls(l: PgLink, p: Prepared, params: Json[], until: Int) throws DbError {
@@ -97,8 +90,8 @@ fn write_to(link: Link, sql: String, params: Json[], returning: String[], as_jso
     Lite { l } => return lite_write(l, sql, params, returning, as_json)
   }
 }
-fn pg_write(l: PgLink, sql: String, params: Json[]): Written throws DbError {
-  const w = pg_whole(l, sql, params, 0, 0 - 1)
+fn pg_write(l: PgLink, sql: String, params: Json[]): Written throws DbError = pg_written(sql, pg_whole(l, sql, params, 0, 0 - 1))
+fn pg_written(sql: String, w: PgWhole): Written {
   const a = w.answer
   if w.columns.len() == 0 { return { affected_rows: a.count, columns: [], rows: [], elapsed_ms: 0 } }
   const first = a.rows.first().then(r => r.first())
@@ -118,8 +111,9 @@ fn lite_plain(l: LiteLink, sql: String, params: Json[]): LiteAnswer throws DbErr
 
 // A transaction
 
+fn level_of(isolation: Isolation?): String = isolation ?> { Some(ReadCommitted) => " ISOLATION LEVEL READ COMMITTED", Some(RepeatableRead) => " ISOLATION LEVEL REPEATABLE READ", Some(Serializable) => " ISOLATION LEVEL SERIALIZABLE", None => "" }
 fn begin_on(link: Link, isolation: Isolation?) throws DbError {
-  const level = isolation ?> { Some(ReadCommitted) => " ISOLATION LEVEL READ COMMITTED", Some(RepeatableRead) => " ISOLATION LEVEL REPEATABLE READ", Some(Serializable) => " ISOLATION LEVEL SERIALIZABLE", None => "" }
+  const level = level_of(isolation)
   link ?> {
     Pg { l } => { pg_simple(l, "BEGIN${level}") }
     My { l } => {
@@ -146,6 +140,10 @@ fn run_all(p: Pool, statements: Statement[], isolation: Isolation?): Written[] t
   if p.driver == Sqlite { return lite_all(p, statements, isolation) }
   const link = take_link(p)
   using held = link then give_back(p, held)
+  const together = held ?> { Pg { l } => pg_together(l, statements, isolation), _ => None }
+  together ?> { Some(out) => return out, None => return one_by_one(held, statements, isolation) }
+}
+fn one_by_one(held: Link, statements: Statement[], isolation: Isolation?): Written[] throws DbError {
   begin_on(held, isolation)
   let out: Written[] = []
   for s in statements.indexed() {
@@ -155,6 +153,62 @@ fn run_all(p: Pool, statements: Statement[], isolation: Isolation?): Written[] t
     }
   }
   end_with(held, "COMMIT") ?> { Ok(_) => return out, Err(Failed { body }) => { try_rollback(held); throw Failed { body } } }
+}
+
+/// How much goes to the server before anybody reads its answers. More could find it waiting for somebody to do that.
+const AT_ONCE = 32768
+/// The whole transaction without waiting for each statement. After one that fails the server refuses the others, and its
+/// COMMIT is a rollback. None: one has parameters and can not be prepared yet, like an INSERT after its CREATE TABLE.
+fn pg_together(l: PgLink, statements: Statement[], isolation: Isolation?): Written[]? throws DbError {
+  const asks = pg_asks(l, statements) ?> { Some(a) => a, None => return None }
+  if asks.len() == 0 { return None }
+  let heard: PgHeard[] = []
+  let out = message("Q", zero_ended("BEGIN${level_of(isolation)}"))
+  let from = 0
+  for i in 0..asks.len() {
+    out = out.concat(asks[i].bytes)
+    const is_last = i + 1 == asks.len()
+    if !is_last && out.len() + asks[i + 1].bytes.len() <= AT_ONCE { continue }
+    pg_send(l, if is_last { out.concat(message("Q", zero_ended("COMMIT"))) } else { out })
+    if from == 0 { pg_said(l, 0 - 1) }
+    for k in from..i + 1 { heard.push(pg_hear(l, asks[k].known, 0 - 1)) }
+    out = "".bytes()
+    from = i + 1
+  }
+  const end = pg_said(l, 0 - 1)
+  for h in heard.indexed() {
+    h.value.wrong ?> {
+      Some(Failed { body }) => {
+        if asks[h.index].known != None && is_stale(l, body) { Kept.delete(l.id); return None }
+        throw Failed { body: with_index(body, h.index) }
+      }
+      None => {}
+    }
+  }
+  end ?> { Ok(_) => {}, Err(Failed { body }) => throw Failed { body } }
+  let written: Written[] = []
+  for h in heard.indexed() { written.push(pg_written(statements[h.index].sql, pg_whole_of(l, h.value, 0 - 1))) }
+  return Some(written)
+}
+/// `known`: the columns of one that the server has already.
+type PgAsk = { bytes: Bytes, known: PgColumn[]? }
+fn pg_asks(l: PgLink, statements: Statement[]): PgAsk[]? {
+  for s in statements {
+    if s.params.len() == 0 || pg_kept(l, s.sql) != None { continue }
+    const name = pg_name(l, s.sql)
+    const p = pg_prepare(l, s.sql, 0 - 1, name) ?> { Ok(p) => p, Err(_) => return None }
+    pg_keep(l, { sql: s.sql, name, prepared: p, since: uptime() })
+  }
+  let out: PgAsk[] = []
+  for s in statements.indexed() {
+    const params = s.value.params
+    if params.len() == 0 { out.push({ bytes: pg_plain(s.value.sql, 0), known: None }); continue }
+    // With more of them than a connection keeps, one may have lost its name to another.
+    const k = pg_kept(l, s.value.sql) ?> { Some(k) => k, None => return None }
+    if k.prepared.params.zip(params).any(z => needs_array_nulls(z.left, z.right)) { return None }
+    out.push({ bytes: pg_again(k.prepared, params, 0, k.name) ?> { Ok(b) => b, Err(_) => return None }, known: Some(k.prepared.columns) })
+  }
+  return Some(out)
 }
 fn step_on(link: Link, s: Statement): Written throws DbError {
   link ?> {
