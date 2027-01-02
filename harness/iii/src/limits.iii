@@ -132,10 +132,7 @@ fn within_limits(record: TurnRecord, call: PreCall, hooked: PreCallOutcome, aske
   }
   if asked == AskedPerson::Allowed { return hooked }
   if asked == AskedPerson::Nobody { return PreCallOutcome::Deny { why: NOBODY_TO_ASK } }
-  return open_card(limits_card(record, call, kept.arguments, asks)) ?> {
-    Ok(_) => PreCallOutcome::Held { held_by: LIMITS_HOLDER, arguments: kept.arguments, annotations: kept.annotations }
-    Err(e) => PreCallOutcome::Deny { why: "The person would have to allow this, and could not be asked: ${e.message}" }
-  }
+  return hold_for_card(limits_card(record, call, kept.arguments, asks), kept.arguments, kept.annotations)
 }
 fn is_asked(r: Ruling): Bool = r ?> { Asks(_) => true, _ => false }
 fn limits_card(record: TurnRecord, call: PreCall, arguments: Json, asks: Asks): CallCard {
@@ -157,6 +154,7 @@ fn limits_card(record: TurnRecord, call: PreCall, arguments: Json, asks: Asks): 
     asker: "The agent asks",
     on_deny: "The agent goes on without it",
     deliver_to: LIMITS_HOLDER,
+    held_by: LIMITS_HOLDER,
   }
 }
 /// What a card says of a call that makes others the person is asked about.
@@ -164,26 +162,6 @@ fn asks_plainly(named: String, asks: Asks): String? {
   const last = asks.inside.last()?
   const before = asks.inside.take(asks.inside.len() - 1)
   return Some("Call ${named}, which uses ${if before.is_empty() { last } else { "${before.join(", ")} and ${last}" }}")
-}
-
-/// The person answered a card of these limits. `false`: nothing waits for it any more.
-fn limits_answered(entry: AskEntry): Bool {
-  const answer = card_answer(entry) ?> { Some(a) => a, None => return false }
-  answer.always ?> {
-    Some(name) => keep_always(entry.session_id, name) ?> {
-      Ok(_) => {}
-      // It still runs this once: the person said yes to it.
-      Err(e) => log.warn("could not keep what the person always allows here", { session_id: entry.session_id, error: e.message })
-    }
-    None => {}
-  }
-  settle_card(entry, answer)
-  return true
-}
-/// A turn ended: its open cards, a side chat's too, ask about nothing any more.
-fn withdraw_limits_cards(record: TurnRecord) {
-  withdraw_consult_cards(record.session_id, record.turn_id)
-  if record.options.functions.map(p => p.asks()).or(false) { withdraw_cards(record.session_id, record.turn_id, LIMITS_HOLDER) }
 }
 
 // ── what the worker of another harness and the person's client call

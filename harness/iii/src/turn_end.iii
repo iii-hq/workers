@@ -101,7 +101,7 @@ fn finalize_completed(turn_: TurnRecord, result: Json?): StepDone throws Harness
 
 fn finalize_failed(turn_: TurnRecord, message: String, f: TurnTrouble): StepDone throws HarnessError execution { in_order } {
   log.error("turn failed", { session_id: turn_.session_id, turn_id: turn_.turn_id, code: f.code, phase: f.phase, retryable: f.retryable, error: f.detail.or(message) })
-  withdraw_limits_cards(turn_)
+  withdraw_cards(turn_.session_id, turn_.turn_id)
   const say = advice(message, f).summary
   const r = end_turn({ ..turn_, failure: Some(kept_failure(turn_, f)) }, { status: TurnStatus::Failed, error: Some(say), reason: Some(say), trouble: Some(f), message })
   resolve_own_parent(r, "failed", r.result, Some(say))
@@ -137,7 +137,7 @@ fn fail_turn(session_id: String, turn_id: String, reason: String): StepDone thro
 // ── stopped
 
 fn finalize_cancelled(turn_: TurnRecord, reason: String): StepDone throws HarnessError execution { in_order } {
-  withdraw_limits_cards(turn_)
+  withdraw_cards(turn_.session_id, turn_.turn_id)
   const at = later_of(turn_.stopped_at, last_stopped_at(turn_.turn_id)).or(turn_.written_at.or(0) + 1)
   const stopped = noting_what_waits({ ..turn_, stopped_at: Some(at) })
   // Before what was written after the stop.

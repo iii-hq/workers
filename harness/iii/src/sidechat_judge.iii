@@ -102,10 +102,7 @@ fn consult_pre_call(r: TurnRecord, c: PreCall, may_hold: Bool): PreCallOutcome e
   }
   const asked = j.verdict ?> { NeedsYes_ { card } => card, _ => return run_pre_call(r, PreCall { ..c, arguments: j.arguments }, None) }
   if !may_hold { return PreCallOutcome::Deny { why: "The person would have to allow this, and cannot be asked from here." } }
-  return open_consult_card(r, c, asked.or(function_card(c.function_id, c.namespace, j.arguments))) ?> {
-    Ok(_) => PreCallOutcome::Held { held_by: CONSULT_HOLDER, arguments: j.arguments, annotations: map() }
-    Err(e) => PreCallOutcome::Deny { why: "The person would have to allow this, and could not be asked: ${e.message}" }
-  }
+  return hold_for_card(consult_card(r, c, asked.or(function_card(c.function_id, c.namespace, j.arguments))), j.arguments)
 }
 /// The hooks that run when a held call goes on: those after the one that held it, and all of them when this held it, before any hook.
 fn resumes_after(held_by: String): String? = if held_by == CONSULT_HOLDER { None } else { Some(held_by) }
@@ -129,41 +126,16 @@ fn kept_by_always(function_id: String, namespace: String, card: Json): Json? {
   const named_ = function_name(function_id, namespace)
   return Some({ text: named_, plain: "every call of ${named_}" })
 }
-fn open_consult_card(r: TurnRecord, c: PreCall, card: Json) throws HarnessError = open_card({
+fn consult_card(r: TurnRecord, c: PreCall, card: Json): CallCard = {
   session_id: r.session_id, turn_id: r.turn_id, call_id: c.call_id, question_id: card_id("sc_", r, c.call_id), card,
   // What the harness's own card offers (a rule in the conversation) would change the conversation: this one stays in here.
   always: kept_by_always(c.function_id, c.namespace, card).map(rule => AlwaysChoice { id: "always_side_chat", label: "Always allow in this side chat", scope: "side_chat", offered: "side_chat_only", rule }),
-  asker: "The side chat asks", on_deny: "The side chat goes on without it", deliver_to: CONSULT_DELIVERS_TO,
-})
-/// The person answered: the held call runs, or ends with their no. False: nothing waits for it any more.
-fn consult_answered(e: AskEntry): Bool {
-  const answer = card_answer(e) ?> { Some(a) => a, None => return false }
-  answer.always ?> {
-    Some(rule) => {
-      allow_in_side_chat(e.session_id, e.permission.or({}), rule) ?> {
-        Ok(_) => {}
-        // It still runs this once: the person said yes to it.
-        Err(x) => log.warn("could not keep what the side chat may do", { session_id: e.session_id, error: x.message })
-      }
-    }
-    None => {}
-  }
-  settle_card(e, answer)
-  return true
+  asker: "The side chat asks", on_deny: "The side chat goes on without it", deliver_to: CONSULT_DELIVERS_TO, held_by: CONSULT_HOLDER,
 }
 fn allow_in_side_chat(session_id: String, permission: Json, rule: String) throws HarnessError {
   if permission.text_at("kind") == Some("function") { change_consultation(session_id, c => { ..c, allowed_functions: Some(with_one(c.allowed_functions, rule)) }) } else { change_consultation(session_id, c => { ..c, allowed: Some(with_one(c.allowed, rule)) }) }
 }
 fn with_one(list: String[]?, one: String): String[] = list.or([]).concat([one]).unique()
-/// A turn of a side chat ended: its open cards ask about nothing any more.
-fn withdraw_consult_cards(session_id: String, turn_id: String) {
-  consultation(session_id) ?> {
-    Ok(Some(_)) => withdraw_cards(session_id, turn_id, CONSULT_DELIVERS_TO)
-    Ok(None) => {}
-    Err(e) => log.warn("could not tell whether a side chat has open cards", { session_id, error: e.message })
-  }
-}
-
 test "a call held here runs the whole chain when it is released, and always is offered only where it may be" {
   expect resumes_after(CONSULT_HOLDER) == None && resumes_after("approval::gate") == Some("approval::gate")
   expect kept_by_always("shell::exec", "a", { kind: "command", side_chat_rule: "Bash(npm test *)" }) == Some({ text: "Bash(npm test *)", plain: "Bash(npm test *)" })

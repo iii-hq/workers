@@ -5,7 +5,8 @@
 /// `choices[].scope` and in `always` on the card itself. `rule` is `{ text, plain }`: what is kept, and how it reads.
 type AlwaysChoice = { id: String, label: String, scope: String, offered: String, rule: Json }
 /// A card about to be shown. `card`: the permission object without its choices. `asker`: who asks, before the card's plain
-/// words: "The side chat asks". `on_deny`: what "Deny" does. `deliver_to`: who takes the answer, see `deliver_once`.
+/// words: "The side chat asks". `on_deny`: what "Deny" does. `deliver_to`: who takes the answer, see `deliver_once`. `held_by`: who holds
+/// the call, by its record.
 type CallCard = {
   session_id: String,
   turn_id: String,
@@ -16,6 +17,7 @@ type CallCard = {
   asker: String,
   on_deny: String,
   deliver_to: String,
+  held_by: String,
 }
 /// What the person chose. `kind`: `allow_once`, `allow_always`; anything else is a no. `always`: what it keeps.
 type CardAnswer = { call_id: String, kind: String, always: String? }
@@ -47,7 +49,11 @@ fn card_id(prefix: String, record: TurnRecord, call_id: String): String {
   return prefix + id.slice(2, id.len())
 }
 
-/// Shows it. The caller holds the call.
+/// Shows the card, and the call waits for its answer.
+fn hold_for_card(c: CallCard, arguments: Json, annotations: Map<String, Json> = map()): PreCallOutcome = open_card(c) ?> {
+  Ok(_) => PreCallOutcome::Held { held_by: c.held_by, arguments, annotations }
+  Err(e) => PreCallOutcome::Deny { why: "The person would have to allow this, and could not be asked: ${e.message}" }
+}
 fn open_card(c: CallCard) throws HarnessError {
   const once: Json = { id: "allow_once", label: "Allow once", kind: "allow_once" }
   const deny: Json = { id: "deny", label: "Deny", kind: "deny" }
@@ -89,8 +95,26 @@ fn waits_for_card(entry: AskEntry, call_id: String): Bool = get_turn_unhydrated(
   }
 }
 
-/// The held call runs, or ends with the person's no. The call itself is not waited for (a command may take minutes).
-fn settle_card(entry: AskEntry, answer: CardAnswer) { resolve_by_card(entry, answer) with { wait: false } }
+/// Who takes the answers of these cards.
+const CARDS_OF_CALLS = [CONSULT_DELIVERS_TO, LIMITS_HOLDER]
+/// The person answered: the held call runs, or ends with their no. It is not waited for, since a command may take minutes. False: nothing
+/// waits for it any more.
+fn card_answered(entry: AskEntry): Bool {
+  const answer = card_answer(entry) ?> { Some(a) => a, None => return false }
+  answer.always ?> {
+    Some(rule) => keep_for_always(entry, rule) ?> {
+      Ok(_) => {}
+      // It still runs this once: the person said yes to it.
+      Err(e) => log.warn("could not keep what the person always allows", { session_id: entry.session_id, error: e.message })
+    }
+    None => {}
+  }
+  resolve_by_card(entry, answer) with { wait: false }
+  return true
+}
+fn keep_for_always(entry: AskEntry, rule: String) throws HarnessError {
+  if entry.deliver_to == Some(CONSULT_DELIVERS_TO) { allow_in_side_chat(entry.session_id, entry.permission.or({}), rule) } else { keep_always(entry.session_id, rule) }
+}
 fn resolve_by_card(entry: AskEntry, answer: CardAnswer) {
   const yes = answer.kind == "allow_once" || answer.kind == "allow_always"
   const base = ResolveRequest { session_id: entry.session_id, turn_id: entry.turn_id, function_call_id: answer.call_id, action: Some("execute"), by_card: Some(true) }
@@ -101,8 +125,8 @@ fn resolve_by_card(entry: AskEntry, answer: CardAnswer) {
   }
 }
 
-/// A turn ended: its open cards for `deliver_to` ask about nothing any more.
-fn withdraw_cards(session_id: String, turn_id: String, deliver_to: String) {
+/// A turn ended: the cards of its calls ask about nothing any more.
+fn withdraw_cards(session_id: String, turn_id: String) {
   const entries = all_asks() ?> {
     Ok(all) => all
     Err(e) => {
@@ -110,7 +134,7 @@ fn withdraw_cards(session_id: String, turn_id: String, deliver_to: String) {
       return
     }
   }
-  for entry in entries.filter(e => e.session_id == session_id && e.turn_id == turn_id && e.deliver_to == Some(deliver_to) && e.is_open()) {
+  for entry in entries.filter(e => e.session_id == session_id && e.turn_id == turn_id && e.deliver_to.map(to => CARDS_OF_CALLS.contains(to)).or(false) && e.is_open()) {
     withdraw_ask(entry.session_id, entry.question_id, Some(TurnStopped), None) ?> {
       Ok(_) => {}
       Err(e) => log.warn("could not withdraw a permission card", { session_id, error: e.message })
