@@ -1,4 +1,4 @@
-import { Card, type Host, IconButton } from '@iii-dev/console-ui'
+import { Card, type Host, IconButton, type OverlayRenderProps } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Maximize, X } from '@iii-workers/icons'
 import {
@@ -39,7 +39,18 @@ import {
   velocityFromSamples,
 } from './motion'
 import { type Limits, overlayLimits, pinchDistance, pinchWidth, settleWidth, toggledWidth } from './size'
-import { bringToFront, dismissCard, hideCard, openDevicePane, overlayCards, showCard, subscribeOverlay } from './store'
+import {
+  belongsTo,
+  bringToFront,
+  dismissCard,
+  forgetDriver,
+  hideCard,
+  openDevicePane,
+  overlayCards,
+  setDriver,
+  showCard,
+  subscribeOverlay,
+} from './store'
 
 /**
  * The live preview, as the browser worker's: small picture-in-picture phones
@@ -55,6 +66,9 @@ import { bringToFront, dismissCard, hideCard, openDevicePane, overlayCards, show
  * its controls: open the page, hide); tapping any card in the
  * fan brings it to the front and folds the deck again. A card goes away when
  * its device shuts down or is deleted.
+ *
+ * Only the devices of the chat on screen show, and of the helpers it started;
+ * those of other chats wait until theirs is open.
  *
  * Only the `default` tenant previews here: that is where the console's
  * agents work, and on a Mac shared as an API other tenants' boots are not
@@ -113,6 +127,7 @@ interface DeviceEvent {
   previous_state?: unknown
   preview?: unknown
   function?: unknown
+  chats?: unknown
 }
 
 /**
@@ -145,12 +160,16 @@ function useDeviceEvents(host: Host, shows: readonly WorkerId[]) {
       for (const worker of shows) {
         offs.push(
           observe(fnId(worker, ON_DEVICE_CHANGED), `device-${worker}`, (key, e) => {
-            if (e.state !== 'Booted') hideCard(key)
-            else if (e.previous_state !== 'Booted' && e.preview !== false) showCard(key, true)
+            setDriver(key, e.chats)
+            if (e.state !== 'Booted') {
+              hideCard(key)
+              if (e.state !== 'Booting') forgetDriver(key)
+            } else if (e.previous_state !== 'Booted' && e.preview !== false) showCard(key, true)
           }),
-          observe(fnId(worker, ON_ACTIVITY), `activity-${worker}`, (key, e) =>
-            showCard(key, e.function === fnId(worker, OPEN)),
-          ),
+          observe(fnId(worker, ON_ACTIVITY), `activity-${worker}`, (key, e) => {
+            setDriver(key, e.chats)
+            showCard(key, e.function === fnId(worker, OPEN))
+          }),
         )
       }
     } catch (err) {
@@ -162,8 +181,11 @@ function useDeviceEvents(host: Host, shows: readonly WorkerId[]) {
   }, [host, shows, instance])
 }
 
-export function DeviceOverlay({ host, pageId, shows }: { host: Host; pageId: string; shows: readonly WorkerId[] }) {
-  const cards = useSyncExternalStore(subscribeOverlay, overlayCards)
+type OverlayProps = { host: Host; pageId: string; shows: readonly WorkerId[] } & OverlayRenderProps
+
+export function DeviceOverlay({ host, pageId, shows, conversationId }: OverlayProps) {
+  const all = useSyncExternalStore(subscribeOverlay, overlayCards)
+  const cards = useMemo(() => all.filter((key) => belongsTo(key, conversationId)), [all, conversationId])
   useDeviceEvents(host, shows)
 
   // The cards outlive an emptied deck by one exit transition.

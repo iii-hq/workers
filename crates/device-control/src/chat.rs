@@ -48,6 +48,17 @@ impl Chat {
     }
 }
 
+/// The chats on whose screen something an agent does belongs: its own, and the
+/// one it was started from. None when it isn't known which chat it is: then it is
+/// everybody's.
+pub fn shown_in(session: Option<String>, chat: Option<&Chat>) -> Vec<String> {
+    let Some(chat) = chat.filter(|chat| chat.certain) else {
+        return Vec::new();
+    };
+    let own = session.filter(|id| *id != chat.id);
+    own.into_iter().chain([chat.id.clone()]).collect()
+}
+
 /// Workers that call whatever function somebody else names, in their own name:
 /// their call says nothing of who asked. `*` ends a name that goes on. The same
 /// as in `iii-cloud/src/power.rs`, which says of each why.
@@ -298,5 +309,21 @@ mod tests {
         for session in ["gone", "loop", "slow"] {
             assert_eq!(top(session).await, None, "{session}");
         }
+    }
+
+    #[test]
+    fn a_helper_is_shown_in_its_own_chat_and_in_the_one_that_started_it() {
+        let chat = |id: &str| Chat {
+            id: id.into(),
+            name: None,
+            certain: true,
+        };
+        let (root, helper) = (chat("root"), || Some("helper".to_string()));
+        assert_eq!(shown_in(helper(), Some(&root)), ["helper", "root"]);
+        assert_eq!(shown_in(Some("root".into()), Some(&root)), ["root"]);
+        assert_eq!(shown_in(None, Some(&root)), ["root"]);
+        // A person, a script, or a session nobody could look up.
+        assert!(shown_in(None, None).is_empty());
+        assert!(shown_in(helper(), Some(&Chat::unknown("helper".into()))).is_empty());
     }
 }

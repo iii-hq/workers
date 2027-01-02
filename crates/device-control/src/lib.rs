@@ -15,7 +15,7 @@ pub mod room;
 pub mod steps;
 pub mod typed;
 
-pub use chat::{Chat, Chats, calling_session, is_for_others};
+pub use chat::{Chat, Chats, calling_session, is_for_others, shown_in};
 pub use control::{Act, Asked, Caller, ControlTold, Controls, Doing, UseTold, called_by_a_chat};
 pub use steps::{Gesture, Pressed, Step, run_steps};
 

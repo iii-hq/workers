@@ -115,8 +115,8 @@ The first request downloads the unchanged
 HTTPS into `data_dir`. The worker limits the download to 2 MiB, checks the
 release's SHA-256 before each use and checks the copy on the emulator again.
 It runs the server as the adb shell user from a file under `/data/local/tmp`.
-It installs no app and opens no listening port. Audio, clipboard sync, waking
-the screen, keeping it awake, showing touches and turning it off on exit are
+It installs no app and opens no listening port. Audio, clipboard sync, turning
+the screen on, keeping it awake, showing touches and turning it off on exit are
 disabled.
 
 Viewers share one server per emulator. A new viewer gets the last whole
@@ -209,7 +209,7 @@ this worker calls them. Nothing is built for a function nobody observes.
 
 | Function | Args | Event |
 |---|---|---|
-| `android::on-device-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, state, previous_state, change, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`), or a recording begins or ends (`change: "recording"`) |
+| `android::on-device-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, state, previous_state, change, chats, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`), or a recording begins or ends (`change: "recording"`) |
 | `android::on-media-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted |
 | `android::on-frame-event` | `{ tenant?, udid? }` | `{ event_id, notice, tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG of the live view, while someone renews `android::watch` every few seconds (the lease lasts 15s) |
-| `android::on-activity` | none; filter on `input.udid` | `{ event_id, tenant, udid, function, by_a_chat, timestamp }` after a caller drove a device |
+| `android::on-activity` | none; filter on `input.udid` | `{ event_id, tenant, udid, function, by_a_chat, chats, timestamp }` after a caller drove a device; `chats` are the agent's chat and the one that started it, and the live preview shows only there |

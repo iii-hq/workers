@@ -19,6 +19,9 @@ const onPage = new Map<string, number>()
 /** Keys the user hid, with the last activity seen since. */
 const dismissed = new Map<string, number>()
 
+/** The chats whose agent drives each device. One that no agent ever drove has none. */
+const drivers = new Map<string, readonly string[]>()
+
 function set(next: readonly string[]) {
   order = next
   for (const listener of [...listeners]) listener()
@@ -33,6 +36,30 @@ export function subscribeOverlay(listener: () => void): () => void {
 
 export function overlayCards(): readonly string[] {
   return order
+}
+
+/**
+ * Whether a device's card belongs on the screen with `chat` open: an agent of that chat drives it, or
+ * a helper the chat started. One that no agent drives (Xcode, a terminal, a script) is nobody's and
+ * shows everywhere. Without an open chat, or in a console that doesn't name it, all of them show.
+ */
+export function belongsTo(key: string, chat: string | null | undefined): boolean {
+  const chats = drivers.get(key)
+  return !chats || !chat || chats.includes(chat)
+}
+
+/** Whose device it is now. What a person or a script does there changes nothing about that. */
+export function setDriver(key: string, chats: unknown): void {
+  if (!Array.isArray(chats) || chats.length === 0 || !chats.every((id) => typeof id === 'string')) return
+  if (drivers.get(key)?.join() === chats.join()) return
+  drivers.set(key, chats)
+  // A new list, so that whoever shows it looks at the drivers again.
+  set([...order])
+}
+
+/** The device stopped: the next start is anybody's again. */
+export function forgetDriver(key: string): void {
+  drivers.delete(key)
 }
 
 /**

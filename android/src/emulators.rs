@@ -22,7 +22,9 @@ use iii_device_control::android::environment;
 use iii_device_control::android::picture::Picture;
 use iii_device_control::android::reading;
 use iii_device_control::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage};
-use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, event_id, now_ms};
+use iii_device_control::{
+    Act, Asked, Chats, Controls, called_by_a_chat, calling_session, event_id, now_ms, shown_in,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -880,8 +882,15 @@ impl Emulators {
             udid: udid.into(),
             function: function.into(),
             by_a_chat: called_by_a_chat(),
+            chats: shown_in(calling_session(), act.chat()),
             timestamp: now_ms(),
         });
+    }
+
+    /// The chat that uses a device, for who only hears of the device.
+    fn shown_in(&self, udid: &str) -> Vec<String> {
+        let used = self.controls.user(&Self::key(udid));
+        shown_in(None, used.as_ref().map(|used| &used.chat))
     }
 
     fn tell(&self, device: &Device, previous_state: String, change: &str, preview: bool) {
@@ -893,6 +902,7 @@ impl Emulators {
             state: device.state.clone(),
             previous_state,
             change: change.into(),
+            chats: self.shown_in(&device.udid),
             preview,
             timestamp: now_ms(),
         });

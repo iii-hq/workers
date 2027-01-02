@@ -97,6 +97,10 @@ pub struct DeviceChangedEvent {
     /// `added`, `removed`, `updated`; `control` when a person took control of
     /// it or gave it back; `use` when another chat's agent began to use it.
     pub change: String,
+    /// The chat whose agent uses the device, as `on-activity` tells it. Empty
+    /// while none does.
+    #[serde(default)]
+    pub chats: Vec<String>,
     /// False when the boot came from a surface already showing the
     /// simulator (the console page), so live previews skip it.
     pub preview: bool,
@@ -140,6 +144,10 @@ pub struct ActivityEvent {
     pub function: String,
     /// An agent's chat did it, not a person or a script.
     pub by_a_chat: bool,
+    /// The chats on whose screen it belongs: the agent's, and the one that
+    /// started it. Empty for a person, a script or a chat nobody knows.
+    #[serde(default)]
+    pub chats: Vec<String>,
     pub timestamp: i64,
 }
 

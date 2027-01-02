@@ -36,7 +36,7 @@ export function serveDevices(host: Host, worker: PageWorker): () => void {
     // reaches the device.
     const overlay = host.overlays?.register({
       id: `${worker}-live`,
-      render: () => <DeviceOverlay host={host} pageId={worker} shows={WORKERS} />,
+      render: (props) => <DeviceOverlay host={host} pageId={worker} shows={WORKERS} {...props} />,
     })
     return () => {
       page()

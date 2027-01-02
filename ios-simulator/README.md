@@ -202,10 +202,10 @@ messages, whatever `RUST_LOG` asks for.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
-| `ios-simulator::on-device-changed` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, name, state, previous_state, change, preview, timestamp }` whenever a simulator is added, removed, booted or shut down, whoever did it (this worker, Xcode, a terminal), or a person takes control of it or gives it back (`change: "control"`). `preview: false` marks a boot started from a surface that already shows the simulator. |
+| `ios-simulator::on-device-changed` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, name, state, previous_state, change, chats, preview, timestamp }` whenever a simulator is added, removed, booted or shut down, whoever did it (this worker, Xcode, a terminal), or a person takes control of it or gives it back (`change: "control"`). `preview: false` marks a boot started from a surface that already shows the simulator. |
 | `ios-simulator::on-media-changed` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted. |
 | `ios-simulator::on-frame-event` | `{ tenant?, udid? }` | by key: an observer gets the frames of the tenant and simulator it names (every tenant or simulator for one it omits); a frame is built only when some observer wants it | `{ tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG frame of the live view, sent while someone renews `ios-simulator::watch` (every few seconds; the lease lasts 15s). |
-| `ios-simulator::on-activity` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, function, by_a_chat, timestamp }` after a caller drove a simulator (gesture, button, type, key, apps, open-url, screenshot, recording::start, open); live previews surface it. |
+| `ios-simulator::on-activity` | none; filter on `input.tenant`, `input.udid` | iii's default | `{ tenant, udid, function, by_a_chat, chats, timestamp }` after a caller drove a simulator (gesture, button, type, key, apps, open-url, screenshot, recording::start, open); live previews surface it, in the chats it names (`chats`: the agent's, and the one that started it). |
 
 ```ts
 // each target receives the Observed envelope; the event is its `output`

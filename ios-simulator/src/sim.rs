@@ -22,7 +22,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use iii_device_control::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage, gb};
-use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, keys, now_ms};
+use iii_device_control::{
+    Act, Asked, Chats, Controls, called_by_a_chat, calling_session, keys, now_ms, shown_in,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
@@ -249,9 +251,16 @@ impl Sim {
             state: device.state.clone(),
             previous_state: device.state,
             change: change.into(),
+            chats: self.shown_in(&format!("{tenant}/{udid}")),
             preview: true,
             timestamp: now_ms(),
         });
+    }
+
+    /// The chat that uses a simulator, for who only hears of the simulator.
+    fn shown_in(&self, key: &str) -> Vec<String> {
+        let used = self.controls.user(key);
+        shown_in(None, used.as_ref().map(|used| &used.chat))
     }
 
     fn not_booted(&self, tenant: &Tenant, device: &Device) -> String {
@@ -975,6 +984,7 @@ impl Sim {
             udid: udid.into(),
             function: function.into(),
             by_a_chat: called_by_a_chat(),
+            chats: shown_in(calling_session(), act.chat()),
             timestamp: now_ms(),
         });
     }
@@ -1057,6 +1067,7 @@ impl Sim {
                     state: device.state.clone(),
                     previous_state,
                     change: change.into(),
+                    chats: self.shown_in(&format!("{name}/{udid}")),
                     preview: !quiet,
                     timestamp: now_ms(),
                 });
@@ -1071,6 +1082,7 @@ impl Sim {
                     state: "Deleted".into(),
                     previous_state: device.state.clone(),
                     change: "removed".into(),
+                    chats: Vec::new(),
                     preview: true,
                     timestamp: now_ms(),
                 });
