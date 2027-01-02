@@ -3551,6 +3551,9 @@ append `--nocapture` after `--exact`. The same JSON appears between
 accepting a change. The runner reports the pass rate and exits 2 for an
 incomplete run. With `--bar PERCENT`, it exits 1 below that threshold.
 
+Measured on January 2, 2027 with `--tries 3`: `gpt-6-luna` passed 31 of 36
+trials and `gpt-6.3-astra` 33 of 36. The runner names the misses by case.
+
 ### A sub-agent in another harness
 
 An agent's way to hand work to another harness's agent is a sub-agent there
