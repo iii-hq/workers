@@ -31,6 +31,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { TitleNotice } from '@/components/TitleNotice'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
@@ -674,6 +675,7 @@ export function App({
             decisionCaller.current = { tabId: activeTabId, paneId }
           }}
         />
+        <TitleNotice />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />

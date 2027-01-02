@@ -131,10 +131,7 @@ pub struct EngineCaller(pub Arc<IIIClient>);
 
 impl Caller for EngineCaller {
     fn namespace(&self) -> String {
-        self.0
-            .namespace()
-            .filter(|namespace| !namespace.trim().is_empty())
-            .unwrap_or_else(|| crate::access::DEFAULT_NAMESPACE.to_owned())
+        crate::access::own_namespace(&self.0)
     }
 
     fn call<'a>(

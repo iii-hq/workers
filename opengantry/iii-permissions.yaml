@@ -1,8 +1,11 @@
 # Agent permissions for the opengantry worker.
 # First-match-wins. Registration hooks are bus-internal and must not be
-# agent-callable. gantry::verify and gantry::middleware stay at needs_approval.
+# agent-callable. Nor is gantry::middleware: the governed listener calls it for
+# whoever is connected there, and it makes the call it is given as opengantry.
+# gantry::verify stays at needs_approval.
 version: 1
 
 rules:
+  - "!gantry::middleware"
   - "!gantry::on-function-registration"
   - "!gantry::on-observer-registration"

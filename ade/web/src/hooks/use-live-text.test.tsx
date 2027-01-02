@@ -6,9 +6,9 @@ import {
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ByAgentPill } from '@/components/chat/ByAgentPill'
 import { SystemNotice } from '@/components/chat/SystemNotice'
 import { rememberProviderList } from '@/lib/models-catalog'
+import { shortAge } from '@/lib/short-age'
 import { formatReplyClock } from '@/lib/turn-summary'
 import { LiveText } from './use-live-text'
 
@@ -52,10 +52,10 @@ function Day({ at }: { at: number }) {
 // jsdom tests run what the React Compiler made of these components.
 describe('text that changes without its component being told', () => {
   it('an age moves on by itself', () => {
-    show(<ByAgentPill atMs={START} />)
-    expect(host.textContent).toBe('by agent · now')
+    show(<LiveText read={() => shortAge(START)} />)
+    expect(host.textContent).toBe('now')
     act(() => vi.advanceTimersByTime(2 * HOUR))
-    expect(host.textContent).toBe('by agent · 2h')
+    expect(host.textContent).toBe('2h')
   })
 
   it("yesterday's reply gets its date after midnight", () => {
@@ -74,7 +74,7 @@ describe('text that changes without its component being told', () => {
   })
 
   it('stops its clock with the last text on screen', () => {
-    show(<ByAgentPill atMs={START} />)
+    show(<LiveText read={() => shortAge(START)} />)
     expect(vi.getTimerCount()).toBeGreaterThan(0)
     show(null)
     expect(vi.getTimerCount()).toBe(0)

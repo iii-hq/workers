@@ -26,6 +26,11 @@ vi.mock('./ConversationRow', async (original) => {
   }
 })
 
+const details = vi.hoisted(() => vi.fn((_props: unknown) => null))
+vi.mock('@/components/chat/ConversationDetailsDialog', () => ({
+  ConversationDetailsDialog: details,
+}))
+
 import { ConversationSidebar } from './ConversationSidebar'
 
 const project: ChatProject = {
@@ -79,7 +84,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  drawn.length = 0
   given.clear()
+  details.mockClear()
   vi.unstubAllGlobals()
 })
 const show = (conversations: Conversation[], projects?: ChatProject[]) =>
@@ -112,24 +119,45 @@ describe('a reply being written in one chat', () => {
     expect(drawn).toEqual(['a', 'a'])
   })
 
-  it("draws a sub-agent's row, which looks up its parent", () => {
-    const live = chat('a', 30)
-    const child = chat('child', 20, { parentId: 'a', status: 'working' })
-    show([live, child, chat('b', 10)])
-    drawn.length = 0
-    show([word(live, 'One'), child, chat('b', 10)])
-    expect(drawn).not.toContain('b')
-    expect(given.get('child')?.conversations?.map((c) => c.id)).toContain('a')
-  })
-
-  it('gives a kept side chat the list too, for its Details', () => {
-    const kept = chat('kept', 20, {
+  it.each([
+    chat('child', 20, { parentId: 'a', status: 'working' }),
+    chat('kept', 20, {
       sessionMetadata: { side_chat_of: 'a', side_chat_keep: true },
+    }),
+  ])('only Details reads the updated list for $id', (related) => {
+    const live = chat('a', 30)
+    const other = chat('b', 10)
+    show([live, related, other])
+    const row = host.querySelector(`[aria-label="open ${related.id}"]`)
+    act(() => {
+      row?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'F2', bubbles: true }),
+      )
     })
-    show([chat('a', 30), kept, chat('b', 10)])
-    expect(given.get('kept')?.conversations?.map((c) => c.id)).toContain('a')
-    expect(given.get('b')?.conversations).toBeUndefined()
+    expect(details).toHaveBeenCalled()
+    drawn.length = 0
+    const updated = [word(live, 'One'), related, other]
+    show(updated)
+    expect(drawn).toEqual(['a'])
+    expect(details.mock.lastCall?.[0]).toMatchObject({
+      conversation: related,
+      conversations: updated,
+    })
   })
+})
+
+it('moves a chat to Yesterday at midnight without a new message', () => {
+  const now = new Date(2026, 9, 26, 23, 59, 45).getTime()
+  vi.useFakeTimers({ now })
+  try {
+    show([chat('a', now)])
+    expect(host.textContent).toContain('Today')
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(host.textContent).toContain('Yesterday')
+    expect(host.textContent).not.toContain('Today')
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('a kept row still acts on its own chat', () => {

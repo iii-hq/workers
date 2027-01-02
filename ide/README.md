@@ -119,6 +119,10 @@ commit_messages:             # the Commit panel's Generate button (read live on 
   thinking: low              # default|minimal|low|medium|high|xhigh; "default" sends no reasoning override; the router's `writing` settings have their own
   instructions: ""           # free text appended to the prompt, e.g. "Use Conventional Commits"
 
+worktrees:                   # git worktrees made by shell::worktree::create (read live on every call)
+  fast_checkout: true        # let a new worktree share its files' disk space with a kept checkout (APFS, Btrfs, XFS)
+  keep_free_mb: 10240        # refuse a new worktree (S227) that would leave less than this free on its disk; 0 = off
+
 code:
   templates:                 # worker templates for coder::list-templates / coder::scaffold-worker
     dir: null                # local templates checkout (repo root or its iii/ dir), read on every call; III_TEMPLATE_DIR overrides
@@ -231,6 +235,15 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `router::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::branch-name`, `shell::scm::stash-message` | *(console only)* Write that text through `router::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
 | `shell::scm::repository` | *(console only)* The repository of a folder: `{ path }` → `{ repository: "owner/name" \| null, host: "github.com" \| null }`, from its git remote `origin`; both or neither. The remote's address stays in the worker, because it can hold a password. `GIT_FAILED` when git couldn't be asked. |
+| `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
+| `shell::worktree::list` | *(console only)* The worktrees `create` made in a repository: `{ path }` → `{ worktrees: [{ path, branch?, last_used_at, folder_gone? }] }`. See [Disk space](#disk-space-of-worktrees). |
+| `shell::worktree::free` | *(console only)* Give back the space of packages and builds in one of them: `{ path, dry_run?, at_least_bytes? }` → `{ path, folders, freed_bytes }`. See [Removing worktrees](#removing-worktrees). |
+| `shell::worktree::usage` | *(console only)* What removing one of them would free: `{ path }` → `{ frees_bytes, linked_bytes, at_most, complete }`. See [Disk space](#disk-space-of-worktrees). |
+| `shell::worktree::remove` | *(console only)* Remove one worktree `create` made, with its branch, if nothing gets lost: `{ path, dry_run? }` → `{ path, branch? }`. See [Removing worktrees](#removing-worktrees). |
+| `shell::worktree::sweep` | *(console only)* The same for every such worktree of a repository that nobody used for a while: `{ path, in_use, unused_days, dry_run? }` → `{ removed: [{ path, branch? }], kept: [{ path, why, unused? }] }`. See [Removing worktrees](#removing-worktrees). |
+| `shell::worktree::restore` | *(console only)* Make a worktree again whose folder is gone, on its branch: `{ path, dry_run? }` → the answer of `create`. See [Bringing one back](#bringing-one-back). |
+| `shell::worktree::setup::get`, `::cancel` | *(console only)* How far a `shell::worktree::create` with a `setup` id is, and stopping it: see [Worktrees](#worktrees-shellworktree). |
+| `shell::worktree::packages` | *(console only)* Give a worktree the packages pnpm installed in the main checkout, or wait for them: see [Worktrees](#worktrees-shellworktree). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -440,15 +453,121 @@ Errors carry `{ code, message }`:
 | `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `router::draft` only a code, never your text. |
 | `EMPTY_MESSAGE` | The model answered with no usable text. |
 
+## Worktrees (`shell::worktree::*`)
+
+`shell::worktree::create` makes a git worktree of the repository a folder is in, as `<repo>.<branch>` beside its main checkout. It is a console function: an agent runs `git worktree add` itself, and [its session follows](#the-session-follows-a-worktree-it-creates).
+
+| Field | Meaning |
+|-------|---------|
+| `path` | Any folder in the repository, or in one of its worktrees. |
+| `branch` | An existing branch is checked out; a new name becomes a new branch. Left out: a new `chat-<id>`. |
+| `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists and has no worktree yet; one that has a worktree is given back as it is, and `base` is not looked at. |
+| `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. The new branch has no upstream then: it is one of its own, and a plain `git push` must not aim at the base. `false` starts from what is here. |
+| `setup` | An id of the caller's choice, new for every worktree, to follow the call by: see below. |
+
+**Fast checkout.** The worker keeps up to three checkouts per repository under `data/shell/worktree-checkouts`, and the files of a new worktree share their disk space with one of them until they change. That works on APFS (macOS), and on Btrfs or XFS with reflinks (Linux), on the same volume and with git 2.42 or newer. Any other disk, a sparse checkout, Git LFS and other filters get an ordinary checkout. `worktrees.fast_checkout: false` turns it off.
+
+**Packages.** A new worktree also gets the `node_modules` folders pnpm made in the main checkout, so a chat can start without an install. `create` does not wait for them: they are copied in the background, and `shell::worktree::packages { path }` waits for that, or does it for a worktree that has none, and answers `{ ready, copied, note? }`. No install and no script of the repository runs. The packages are copied only when the worktree's `pnpm-lock.yaml` is the one they were installed from and pnpm's settings are the same in both: `pnpm-workspace.yaml`, `.npmrc`, the `.pnpmfile`, patches, and overrides in `package.json`. pnpm's start scripts get the worktree's own path, and the caches of tools (`.cache`, `.vite`, `.vite-temp`) stay behind. The copies share their disk space until one of them changes, on the disks named above; on any other disk nothing is copied. Nothing is copied either when less of the disk is free than `worktrees.keep_free_mb`, or when `fs.denylist_paths` has one of these folders. While they are copied, `remove`, `free` and a second `create` for this worktree wait. The folder at the top comes last: with it the packages are whole. What is in the worktree already is never replaced; when a `node_modules` there did not come from here, nothing more is copied. `note` says in one sentence why packages are missing. Other package managers are left alone, and so is a worktree whose path has characters that start scripts cannot hold, such as `$` or a quote. With `worktrees.packages: false`, `create` does not start it.
+
+It answers `{ path, folder, branch, created, base?, commit?, note?, disk? }`. `folder` is the subfolder `path` named, inside the worktree, or the worktree itself when it has no such subfolder or that one is denied. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, that the space a worktree takes or the disk has free is not known, or that the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind, with two exceptions, and the error (`S216`) names the folder then: when a `post-checkout` hook fails and has made the repository's git settings unreadable, and when git ran out of time and nobody can tell that the folder is its own. The new folder, the one named by `path` and the main checkout must be inside `fs.host_roots` when those are set, and none of them in `fs.denylist_paths`. `denylist_patterns` is not asked: it is for the commands a caller writes, and here git gets fixed ones. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
+
+**Following it.** A fetch and a checkout can take minutes. With a `setup` id, a page shows how far the call is and can stop it. `shell::worktree::setup::get { id }` answers `{ setup }`, also after a reload; `shell::worktree::setup::on-changed` is called with the same object while it moves on, at most every ~100 ms (filter on `input.id`):
+
+`{ id, revision, phase, started_at_ms, ended_at_ms?, branch?, base?, path?, steps, error?, answer? }`
+
+`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. A `done` one has what the call answered as `answer`, for a page that was reloaded in between. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes, and gone while a hook runs after them.
+
+`shell::worktree::setup::cancel { id }` stops it and answers `{ cancelled, setup }` once the folder and the branch the call made are gone (a base branch it has fetched stays fetched); the call itself fails with `S225`. When the folder can't be removed, it answers `cancelled: false`, and the setup and the call (`S226`) name what is left. A branch that existed before stays. One that had ended already stays as it is, with `cancelled: false`. An id that is still running is refused for a second worktree. Setups are kept in memory, the last 50 after their end.
+
+### Disk space of worktrees
+
+On most Linux disks (ext4) every worktree takes its full size. Before `create` fetches or writes anything it works out what the new one will take: the files of the checkout `path` is in, by the sizes in git's index, each rounded up to 4 KiB. When a kept checkout can share its files (see Fast checkout), that is nothing; the first worktree of a repository always takes its full size, and when a fast checkout does not work out after all, it is asked again whether there is room for an ordinary one. In a bare repository it is not known: then it is not counted, and `note` says so. If less than `worktrees.keep_free_mb` (default 10240, `0` turns this off) would be left free on the disk, `create` refuses with `S227` and says what is needed, what is free and what has to stay free. A disk that does not say what is free is no reason to refuse; then `note` says that the limit was not looked at. A checkout is only kept for the next worktree when the disk has room for it by the same rule.
+
+`create` answers with `disk: { bytes, shared }`: what the files of the new worktree take, and whether they share their space with another copy until they change (then `bytes` counts only the files in which it differs from the kept checkout, often 0). It is left out for a worktree that was there already, and when it is not known.
+
+`shell::worktree::list` takes `path`, any folder in the repository, and gives the worktrees this worker's `create` made there (see the mark below): `{ worktrees: [{ path, branch?, last_used_at, folder_gone?, freed? }] }`. `last_used_at` is in milliseconds since 1970 and is what `sweep` goes by. It does not look at the worktrees' files.
+
+`shell::worktree::usage` takes the folder of one of them and looks at every file in it, so ask for one at a time:
+
+| Field | Meaning |
+|-------|---------|
+| `frees_bytes` | The disk space removing it would free. Blocks count, not lengths. |
+| `linked_bytes` | The space of files that also have a name outside the worktree, as with pnpm's store. Not freed, and not in `frees_bytes`. |
+| `at_most` | `true` on a disk that lets files share their space (APFS, Btrfs, XFS, ZFS, bcachefs): it does not say which do, so `frees_bytes` is a limit. Also on Windows, where files with a second name outside, as with pnpm's store, are not told apart. |
+| `complete` | `false` when it took longer than 30 s or a folder could not be read; the numbers are then too low. |
+
+It follows no links and does not leave the disk.
+
+### Removing worktrees
+
+`shell::worktree::create` leaves a mark, `iii-worktree.json`, in git's own folder for the worktree (`.git/worktrees/<id>`): the branch it was made for, the commit that branch started at, and whose it is, as a digest of this worker's data folder. Git deletes it with the worktree. The two functions below only touch a worktree with a mark of this very worker. One made by hand, by an older version, or by the worker of another engine on the same computer is never removed: this one cannot know who uses it.
+
+`shell::worktree::remove` takes the worktree's own folder as `path` and removes it with its branch. It refuses with `S224` and says in one sentence what would be lost, and there is no `force`:
+
+- uncommitted changes or untracked files, also changes git was told not to show (`assume-unchanged`, `skip-worktree`);
+- ignored files that are nowhere else, such as `.env` or a local database. These go without a question, because nothing is lost with them: a folder `node_modules`, a folder with a valid [`CACHEDIR.TAG`](https://bford.info/cachedir/) in it (Cargo writes one into `target`), a symbolic link (not what it points to), and a file whose content is the same as that of the file at the same path in the main checkout. A file over 4 MiB is not compared, so it keeps the worktree;
+- commits that neither a remote nor the default branch has. A squash-merged branch counts as merged once the default branch, here or as last fetched, has all its changes. Any remote's default branch counts for that, also one added since: the commits are in this repository then, on a branch that stays. It is no question to a remote. A file with a merge driver of its own is never merged for this look, and neither is a branch that shares more than one last commit with the default branch: then the commits count as only here. When the default branch does not have the commits, every remote the worktree was made with is asked once per call which branches it has now (`git ls-remote`). One that was added since, or that has another address by now, is not asked, and the answer names it. A remote branch known here, such as `origin/x`, only counts while the remote still has a branch at the very same commit: not when it was deleted there, or moved on since the last fetch. A remote that does not answer does not count, and the answer names it. Nothing is fetched or pruned, and no hook runs;
+- a commit made while no branch was checked out and then left (`git switch` to a branch), if no branch and no remote has it: only the worktree's own log knows it. Amended and rebased commits do not count;
+- a stash made on its branch. Stashes belong to the repository and would stay, but the branch they name would be gone. For a worktree on no branch: a stash made on a commit that no branch has;
+- something that still runs in it: a background job this worker started there, or a terminal it opened there. On Linux and macOS also any other process of the same user that has its working folder in there; one that cannot be read does not count. Other systems do not tell this: there `sweep` keeps every worktree and says so, and `remove` does too, unless it is called with `nobody_there: true`;
+- a lock (`git worktree lock`), or another git at work there;
+- another worktree inside it, or one that has the same branch checked out (`git worktree add --force`);
+- a submodule that is checked out in it, or was;
+- an unfinished rebase, merge, cherry-pick, revert or bisect.
+
+Build output in an ignored folder without a `CACHEDIR.TAG`, such as `dist`, keeps the worktree too: nobody can tell it from data.
+
+**Right before it is deleted**, the folder gets another name beside its old one, `.iii-removing-<id>`, so that nothing new starts in it, and is looked at once more: changes, untracked and ignored files, another commit, running programs. If anything came up it gets its name back and stays. If it cannot be renamed, for example because a file in it is in use, it stays too. Meanwhile git's own lock is on the worktree, so `git worktree prune` does not forget it. The worker also notes the move in its own data folder (`data/shell/worktrees-aside`). Both take a little space, so every worktree keeps 16 KiB for that in git's own folder for it (`iii-reserve`), which a removal gives up when the disk is full. When the worker dies in between, its next start gives the folder its old name back, as does the next `sweep` or `create` in that repository or `remove` of this worktree. An empty folder that has the old name by then is replaced; anything else there is left alone, and the worktree waits until the name is free. A system lock on git's lock file tells a worker that is still at it from one that died. If it died while deleting, tracked files can be missing then: `git restore .` brings them back. No folder is ever deleted for having such a name.
+
+An edit deep inside an ignored folder that may go (a `node_modules`, a `target` with its tag) leaves no trace that is looked at, and goes with the folder. A git repository in there keeps the worktree, as it can have commits of its own, and the answer names it.
+
+**Looking starts nothing.** All these looks read git without the file watcher, filters, merge drivers and hooks set up in the repository, and fetch nothing. A file with a filter, as with Git LFS, that was written again since git last noted it counts as changed, also when it holds the same: an ordinary `git status` in the worktree puts that right.
+
+The answer is `{ path, branch? }`. `branch` is the one that went too: the branch `create` made, while it is still checked out there and is not the default branch. A branch that was there before the worktree stays, and so does one that got a commit in the meantime. A worktree whose folder was deleted by hand goes as well, unless git still has staged changes of it or the repository of a submodule, or the folder was not beside the main checkout: it may be on a disk that is not connected.
+
+`shell::worktree::free` takes the folder of one that has to stay, `{ path, dry_run?, at_least_bytes?, nobody_there? }`, and gives back the space of what a build makes again: each `node_modules`, and each folder with a valid `CACHEDIR.TAG`, where git ignores the whole folder. Nothing else goes, and it follows no link and looks into no repository inside the worktree. A `node_modules` or a cache with a repository somewhere in it stays. Each folder is first moved into git's own folder for the worktree, in one step, and deleted there, so nobody finds half of one; what a worker that died left there goes the next time. On another disk than the repository's it stays. It refuses with `S224` while something runs in the worktree, while it is locked, or while another git is at work there. The answer is `{ path, folders, freed_bytes }`. It does not count as a use of the worktree, and `list` says `freed: { at, bytes }` from then on.
+
+`shell::worktree::sweep` does the same for every marked worktree of one repository:
+
+| Field | Meaning |
+|-------|---------|
+| `path` | Any folder in the repository, or in one of its worktrees. |
+| `in_use` | Required: every folder a chat still works in, as absolute paths. A worktree that is one of them, or has one inside, stays. A folder further up, such as the home folder, keeps nothing: a worktree can vanish under a chat up there that only reads in it. |
+| `unused_days` | At least 1. Only a worktree last used longer ago than this goes. |
+
+It answers `{ removed: [{ path, branch? }], kept: [{ path, why, unused? }] }`. `why` says what keeps one. `unused` is `true` when it was not used for `unused_days` and only what would be lost keeps it, so `shell::worktree::free` can still take what a build makes again; otherwise it is left out. Worktrees without the mark are in neither list. The last use is the newest time of: git's files for the worktree (`HEAD`, its log, the index, the last fetch and commit message), the mark, which `create` renews when it hands out a worktree that is there already, the worktree's folder, and the files and folders directly in it. A worktree that cannot be read, or whose times cannot be told, stays.
+
+With `dry_run: true` both give the same answer and change nothing. A removal that broke off before is only named then, and set right by the next call without it.
+
+### Bringing one back
+
+`shell::worktree::restore` takes the folder of a worktree that is gone, or a folder that was inside it, and makes the worktree again in the same place, so that a chat can go on where it was. It looks for the repository beside that folder and takes the first of these:
+
+1. **Git still lists the worktree:** only its folder was deleted, by hand. It is filled again from git's index, so what was staged is there. Edits that were not staged are gone. After an unfinished merge the files with conflicts are missing, and `note` says how to get them.
+2. **`remove` or `sweep` took it.** Before they drop the branch they leave a ref, `refs/iii/worktrees/<folder>/<branch>`, at its last commit; without one the branch stays. The worktree comes back on the branch it was on, at that branch's newest commit. A branch that went too is made again at the kept commit, and belongs to the worker as before. A worktree on no branch leaves no ref.
+3. **Exactly one branch fits the folder's name,** after a `git worktree remove` by hand.
+
+The ref goes when the worktree is back and has that commit, or when `create` makes another one in the same place. There is one for each place: the next removal there takes it over. It keeps the commit from git's own clean-up, for as long as it is there. No branch list shows it, and a plain push or fetch leaves it alone, but `git push --mirror` takes it along, and `git fetch --prune` in a mirror clone deletes it. To drop all of them: `git for-each-ref --format='delete %(refname)' refs/iii/worktrees | git update-ref --stdin`.
+
+`S223` means nothing is known of a worktree there. `S210` means it can't come back right now: its branch is checked out somewhere else, it was on no branch, it is locked, or its folder is there. Ignored files such as `node_modules` don't come back. With `dry_run: true` nothing is made.
+
 ## Two surfaces, one contract
 
 `shell::fs::*` and `coder::*` are two views of the same filesystem, served by
 this one worker under ONE policy: the same jail (`fs.host_roots`), the same
 unjailed opt-in (`fs.allow_unjailed`), the same protected globs
 (`code.non_accessible_globs`), the same operator denylist
-(`fs.denylist_paths`), and — since 0.10.0 — the same error-code semantics
+(`fs.denylist_paths`, and what the `secrets` worker keeps), and — since 0.10.0 — the same error-code semantics
 (equal digits, equal meaning) and the same existence redaction (a denied path
 reads exactly like a missing one on both surfaces).
+
+Where the `secrets` worker keeps its values (`data/secrets` in the project),
+their keys and the manager token (`${XDG_CONFIG_HOME:-~/.config}/iii/secrets`)
+is denied on both, whatever `fs.denylist_paths` holds: a list of your own does
+not lose it. A `data_dir` or `key_file` set elsewhere has to be in the list. A
+denied folder is also passed over by a search that begins above it, and a
+folder that holds one is not moved. None of this holds a command back:
+`shell::exec` runs as you, and reads what you can.
 
 They differ in ergonomics, and each operation has a twin:
 
@@ -844,6 +963,11 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S218` | `fs.max_read_bytes` / `fs.max_write_bytes` cap exceeded. |
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary), or an agent's write reaches [what only a person changes](#harness-session-scope-fs_scope). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
+| `S223` | `shell::worktree::*` cannot work on this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
+| `S224` | `shell::worktree::remove` would lose something; the message says what. Nothing was changed. |
+| `S225` | A `shell::worktree::create` was stopped with `shell::worktree::setup::cancel`; nothing it made is left. |
+| `S226` | A `shell::worktree::create` failed or was stopped, and its folder is still there: it could not be removed, or git could not be asked about it. The message names it. |
+| `S227` | `shell::worktree::create` would leave less free on the disk than `worktrees.keep_free_mb`. No worktree and no branch is left of it. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.

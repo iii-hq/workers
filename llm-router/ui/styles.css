@@ -110,3 +110,217 @@
 [data-iii-ui="llm-router"] .llmr-cfg-secret-row {
   padding: 12px;
 }
+
+/* The settings for titles and other short texts. */
+
+[data-iii-ui="llm-router"] .llmr-txt-form {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* A settings row is faint all over: what is saved has to stand out from what an
+   empty field shows. */
+[data-iii-ui="llm-router"] .llmr-txt-form :is(input, textarea) {
+  color: var(--color-ink);
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-picker {
+  display: flex;
+  min-width: 0;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-variables {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-warn-strong, var(--color-ink));
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-variables p {
+  min-width: 0;
+  margin: 0;
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+}
+
+/* What a worker brings can be long: it scrolls in its own box. */
+[data-iii-ui="llm-router"] .llmr-txt-in-use {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-card-highlight);
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-in-use p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-fold {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-fold > svg {
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-fold-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-fold-title {
+  font-weight: var(--font-weight-medium);
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-fold-note,
+[data-iii-ui="llm-router"] .llmr-txt-quiet {
+  margin: 0;
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+  line-height: 20px;
+}
+
+/* A list in a card uses the card's frame. */
+[data-iii-ui="llm-router"] .llmr-txt-inner {
+  padding-inline: 16px;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-nested {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-top: 1px solid var(--color-edge);
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-remove {
+  align-self: flex-start;
+}
+
+/* On a narrow page the name gets a line of its own. */
+[data-iii-ui="llm-router"] .llmr-txt-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Not by its place: the select beside it brings a hidden input. */
+[data-iii-ui="llm-router"] .llmr-txt-add > input:not([type="hidden"]) {
+  min-width: 180px;
+  flex: 1;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-order {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: llmr-txt-order;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-order li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  counter-increment: llmr-txt-order;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-order li::before {
+  min-width: 24px;
+  color: var(--color-ink-faint);
+  content: counter(llmr-txt-order) ".";
+  font-variant-numeric: tabular-nums;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-order li > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-loading {
+  display: block;
+  height: 48px;
+}
+
+/* The window that writes a text. */
+[data-iii-ui="llm-router"] .llmr-txt-window {
+  display: flex;
+  max-height: min(860px, calc(100dvh - 32px));
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-window label {
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-window textarea {
+  flex-shrink: 0;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-window-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-start {
+  align-self: flex-start;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-window-said {
+  min-width: 0;
+  color: var(--color-ink-faint);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+[data-iii-ui="llm-router"] .llmr-txt-window-error {
+  margin: 0;
+  color: var(--color-alert);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}

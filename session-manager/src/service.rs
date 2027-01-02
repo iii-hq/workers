@@ -1176,6 +1176,12 @@ impl SessionService {
         archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
+        if req
+            .expected_title
+            .is_some_and(|expected| expected != meta.title)
+        {
+            return Ok((PatchMetaResponse { meta }, vec![]));
+        }
 
         let mut next = meta.clone();
         if let Some(title) = req.title {
@@ -1473,6 +1479,7 @@ impl SessionService {
                         timestamp: now,
                         revision: 0,
                         origin: req.origin.clone(),
+                        sender: req.sender,
                         message,
                     },
                     Body::Custom(custom) => SessionEntry::Custom {
@@ -1503,16 +1510,24 @@ impl SessionService {
             return Ok((response, vec![]));
         }
         // The stored entry and the metadata move into the event.
-        let (event_message, event_custom, origin) = match entry {
+        let (event_message, event_custom, origin, sender) = match entry {
             SessionEntry::Message {
-                message, origin, ..
-            } => (Some(*message), None, origin),
+                message,
+                origin,
+                sender,
+                ..
+            } => (Some(*message), None, origin, sender),
             SessionEntry::Custom {
                 custom_type,
                 data,
                 origin,
                 ..
-            } => (None, Some(CustomPayload { custom_type, data }), origin),
+            } => (
+                None,
+                Some(CustomPayload { custom_type, data }),
+                origin,
+                None,
+            ),
         };
 
         let event = EmittableEvent {
@@ -1523,6 +1538,7 @@ impl SessionService {
                 message: event_message,
                 custom: event_custom,
                 origin,
+                sender,
                 timestamp: response.timestamp,
             }),
             session_metadata: meta.metadata,
@@ -1577,6 +1593,7 @@ impl SessionService {
                 timestamp: now,
                 revision: 0,
                 origin: req.origin.clone(),
+                sender: None,
                 message: Box::new(message),
             };
             self.store.put_entry(&req.session_id, &entry).await?;
@@ -1603,6 +1620,7 @@ impl SessionService {
                         message: Some(*message),
                         custom: None,
                         origin,
+                        sender: None,
                         timestamp: now,
                     }),
                     session_metadata: meta.metadata.clone(),
@@ -1660,6 +1678,7 @@ impl SessionService {
             timestamp,
             revision,
             origin,
+            sender,
             mut message,
         } = entry
         else {
@@ -1744,6 +1763,7 @@ impl SessionService {
             timestamp,
             revision: new_revision,
             origin,
+            sender,
             message,
         };
         self.store
@@ -1919,6 +1939,7 @@ impl SessionService {
                     id,
                     message,
                     origin,
+                    sender,
                     ..
                 } => {
                     let mut message = (**message).clone();
@@ -1932,6 +1953,7 @@ impl SessionService {
                         message: Some(message),
                         custom: None,
                         origin: if usage_only { None } else { origin.clone() },
+                        sender: if usage_only { None } else { sender.clone() },
                     }
                 }
                 SessionEntry::Custom {
@@ -1947,6 +1969,7 @@ impl SessionService {
                         data: data.clone(),
                     }),
                     origin: None,
+                    sender: None,
                 },
             })
             .collect();
@@ -2551,6 +2574,8 @@ impl SessionService {
             // is a new conversation, so it never starts archived.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                // The harness is writing the source's title, not this one's.
+                metadata.remove("title_writing_at_ms");
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),
@@ -2697,6 +2722,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
             id,
             message,
             origin,
+            sender,
             ..
         } => {
             let mut message = (**message).clone();
@@ -2711,6 +2737,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 message: Some(message),
                 custom: None,
                 origin: origin.clone(),
+                sender: sender.clone(),
                 elided: elide.then_some(true),
             }
         }
@@ -2727,6 +2754,7 @@ fn tail_item(entry: &SessionEntry, elide: bool, elide_images: bool) -> TailItem 
                 data: data.clone(),
             }),
             origin: None,
+            sender: None,
             elided: None,
         },
     }
@@ -2838,6 +2866,7 @@ fn fork_copy(
         SessionEntry::Message {
             timestamp,
             origin,
+            sender,
             message,
             ..
         } => SessionEntry::Message {
@@ -2847,6 +2876,7 @@ fn fork_copy(
             // Fresh entries start a fresh revision space.
             revision: 0,
             origin: origin.clone(),
+            sender: sender.clone(),
             message: message.clone(),
         },
         SessionEntry::Custom {
@@ -3466,6 +3496,7 @@ mod tests {
                 parent_id: None,
                 entry_id: None,
                 origin: None,
+                sender: None,
             };
             service.append(request, false).await.expect("append");
         }
@@ -3511,6 +3542,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -3582,6 +3614,7 @@ mod tests {
                     parent_id: None,
                     entry_id: None,
                     origin: None,
+                    sender: None,
                 },
                 false,
             )
@@ -3697,6 +3730,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -3798,6 +3832,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -3953,6 +3988,7 @@ mod tests {
                             parent_id: None,
                             entry_id: None,
                             origin,
+                            sender: None,
                         },
                         false,
                     )
@@ -4093,6 +4129,7 @@ mod tests {
                     // The store lists them by id: each answer before its call.
                     entry_id: Some(format!("e{}", 9 - n)),
                     origin: None,
+                    sender: None,
                 };
                 service.append(request, false).await.expect("append");
             }
@@ -4261,6 +4298,7 @@ mod tests {
                     .cloned(),
                 unset: None,
                 touch: None,
+                expected_title: None,
             })
             .await
             .expect("patch");
@@ -4284,6 +4322,7 @@ mod tests {
                 set: on_branch("fix/till").as_object().cloned(),
                 unset: None,
                 touch: Some(false),
+                expected_title: None,
             })
             .await
             .expect("patch");
@@ -4361,6 +4400,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -4681,6 +4721,7 @@ mod tests {
                         parent_id: None,
                         entry_id: None,
                         origin: None,
+                        sender: None,
                     },
                     false,
                 )
@@ -4957,6 +4998,7 @@ mod tests {
                     .cloned(),
                 unset: None,
                 touch: Some(false),
+                expected_title: None,
             })
             .await
             .expect("make a cycle");
@@ -5259,6 +5301,7 @@ mod tests {
             set: set.as_object().cloned(),
             unset,
             touch: None,
+            expected_title: None,
         };
         let is = |meta: &SessionMeta, metadata: serde_json::Value| {
             assert_eq!(serde_json::json!(meta.metadata), metadata);
@@ -5426,6 +5469,7 @@ mod tests {
             set: set.as_object().cloned(),
             unset,
             touch: None,
+            expected_title: None,
         };
         for req in [
             patch(serde_json::json!({ "archived_at": 5 }), None),
