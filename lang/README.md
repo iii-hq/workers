@@ -28,7 +28,7 @@ iii call lang::test --json '{"folder":"hello"}'
 | Functions | What they do |
 | --- | --- |
 | `lang::new`, `lang::learn` | a new worker, and how iii is written |
-| `lang::check`, `lang::build`, `lang::test` | the worker in a folder, with files that are not saved yet |
+| `lang::check`, `lang::lint`, `lang::build`, `lang::test` | the worker in a folder, with files that are not saved yet |
 | `lang::plan` | what a worker needs to go live, and the calls to `compose` that start it |
 | `lang::hover`, `lang::complete`, `lang::definition`, `lang::references`, `lang::symbols`, `lang::rename`, `lang::format`, `lang::editor` | what an editor asks |
 

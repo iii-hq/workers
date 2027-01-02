@@ -19,6 +19,7 @@ enum StateError {
   LookupFailed "CALLER_LOOKUP_ERROR" { why: String } says "${why}"
   Forbidden "FORBIDDEN" { worker: String, prefix: String } says "worker `${worker}` may only claim namespace `${worker}`, not `${prefix}`"
   ScopeConflict "SCOPE_CONFLICT" { scope: String, owner: String } says "scope `${scope}` is already claimed by namespace `${owner}`"
+  NotKept "FLUSH_ERROR" { why: String } says "the change could not be written to the disk, so nothing changed: ${why}"
   NotSaved "FLUSH_ERROR" says "private state could not be persisted"
   WatchersFailed "WATCHERS_ERROR" { why: String } says "${why}"
 }
@@ -94,10 +95,10 @@ fn tell(event_type: Change, scope: String, key: String, old_value: Json, new_val
   const writer = caller().map(c => Writer { function_id: c.function_id, worker_name: c.worker_name })
   on_changed(type: "state", event_type, scope, key, old_value, new_value, writer, order)
 }
-fn write(scope: String, key: String, old: Json?, value: Json) {
-  State.set(scope, key, value)
+fn write(scope: String, key: String, old: Json?, value: Json) throws StateError {
   const order = next()
-  mark(scope)
+  keep(order, scope, key, Some(value))
+  State.set(scope, key, value)
   tell(if old == None { Created } else { Updated }, scope, key, old.or(null), value, order)
 }
 
@@ -139,11 +140,12 @@ export fn delete(
 ): Json? metadata { title: "Delete a key and its value" } execution { idempotent, commutative } {
   open_scope(scope)
   const old = State.get(scope, key)
+  const order = next()
   if old != None {
+    keep(order, scope, key, None)
     State.delete(scope, key)
-    mark(scope)
   }
-  tell(Deleted, scope, key, old.or(null), null, next())
+  tell(Deleted, scope, key, old.or(null), null, order)
   return old
 }
 
@@ -179,10 +181,14 @@ export fn compare_and_set as "compare-and-set"(
   value: Json,
   /// Write only when the scope has no such key. Unlike without `expected`, one that holds `null` is there and stays. Not with `expected`.
   create: Bool = false,
+  /// Answer only when the disk itself has what is stored now, so that it also outlives a power cut. Calls at the same time share the wait.
+  durable: Bool = false,
 ): {
   swapped: Bool,
   /// What is actually stored, when the swap did not happen.
   current: Json?,
+  /// Said when it was asked for. False for a store that is only in memory.
+  durable: Bool?,
 } metadata { title: "Save a value only if it hasn't changed" } execution { idempotent } {
   open_scope(scope)
   if create && expected.or(null) != null { throw InvalidInput { why: "`create` writes a key that is not there, so it takes no `expected`" } }
@@ -190,9 +196,10 @@ export fn compare_and_set as "compare-and-set"(
   nameable(scope)
   const old = State.get(scope, key)
   const fits = if create { old == None } else { same(expected.or(null), old.or(null)) }
-  if !fits { return { swapped: false, current: Some(old.or(null)) } }
-  write(scope, key, old, value)
-  return { swapped: true, current: None }
+  if fits { write(scope, key, old, value) }
+  // An earlier call can have changed it and still wait for the disk, so this waits also when nothing was swapped.
+  if durable { sync_log(Order.get("last").or(0)) }
+  return { swapped: fits, current: if fits { None } else { Some(old.or(null)) }, durable: if durable { Some(on_disk()) } else { None } }
 }
 
 /// List every value stored in a state scope
@@ -314,7 +321,7 @@ test "a key comes and goes" {
   expect set("s", "a", { x: 1 }) == { old_value: null, new_value: { x: 1 } }
   expect get("s", "a") == Some({ x: 1 })
   expect update("s", "a", [Increment { path: "x", by: 1 }]).new_value == { x: 2 }
-  expect compare_and_set("s", "a", Some({ x: 1 }), 3) == { swapped: false, current: Some({ x: 2 }) }
+  expect compare_and_set("s", "a", Some({ x: 1 }), 3) == { swapped: false, current: Some({ x: 2 }), durable: None }
   expect compare_and_set("s", "a", Some({ x: 2 }), 3).swapped
   expect !compare_and_set("s", "a", None, 4, create: true).swapped
   expect scopes() == { scopes: [Scope { name: "s", keys: 1 }] }

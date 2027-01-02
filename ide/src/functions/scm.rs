@@ -108,6 +108,7 @@ fn fail(code: &str, message: impl Into<String>) -> Error {
         code: code.to_string(),
         message: message.into(),
         stacktrace: None,
+        details: None,
     }
 }
 
@@ -738,6 +739,7 @@ mod tests {
             code: "R100".into(),
             message: "provider a is not configured".into(),
             stacktrace: None,
+            details: None,
         }));
         let err = commit_message(&c, &rejected, request("DIFF", None, None), 1)
             .await

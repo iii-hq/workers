@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "judge-openai",
   "source": {
-    "iii.worker.yaml": "sha256:86453f5f216f77eaf12911ccb8781a854eafe47f85e856fd46a0521e8d3a0e8a",
+    "iii.worker.yaml": "sha256:d09292e02a901d9e6223f969648075098b038debcbcecd64fd9258403237457f",
     "src/api.iii": "sha256:32eeb5ffeddddab89dfa0ec12496c9d001518fc66ea02e5590e0a7807716784e",
     "src/codex.iii": "sha256:07d99edf6a62f7626d04b74d410aed2ca2f8215b35afa30788584b60e2e9e96c",
     "src/functions.iii": "sha256:96bf6db15de58541d02be9bb83c1e43c766b5579097c0663f10929d91503e4d7",

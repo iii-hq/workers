@@ -55,9 +55,16 @@ built = subprocess.run([iiic, "build", root + "/load"], capture_output=True, tex
 STATE = {"rust": f"{{worker: 'path://{top}/..', scripts: {{run: '{rust}'}}}}", "iii": f"{{worker: 'path://{top}', scripts: {{run: '{top}/build/state'}}}}", None: None}
 def write(which):
     open(root + "/worker-compose.yaml", "w").write(f"engine:\n  url: {url}\ncontainers:\n  load: {{worker: path://./load}}\n" + (f"  state: {STATE[which]}\n" if which else ""))
+def serving(): return next((x.get("id") for x in call("engine::workers::list")["workers"] if x.get("name") == "state"), None)
+running = "rust"
 def change(to):
-    write(to); t = time.time(); r = call("compose::up", file=root + "/worker-compose.yaml")
-    return time.time() - t, json.dumps(r)
+    """Compose changes nothing when its file says what runs already, so then the worker is restarted."""
+    global running
+    was = serving(); t = time.time()
+    if to == running: r = call("compose::restart", worker="state")
+    else: write(to); r = call("compose::up", file=root + "/worker-compose.yaml")
+    running = to; took = time.time() - t; check(f"another process is there ({to})" if to else "it is gone", (serving() not in (was, None)) == bool(to), (was, serving(), r))
+    return took, json.dumps(r)
 def under_load(what, steps, outage=False):
     call("load::ready"); said = [None] * 8
     def go(i): said[i] = call("load::hammer", counter=f"{what} {i}")

@@ -105,12 +105,13 @@ fn response_of(o: StartOutcome): SendResponse = {
 
 /// A text, or a whole message of a person or of a custom kind.
 fn message_of(input: Json): Message throws HarnessError {
+  // First: a reply without all its fields is still nothing that one sends.
+  input.text_at("role").filter(r => r != "user" && r != "custom") ?> { Some(role) => throw InvalidMessageRole { why: "message role must be `user` or `custom`, got `${role}`" }, None => {} }
   const read = input ?> {
     Text(text) => Some(Message { role: User, content: [said(text)], timestamp: now() })
     other => message_in(other)
   }
   const m = read ?> { Some(m) => m, None => throw InvalidRequest { why: "`message` is a text, or a whole message" } }
-  if m.role != User && m.role != Custom { throw InvalidMessageRole { why: "message role must be `user` or `custom`, got `${input.text_at("role").or("")}`" } }
   return { ..m, content: without_blanks(m.content) }
 }
 /// The words of a person's message.

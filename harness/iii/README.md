@@ -17,7 +17,6 @@ It needs an `iiic` in which `observe(.., to: some_text)` can name a function of 
 ## What differs
 - An argument with the old name `agent_trigger` is refused. Stored records with it are read.
 - `harness::read-pipe` is new. It is internal: it reads the stream that a reply comes in.
-- `message` of `harness::send` has no type in the schema. It is checked when it comes.
 - `harness::function::call` answers with one record, whose fields are absent when they don't apply.
 - Traces get `iii.session.id`, `iii.message.id` and the `iii.tag.*` of a step as baggage. The span of the step itself does not carry them as its own attributes.
 - Fields that a later harness wrote into a project stay in the file, and are left out of the answers.

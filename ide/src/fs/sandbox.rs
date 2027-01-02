@@ -366,6 +366,7 @@ mod tests {
                     code: "S214".into(),
                     message: "directory not empty".into(),
                     stacktrace: None,
+                    details: None,
                 })
             }
         }
@@ -394,6 +395,7 @@ mod tests {
                     code: "invocation_failed".into(),
                     message: "handler error: S211: not found".into(),
                     stacktrace: None,
+                    details: None,
                 })
             }
         }

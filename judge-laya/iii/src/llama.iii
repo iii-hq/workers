@@ -3,35 +3,35 @@
 
 const NO_LLAMA = "llama.cpp can not be called from iii yet"
 
+enum NoModel { NotLoaded { why: String } says "${why}" }
+
+/// The models that are open, the default first.
+fn opened(): ModelCard[] = []
 /// Opens the checkpoints of `options()`: those of `REPO` at `REVISION` from the Hugging Face Hub, or what
 /// `III_LAYA_CHECKPOINT_DIR` and `III_LAYA_GGUF` name.
-fn load_models(): Loaded[] throws NoModel {
+fn load_models(): ModelCard[] throws NoModel {
   for model in options().models { log.info("loading laya checkpoint", { model, revision: REVISION }) }
   throw NotLoaded { why: NO_LLAMA }
 }
 /// Frees what `load_models` opened.
 fn release_models() {}
 /// Passes of up to `batch_questions` rows, each row a `sequence`, which give the scores at its marks, divided by the
-/// `temperature` of its question. It ends when the call does, between two passes.
-fn forward(id: String, jobs: Job[]): Scored[] throws NoModel | Trouble {
-  going(id)
+/// `temperature` of its question.
+fn forward(jobs: Job[]): Scored[] throws NoModel | Misfit {
   throw NotLoaded { why: NO_LLAMA }
 }
 /// `logits`: one for each option, of each question. `tokens`: what the model read.
 type Scored = { logits: Float[][], tokens: Int }
 /// What its card says.
-fn card_of(name: String, a: Agent, revision: String): Loaded = {
+fn card_of(name: String, a: Agent, revision: String): ModelCard = {
   name,
-  revision,
+  release_date: revision,
   description: "laya ${name} checkpoint (${a.encoder}), running in-process",
-  context_window: Some(u32(a.max_len.or(512))),
+  context_window: Some(a.max_len.or(512)),
 }
 
 test "without llama.cpp nothing is made up" {
-  const e = asked({ q: { type: "noul", instructions: "Is it?" } })
-  const r = judged(None, None, 1000, None, [e])
-  expect r ?> { NotJudged { code, http_status: _, provider_error: _, retry_after_ms, stats } => code == ProviderUnavailable && retry_after_ms != None && stats.attempts == 0, _ => false }
-  const l = listed(1000, None)
-  expect l ?> { NotListed { code, http_status: _, provider_error: _, retry_after_ms: _, stats: _ } => code == ProviderUnavailable, _ => false }
+  expect load() throws NotLoaded
+  expect run(None, []) == NotOpen {}
   expect card_of("laya", { encoder: "ModernBERT" }, REVISION).description == "laya laya checkpoint (ModernBERT), running in-process"
 }

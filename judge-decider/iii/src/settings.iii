@@ -21,7 +21,6 @@ type Window = U32 where it >= 512 && it <= 262144
 type Parallel = U32 where it >= 1 && it <= 64
 
 const WORKER = "judge-decider"
-const PROVIDER = "decider"
 
 /// The settings of a model count from the start on.
 type Options = { threads: U32, gpu_layers: U32?, context_tokens: U32, parallel: U32 }
@@ -29,7 +28,6 @@ resource AtStart = memory<Options>() aside
 fn options(): Options = AtStart.get("").or(Options { threads: config.threads, gpu_layers: config.gpu_layers, context_tokens: config.context_tokens, parallel: config.parallel_questions })
 fn start() {
   AtStart.set("", options())
-  spawn look_after_always()
-  spawn find_hub()
+  say_here()
   log.info("judge-decider ready")
 }

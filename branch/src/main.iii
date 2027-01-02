@@ -1,0 +1,330 @@
+// A branch is a place to try something on the live system. The engine sends each call of a branch where it belongs (`branches.iii` there), Compose
+// starts the copies of workers, `state` keeps what was done and `queue` makes it real. This worker knows which branches there are, and the rules.
+
+/// What may be different from worker to worker.
+config "Branches" {
+  /// Functions that reach the outside world, which nobody can copy, such as `mail::send`, or `mail::*` for all of a worker. In a branch such a call is only written down, and gets `answer`.
+  hold: Hold[] = [],
+  /// Workers whose copies start with nothing, because what they keep is work on its way.
+  empty: String[] = ["queue"],
+  /// Workers that are never copied.
+  never: String[] = ["branch", "compose", "configuration"],
+}
+type Hold = { function: String, answer: Json? }
+
+enum Status { Open "open", Checking "checking", Merging "merging", Merged "merged", Dropped "dropped" }
+/// A branch. `workers`: those that it has copies of. `trouble`: why it is not real yet, or not as it was seen.
+type Branch = { name: String, status: Status, note: String, opened_ms: Int, workers: String[], trouble: String? }
+type Fault = { code: String, message: String }
+/// What a call gave: an answer, or an error.
+type Outcome = { answer: Json?, error: Fault? }
+/// A call that came into a branch, in the order in which they came. Without `outcome` nobody knows how it ended.
+type Call = { n: Int, function: String, payload: Json, outcome: Outcome? }
+/// A call to the outside world that did not go out.
+type Held = { function: String, payload: Json }
+/// A call that did not run in the branch, and why.
+type Refused = { function: String, why: String }
+
+enum BranchError {
+  NoBranch "BRANCH_NOT_FOUND" { branch: String } says "there is no branch ${branch}"
+  Gone "BRANCH_GONE" { branch: String, status: String } says "the branch ${branch} is over: it was ${status}"
+  Busy "BRANCH_BUSY" { branch: String, status: String } says "the branch ${branch} is ${status} at the moment"
+  BadName "INVALID_NAME" { name: String } says "`${name}` is no name for a branch: take up to 40 small letters, digits and `-`, and begin with a letter"
+  NameTaken "BRANCH_EXISTS" { branch: String } says "there is a branch ${branch} already"
+  NoCopy "NO_COPY" { worker: String, why: String } says "${worker} can not be copied: ${why}"
+  Unfinished "CALL_NOT_FINISHED" { n: Int, function: String } says "nobody knows how call ${n} ended, ${function}: throw this branch away and begin again"
+  Incomplete "NOT_ALL_RAN" { function: String, why: String } says "something in this branch called ${function}, which did not run there: ${why}. So nobody has seen what the calls of this branch do, and it can not be merged"
+  GoesOut "MOVED" { was: String, now: String } says "the calls would send out ${now} now, and in the branch it was ${was}. Nothing was merged"
+  Moved "MOVED" { n: Int, function: String, was: String, now: String } says "call ${n}, ${function}, gave ${was} in the branch and gives ${now} now"
+}
+
+// ── what is kept, in `state`
+
+const ALL = "branches"
+fn calls_scope(b: String): String = "branch-calls-${b}"
+fn held_scope(b: String): String = "branch-held-${b}"
+fn refused_scope(b: String): String = "branch-refused-${b}"
+const CHECK = "-check-"
+
+fn kept(scope: String, key: String): Json = call("state::get", { scope, key })
+fn keep(scope: String, key: String, value: Json) { call("state::set", { scope, key, value }) }
+fn branch_row(name: String): Branch? = kept(ALL, name).read<Branch>()
+fn known(name: String): Branch throws BranchError = branch_row(name) ?> { Some(b) => b, None => throw NoBranch { branch: name } }
+fn is_over(b: Branch): Bool = b.status == Merged || b.status == Dropped
+fn still(name: String): Branch throws BranchError {
+  const b = known(name)?
+  if is_over(b) { throw Gone { branch: name, status: word(b.status) } }
+  return b
+}
+fn word(s: Status): String { const j: Json = s
+  return j.string().or("") }
+/// Changes a branch that is in one of these states, whoever else does so at the same time.
+fn change(name: String, from: Status[], to: (Branch) => Branch): Branch {
+  while true {
+    const was = kept(ALL, name)
+    const b = was.read<Branch>() ?> { Some(b) => b, None => throw NoBranch { branch: name } }
+    if !from.contains(b.status) { throw Busy { branch: name, status: word(b.status) } }
+    const is = to(b)
+    const r: Json = call("state::compare-and-set", { scope: ALL, key: name, expected: was, value: is, durable: true })
+    if r.bool_at("swapped").or(false) { return is }
+  }
+}
+fn entries<T>(scope: String): T[] {
+  let out: T[] = []
+  let cursor: String? = None
+  while true {
+    const page: Json = call("state::entries", nothing().and("scope", scope).and("limit", 500).also("cursor", cursor))
+    for e in page.items_at("entries") { e.get("value").then(v => v.read<T>()) ?> { Some(v) => out.push(v), None => {} } }
+    cursor = page.text_at("next_cursor")
+    if cursor == None { return out }
+  }
+}
+fn drop_scope(scope: String) {
+  const r: Json = call("state::list_keys", { scope })
+  for k in r.items_at("keys") { call("state::delete", { scope, key: k.string().or("") }) }
+}
+fn nothing(): Json = {}
+/// A key that comes after all earlier ones.
+fn in_order(): String {
+  const n = Numbers.get("").or(0) + 1
+  Numbers.set("", n)
+  return "${now()}-${numbered(n % 1000000)}"
+}
+fn numbered(n: Int): String { const t = "${1000000 + n}"
+  return t.slice(1, t.len()) }
+
+// ── working in a branch
+
+/// Opens a branch. Without a name it gets one.
+export fn open(name: String?, note: String = ""): Branch throws BranchError {
+  const n = name.or("b${uuid().slice(0, 8)}")
+  if !n.matches("^[a-z][a-z0-9-]{0,39}$") || n.contains(CHECK) { throw BadName { name: n } }
+  return start_branch(n, note)
+}
+fn start_branch(name: String, note: String): Branch throws BranchError {
+  const b = Branch { name, status: Open, note, opened_ms: now(), workers: [], trouble: None }
+  const r: Json = call("state::compare-and-set", { scope: ALL, key: name, value: b, durable: true })
+  if !r.bool_at("swapped").or(false) { throw NameTaken { branch: name } }
+  return b
+}
+/// Calls a function inside of a branch, as if the branch were the live system. The answer is the one of the function, or its error.
+export fn run(branch: String, function: String, payload: Json): Outcome throws BranchError {
+  const b = still(branch)?
+  if b.status != Open { throw Busy { branch, status: word(b.status) } }
+  const n = next_number(branch)
+  // It is written down first, so a merge knows when one is missing.
+  const c = Call { n, function, payload, outcome: None }
+  keep(calls_scope(branch), numbered(n), c)
+  const outcome = made_in(branch, function, payload)
+  keep(calls_scope(branch), numbered(n), { ..c, outcome: Some(outcome) })
+  return outcome
+}
+fn made_in(branch: String, function: String, payload: Json): Outcome = call(function, payload) with { baggage: { "iii.branch": branch }, timeout: 120000 } ?> { Ok(answer) => gave(answer), Err(e) => failed(e.code, e.message) }
+fn made_live(function: String, payload: Json): Outcome = call(function, payload) with { timeout: 120000 } ?> { Ok(answer) => gave(answer), Err(e) => failed(e.code, e.message) }
+fn gave(answer: Json): Outcome = { answer: Some(answer), error: None }
+fn failed(code: String, message: String): Outcome = { answer: None, error: Some({ code, message }) }
+/// The last number of a branch, as long as this process runs.
+resource Numbers = memory<Int>() aside
+fn next_number(b: String): Int {
+  if Numbers.get(b) == None {
+    const all: Call[] = entries(calls_scope(b))
+    const last = all.map(c => c.n).max().or(0)
+    if Numbers.get(b) == None { Numbers.set(b, last) }
+  }
+  const n = Numbers.get(b).or(0) + 1
+  Numbers.set(b, n)
+  return n
+}
+
+/// The branches that there are.
+export fn list(): Branch[] {
+  const all: Branch[] = entries(ALL)
+  return all.filter(b => !b.name.contains(CHECK))
+}
+
+/// What somebody sees before they say yes: what was done, what would go out, and what is different in the copies.
+type View = { branch: Branch, calls: Call[], held: Held[], refused: Refused[], changes: Change[] }
+/// Something that a copy keeps otherwise than the live worker. Without `was` it is new, and without `now` it is gone.
+type Change = { worker: String, what: String, was: Json?, now: Json? }
+/// Shows what was done in a branch, and what it changed
+export fn show(branch: String): View throws BranchError {
+  const b = known(branch)?
+  const files: Change[] = if is_over(b) || b.workers.is_empty() { [] } else { call("compose::copy-changes", { namespace: "branch-${branch}" }) with { timeout: 30000 } }
+  const records = if is_over(b) || !b.workers.contains("state") { [] } else { changed_records("branch-${branch}") }
+  return { branch: b, calls: entries(calls_scope(branch)), held: entries(held_scope(branch)), refused: entries(refused_scope(branch)), changes: files.concat(records) }
+}
+/// What `state` has otherwise in a branch than the live system has now.
+fn changed_records(namespace: String): Change[] {
+  const scopes = scopes_in(namespace).concat(scopes_in("default")).unique().filter(s => !s.starts_with("iii-job") && !s.starts_with("branch")).sorted()
+  return scopes.map(s => changed_in(s, records(s, namespace), records(s, "default"))).flat()
+}
+fn changed_in(scope: String, is: Map<String, Json>, was: Map<String, Json>): Change[] = was.keys().concat(is.keys()).unique().filter(k => is.get(k) != was.get(k)).map(k => Change { worker: "state", what: "${scope} ${k}", was: was.get(k), now: is.get(k) })
+fn scopes_in(namespace: String): String[] {
+  const r: Json = call("state::list_groups", {}) with { namespace }
+  return r.items_at("groups").map(g => g.string()).compact()
+}
+fn records(scope: String, namespace: String): Map<String, Json> {
+  let out: Map<String, Json> = map()
+  let cursor: String? = None
+  while true {
+    const page: Json = call("state::entries", nothing().and("scope", scope).and("limit", 500).also("cursor", cursor)) with { namespace }
+    for e in page.items_at("entries") { out.set(e.text_at("key").or(""), e.get("value").or(null)) }
+    cursor = page.text_at("next_cursor")
+    if cursor == None { return out }
+  }
+}
+
+// ── the engine asks for a copy
+
+type Entered = { workers: String[], held: Kept? }
+type Kept = { answer: Json? }
+/// The engine asks this before a call of a branch runs that could change something, and when it meets a branch for the first time.
+export fn enter(branch: String, function_id: String?, data: Json?, refused: String?): Entered throws BranchError {
+  const b = still(branch)?
+  const f = function_id ?> { Some(f) => f, None => { return { workers: b.workers, held: None } } }
+  refused ?> { Some(why) => {
+    no_way(branch, f, why)
+    return { workers: b.workers, held: None }
+  }, None => {} }
+  config.hold.find(h => h.function == f || h.function.ends_with("*") && f.starts_with(h.function.slice(0, h.function.len() - 1))) ?> { Some(h) => {
+    keep(held_scope(branch), in_order(), Held { function: f, payload: data.or(null) })
+    return { workers: b.workers, held: Some({ answer: h.answer }) }
+  }, None => {} }
+  return copied(b, f) ?> {
+    Ok(workers) => { workers, held: None }
+    Err(e) => {
+      no_way(branch, f, e.message)
+      throw e
+    }
+  }
+}
+fn no_way(branch: String, function: String, why: String) { keep(refused_scope(branch), in_order(), Refused { function, why }) }
+fn copied(b: Branch, f: String): String[] throws BranchError {
+  const branch = b.name
+  const info: Json = call("engine::functions::info", { function_id: f })
+  const worker = info.text_at("worker_name").or("")
+  if worker == "" || config.never.contains(worker) { throw NoCopy { worker: if worker == "" { f } else { worker }, why: "a branch never has one of it" } }
+  using t = turn("${branch} ${worker}") then t.give()
+  const namespace = "branch-${branch}"
+  call("compose::copy", { worker, namespace, empty: config.empty.contains(worker) }) with { timeout: 50000 } ?> { Ok(_) => {}, Err(e) => throw NoCopy { worker, why: e.message } }
+  const is = if b.workers.contains(worker) { b } else { change(branch, [Open, Checking], b => { ..b, workers: b.workers.concat([worker]).unique() })? }
+  for n in 0..600 {
+    const there: Bool = call("engine::functions::info", { function_id: f, namespace }) ?> { Ok(_) => true, Err(_) => false }
+    if there { return is.workers }
+    sleep(min(1 + n, 50))
+  }
+  throw NoCopy { worker, why: "its copy started and does not serve ${f}" }
+}
+
+// ── a branch becomes real, or goes
+
+/// Throws a branch away, with all that it changed.
+export fn drop(branch: String): Branch throws BranchError {
+  const b = change(branch, [Open, Checking], b => { ..b, status: Dropped })?
+  clear(b)
+  return b
+}
+fn clear(b: Branch) {
+  call("compose::drop-copies", { namespace: "branch-${b.name}" }) with { timeout: 30000 } ?> { Ok(_) => {}, Err(e) => log.warn("the copies of a branch are still there", { branch: b.name, why: e.message }) }
+  if b.name.contains(CHECK) {
+    drop_scope(held_scope(b.name))
+    drop_scope(refused_scope(b.name))
+    call("state::delete", { scope: ALL, key: b.name })
+  }
+}
+/// Makes a branch real. Its calls are made once more, first on a fresh copy of how things are now. When one of them gives something else there than
+/// in the branch, nothing happens and the error says what. Then they are made on the live system, as a job that goes on until it is done and makes none of them twice.
+/// Whoever calls this answers for it, so a person looks at `branch::show` before.
+export fn merge(branch: String): Branch throws BranchError {
+  const b = change(branch, [Open, Merging], b => if b.status == Merging { b } else { { ..b, status: Checking, trouble: None } })?
+  if b.status == Checking {
+    check(branch) ?> { Ok(_) => {}, Err(e) => {
+      change(branch, [Checking], b => { ..b, status: Open, trouble: Some(e.message) })
+      throw e
+    } }
+    change(branch, [Checking], b => { ..b, status: Merging })?
+  }
+  last("branch::apply", { branch }, "merge ${branch}")
+  return known(branch)?
+}
+fn check(branch: String) throws BranchError {
+  const all: Call[] = entries(calls_scope(branch))
+  all.find(c => c.outcome == None) ?> { Some(c) => throw Unfinished { n: c.n, function: c.function }, None => {} }
+  const real = all.filter(c => ran(c))
+  // What a call of the branch itself asked for and did not get is left out. What was missing further down is not known to those who look.
+  let missing: Refused[] = entries(refused_scope(branch))
+  for c in all.filter(c => !ran(c)) { missing.find(m => m.function == c.function) ?> { Some(m) => { missing = missing.without_one(m) }, None => {} } }
+  missing.get(0) ?> { Some(m) => throw Incomplete { function: m.function, why: m.why }, None => {} }
+  const again = start_branch("${branch}${CHECK}${uuid().slice(0, 8)}", "how ${branch} would go now")?
+  using _ = again.name then clear_check(again.name)
+  for c in real { same(c, made_in(again.name, c.function, c.payload))? }
+  // Jobs can still be on their way there.
+  const was = going_out(branch)
+  for _ in 0..100 {
+    if going_out(again.name) == was { return }
+    sleep(50)
+  }
+  throw GoesOut { was: was.join(", "), now: going_out(again.name).join(", ") }
+}
+fn without_one(all: Refused[], m: Refused): Refused[] {
+  const at = all.index_of(m).or(0)
+  return all.slice(0, at).concat(all.slice(at + 1, all.len()))
+}
+fn ran(c: Call): Bool = c.outcome.then(o => o.error).map(e => e.code) != Some("NOT_IN_BRANCH")
+fn going_out(branch: String): String[] {
+  const all: Held[] = entries(held_scope(branch))
+  return all.map(h => "${h.function} ${h.payload.canonical()}").sorted()
+}
+fn clear_check(name: String) { branch_row(name) ?> { Some(b) => clear(b), None => {} } }
+fn same(c: Call, now: Outcome) throws BranchError {
+  const was = c.outcome.or({ answer: None, error: None })
+  if shown(was) != shown(now) { throw Moved { n: c.n, function: c.function, was: shown(was), now: shown(now) } }
+}
+fn shown(o: Outcome): String = o.error ?> { Some(e) => "the error ${e.code}", None => o.answer.or(null).canonical() }
+
+/// The job of a merge. The engine saves what each call gives, also those that they make, so the next try goes on where the last one stopped.
+export fn apply(branch: String): Int throws BranchError {
+  const b = known(branch)?
+  if b.status != Merging { return 0 }
+  let trouble: String? = None
+  const all: Call[] = entries(calls_scope(branch))
+  for c in all.filter(c => ran(c)) {
+    const now = made_live(c.function, c.payload)
+    const expected = c.outcome.then(o => o.error) != None
+    // One that went well before and does not now may go well in the next try.
+    if now.error != None && !expected { same(c, now)? }
+    same(c, now) ?> { Ok(_) => {}, Err(e) => { trouble = trouble.or_some(e.message) } }
+  }
+  const is = change(branch, [Merging, Merged], b => { ..b, status: Merged, trouble })?
+  clear(is)
+  return all.len()
+}
+fn or_some(a: String?, b: String): String? = if a == None { Some(b) } else { a }
+/// A durable call, which iii has no word for yet: a message for the queue, with the id of a job in its baggage (PROTOCOL.md of the engine).
+fn last(function: String, payload: Json, key: String) {
+  const job = "${function}\n${key}".sha256().hex().slice(0, 32)
+  const at = kept("iii-jobs-${job.slice(0, 2)}", job)
+  if at != null { return }
+  call("queue::define", { queue: function, config: { max_retries: 20, backoff_ms: 200, timeout_ms: 600000 } })
+  call("engine::queue::enqueue", { queue: function, function_id: function, data: payload, messageReceiptId: job, baggage: "iii.job=${job},iii.job.key=${job},iii.job.deep=1", durable: true })
+}
+
+fn start() { spawn tidy() }
+/// What an earlier run of this worker left behind: a check that nobody waits for any more.
+fn tidy() {
+  while true {
+    const all: Branch[]? = every_branch() ?> { Ok(all) => Some(all), Err(_) => None }
+    for b in all.or([]) { tidied(b) ?> { Ok(_) => {}, Err(e) => log.warn("a branch could not be tidied up", { branch: b.name, why: e.message }) } }
+    if all != None { return }
+    sleep(100)
+  }
+}
+fn every_branch(): Branch[] = entries(ALL)
+fn tidied(b: Branch) {
+  if b.name.contains(CHECK) { clear(b) } else if b.status == Checking { change(b.name, [Checking], b => { ..b, status: Open }) }
+}
+
+test "a number keeps its place in the order of texts" {
+  expect numbered(7) == "000007"
+  expect numbered(12) > numbered(9)
+}

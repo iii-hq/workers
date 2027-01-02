@@ -272,7 +272,7 @@ fn forbidden_name(id: String, whole: Bool, gated: Bool): String? {
   if (whole && id.contains("::terminal::")) || id.starts_with("shell::pty::") || id.starts_with("shell::ui-state::") || id.ends_with("::ui-content") || id.ends_with("::native-ui") || id.starts_with("ui-runtime::") || SCREENS.contains(id) {
     return Some("terminal and console UI functions are not supported in a pipe — steps run with worker authority, which would bypass the agent-level deny on them")
   }
-  if id.starts_with("shell::scm::") || id.starts_with("github::webhooks::") || id.starts_with("ade::conversations::") || DENIED.contains(id) {
+  if id.starts_with("shell::scm::") || id.starts_with("shell::program::") || id.starts_with("github::webhooks::") || id.starts_with("ade::conversations::") || DENIED.contains(id) {
     return Some("the agent policy denies this function, so it is not supported in a pipe — steps run with worker authority, which would bypass that deny")
   }
   return None
@@ -280,7 +280,7 @@ fn forbidden_name(id: String, whole: Bool, gated: Bool): String? {
 
 fn is_forbidden(id: String): Bool = forbidden_step(id, true) != None
 test "what a step may not be" {
-  for id in ["state::claim-namespace", "harness::state::get", "provider::openai-codex::auth::status", "mac::secrets::resolve", "a:::shell::config-status", "session::append", "x::on-change", "fp::pipe", "fp::batch", "github::accounts::credential", "workflow::start"] { expect is_forbidden(id) }
+  for id in ["state::claim-namespace", "harness::state::get", "provider::openai-codex::auth::status", "mac::secrets::resolve", "a:::shell::config-status", "session::append", "x::on-change", "fp::pipe", "fp::batch", "github::accounts::credential", "workflow::start", "shell::program::open", "mac::shell::program::open"] { expect is_forbidden(id) }
   for id in ["state::get", "state::set", "state::claim-namespace-info", "router::provider::list", "mac::router::models::list", "session::get-attachment", "secrets::list", "kanban::release::ship", "shell::exec", "browser::fetch", "another-worker::state::get", "onward::go"] { expect !is_forbidden(id) }
 }
 test "only a gate closes the database" {

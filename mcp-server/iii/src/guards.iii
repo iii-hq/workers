@@ -11,15 +11,35 @@ fn flag_in(name: String, raw: String): Bool throws Unfit = raw ?> {
 fn without_rbac(): Bool throws Unfit = flag_in(RBAC_ENV, env("III_MCP_DANGEROUSLY_RUN_WITHOUT_RBAC").or(""))
 fn public_http(): Bool throws Unfit = flag_in(PUBLIC_ENV, env("III_MCP_DANGEROUSLY_ALLOW_PUBLIC_HTTP").or(""))
 
+/// The limits that `engine::fx::check` says this worker has, in short. The sets of a scope add up, and every scope holds.
+fn limits_in(held: Heard): String? {
+  const scopes = held ?> { Said { value } => value.items_at("scopes"), Refused { why: _ } => [] }
+  const all = scopes.map(s => s.items_at("allowed_effects").map(e => set_text(e))).map(s => if s.len() == 1 { s[0] } else { s.map(t => "(${t})").join(" or ") })
+  return if all.is_empty() { None } else { Some(all.join(", and also ")) }
+}
+fn set_text(set: Json): String {
+  const effects = set.get("effects").or(null).also("unknown effects", set.get("unknown"))
+  const each = ["read", "write", "delete", "connects", "io", "unknown effects"].flat_map(k => effects.get(k).or(null) ?> {
+    Text(s) => ["${k}: ${s}"]
+    List(l) if !l.is_empty() => ["${k}: ${l.map(x => x.string().or("")).join(", ")}"]
+    Bool(true) => [k]
+    _ => []
+  })
+  return ["grade ${word_of(set, "grade")} or better"].concat(each).join("; ")
+}
 /// Whether this connection goes through rbac-proxy, which answers the question itself. `dangerous`: start also without.
-fn mode_for(probe: Heard, dangerous: Bool, url: String): { mode: Mode, warning: String?, note: String? } throws Unfit {
+fn mode_for(probe: Heard, dangerous: Bool, url: String, limits: String? = None): { mode: Mode, warning: String?, note: String? } throws Unfit {
   const policy = probe ?> {
     Said { value } if value.get("proxied") == Some(true) => value.get("policy").or(null)
     Refused { why } if !said_by(why).contains("function_not_found") && !said_by(why).contains("FUNCTION_NOT_FOUND") =>
       throw Unfit { why: "mcp-server: refusing to start: could not check for rbac-proxy at ${url} (rbac-proxy::session: ${said_by(why)}). Is the engine (or rbac-proxy) running?" }
     _ => {
       if !dangerous { throw Unfit { why: NOT_PROXIED.replace("{url}", url) } }
-      return { mode: Dangerous, warning: Some("mcp-server: WARNING: running WITHOUT RBAC (${RBAC_ENV}=true) against ${url}.\n  Every MCP client can call every function on this engine."), note: None }
+      const begin = "mcp-server: WARNING: running WITHOUT RBAC (${RBAC_ENV}=true) against ${url}.\n  "
+      return limits ?> {
+        Some(l) => { mode: Limited { limits: l }, warning: Some("${begin}The engine holds every call of an MCP client to the limits of this worker: ${l}."), note: None }
+        None => { mode: Dangerous, warning: Some("${begin}Every MCP client can call every function on this engine."), note: None }
+      }
     }
   }
   const open = policy.get("expose_functions").or(null).items().any(r => r ?> { Text(s) => ["match(\"*\")", "match('*')"].contains(s.trim()), _ => r.get("match") == Some("*") }) && policy.get("auth_function") != Some(true)
@@ -80,6 +100,16 @@ test "it starts behind rbac-proxy, or when somebody says that it may do without"
   const guarded: Json = { expose_functions: [{ match: "*" }], auth_function: true }
   expect mode_for(Said { value: { proxied: true, policy: guarded } }, false, url) == { mode: Proxied { policy: guarded }, warning: None, note: None }
   for bad in ["yes", "TRUE", "0", " "] { expect flag_in("X", bad) throws Unfit }
+}
+test "the limits that the engine holds this worker to" {
+  const set: Json = { name: "a", grade: "declared", effects: { read: "all", write: ["ide", "lang"], delete: [], io: true }, unknown: ["a::b"] }
+  const bare: Json = { name: "b", grade: "proven", effects: {} }
+  const said = "grade declared or better; read: all; write: ide, lang; io; unknown effects: a::b"
+  expect limits_in(Said { value: { scopes: [{ allowed_effects: [set] }] } }) == Some(said)
+  expect limits_in(Said { value: { scopes: [{ allowed_effects: [set, bare] }, { allowed_effects: [bare] }] } }) == Some("(${said}) or (grade proven or better), and also grade proven or better")
+  expect limits_in(Said { value: { scopes: [] } }) == None && limits_in(LATE) == None
+  const d = mode_for(Refused { why: { code: "function_not_found", message: "no" } }, true, "ws://127.0.0.1:49134", Some(said))
+  expect d.mode == Limited { limits: said } && d.warning.or("").contains(said) && !d.warning.or("").contains("every function")
 }
 test "only an http worker of this machine serves it" {
   for h in ["127.0.0.1", "127.9.9.9", "localhost", "::1", "[::1]"] { expect bind_for(Said { value: { host: h } }, false, "/mcp", []) == Serve { warning: None } }

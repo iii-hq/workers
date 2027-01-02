@@ -187,6 +187,7 @@ mod tests {
             code: "S215".to_string(),
             message: "jail/denylist".to_string(),
             stacktrace: None,
+            details: None,
         });
         let (outcome, code) = classify(&result);
         assert_eq!(outcome, OUTCOME_ERROR);

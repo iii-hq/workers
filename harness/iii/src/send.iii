@@ -1,12 +1,14 @@
 // harness::send: from a message to the turn that answers it.
 
 const SEND_ID = "harness::send"
+/// A text, or a whole message: with files, or of another role than `user`.
+enum Incoming by fields { Words(String), Whole { role: String, content: Json, timestamp: Int?, custom_type: String?, display: String?, details: Json? } }
 /// Entry point: ensure the session, persist the incoming message, and kick off a turn; returns fast (or merges into a running turn).
 export fn send(
   /// Omit to create a new session.
   session_id: String?,
   /// The incoming user message text.
-  message: Json,
+  message: Incoming,
   /// Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.
   model: String?,
   /// The model's group: the `provider` of its `harness::harnesses::models` row. Omit to let the model id pick it.
@@ -20,10 +22,11 @@ export fn send(
   harness: String?,
   ..
 ): SendResponse throws HarnessError metadata { internal: true } execution { in_order } {
-  const r = SendRequest { session_id, message, model, provider, idempotency_key, session, options, harness }
+  const said: Json = message
+  const r = SendRequest { session_id, message: said, model, provider, idempotency_key, session, options, harness }
   const sent_at = now()
   const person = is_person(r)
-  const answer = if person && !is_spoken(r) { filled(message_text(message)) } else { None }
+  const answer = if person && !is_spoken(r) { filled(message_text(said)) } else { None }
   const done = routed(r, { channel: Direct, holds_lock: false, ask_key: false, written_at: if person { Some(tick()) } else { None } })
   answer ?> { Some(text) => settle_cards(done, sent_at, text) with { wait: false }, None => {} }
   return done

@@ -42,11 +42,13 @@ fn follow_program(launch: String, program: String, args: String[], variables: Ma
 }
 /// Notes what it says, until it is over.
 fn listen_to(launch: String, program: String, args: String[], variables: Map<String, String>, input: String?) {
-  for s in programs::open({ name: launch, program, args, env: variables, input, error_lines: true, errors_kept: 0 }) {
-    s ?> {
-      Opened { pid } => note_launch(launch, l => { ..l, up: true, pid })
-      ErrorLine { text } => note_launch(launch, l => if l.listened && l.words.len() < MOST_WORDS { { ..l, words: "${l.words}${text}\n" } } else { l })
-      Ended { how } => note_launch(launch, l => { ..l, up: true, how: Some(how) })
+  const said = programs::open({ name: launch, program, args, env: variables, input, error_lines: true, errors_kept: 0 })?
+  while true {
+    said.next()? ?> {
+      None => return
+      Some(Opened { pid }) => note_launch(launch, l => { ..l, up: true, pid })
+      Some(ErrorLine { text }) => note_launch(launch, l => if l.listened && l.words.len() < MOST_WORDS { { ..l, words: "${l.words}${text}\n" } } else { l })
+      Some(Ended { how }) => note_launch(launch, l => { ..l, up: true, how: Some(how) })
       _ => {}
     }
   }

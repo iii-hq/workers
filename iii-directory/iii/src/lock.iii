@@ -16,7 +16,7 @@ const NO_KITS = KitsLock { version: 1, kits: None, removed: None }
 
 fn lock_from(text: String): KitsLock throws DirectoryError {
   if text.trim() == "" { return NO_KITS }
-  const all = yaml_in(text) ?> { Ok(v) => v, Err(NotYaml { why, line }) => throw refused("invalid kits.lock: ${why} at line ${line}") }
+  const all = text.yaml() ?> { Some(v) => v, None => throw refused("invalid kits.lock: line ${text.yaml_fault().or(1)} is no YAML") }
   const lock = all.read<KitsLock>() ?> { Some(l) => l, None => throw refused("invalid kits.lock: ${all.misread<KitsLock>().or("it does not fit")}") }
   if lock.version != 1 { throw refused("kits.lock version ${lock.version} is not supported (expected 1)") }
   return lock

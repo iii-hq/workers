@@ -1,0 +1,36 @@
+// An evaluation for a model: everything in it as text, in the spelling that the model was trained on.
+
+/// How a judge wants the JSON in a state, in instructions, and in what stands for an option.
+export type Words = { state: Spelling?, instructions: Spelling?, options: Spelling? }
+/// `is_list`: the state is a list, as a conversation is.
+export type Told = { id: String, state: String, is_list: Bool, questions: ToldQuestion[] }
+export type ToldQuestion = { id: String, kind: Kind, instructions: String?, options: ToldOption[] }
+export enum Kind { IsNoul "noul", IsChoice "choice", IsScore "score" }
+/// `name`: `false` and `true`, in this order, the name of an option, or the number of a level. `about`: what stands for it, and
+/// None for null. `given` says whether anything does, null too.
+export type ToldOption = { name: String, about: String?, given: Bool }
+
+fn told(e: Evaluation, w: Words): Told throws Never = {
+  id: e.id,
+  state: spell(e.state, w.state.or({})),
+  is_list: e.state ?> { List(_) => true, _ => false },
+  questions: e.questions.entries().map(q => told_question(q.key, q.value, w)),
+}
+fn told_question(id: String, q: Question, w: Words): ToldQuestion {
+  const of = q ?> {
+    Noul { instructions, criteria } => { kind: IsNoul, instructions, options: ["false", "true"].map(n => option(n, w, criteria.then(c => c.get(n)))) }
+    Choice { instructions, criteria } => { kind: IsChoice, instructions, options: criteria.entries().map(c => option(c.key, w, Some(c.value))) }
+    Score { instructions, criteria } => { kind: IsScore, instructions, options: criteria.indexed().map(l => option("${l.index}", w, Some(l.value))) }
+  }
+  return { id, kind: of.kind, instructions: of.instructions.filter(j => j != null).map(j => spell(j, w.instructions.or({}))), options: of.options }
+}
+fn option(name: String, w: Words, j: Json?): ToldOption = { name, about: j.filter(j => j != null).map(j => spell(j, w.options.or({}))), given: j != None }
+
+test "an evaluation as text" {
+  const e = Evaluation { ..asked({ a: { type: "noul", instructions: { b: 1 }, criteria: { "true": null } }, b: { type: "choice", criteria: { x: "y" } }, c: { type: "score", criteria: ["low", { at: 2 }] } }), state: ["hi"] }
+  const t = told(e, { options: Some({ quoted: true }) })
+  expect t.state == "[\"hi\"]" && t.is_list && t.questions.map(q => q.id) == ["a", "b", "c"]
+  expect t.questions[0].instructions == Some("{\"b\": 1}") && t.questions[0].options == [{ name: "false", about: None, given: false }, { name: "true", about: None, given: true }]
+  expect t.questions[1].options == [{ name: "x", about: Some("\"y\""), given: true }]
+  expect t.questions[2].options.map(o => o.about) == [Some("\"low\""), Some("{\"at\": 2}")]
+}
