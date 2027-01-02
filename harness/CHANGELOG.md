@@ -272,6 +272,8 @@
   `session::get-attachment` and `fp::get` as well: the pipe that `how_to_read` gives for a file
   starts with them, and goes on with what reads it (`pdf::to-markdown`, `shell::exec`). A policy
   that allows `*` and denies some functions needs no change.
+- **A message handed to an agent from the team chat isn't the person's own.** What
+  `chat-client::agent::give` sends no longer counts as something the person typed.
 - **A `coder::scaffold-worker` inside another call counts as `compose::add` too**, as it does when
   the agent calls it itself: it starts the worker it writes. Where the conversation may not call
   `compose::add`, the pipe or the batch is refused, and the refusal says to write `start: false`
