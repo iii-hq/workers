@@ -98,3 +98,26 @@ async fn no_message_until_goose_confirms_approve() {
         s.manager.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn a_running_goose_must_confirm_approve_again() {
+    let answers = json!([{"result":list("approve")},{"result":list("auto")}]);
+    let (_dir, s) = goose(answers).await;
+    assert_eq!(send(&s, "one", "manual").await["status"], "completed");
+    let second = send(&s, "two", "manual").await;
+    assert_eq!(second["status"], "failed", "{second}");
+    let calls: Vec<_> = s
+        .methods()
+        .into_iter()
+        .filter(|m| matches!(m.as_str(), "session/set_config_option" | "session/prompt"))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "session/set_config_option",
+            "session/prompt",
+            "session/set_config_option"
+        ]
+    );
+    s.manager.shutdown().await;
+}

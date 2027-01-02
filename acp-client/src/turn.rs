@@ -1878,6 +1878,10 @@ impl Turn {
         // The chat's mode, where the agent keeps its own and only has to fit.
         let fits = chat.filter(|_| keeps);
         let goose_asks = habits.is_goose() && self.begun.is_some_and(|b| b.by_chat);
+        if goose_asks {
+            // A change in Goose's terminal need not reach a running client.
+            live.written.remove("mode");
+        }
         if goose_asks && (follows.is_none() || !live.values.is_config_option("mode")) {
             return Err(self.asks_nobody("it did not offer its approve mode over ACP"));
         }
@@ -2589,6 +2593,8 @@ impl Turn {
                     TurnEvent::Steer(prompt, row, reply) => {
                         let refusal = if !v2 {
                             Some("the agent speaks ACP version 1, which takes no message while it works")
+                        } else if Habits::of(&self.entry).is_goose() && self.begun.is_some_and(|b| b.by_chat) {
+                            Some("Goose must confirm approve before the next message")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
                             // The agent holds a message until such a turn ends.
                             Some("the turn runs a slash command")
