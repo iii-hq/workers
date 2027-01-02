@@ -609,17 +609,18 @@ searches after one warm-up. Each cell shows the median of three alternating
 release-build runs in milliseconds. The limit for each comparable search is
 1.5 times the last release's time plus 20 ms.
 
-| Query | v1.7.9 cold | New cold | v1.7.9 warm | New warm |
+| Search | 1.7.9, cold | Now, cold | 1.7.9, warm | Now, warm |
 | --- | ---: | ---: | ---: | ---: |
-| Rare word | FIGURE | FIGURE | FIGURE | FIGURE |
-| Common word | FIGURE | FIGURE | FIGURE | FIGURE |
-| `pinatore` for `pîñätóré` | FIGURE | FIGURE | FIGURE | FIGURE |
-| `月光` inside a run | FIGURE | FIGURE | FIGURE | FIGURE |
-| No match | FIGURE | FIGURE | FIGURE | FIGURE |
-| Common word, archived hits counted separately | — | FIGURE | — | FIGURE |
+| A rare word | 810 | 738 | 19 | 21 |
+| A common word, in 333 chats | 976 | 920 | 205 | 213 |
+| `pinatore`, in 333 chats as `pîñätóré` | 787, finds nothing | 958 | 7, finds nothing | 236 |
+| `月光` inside a run of text, in 333 chats | 785, finds nothing | 857 | 7, finds nothing | 144 |
+| A word that is nowhere | 784 | 724 | 7 | 9 |
+| The common word, with `count_archived` | — | 922 | — | 213 |
 
-1.7.9 finds neither the accented word nor the one inside a run. Their limit goes
-by its time for the common word, which finds as many chats.
+1.7.9 finds neither the accented word nor the one inside a run, and a search that
+finds nothing reads no chat. So the limit of these two goes by its time for the
+common word, which is in as many chats.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.
