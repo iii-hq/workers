@@ -62,6 +62,7 @@ describe('one set of logos', () => {
         'components/ui/ObserverIcon.tsx',
         'components/ui/SplitBar.tsx',
         'components/ui/Wordmark.tsx',
+        'components/workspace/StageArt.tsx',
         // The markup of a worker's icon, checked and never drawn.
         'lib/harnesses.ts',
         'lib/provider-icon.ts',

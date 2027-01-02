@@ -195,19 +195,28 @@ async fn not_found() -> (StatusCode, &'static str) {
     (StatusCode::NOT_FOUND, "not found")
 }
 
+/// This ADE's version, `+dev` behind it for a debug build.
+const VERSION: &str = if cfg!(debug_assertions) {
+    concat!(env!("CARGO_PKG_VERSION"), "+dev")
+} else {
+    env!("CARGO_PKG_VERSION")
+};
+
 /// `GET /runtime` — connection settings that cannot be baked into the SPA.
 /// A browser has no process environment, so it needs the ADE worker to
 /// tell it which namespace its proxied engine connection must join, which
 /// engine `/ws` forwards to (credentials stripped, so the header can name
 /// it), the Compose daemon's namespace (where `compose::*` lives; not the
 /// project's when the project joined another project's daemon), this
-/// worker's compose file (where installs from the page belong), and
+/// worker's compose file (where installs from the page belong), its
+/// version (the page names a build that is no stable release), and
 /// whether telemetry may run (see [`crate::telemetry`]).
 async fn runtime_handler(State(state): State<AppState>) -> Response {
     let mut response = Json(serde_json::json!({
         "namespace": state.namespace,
         "compose_namespace": crate::compose::daemon_namespace(),
         "compose_file": crate::compose::project_file(),
+        "version": VERSION,
         "engine_url": crate::config::redact_url(&state.engine_url),
         "telemetry": crate::telemetry::runtime(state.iii.as_deref()).await,
     }))
@@ -804,6 +813,13 @@ mod tests {
         // The daemon's namespace (III_COMPOSE_NAMESPACE): null outside Compose.
         assert!(value.get("compose_namespace").is_some());
         assert!(value.get("compose_file").is_some());
+        // Only a debug build says so.
+        let version = value["version"].as_str().unwrap();
+        assert_eq!(
+            version.strip_suffix("+dev").unwrap_or(version),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(version.ends_with("+dev"), cfg!(debug_assertions));
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
     }

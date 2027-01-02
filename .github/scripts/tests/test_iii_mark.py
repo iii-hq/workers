@@ -57,3 +57,12 @@ def test_the_favicon_has_rounded_corners_and_the_tile_square_ones():
     assert all(alpha(tile, x, y) == 255 for x in range(28) for y in range(28))  # iOS rounds it itself
     assert favicon[6:22] == tile[6:22]  # the mark and the rows beside it are the same
     assert ' rx="3"' in iii_mark.favicon_svg() and " rx=" not in iii_mark.favicon_svg("tile")
+
+
+def test_a_stage_icon_is_the_same_mark_in_white_on_the_stage_art():
+    stages = sorted(path.stem for path in iii_mark.STAGE_ART.glob("*.svg"))
+    assert stages == ["blueprint", "night", "sunrise"]
+    for stage in stages:
+        icon = iii_mark.favicon_svg(stage=stage)
+        assert problems(icon) == []
+        assert icon.count('fill="#fff"/>') == 6 and '<rect width="14" height="14" rx="3"/>' in icon

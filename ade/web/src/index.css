@@ -827,6 +827,56 @@
     --syntax-comment: var(--color-ink-ghost);
   }
 
+  /* The mark's background on a build that isn't a stable release
+     (components/workspace/StageArt.tsx). T3 Code's colours, the darker set in
+     both themes, so that the white word on them can be read. */
+  :root {
+    --stage-ink: oklch(1 0 0);
+    --stage-art-top: oklch(0.581473 0.149124 256.9);
+    --stage-art-mid: oklch(0.456509 0.159377 261.945);
+    --stage-art-bottom: oklch(0.291327 0.136578 267.649);
+    --stage-art-highlight: oklch(0.951597 0.037289 215.482);
+    --stage-art-secondary: oklch(0.794668 0.12136 235.46);
+    --stage-art-tertiary: oklch(0.678991 0.170261 275.365);
+    --stage-art-line: oklch(0.959666 0.029238 218.179);
+    --stage-art-celeste-highlight: oklch(0.968763 0.045822 196.42);
+    --stage-art-celeste-secondary: oklch(0.827395 0.126071 211.26);
+    --stage-art-violet-highlight: oklch(0.895381 0.053248 286.447);
+    --stage-art-grid-line: oklch(0.966822 0.01757 239.99);
+    --stage-night-top: oklch(0.283792 0.117327 297.201);
+    --stage-night-mid: oklch(0.227147 0.086086 277.99);
+    --stage-night-bottom: oklch(0.200528 0.055699 261.216);
+    --stage-night-highlight: oklch(0.707246 0.157418 252.091);
+    --stage-night-secondary: oklch(0.600473 0.182225 277.296);
+    --stage-night-tertiary: oklch(0.62583 0.210886 305.994);
+    --stage-night-line: oklch(0.938794 0.029114 273.103);
+    --stage-night-glow-highlight: oklch(0.553749 0.176543 271.958);
+    --stage-night-glow-secondary: oklch(0.345571 0.117466 273.568);
+    --stage-night-sparkle: oklch(0.880867 0.057747 269.011);
+  }
+
+  /* The corner's colours run out under the tabs. */
+  .stage-spread {
+    mask-image: linear-gradient(to right, black 40%, transparent);
+  }
+
+  [dir="rtl"] .stage-spread {
+    mask-image: linear-gradient(to left, black 40%, transparent);
+  }
+
+  .stage-sunrise {
+    --stage-night-top: oklch(0.597533 0.120694 43.455);
+    --stage-night-mid: oklch(0.437763 0.101287 34.86);
+    --stage-night-bottom: oklch(0.264269 0.055858 26.548);
+    --stage-night-highlight: oklch(0.705592 0.137369 43.176);
+    --stage-night-secondary: oklch(0.560789 0.10645 42.953);
+    --stage-night-tertiary: oklch(0.476228 0.106656 24.165);
+    --stage-night-line: oklch(0.945058 0.033906 58.824);
+    --stage-night-glow-highlight: var(--stage-night-highlight);
+    --stage-night-glow-secondary: var(--stage-night-secondary);
+    --stage-night-sparkle: var(--stage-night-highlight);
+  }
+
   html,
   body,
   #root {
