@@ -44,6 +44,11 @@ impl RpcError {
         matches!(self, Self::Remote { code, .. } if *code == Self::AUTH_REQUIRED)
     }
 
+    /// The agent has no such method at all.
+    pub fn is_unknown_method(&self) -> bool {
+        matches!(self, Self::Remote { code, .. } if *code == METHOD_NOT_FOUND)
+    }
+
     /// The agent's sentence when another client has the session open, or
     /// the whole error when that sentence is blank; `data.reason` is the
     /// only stable field.

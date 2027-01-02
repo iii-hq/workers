@@ -1051,6 +1051,13 @@ pub fn stopped_notice() -> Value {
     json!({"reason": "stopped", "message": "stopped by user."})
 }
 
+/// The notice for a turn the agent ended because a person said no to what it
+/// asked: nobody stopped it, and nothing went wrong.
+pub fn declined_notice() -> Value {
+    let message = "The agent stopped when its request was declined. Tell it what to do instead.";
+    json!({"reason": "declined", "message": message})
+}
+
 /// The notice for a turn the agent ended early, by ACP's `stopReason`:
 /// the turn's status and stop reason alone do not tell the causes apart.
 /// `cancelled` is the agent's own stop here: the caller asks only when no

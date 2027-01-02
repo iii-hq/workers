@@ -8,7 +8,7 @@
 //! An agent without the capability shows a sub-agent only as a tool call,
 //! which [`crate::launch`] turns into the same updates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -143,7 +143,7 @@ struct Child {
     /// The latest message it sent its parent.
     reply: Option<String>,
     /// The ids of the views of each task it was given that was written.
-    tasks: HashSet<String>,
+    tasks: VecDeque<String>,
 }
 
 /// A `session_message`, as its upserts and chunks built it so far.
@@ -542,7 +542,7 @@ impl Subagents {
             working: false,
             card: None,
             reply: None,
-            tasks: HashSet::new(),
+            tasks: VecDeque::new(),
         };
         if let Some(earlier) = &earlier {
             child.title = earlier.title.clone();
@@ -869,12 +869,10 @@ impl Subagents {
         }
         // The other view of the same message came first and wrote it.
         let ids = [Some(message_id), m.linked.as_deref()];
-        let ids = ids.into_iter().flatten().map(str::to_string);
-        if m.written.is_none() && ids.clone().any(|id| child.tasks.contains(&id)) {
-            child.tasks.extend(ids);
+        let already_written = remember(&mut child.tasks, ids.into_iter().flatten());
+        if already_written && m.written.is_none() {
             return vec![];
         }
-        child.tasks.extend(ids);
         let write = match m.written.is_some() {
             true => Write::UpdateResult { entry_id, content },
             false => Write::User { entry_id, content },
@@ -888,6 +886,21 @@ impl Subagents {
         }
         vec![]
     }
+}
+
+/// Each tracked task has at most two ids, one on each session.
+fn remember<'a>(tasks: &mut VecDeque<String>, ids: impl Iterator<Item = &'a str> + Clone) -> bool {
+    let seen = ids.clone().any(|id| tasks.iter().any(|old| old == id));
+    for id in ids {
+        if let Some(at) = tasks.iter().position(|old| old == id) {
+            tasks.remove(at);
+        }
+        tasks.push_back(id.to_string());
+    }
+    while tasks.len() > MESSAGES * 2 {
+        tasks.pop_front();
+    }
+    seen
 }
 
 impl Child {
@@ -1009,6 +1022,20 @@ fn text_of(blocks: &[Value]) -> String {
 mod tests {
     use super::*;
     use crate::host::{FunctionDef, Handler, Registration};
+
+    /// A reused child remembers recent duplicates without keeping every task.
+    #[test]
+    fn old_task_ids_expire() {
+        let mut ids = VecDeque::new();
+        for i in 0..=MESSAGES {
+            let a = format!("a{i}");
+            let b = format!("b{i}");
+            assert!(!remember(&mut ids, [a.as_str(), b.as_str()].into_iter()));
+        }
+        assert_eq!(ids.len(), 2 * MESSAGES);
+        assert!(remember(&mut ids, ["b1"].into_iter()));
+        assert!(!remember(&mut ids, ["a0"].into_iter()));
+    }
 
     struct NoHost;
 

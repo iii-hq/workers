@@ -12,25 +12,18 @@ use serde_json::{Value, json};
 use crate::config::AutoAllow;
 use crate::permission;
 
-/// The option to answer with when `level` allows the request, else `None`:
-/// at `All` the first `allow_once`, else the first `allow_always`; at
-/// `Edits` only an `allow_once`.
+/// The request's first `allow_once` option when `level` allows it, else
+/// `None`: also with no such option, and for what only the person answers.
 pub(crate) fn answer(
     level: AutoAllow,
     params: &Value,
     folder: Option<&ChatFolder>,
     named: &Named,
 ) -> Option<String> {
-    if !allows(level, params, folder, named) {
+    if permission::needs_person(params) || !allows(level, params, folder, named) {
         return None;
     }
-    match level {
-        AutoAllow::All => permission::allow_option(params),
-        // `allow_always` could end the agent's asking about a later change
-        // outside the folder.
-        AutoAllow::Edits => permission::allow_once_option(params),
-        AutoAllow::Off | AutoAllow::Chat => None,
-    }
+    permission::allow_once_option(params)
 }
 
 /// The folder a chat's agent started in: its path as it resolved then, and
@@ -141,7 +134,7 @@ pub(crate) fn allows(
     match level {
         AutoAllow::All => true,
         // `Chat` is read as another level before a request is judged.
-        AutoAllow::Off | AutoAllow::Chat => false,
+        AutoAllow::Unread | AutoAllow::Off | AutoAllow::Chat => false,
         AutoAllow::Edits => match params.pointer("/toolCall/kind").and_then(Value::as_str) {
             Some("read" | "search") => true,
             Some("edit" | "delete" | "move") => {
@@ -232,6 +225,27 @@ fn inside(folder: &Path, path: &Path) -> bool {
             && !in_repository(folder, at)
     };
     kept(&real) && kept(&name) && !shared(&real)
+}
+
+/// Whether a change of `path` is one a person expects of a chat in `folder`:
+/// `inside`, and not in a folder that holds settings of tools. A card names a
+/// file in one with its path.
+pub(crate) fn is_ordinary(folder: &Path, path: &Path) -> bool {
+    let is_settings = |name: Component| {
+        let own = [".codex", ".agents", ".aws"];
+        own.iter()
+            .any(|own| name.as_os_str().eq_ignore_ascii_case(own))
+    };
+    // By the name asked for too: such a folder can be a link to another name.
+    let asked = path.strip_prefix(folder).unwrap_or(path);
+    let Some(folder) = resolved(folder).filter(|_| !asked.components().any(is_settings)) else {
+        return false;
+    };
+    let kept = |at: &PathBuf| {
+        let below = at.strip_prefix(&folder);
+        below.is_ok_and(|below| !below.components().any(is_settings))
+    };
+    inside(&folder, path) && [resolved(path), named_at(path)].iter().flatten().all(kept)
 }
 
 /// Where the last name of `path` is: `path` resolved, but for a link at its
@@ -786,14 +800,22 @@ mod tests {
             {"optionId": "always", "kind": "allow_always"},
             {"optionId": "no", "kind": "reject_once"},
         ]);
-        assert_eq!(answer(AutoAllow::All, &edit).as_deref(), Some("always"));
-        assert_eq!(answer(E, &edit), None);
+        for level in [AutoAllow::All, E] {
+            assert_eq!(answer(level, &edit), None);
+        }
 
         let once = json!({"optionId": "once", "kind": "allow_once"});
         edit["options"].as_array_mut().unwrap().push(once);
         assert_eq!(answer(AutoAllow::All, &edit).as_deref(), Some("once"));
         assert_eq!(answer(E, &edit).as_deref(), Some("once"));
         assert_eq!(answer(AutoAllow::Off, &edit), None);
+
+        // A question, at every level.
+        let mut question = edit.clone();
+        question["toolCall"]["toolCallId"] = json!("interaction_1");
+        for level in [AutoAllow::All, E] {
+            assert_eq!(answer(level, &question), None);
+        }
 
         edit["toolCall"]["kind"] = json!("execute");
         assert_eq!(answer(E, &edit), None);

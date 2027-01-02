@@ -9,16 +9,26 @@ use acp_client::host::{FunctionDef, Handler, Host, Registration};
 use acp_client::runtime::RunTimings;
 use serde_json::{Value, json};
 
+#[cfg(all(feature = "test-fixtures", unix))]
+pub mod pi_rpc;
 pub mod replays;
 
-/// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
-/// `mcp-client/tests/support/mod.rs`.
+/// How long a test waits for something: 5 s, or what `ACP_TEST_PATIENCE_S`
+/// says, as a real agent takes longer than the made-up one.
+fn patience() -> Duration {
+    let seconds = std::env::var("ACP_TEST_PATIENCE_S").ok();
+    let seconds = seconds.and_then(|seconds| seconds.parse().ok());
+    Duration::from_secs(seconds.unwrap_or(5))
+}
+
+/// Polls `check` every 10 ms for as long as the test waits, then panics with
+/// `what`. Copied from `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)
 where
     F: Fn() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + patience();
     while !check().await {
         assert!(Instant::now() < deadline, "timed out waiting: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -382,7 +392,11 @@ impl Host for FakeHost {
                 // A null `expected` is none: only when the key is absent.
                 let swapped = current.as_ref() == payload.get("expected").filter(|v| !v.is_null());
                 if swapped {
-                    s.store.insert(at, payload["value"].clone());
+                    if payload["value"].is_null() {
+                        s.store.remove(&at);
+                    } else {
+                        s.store.insert(at, payload["value"].clone());
+                    }
                 }
                 if payload["durable"] == true {
                     match s.flushes_left {
@@ -469,7 +483,9 @@ pub fn fast_run() -> RunTimings {
     RunTimings {
         rpc: Duration::from_secs(3),
         resume: Duration::from_secs(3),
+        model_listed: Duration::from_millis(500),
         cancel_grace: Duration::from_millis(500),
+        cancel_hold: Duration::from_millis(200),
         stop_grace: Duration::from_millis(300),
         stream_batch: Duration::from_millis(100),
         progress_every: Duration::from_millis(200),
@@ -601,6 +617,10 @@ pub async fn boot_with_options(
     options
         .uploads_cache
         .get_or_insert_with(|| uploads.path().to_path_buf());
+    // A deletion must never clean up profiles from the working directory.
+    options
+        .gateway_profiles
+        .get_or_insert_with(|| uploads.path().join("gateway-profiles"));
     let manager = Manager::new(host.clone(), options);
     let agent = fake_agent::Scripted::new(script);
     let mut entry = agent.entry();
@@ -730,6 +750,18 @@ pub mod fake_agent {
     use serde_json::{Value, json};
 
     pub const BIN: &str = env!("CARGO_BIN_EXE_fake-acp-agent");
+
+    /// The fake agent under the name of another program, which is what an
+    /// agent's habits go by: what its entry adds, and the folder that holds
+    /// the program.
+    #[cfg(unix)]
+    pub fn as_program(name: &str) -> (tempfile::TempDir, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(name);
+        std::os::unix::fs::symlink(BIN, &file).unwrap();
+        let entry = json!({"command": file});
+        (dir, entry)
+    }
 
     /// A folder with the agent's script and the log of every frame it received.
     pub struct Scripted {

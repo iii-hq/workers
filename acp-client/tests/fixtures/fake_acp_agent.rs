@@ -7,8 +7,18 @@
 //! `cwd.jsonl` in the same folder, and appends every frame it receives, as one
 //! JSON line, to `FAKE_ACP_LOG`. Every key of the script is optional:
 //!
+//! - `log_args`: log the command line arguments at startup.
+//! - `pi`: a map of pi RPC commands to replies (or lists, as for `answers`).
+//!   Each reply has optional `data`, `error`, `before` and `after` events.
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
+//! - `extension` (default true): it writes the file `$III_PI_ASKS.loaded`, as
+//!   pi does through the extension it is started with.
+//! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
+//!   by a space, it writes the text to stdout and exits; `null` never ends.
+//! - `prints_given`: the same in place of `prints` where the environment has
+//!   `OPENCODE_CONFIG_CONTENT` or Kilo's rules for the chat.
+//! - `prints_gateway`: the same where that one has the gateway's models.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
@@ -36,7 +46,7 @@
 //!   that method and its `params` instead, `sessionId` set to the prompt's
 //!   session when `params` has none, still as `perm-<n>` and waited for (an
 //!   entry's `id` key, a number say, is sent as the request id instead); then
-//!   `then`: `end` (the default: answers `error` if set, else
+//!   the updates `answered`; then `then`: `end` (the default: answers `error` if set, else
 //!   `{"stopReason": stop_reason}`, default `end_turn`), `stall` (answers
 //!   `{"stopReason":"cancelled"}` once `session/cancel` names its session,
 //!   after sending `permission_after_cancel` as a request and waiting for
@@ -168,16 +178,13 @@ struct Agent {
     held: Mutex<Vec<(Value, Value)>>,
 }
 
-fn main() {
-    let script = match std::env::var("FAKE_ACP_SCRIPT") {
-        Ok(path) => {
-            let text = std::fs::read_to_string(&path).expect("FAKE_ACP_SCRIPT is readable");
-            serde_json::from_str(&text).expect("FAKE_ACP_SCRIPT is JSON")
-        }
-        Err(_) => json!({}),
-    };
+mod opencode_server;
+
+/// Writes down the environment and the working folder it was started with.
+fn record_start() {
     if let Ok(path) = std::env::var("FAKE_ACP_ENV") {
         let env: serde_json::Map<String, Value> = std::env::vars()
+            .filter(|(k, _)| k != "OPENCODE_PASSWORD")
             .map(|(k, v)| (k, Value::String(v)))
             .collect();
         append(&path, &Value::Object(env));
@@ -190,11 +197,50 @@ fn main() {
             &json!(std::env::current_dir().expect("a working folder")),
         );
     }
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        record_start();
+        return opencode_server::serve();
+    }
+    let script = match std::env::var("FAKE_ACP_SCRIPT") {
+        Ok(path) => {
+            let text = std::fs::read_to_string(&path).expect("FAKE_ACP_SCRIPT is readable");
+            serde_json::from_str(&text).expect("FAKE_ACP_SCRIPT is JSON")
+        }
+        Err(_) => json!({}),
+    };
+    record_start();
     for line in script["stderr"].as_array().into_iter().flatten() {
         eprintln!("{}", line.as_str().unwrap_or_default());
     }
     if let Some(code) = script["exit_on_start"].as_i64() {
         std::process::exit(code as i32);
+    }
+    if let Ok(asks) = std::env::var("III_PI_ASKS")
+        && script["extension"] != json!(false)
+    {
+        std::fs::write(format!("{asks}.loaded"), "").expect("the extension's folder is there");
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let given = std::env::var("OPENCODE_CONFIG_CONTENT").ok().or_else(|| {
+        std::env::var("KILO_CONFIG_CONTENT")
+            .ok()
+            .filter(|text| text.contains("\"task *\"") || text.contains("iii-gateway"))
+    });
+    let gateway = given.as_ref().is_some_and(|g| g.contains("iii-gateway"));
+    let prints = script.get("prints_gateway").filter(|_| gateway);
+    let prints = prints.or_else(|| script.get("prints_given").filter(|_| given.is_some()));
+    match prints.unwrap_or(&script["prints"]).get(args.join(" ")) {
+        Some(Value::String(text)) => {
+            println!("{text}");
+            return;
+        }
+        Some(_) => loop {
+            std::thread::park();
+        },
+        None => {}
     }
     let agent = Arc::new(Agent {
         script,
@@ -211,13 +257,20 @@ fn main() {
         joins: Mutex::new(HashMap::new()),
         held: Mutex::new(Vec::new()),
     });
+    if agent.script["pi"].is_object() || agent.script["log_args"] == true {
+        agent.log(&json!({"args":args}));
+    }
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let Ok(frame) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         agent.log(&frame);
-        agent.receive(frame);
+        if agent.script["pi"].is_object() {
+            agent.pi(frame);
+        } else {
+            agent.receive(frame);
+        }
     }
     if agent.script["eof_note"] == json!(true) {
         let cwd = std::env::current_dir().is_ok_and(|d| d.exists());
@@ -366,13 +419,8 @@ impl Agent {
         }
     }
 
-    fn request(&self, id: &Value, method: &str, params: &Value) {
-        self.updates(
-            &params["sessionId"],
-            &self.script["before"][method],
-            Duration::ZERO,
-        );
-        let scripted = match self.script["answers"].get(method) {
+    fn scripted(&self, table: &str, method: &str) -> Option<&Value> {
+        match self.script[table].get(method) {
             Some(Value::Array(list)) => {
                 let mut calls = self.calls.lock().unwrap();
                 let n = calls.entry(method.to_string()).or_default();
@@ -381,7 +429,32 @@ impl Agent {
                 entry
             }
             other => other,
+        }
+    }
+
+    fn pi(&self, frame: Value) {
+        let method = frame["type"].as_str().unwrap();
+        let reply = self.scripted("pi", method).unwrap_or(&Value::Null);
+        let emit = |key: &str| {
+            for event in reply[key].as_array().into_iter().flatten() {
+                self.send(event.clone());
+            }
         };
+        emit("before");
+        if method != "extension_ui_response" && reply["hang"] != true {
+            self.send(json!({"id":frame["id"],"type":"response","command":method,
+                "success":reply["error"].is_null(),"data":reply["data"],"error":reply["error"]}));
+        }
+        emit("after");
+    }
+
+    fn request(&self, id: &Value, method: &str, params: &Value) {
+        self.updates(
+            &params["sessionId"],
+            &self.script["before"][method],
+            Duration::ZERO,
+        );
+        let scripted = self.scripted("answers", method);
         let answer = match scripted {
             Some(scripted) if scripted["hang"] == json!(true) => return,
             Some(scripted) if scripted.get("exit").is_some() => {
@@ -390,6 +463,7 @@ impl Agent {
             Some(scripted) => scripted.clone(),
             None => self.default_answer(method, params),
         };
+        let answer = self.begun(method, answer);
         // A v2 resume ends with the session's current state.
         if method == "session/resume"
             && self.v2.load(Ordering::SeqCst)
@@ -403,6 +477,25 @@ impl Agent {
             new => new,
         };
         self.updates(session, &self.script["after"][method], Duration::ZERO);
+    }
+
+    /// fx lists the selected provider's models and starts in the mode it was given.
+    fn begun(&self, method: &str, mut answer: Value) -> Value {
+        let opens = matches!(method, "session/new" | "session/load" | "session/resume");
+        if opens
+            && let Ok(provider) = std::env::var("FX_PROVIDER")
+            && let Some(options) = self.script["fx_gateway"].get(provider.as_str())
+        {
+            answer["result"]["configOptions"] = options.clone();
+        }
+        let options = answer.pointer_mut("/result/configOptions");
+        if let (true, Ok(mode)) = (opens, std::env::var("FX_PERMISSION_MODE")) {
+            let options = options.and_then(Value::as_array_mut).into_iter().flatten();
+            for option in options.filter(|option| option["id"] == "mode") {
+                option["currentValue"] = json!(mode);
+            }
+        }
+        answer
     }
 
     fn default_answer(&self, method: &str, params: &Value) -> Value {
@@ -644,6 +737,7 @@ impl Agent {
             Some(permission) => ask(permission),
             None => {}
         }
+        self.updates(session, &step["answered"], delay);
         // v1 ends the turn with the prompt's answer, v2 with an idle state.
         let end = |stop_reason: &str, error: Option<&Value>| {
             if !v2 {

@@ -152,14 +152,17 @@ function QuestionTitle({
   index,
   total,
   kind,
+  whole,
 }: {
   question: AskQuestionView
   index: number
   total: number
   /** The card's class (`scope`), shown on a single question's label line. */
   kind?: string
+  /** A permission card's: shown as it is. */
+  whole: boolean
 }) {
-  const { lead } = splitQuestion(question.question)
+  const { lead } = splitQuestion(question.question, whole)
   // A lone question needs no label line: its header is the agent's answer
   // key (`Start`), not something the person decides with. Only a class
   // worth a warning (security, publish, cost, data) stays above it.
@@ -189,8 +192,8 @@ function QuestionTitle({
 /** Lines a detail folds to before Show more. */
 const DETAIL_FOLD_LINES = 4
 
-function QuestionDetail({ question }: { question: AskQuestionView }) {
-  const { detail } = splitQuestion(question.question)
+function QuestionDetail({ question, whole }: { question: AskQuestionView; whole: boolean }) {
+  const { detail } = splitQuestion(question.question, whole)
   const [open, setOpen] = useState(false)
   const detailId = useId()
   if (!detail) return null
@@ -242,6 +245,7 @@ function QuestionFields({
   index,
   total,
   kind,
+  whole,
   canSkip,
   selection,
   disabled,
@@ -251,6 +255,7 @@ function QuestionFields({
   index: number
   total: number
   kind?: string
+  whole: boolean
   /** Whether the question has its own Skip; a lone question that the card's
    *  "Let the agent decide" already covers does not. */
   canSkip: boolean
@@ -312,9 +317,9 @@ function QuestionFields({
   return (
     <fieldset className="harness-ui-ask-q" data-skipped={skipped || undefined}>
       <legend className="harness-ui-ask-legend">
-        <QuestionTitle question={question} index={index} total={total} kind={kind} />
+        <QuestionTitle question={question} index={index} total={total} kind={kind} whole={whole} />
       </legend>
-      <QuestionDetail question={question} />
+      <QuestionDetail question={question} whole={whole} />
       <div className="harness-ui-ask-row">
         <p className="harness-ui-ask-note" role="status">
           {skipped
@@ -425,11 +430,13 @@ function QuestionSummary({
   question,
   index,
   total,
+  whole,
   selection,
 }: {
   question: AskQuestionView
   index: number
   total: number
+  whole: boolean
   selection?: AskSelection
 }) {
   const headingId = useId()
@@ -438,9 +445,9 @@ function QuestionSummary({
   return (
     <div className="harness-ui-ask-q" role="group" aria-labelledby={headingId}>
       <div id={headingId} className="harness-ui-ask-legend">
-        <QuestionTitle question={question} index={index} total={total} />
+        <QuestionTitle question={question} index={index} total={total} whole={whole} />
       </div>
-      <QuestionDetail question={question} />
+      <QuestionDetail question={question} whole={whole} />
       {skipped ? <p className="harness-ui-ask-note">Skipped: the agent decides this one.</p> : null}
       <ul className="harness-ui-ask-summary">
         {question.options.map((option) => {
@@ -517,6 +524,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const allowDismiss = mayDismiss({ ...view, about })
   // `scope` is the default class and says nothing to the person; the others
   // (security, publish, external cost, data) are worth a word above the question.
+  const whole = about?.class === 'security'
   const kind = about?.class && about.class !== 'scope' ? about.class.replaceAll('_', ' ') : undefined
   // This card's own send is what settled it, so the summary can show what
   // was chosen.
@@ -659,6 +667,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               index={index}
               total={view.questions.length}
               kind={view.questions.length > 1 ? undefined : kind}
+              whole={whole}
               canSkip={canSkip}
               selection={selections[index] ?? { picked: [] }}
               disabled={sending || loading}
@@ -669,6 +678,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               question={question}
               index={index}
               total={view.questions.length}
+              whole={whole}
               selection={state === 'answered' ? answeredSelections?.[index] : undefined}
             />
           )}

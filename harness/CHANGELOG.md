@@ -80,6 +80,20 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **What a person picks for a model, as one list.** `harness::send` takes
+  `options.model_options`, `[{ id, value }]` from the model's
+  `option_descriptors`: effort, speed, and whatever another harness offers.
+  iii's own loop runs them as `thinking_level` and `provider_options`, which
+  stay for older clients. `<ns>::harness::turn` gets the list as
+  `model_options`, or from a client without it the exact effort as
+  `reasoning_effort`, so one `thinking_level` has no word for (`max`) arrives
+  too; a worker that does not know the fields ignores them. In a side chat the
+  picks must say what its conversation runs at. A chat that moves to another
+  harness leaves them behind.
+- **An effort the next model does not have.** A chat that moves to another
+  model keeps its effort only where that model lists it. Else the turn runs at
+  the nearest level below, or at the model's default for a level iii does not
+  know, and a notice says so.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
@@ -299,6 +313,11 @@
 - **An agent's validator and the conditions of its observers say whose conversation they
   are for.** The harness called both without the mark every other call of a conversation
   carries, so a worker that keeps conversations apart couldn't tell whose they were.
+- **A permission card shows what it asks about whole.** A long command was put
+  behind "Show more", or split into a list, so Allow could be pressed without
+  its end on the screen.
+- **A long address on a question card wraps.** The line that says why the agent
+  asks shows all of it, on a narrow window too.
 - **A compaction keeps the last question when the harness wrote after it.** A notice to
   the model (the session context changed, a skills update, what a hook adds, a rejected
   result, a reply that was cut) is a user message, so a compaction took the newest one for

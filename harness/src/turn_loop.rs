@@ -289,7 +289,7 @@ pub async fn enqueue_step(
     )))
 }
 
-fn origin(turn_id: &str) -> Value {
+pub(crate) fn origin(turn_id: &str) -> Value {
     json!({ "turn_id": turn_id })
 }
 

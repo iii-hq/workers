@@ -1,13 +1,13 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -15,16 +15,20 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
+use crate::builtin::{
+    Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter, shares_name,
+};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
+use crate::gateway::profile::Kind as Profile;
 use crate::host::{Host, state_get, state_set};
-use crate::options::Records;
+use crate::options::{Records, follows_new_chats};
 use crate::probe::{ProbeTimings, probe};
 use crate::process::find_on_agent_path;
 use crate::reconcile::Registry;
+use crate::route::Route;
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
 
@@ -66,6 +70,18 @@ pub struct AgentsList {
     pub agents: Vec<AgentRow>,
     /// The entries that were skipped, and settings that fell back to a default.
     pub issues: Vec<Issue>,
+    /// Agents found on this computer that stay off, as nobody has checked that
+    /// they ask before they act. `"agents": {"<agent>": {"disabled": false}}` in
+    /// the settings turns one on.
+    pub off: Vec<OffRow>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OffRow {
+    pub agent: String,
+    pub name: String,
+    /// What it would start with.
+    pub command: String,
 }
 
 #[derive(Default)]
@@ -89,6 +105,8 @@ pub struct ManagerOptions {
     /// The cache folder the files of a person's message are written under
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
+    /// Parent of the agent folders for gateway profiles. Tests give each worker its own.
+    pub gateway_profiles: Option<PathBuf>,
     pub sign_in: SignInTimings,
     /// Where Codex keeps the person's own command rules (`rules.rs`). The
     /// default names no folder, so a test never reads the person's.
@@ -99,22 +117,25 @@ pub struct ManagerOptions {
     pub detect_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// A found file as a detection saw it: canonical path, length and modified time.
-type FileStamp = (Option<PathBuf>, Option<(u64, SystemTime)>);
+/// A built-in's files as a detection saw them: the one it runs, or needs, and
+/// its app server's.
+type FileStamps = [crate::builtin::FileStamp; 2];
 
 struct Inner {
     settings: Settings,
     /// Only for enabled entries, and always for the entry's fingerprint.
     caches: HashMap<String, AgentCache>,
+    // Only what a separate gateway process actually listed, never the person's defaults.
+    profile_models: HashMap<String, Vec<crate::gateway::Model>>,
     shell: ShellRead,
     /// The file of each row the latest detection that returned found, by
     /// key: the one a recheck watches (`codex` for Codex through `npx`).
-    found_files: HashMap<String, FileStamp>,
+    found_files: HashMap<String, FileStamps>,
     /// For a built-in whose last probe failed: its file as the detection
     /// before that probe saw it. A recheck probes it again only once its
     /// file changed, so a program that only shares a row's name is not
     /// started on every recheck.
-    failed_files: HashMap<String, FileStamp>,
+    failed_files: HashMap<String, FileStamps>,
     /// How many whole results each agent's cache took: a probe's, or what a
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.
@@ -176,6 +197,9 @@ pub struct Manager {
     /// The order of each conversation's `account_in_use` writes.
     pub(crate) in_use: crate::account::InUseOrders,
     pub(crate) names: crate::names::Names,
+    offers: crate::gateway::Offers,
+    /// The agents whose last start had to do without the gateway's models.
+    without_models: Mutex<HashSet<String>>,
 }
 
 impl Manager {
@@ -188,6 +212,7 @@ impl Manager {
             inner: Mutex::new(Inner {
                 settings: parse(&RawConfig(Map::new())),
                 caches: HashMap::new(),
+                profile_models: HashMap::new(),
                 shell: ShellRead::default(),
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
@@ -204,6 +229,8 @@ impl Manager {
             records: Records::default(),
             in_use: crate::account::InUseOrders::default(),
             names: crate::names::Names::default(),
+            offers: Default::default(),
+            without_models: Default::default(),
         })
     }
 
@@ -264,7 +291,11 @@ impl Manager {
         if !missed {
             self.lock().found_files = found
                 .iter()
-                .map(|f| (f.key.to_string(), (f.canonical.clone(), f.stamp)))
+                .map(|f| {
+                    let app_server = f.app_server.clone().unwrap_or_default();
+                    let files = [(f.canonical.clone(), f.stamp), app_server];
+                    (f.key.to_string(), files)
+                })
                 .collect();
         }
         // A CLI missing for a moment (mid reinstall) must not end a turn.
@@ -278,6 +309,9 @@ impl Manager {
             &old,
             &keep,
         );
+        if !missed {
+            crate::builtin::tell_missing(&mut new, &raw);
+        }
         if !new.protocol_v2 {
             new.agents.values_mut().for_each(|e| e.protocol = 1);
         }
@@ -293,7 +327,7 @@ impl Manager {
             }
         }
         let enabled = |s: &Settings, key: &str| s.agents.get(key).filter(|e| !e.disabled).cloned();
-        let (fresh, gone, shell, level_changed) = {
+        let (fresh, gone, shell, level_changed, rerouted, moved) = {
             let mut inner = self.lock();
             let old = &inner.settings;
             // Removed, disabled or now invalid, with the text its running
@@ -323,8 +357,32 @@ impl Manager {
                 .chain(fresh.iter().map(|e| &e.key))
             {
                 inner.caches.remove(key);
+                inner.profile_models.remove(key);
             }
             let level_changed = inner.settings.auto_allow != new.auto_allow;
+            // Another program answers for these now. What the last one told
+            // stands until the probe ends.
+            let moved = inner.settings.gateway != new.gateway;
+            if moved {
+                inner.profile_models.clear();
+            }
+            let switched = |entry: &AgentEntry| {
+                let direct = crate::builtin::app_server(self.options.builtins, entry);
+                // Its list of models is another one.
+                let takes = Profile::of(entry).is_some()
+                    || crate::habits::Habits::opencode_acp(entry)
+                    || crate::habits::Habits::kilo_acp(entry)
+                    || matches!(direct, Some(crate::route::Direct::Pi(_)));
+                moved && takes
+                    || direct.is_some_and(|direct| {
+                        direct.enabled(&inner.settings) != direct.enabled(&new)
+                    })
+            };
+            let rerouted: Vec<String> = (new.agents.values())
+                .filter(|e| !e.disabled && switched(e))
+                .filter(|e| fresh.iter().all(|f| f.key != e.key))
+                .map(|e| e.key.clone())
+                .collect();
             inner.settings = new;
             let Inner {
                 settings,
@@ -333,8 +391,11 @@ impl Manager {
             } = &mut *inner;
             failed_files.retain(|key, _| enabled(settings, key).is_some_and(|e| e.builtin));
             let shell = self.claim_shell_read(&mut inner);
-            (fresh, gone, shell, level_changed)
+            (fresh, gone, shell, level_changed, rerouted, moved)
         };
+        if moved {
+            self.offers.moved(|| self.gateway());
+        }
         if level_changed {
             self.tell_level();
         }
@@ -349,22 +410,33 @@ impl Manager {
             let manager = self.clone();
             tokio::spawn(async move { manager.read_shell(shell).await });
         }
-        let probed: Vec<String> = fresh.iter().map(|e| e.key.clone()).collect();
+        let mut probed: Vec<String> = fresh.iter().map(|e| e.key.clone()).collect();
+        for key in rerouted {
+            probed.push(key.clone());
+            let manager = self.clone();
+            tokio::spawn(async move { manager.run_probe(&key, true).await });
+        }
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
-            tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
+            tokio::spawn(async move {
+                let hidden = manager.is_hidden(&entry);
+                manager.run_probe(&entry.key, false).await;
+                manager.show_answered(&entry, hidden).await;
+            });
         }
-        let wanted = {
+        let entries: Vec<_> = {
             let inner = self.lock();
-            inner
-                .settings
-                .agents
-                .values()
-                .filter(|e| !e.disabled)
-                .flat_map(|e| agent_functions(self, e))
+            let agents = inner.settings.agents.values();
+            agents
+                .filter(|e| !e.disabled && !self.hides(&inner, e))
+                .cloned()
                 .collect()
         };
+        let wanted = entries
+            .iter()
+            .flat_map(|e| agent_functions(self, e))
+            .collect();
         // The cache reads above are engine calls: shutdown may have started meanwhile.
         if self.is_closing() {
             return vec![];
@@ -516,6 +588,26 @@ impl Manager {
         }
     }
 
+    /// Whether `entry` is a built-in that may be another program under its
+    /// command's name, as it has not answered as an agent yet: it is not
+    /// listed and is no harness.
+    fn hides(&self, inner: &Inner, entry: &AgentEntry) -> bool {
+        let answered = inner.caches.get(&entry.key).is_some_and(|c| c.answered);
+        shares_name(self.options.builtins, entry) && !answered
+    }
+
+    fn is_hidden(&self, entry: &AgentEntry) -> bool {
+        self.hides(&self.lock(), entry)
+    }
+
+    /// Registers the functions of `entry`, `hidden` before its probe, once
+    /// that found an agent.
+    async fn show_answered(self: &Arc<Self>, entry: &AgentEntry, hidden: bool) {
+        if hidden && !self.is_hidden(entry) {
+            self.reapply().await;
+        }
+    }
+
     /// The lock that keeps the probes of `key` one at a time.
     pub(crate) fn probe_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
@@ -550,24 +642,44 @@ impl Manager {
             (file, inner.outcomes.get(key).copied())
         };
         let (engine_url, agent_path) = (self.iii_url(), self.agent_path_for(&entry));
-        let mut cache = match missing_adapter(self.options.builtins, &entry) {
-            // Nothing to start: failed, so a recheck waits for its file to change.
-            Some(missing) => AgentCache {
-                status: ProbeStatus::Failed,
-                detail: Some(missing.to_string()),
-                ..AgentCache::new(&entry.fingerprint())
-            },
-            None => {
-                probe(
+        let route = self.route(&entry);
+        let mut env = entry.env.clone();
+        let handed = self
+            .give_gateway(&entry, route, agent_path.as_deref(), &mut env, true)
+            .await;
+        let mut cache = probe(
+            &entry,
+            &env,
+            route,
+            engine_url.as_deref(),
+            iii_cli_env(self.options.builtins, &entry),
+            agent_path.as_deref(),
+            &self.options.probe,
+        )
+        .await;
+        if let Some(handed) = &handed {
+            handed.tell_windows(&mut cache);
+        }
+        let gateway = self.gateway();
+        let mut profile_models = Vec::new();
+        if let Some(kind) = Profile::of(&entry)
+            // A Goose without a default provider can initialize but cannot
+            // open an ordinary session. Its gateway has its own provider.
+            && (matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+                || kind.temporary_probe && cache.protocol_version.is_some()
+                || kind.supplies_card())
+            && let Some(offer) = self.offer(&entry, true).await
+        {
+            profile_models = offer
+                .probe_profile(
+                    kind,
                     &entry,
-                    engine_url.as_deref(),
-                    iii_cli_env(self.options.builtins, &entry),
+                    kind.home(&self.options, &entry),
                     agent_path.as_deref(),
                     &self.options.probe,
                 )
-                .await
-            }
-        };
+                .await;
+        }
         let ready = cache.status == ProbeStatus::Ready;
         let _write = self.writes.lock().await;
         {
@@ -576,6 +688,9 @@ impl Manager {
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
                 return false;
+            }
+            if gateway == inner.settings.gateway && Profile::of(&entry).is_some() {
+                inner.profile_models.insert(key.to_string(), profile_models);
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
@@ -604,6 +719,24 @@ impl Manager {
                     .filter(|old| old.fingerprint == cache.fingerprint)
                     .and_then(|old| old.available_commands.clone());
             }
+            // The probe opened one model: what turns learned of the others stands.
+            if let Some(old) = inner.caches.get(key)
+                && old.fingerprint == cache.fingerprint
+            {
+                cache.keep_model_lists(old);
+                // Only a turn starts OpenCode's server: a probe goes over ACP
+                // and can't tell which way the chats run.
+                let own_server = crate::builtin::app_server(self.options.builtins, &entry)
+                    .filter(|direct| direct.enabled(&inner.settings))
+                    .is_some_and(|d| matches!(d, crate::route::Direct::OpenCode(_)));
+                if own_server {
+                    cache.direct = old.direct;
+                }
+            }
+            // Not `Install`: a script whose interpreter is gone is that too.
+            cache.answered = matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
+                || (inner.caches.get(key))
+                    .is_some_and(|old| old.answered && old.fingerprint == cache.fingerprint);
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),
@@ -624,6 +757,7 @@ impl Manager {
         };
         // The re-apply just started the probe of these: once is enough.
         let probed = self.reapply().await;
+        let back = self.models_are_back().await;
         let keys: Vec<String> = self.lock().settings.agents.keys().cloned().collect();
         for key in keys.into_iter().filter(|k| !probed.contains(k)) {
             let lock = self.probe_lock(&key);
@@ -631,19 +765,25 @@ impl Manager {
             let Ok(_probing) = lock.try_lock() else {
                 continue;
             };
-            if !self.probes_again(&key) {
+            if !self.probes_again(&key, back.contains(&key)) {
                 continue;
             }
             tracing::debug!(agent = %key, "the recheck probes the agent again");
+            let entry = self.entry(&key).await;
+            let hidden = entry.as_ref().is_some_and(|e| self.is_hidden(e));
             self.probe_held(&key, false).await;
+            if let Some(entry) = entry {
+                self.show_answered(&entry, hidden).await;
+            }
         }
         true
     }
 
     /// True for an enabled agent whose last probe did not end ready and that
     /// has no live process or running turn. A `failed` built-in only once its
-    /// file changed. No cache: its first probe is still running.
-    fn probes_again(&self, key: &str) -> bool {
+    /// file changed. No cache: its first probe is still running. `more`: a
+    /// ready one would list more models now.
+    fn probes_again(&self, key: &str, more: bool) -> bool {
         let inner = self.lock();
         let Some(entry) = inner.settings.agents.get(key).filter(|e| !e.disabled) else {
             return false;
@@ -655,7 +795,7 @@ impl Manager {
             let failed = inner.failed_files.get(key);
             failed.is_some_and(|f| inner.found_files.get(key) == Some(f))
         };
-        cache.status != ProbeStatus::Ready
+        (cache.status != ProbeStatus::Ready || more)
             && self.runs.live_sessions(key) == 0
             && !(entry.builtin && cache.status == ProbeStatus::Failed && unchanged())
     }
@@ -704,11 +844,50 @@ impl Manager {
         Ok((entry, inner.caches.get(key).cloned()))
     }
 
+    /// The version the agent gave when it last ran.
+    pub(crate) fn agent_version(&self, key: &str) -> Option<String> {
+        let inner = self.lock();
+        inner.caches.get(key)?.agent_info.as_ref()?.version.clone()
+    }
+
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
+        if matches!(
+            self.app_server_of(&entry),
+            Some(crate::route::Direct::OpenCode(_))
+        ) && crate::opencode::second(
+            cache
+                .as_ref()
+                .and_then(|c| c.agent_info.as_ref()?.version.as_deref()),
+        ) {
+            said["capabilities"]["steer"] = json!(true);
+        }
+        // The gateway can work while the person's usual connection needs
+        // sign-in. Keep the latter's state for the sign-in page.
+        if let Some(models) = self
+            .lock()
+            .profile_models
+            .get(key)
+            .filter(|m| !m.is_empty())
+        {
+            if said["state"] == "sign_in" || said["state"] == "soon" {
+                said["state"] = json!("ready");
+                said["detail"] = json!(format!(
+                    "Only the gateway is ready. Check {}'s own connection to use its other models.",
+                    entry.name
+                ));
+            }
+            said["capabilities"]["model"] = json!(true);
+            if models.iter().any(|m| !m.efforts.is_empty()) {
+                said["capabilities"]["effort"] = json!(true);
+            }
+        }
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        if self.route(&entry).is_pi() {
+            said["capabilities"]["steer"] = json!(cache.as_ref().is_some_and(|c| c.direct));
+        }
         // A command of its that calls iii is asked about (`limits.rs`), unless
         // a rule of the person's lets it past. Read in Codex's own folder: an
         // added account has a link to it, and one with other rules, or a
@@ -719,6 +898,11 @@ impl Manager {
             if let Some(why) = why {
                 said["limits_detail"] = json!(why);
             }
+        }
+        // Left out where it isn't so: a harness that doesn't know the field
+        // ignores it, and one that does takes no answer for a no.
+        if follows_new_chats(&entry, cache.as_ref(), self.auto_allow()) {
+            said["capabilities"]["mode_follows"] = Value::Bool(true);
         }
         Ok(said)
     }
@@ -734,7 +918,11 @@ impl Manager {
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::models(&entry, cache.as_ref()))
+        let mut list = describe::models(&entry, cache.as_ref());
+        if let Some(models) = self.lock().profile_models.get(key) {
+            crate::gateway::profile::append(&mut list, &entry, models);
+        }
+        Ok(list)
     }
 
     pub async fn commands(&self, key: &str) -> Result<Value, String> {
@@ -748,20 +936,45 @@ impl Manager {
             .settings
             .agents
             .values()
+            .filter(|e| !self.hides(&inner, e))
             .map(|e| row(e, inner.caches.get(&e.key), self.runs.live_sessions(&e.key)))
+            .collect();
+        let off = self.options.builtins.iter().filter(|row| {
+            row.asks == crate::builtin::Asks::Off
+                && inner.found_files.contains_key(row.key)
+                && !inner.settings.agents.contains_key(row.key)
+                // Turned on, but something else is in the way: an issue says what.
+                && (inner.settings.issues.iter()).all(|i| i.path != format!("agents.{}", row.key))
+        });
+        let off = off
+            .map(|row| OffRow {
+                agent: row.key.to_string(),
+                name: row.name.to_string(),
+                command: std::iter::once(&row.command)
+                    .chain(row.args)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            })
             .collect();
         AgentsList {
             agents,
+            off,
             issues: inner.settings.issues.clone(),
         }
     }
 
     /// Probes the agent now, after any probe already running for it.
     pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
-        self.snapshot(key)?;
+        let (entry, _) = self.snapshot(key)?;
+        let hidden = self.is_hidden(&entry);
         let one = self.probe_lock(key);
-        let _one = one.lock().await;
-        self.probe_row(key).await
+        let row = {
+            let _one = one.lock().await;
+            self.probe_row(key).await
+        };
+        self.show_answered(&entry, hidden).await;
+        row
     }
 
     /// A probe no person asked for, after any already running for the agent:
@@ -805,17 +1018,6 @@ impl Manager {
         self.write_cache(key, since, false, f).await;
     }
 
-    /// `update_cache` with what a turn's `initialize` or `session/new` found:
-    /// newer than any probe already running, which then stores nothing.
-    pub(crate) async fn record_outcome(
-        &self,
-        key: &str,
-        since: u64,
-        f: impl FnOnce(&mut AgentCache) + Send,
-    ) {
-        self.write_cache(key, since, true, f).await;
-    }
-
     /// Whether the agent's turns, lists and history loads offer ACP v1.
     pub(crate) fn v2_refused(&self, key: &str) -> bool {
         self.lock().caches.get(key).is_some_and(|c| c.v2_refused)
@@ -847,7 +1049,7 @@ impl Manager {
     }
 
     /// `outcome`: a turn's outcome, which a probe running meanwhile then does not overwrite.
-    async fn write_cache(
+    pub(crate) async fn write_cache(
         &self,
         key: &str,
         since: u64,
@@ -894,6 +1096,131 @@ impl Manager {
             inner.settings.idle_timeout,
             inner.settings.turn_idle_timeout,
         )
+    }
+
+    /// The bridge for this built-in while its setting is on.
+    pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<crate::route::Direct> {
+        crate::builtin::app_server(self.options.builtins, entry)
+            .filter(|direct| direct.enabled(&self.lock().settings))
+    }
+
+    fn gateway(&self) -> Option<crate::gateway::Gateway> {
+        self.lock().settings.gateway.clone()
+    }
+
+    /// The agents that started without the gateway's models, once it answers.
+    async fn models_are_back(&self) -> HashSet<String> {
+        let without = (self.without_models.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if without.is_empty() || self.offers.again(|| self.gateway()).await.is_none() {
+            return HashSet::new();
+        }
+        without
+    }
+
+    /// An existing model of the person's takes precedence over a name we add.
+    pub(crate) fn profile_model(&self, entry: &AgentEntry, model: Option<&str>) -> Option<String> {
+        Profile::of(entry)?;
+        let name = model?;
+        let id = crate::gateway::profile::picked(name)?;
+        let inner = self.lock();
+        inner.settings.gateway.as_ref()?;
+        let own = inner.caches.get(&entry.key).and_then(AgentCache::model);
+        if own.is_some_and(|m| m.values.iter().any(|(value, _)| value == name)) {
+            return None;
+        }
+        Some(id.to_string())
+    }
+
+    pub(crate) async fn offer(
+        &self,
+        entry: &AgentEntry,
+        probe: bool,
+    ) -> Option<Arc<crate::gateway::Offer>> {
+        let offer = self.offers.of(|| self.gateway()).await;
+        let mut without = self
+            .without_models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if offer.is_none() && self.gateway().is_some() {
+            without.insert(entry.key.clone());
+        } else if probe {
+            without.remove(&entry.key);
+        }
+        offer
+    }
+
+    /// Adds the models of the person's gateway to what `entry` starts with, if
+    /// it is an agent that takes them. What it returns must outlive the start.
+    /// Without them the agent has its own models, as before.
+    pub(crate) async fn give_gateway(
+        &self,
+        entry: &AgentEntry,
+        route: Route,
+        path: Option<&str>,
+        env: &mut BTreeMap<String, String>,
+        probe: bool,
+    ) -> Option<crate::gateway::Handed> {
+        let opencode = crate::habits::Habits::opencode_acp(entry);
+        let kilo = crate::habits::Habits::kilo_acp(entry);
+        if !opencode && !kilo && !route.is_pi() {
+            return None;
+        }
+        let offer = self.offer(entry, probe).await?;
+        if opencode {
+            let folder = crate::probe::temp_folder().ok()?;
+            let spec = crate::process::SpawnSpec {
+                command: &entry.command,
+                args: &[],
+                env,
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path,
+                cwd: folder.path(),
+                also: &[],
+            };
+            // OpenCode 1 writes its settings another way.
+            if !crate::opencode::installed(&spec).await {
+                return None;
+            }
+        }
+        let handed = match opencode {
+            true => offer.to_opencode(env),
+            false if kilo => offer.to_kilo(env),
+            false => offer.to_pi(env),
+        };
+        handed
+            .inspect_err(|why| {
+                tracing::warn!(agent = %entry.key, %why, "the gateway's models were not handed over");
+            })
+            .ok()
+    }
+
+    /// OpenCode keeps its own ACP commands for discovery, sign-in and
+    /// stored sessions. Only the chat needs a long-lived server.
+    pub(crate) fn route(&self, entry: &AgentEntry) -> Route {
+        Route {
+            direct: self
+                .app_server_of(entry)
+                .filter(|d| !matches!(d, crate::route::Direct::OpenCode(_))),
+            missing: missing_adapter(self.options.builtins, entry),
+            asks: false,
+        }
+    }
+
+    /// pi RPC has no list or history replay. Keep import through an
+    /// installed adapter, without downloading one just to show the list.
+    pub(crate) fn import_route(&self, entry: &AgentEntry) -> Route {
+        let mut route = self.route(entry);
+        if route.is_pi()
+            && route.missing.is_none()
+            && crate::builtin::fallback_of(self.options.builtins, entry).is_none()
+        {
+            route.direct = None;
+        }
+        route
     }
 
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.
@@ -948,7 +1275,7 @@ impl Manager {
     /// in flight, so an older read cannot turn the switch back on after it.
     pub(crate) async fn turn_auto_allow_off(self: &Arc<Self>) {
         let _applying = self.applying.lock().await;
-        self.lock().settings.auto_allow = AutoAllow::Off;
+        self.lock().settings.auto_allow = AutoAllow::Unread;
         self.tell_level();
     }
 
@@ -1002,7 +1329,12 @@ fn row(entry: &AgentEntry, cache: Option<&AgentCache>, live_sessions: usize) -> 
         agent: entry.key.clone(),
         harness: entry.harness_id(),
         name: entry.name.clone(),
-        command: crate::builtin::command_line(entry),
+        command: (cache.filter(|c| c.direct))
+            .and_then(|_| crate::builtin::app_server(crate::builtin::BUILTINS, entry))
+            .map_or_else(
+                || crate::builtin::command_line(entry),
+                crate::route::Direct::command_line,
+            ),
         state,
         detail,
         agent_name: info.map(|i| i.title.clone().unwrap_or_else(|| i.name.clone())),
@@ -1029,7 +1361,7 @@ fn gone_reason(gone: &AgentEntry, new: &Settings) -> String {
         format!("{name} was turned off in the acp-client settings (`auto_detect`).")
     } else if gone.builtin {
         format!(
-            "{name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed."
+            "{name} was removed: the acp-client settings turn it off or run its command under another agent id, or it is no longer installed."
         )
     } else {
         format!("{name} was removed from the acp-client settings.")

@@ -5,7 +5,8 @@
 //! that runs Claude Code's ACP adapter: Claude Code is the `claude-code`
 //! Chat harness of the provider-claude-code worker, never an ACP agent here.
 
-use crate::builtin::names_package;
+use crate::builtin::{names_package, turns_on};
+use crate::gateway::Gateway;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -93,14 +94,18 @@ pub struct Issue {
 /// and `Chat`, which is one of the others per chat, is above `Off` only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AutoAllow {
+    /// As `Off`, because the setting is mistyped or could not be read again.
+    /// The chat's permission mode still sets the agent's own: `Off` alone
+    /// would leave the agent in a mode that sends no request.
+    Unread,
     /// Every permission request shows a card.
     Off,
-    /// As the chat's permission mode says: every request in a chat on `full`,
+    /// As the chat's permission mode says: `All` in a chat on `full`,
     /// else none. `Manager::level_now` reads it.
     Chat,
     /// Reads, and file changes inside the chat's folder; the rest shows a card.
     Edits,
-    /// Every permission request.
+    /// Every approval; what only the person answers shows a card.
     All,
 }
 
@@ -111,8 +116,13 @@ impl AutoAllow {
             AutoAllow::All => json!(true),
             AutoAllow::Edits => json!("edits"),
             AutoAllow::Chat => json!("chat"),
-            AutoAllow::Off => json!(false),
+            AutoAllow::Off | AutoAllow::Unread => json!(false),
         }
+    }
+
+    /// The chat's permission mode sets the mode of an agent that has Codex's.
+    pub(crate) fn chat_sets_mode(self) -> bool {
+        matches!(self, AutoAllow::Chat | AutoAllow::Unread)
     }
 }
 
@@ -132,6 +142,14 @@ pub struct Settings {
     pub auto_detect: bool,
     /// An agent that wants ACP v2 is offered it; off, every agent speaks v1.
     pub protocol_v2: bool,
+    /// The built-in Codex runs through its own app server, not its adapter.
+    pub codex_app_server: bool,
+    /// Run the built-in pi through its own RPC, including the probe.
+    pub pi_rpc: bool,
+    /// Use OpenCode 2's server for turns.
+    pub opencode_server: bool,
+    /// Its models are offered in the agents that take an address of their own.
+    pub gateway: Option<Gateway>,
     pub issues: Vec<Issue>,
 }
 
@@ -153,7 +171,9 @@ pub fn parse(raw: &RawConfig) -> Settings {
     match present(&raw.0, "agents") {
         None => {}
         Some(Value::Object(entries)) => {
-            for (key, value) in entries {
+            // `{"disabled": false}` alone turns a built-in on that is off by itself.
+            let written = entries.iter().filter(|(key, value)| !turns_on(key, value));
+            for (key, value) in written {
                 match check_agent(key, value) {
                     Ok(entry) => {
                         agents.insert(key.clone(), entry);
@@ -197,7 +217,7 @@ pub fn parse(raw: &RawConfig) -> Settings {
                 "auto_allow",
                 "Permission requests must be true, false, \"edits\" or \"chat\".",
             ));
-            AutoAllow::Off
+            AutoAllow::Unread
         }
     };
     // Off when mistyped: it runs the person's shell and its startup files.
@@ -235,8 +255,52 @@ pub fn parse(raw: &RawConfig) -> Settings {
             true
         }
     };
+    // Off when mistyped, as when it is missing.
+    let codex_app_server = match present(&raw.0, "codex_app_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "codex_app_server",
+                "Talk to Codex without its adapter must be true or false.",
+            ));
+            false
+        }
+    };
+    let pi_rpc = match present(&raw.0, "pi_rpc") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "pi_rpc",
+                "Talk to pi without its adapter must be true or false.",
+            ));
+            false
+        }
+    };
+    let opencode_server = match present(&raw.0, "opencode_server") {
+        None => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            issues.push(issue(
+                "opencode_server",
+                "Use OpenCode's server must be true or false.",
+            ));
+            false
+        }
+    };
+    let gateway = match present(&raw.0, "gateway").map(check_gateway) {
+        None => None,
+        Some(Ok(gateway)) => Some(gateway),
+        Some(Err(found)) => {
+            issues.push(found);
+            None
+        }
+    };
     Settings {
         agents,
+        gateway,
+        opencode_server,
         idle_timeout,
         turn_idle_timeout,
         iii_cli,
@@ -244,8 +308,46 @@ pub fn parse(raw: &RawConfig) -> Settings {
         login_shell_path,
         auto_detect,
         protocol_v2,
+        codex_app_server,
+        pi_rpc,
         issues,
     }
+}
+
+fn check_gateway(value: &Value) -> Result<Gateway, Issue> {
+    let text = |key: &str| value[key].as_str().map(str::trim).unwrap_or_default();
+    let url = text("url").trim_end_matches('/');
+    let url = url.strip_suffix("/v1").unwrap_or(url);
+    let parsed = reqwest::Url::parse(url).ok();
+    let plain = parsed.filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    });
+    if plain.is_none() {
+        return Err(issue(
+            "gateway.url",
+            "The gateway's address must start with http:// or https:// and have no key in it.",
+        ));
+    }
+    let key_env = text("key_env");
+    let named = !key_env.is_empty()
+        && !key_env.starts_with(|c: char| c.is_ascii_digit())
+        && key_env
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !named {
+        return Err(issue(
+            "gateway.key_env",
+            "Name the variable of the worker's environment that has the gateway's key, not the key itself.",
+        ));
+    }
+    Ok(Gateway {
+        url: url.to_string(),
+        key_env: key_env.to_string(),
+    })
 }
 
 fn timeout(raw: &RawConfig, key: &str, default: u64, issues: &mut Vec<Issue>) -> Duration {
@@ -798,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
+    fn a_wrong_auto_allow_is_an_issue_and_allows_nothing() {
         let wrong = [
             json!("true"),
             json!("all"),
@@ -809,7 +911,8 @@ mod tests {
         ];
         for bad in wrong {
             let s = settings(json!({ "auto_allow": bad }));
-            assert_eq!(s.auto_allow, AutoAllow::Off, "{bad}");
+            assert_eq!(s.auto_allow, AutoAllow::Unread, "{bad}");
+            assert_eq!(s.auto_allow.to_json(), json!(false), "{bad}");
             assert_eq!(
                 s.issues,
                 vec![issue(
@@ -836,6 +939,44 @@ mod tests {
         assert!(settings(json!({"protocol_v2": null})).protocol_v2);
         let s = settings(json!({"protocol_v2": false}));
         assert_eq!((s.protocol_v2, s.issues), (false, vec![]));
+    }
+
+    /// An old configuration or a typo must keep pi-acp.
+    #[test]
+    fn pi_rpc_requires_an_explicit_yes() {
+        for (raw, on, issues) in [
+            (json!({}), false, 0),
+            (json!({"pi_rpc": null}), false, 0),
+            (json!({"pi_rpc": false}), false, 0),
+            (json!({"pi_rpc": true}), true, 0),
+            (json!({"pi_rpc": "yes"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!((s.pi_rpc, s.issues.len()), (on, issues), "{raw}");
+        }
+    }
+
+    #[test]
+    fn opencode_server_requires_an_explicit_true() {
+        for value in [Value::Null, json!("yes"), json!(false), json!(true)] {
+            let s = settings(json!({"opencode_server": value}));
+            assert_eq!(s.opencode_server, value == true);
+            assert_eq!(!s.issues.is_empty(), value == "yes");
+        }
+        assert!(!settings(json!({})).opencode_server);
+    }
+
+    #[test]
+    fn codex_app_server_is_off_by_default_and_when_mistyped() {
+        for (raw, on, issues) in [
+            (json!({}), false, 0),
+            (json!({"codex_app_server": null}), false, 0),
+            (json!({"codex_app_server": true}), true, 0),
+            (json!({"codex_app_server": "yes"}), false, 1),
+        ] {
+            let s = settings(raw.clone());
+            assert_eq!((s.codex_app_server, s.issues.len()), (on, issues), "{raw}");
+        }
     }
 
     #[test]

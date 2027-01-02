@@ -6,16 +6,16 @@ use serde_json::{Map, Value, json};
 use crate::builtin::{self, BUILTINS};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
+use crate::descriptors::descriptors;
+use crate::model_options::NO_EFFORT;
+use crate::options::{Choice, Kind};
 
 pub const WORKER: &str = "acp-client";
-
-/// The efforts `harness::send` parses (`ThinkingLevel` in
-/// `harness/src/types/model.rs`); a send naming any other is refused.
-pub(crate) const EFFORTS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let info = cache.and_then(|c| c.agent_info.as_ref());
     let description = match info {
+        _ if cache.is_some_and(crate::pi::rpc) => "pi, over RPC".to_string(),
         Some(info) => {
             let name = info.title.as_deref().unwrap_or(&info.name);
             match &info.version {
@@ -38,7 +38,7 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                         .unwrap_or_else(|| c.sign_in_detail(&entry.command, &entry.args)),
                 ),
             ),
-            ProbeStatus::Failed => ("soon", failed_detail(entry, c.detail.as_deref())),
+            ProbeStatus::Failed => ("soon", failed_detail(entry, c)),
         },
     };
     let mut answer = json!({
@@ -81,18 +81,21 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
 /// name, so its detail says how to turn it off. One run through `npx` most
 /// likely failed its download, so its detail says how to do without it. One
 /// with nothing to run says what to install.
-fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
+fn failed_detail(entry: &AgentEntry, cache: &AgentCache) -> Option<String> {
+    let detail = cache.detail.as_deref();
     if !entry.builtin {
         return detail.map(str::to_string);
     }
-    if let Some(missing) = builtin::missing_adapter(BUILTINS, entry) {
+    // Codex's app server failed: its adapter has nothing to do with it.
+    let adapter = !cache.direct;
+    if let Some(missing) = builtin::missing_adapter(BUILTINS, entry).filter(|_| adapter) {
         return Some(missing.to_string());
     }
     let mut off = format!(
         "Turn it off with `\"agents\": {{\"{}\": {{\"disabled\": true}}}}`.",
         entry.key
     );
-    if let Some(fallback) = builtin::fallback_of(BUILTINS, entry) {
+    if let Some(fallback) = builtin::fallback_of(BUILTINS, entry).filter(|_| adapter) {
         let package = fallback.package;
         let name = builtin::package_name(package);
         off = format!(
@@ -109,7 +112,7 @@ fn failed_detail(entry: &AgentEntry, detail: Option<&str>) -> Option<String> {
 pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let provider = entry.harness_id();
     let model = cache.and_then(AgentCache::model);
-    let efforts = efforts(cache);
+    let defaults = efforts(cache);
     let current_model = model.as_ref().and_then(|m| m.current.as_ref());
     let mut group = Map::new();
     group.insert("id".into(), json!(provider));
@@ -120,22 +123,29 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     let current_effort = cache
         .and_then(AgentCache::effort)
         .and_then(|e| e.current)
-        .filter(|v| EFFORTS.contains(&v.as_str()));
+        .filter(|current| defaults.iter().any(|level| level.value == *current));
     if let Some(effort) = current_effort {
         group.insert("default_thinking_level".into(), json!(effort));
     }
 
-    let reasoning_efforts: Vec<Value> = efforts
-        .iter()
-        .map(|(value, name)| json!({"effort": value, "description": name}))
-        .collect();
-    let thinking_off = efforts.iter().any(|(value, _)| value == "off");
     let vision = cache.is_some_and(|c| c.caps.prompt_image);
-    let window = cache.and_then(|c| c.context_size);
     let rows: Vec<Value> = model
         .iter()
         .flat_map(|m| &m.values)
         .map(|(value, name)| {
+            let own = cache
+                .filter(|c| crate::pi::rpc(c))
+                .map(|c| c.in_model(value));
+            let efforts = own.as_ref().map(|c| efforts(Some(c)));
+            let efforts = efforts.as_ref().unwrap_or(&defaults);
+            let reasoning_efforts: Vec<Value> = efforts
+                .iter()
+                .map(|level| {
+                    let text = level.description.as_ref().unwrap_or(&level.name);
+                    json!({"effort": level.value, "description": text})
+                })
+                .collect();
+            let thinking_off = efforts.iter().any(|level| level.value == "off");
             let mut row = json!({
                 "id": value,
                 "provider": provider,
@@ -146,8 +156,10 @@ pub fn models(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
                 "reasoning_efforts": reasoning_efforts,
                 "supports_vision": vision,
             });
-            // The probe measured the window of the current model only.
-            if let Some(size) = window.filter(|_| current_model == Some(value)) {
+            if let Some(cache) = cache {
+                row["option_descriptors"] = json!(descriptors(entry, cache, value));
+            }
+            if let Some(size) = cache.and_then(|c| c.window_of(value)) {
                 row["context_window"] = json!(size);
             }
             row
@@ -179,15 +191,15 @@ pub fn commands(cache: Option<&AgentCache>) -> Value {
     json!({"commands": rows})
 }
 
-/// The agent's effort values the harness can parse, in the agent's order.
-fn efforts(cache: Option<&AgentCache>) -> Vec<(String, String)> {
-    cache
-        .and_then(AgentCache::effort)
-        .map(|e| e.values)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(value, _)| EFFORTS.contains(&value.as_str()))
-        .collect()
+/// Every effort level the agent lists, in its order: which ones there are is
+/// the agent's to say. One called as a client's word for none is left out.
+fn efforts(cache: Option<&AgentCache>) -> Vec<Choice> {
+    let option = cache.and_then(AgentCache::effort_option);
+    let Some(Kind::Select(mut levels)) = option.map(|option| option.kind) else {
+        return Vec::new();
+    };
+    levels.retain(|level| !level.value.is_empty() && level.value != NO_EFFORT);
+    levels
 }
 
 #[cfg(test)]
@@ -508,6 +520,32 @@ mod tests {
         assert_eq!(m["models"][1]["context_window"], 200_000);
     }
 
+    // Prevents: one model's window shown for another, or forgotten with the next probe.
+    #[test]
+    fn a_model_a_turn_ran_on_keeps_its_window() {
+        let mut old = probed();
+        old.learn_windows([("m1".into(), 950_000), ("m2".into(), 1)]);
+        // The new probe's own word counts before the old one.
+        let mut cache = probed();
+        cache.learn_windows([("m2".into(), 258_400)]);
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 258_400);
+        // So does what it measured: an update gave the current model another.
+        let mut cache = probed();
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][0]["context_window"], 950_000);
+        assert_eq!(m["models"][1]["context_window"], 200_000);
+        // One that measured nothing keeps what is known.
+        let mut cache = probed();
+        cache.context_size = None;
+        cache.keep_model_lists(&old);
+        let m = models(&entry(), Some(&cache));
+        assert_eq!(m["models"][1]["context_window"], 1);
+    }
+
     #[test]
     fn thinking_off_is_offered_only_when_the_agent_has_off() {
         let mut cache = probed();
@@ -551,34 +589,32 @@ mod tests {
         );
     }
 
+    // `warp` is a level nobody knows. Prevents: a list of levels here, which
+    // hides each new one until a release.
     #[test]
-    fn efforts_the_harness_cannot_parse_are_left_out() {
+    fn every_level_the_agent_lists_is_there_in_its_order_and_words() {
         let mut cache = probed();
-        cache.absorb_session(&json!({"configOptions": [
-            select("model", "m1", &["m1"]),
-            select("thought_level", "max", &["low", "medium", "high", "max", "xhigh"]),
-        ]}));
+        let mut effort = select("thought_level", "warp", &["low", "warp", "max", "default"]);
+        effort["options"][1]["description"] = json!("Goes on by itself");
+        cache.absorb_session(&json!({"configOptions": [select("model", "m1", &["m1"]), effort]}));
         let m = models(&entry(), Some(&cache));
-        let efforts: Vec<&Value> = m["models"][0]["reasoning_efforts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| &e["effort"])
-            .collect();
-        assert_eq!(efforts, ["low", "medium", "high", "xhigh"]);
-        assert!(m["providers"][0].get("default_thinking_level").is_none());
-
-        cache.absorb_session(&json!({"configOptions": [
-            select("model", "m1", &["m1"]),
-            select("thought_level", "max", &["max", "ultra"]),
-        ]}));
         assert_eq!(
-            describe(&entry(), Some(&cache))["capabilities"]["effort"],
-            false
+            m["models"][0]["reasoning_efforts"],
+            json!([
+                {"effort": "low", "description": "LOW"},
+                {"effort": "warp", "description": "Goes on by itself"},
+                {"effort": "max", "description": "MAX"},
+            ])
         );
-        let row = &models(&entry(), Some(&cache))["models"][0];
-        assert_eq!(row["supports_thinking"], false);
-        assert_eq!(row["reasoning_efforts"], json!([]));
+        assert_eq!(m["models"][0]["supports_thinking"], true);
+        assert_eq!(m["providers"][0]["default_thinking_level"], "warp");
+        let described = describe(&entry(), Some(&cache));
+        assert_eq!(described["capabilities"]["effort"], true);
+        let listed = &m["models"][0]["option_descriptors"][0]["options"][1];
+        assert_eq!(
+            *listed,
+            json!({"id": "warp", "label": "WARP", "description": "Goes on by itself", "isDefault": true})
+        );
     }
 
     #[test]

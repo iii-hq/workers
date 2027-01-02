@@ -7,6 +7,7 @@ use crate::types::credential::Credential;
 use crate::types::events::{ErrorDetails, ErrorKind, StopReason, Usage};
 use crate::types::messages::{AgentMessage, AssistantMessage};
 use crate::types::model::{AgentFunction, ModalityFilter, Model, ThinkingLevel};
+use crate::types::options::OptionDescriptor;
 use iii_sdk::protocol::StreamChannelRef;
 
 // ── consumer surface ────────────────────────────────────────────────────────
@@ -593,7 +594,22 @@ pub struct ModelsListRequest {
 /// Output of `router::models::list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelsListResponse {
-    pub models: Vec<Model>,
+    pub models: Vec<ListedModel>,
+}
+
+/// A catalog row as a picker reads it: the model, and what can be chosen for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListedModel {
+    #[serde(flatten)]
+    pub model: Model,
+    /// The model's options in the order to show them, the effort first; a
+    /// person's picks go to `harness::send` as `options.model_options`. Empty
+    /// when there is nothing to choose, absent on speech models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_descriptors: Option<Vec<OptionDescriptor>>,
+    /// An older model, for a picker to fold away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
 }
 
 /// Input of `router::models::get`.

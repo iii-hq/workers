@@ -1,7 +1,7 @@
 //! llm-router entry schema composition (spec § router::provider::register).
 use std::collections::BTreeMap;
 
-use crate::settings::MAX_RETRY_MAX;
+use crate::settings::{MAX_RETRY_MAX, MODEL_MANIFEST_URL};
 use crate::small;
 use crate::types::errors::{RouterCode, RouterError};
 use crate::writing::WritingConfig;
@@ -106,6 +106,11 @@ pub fn compose_entry_schema(provider_schemas: &BTreeMap<String, Value>) -> Value
                         "type": ["integer", "null"],
                         "minimum": 0,
                         "description": "Caps output tokens for every model. Empty means no cap."
+                    },
+                    "model_manifest_url": {
+                        "type": ["string", "null"],
+                        "default": MODEL_MANIFEST_URL,
+                        "description": "Where the model file is downloaded from every hour. An empty text turns the download off."
                     }
                 }
             },

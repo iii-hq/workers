@@ -2,7 +2,7 @@
 //! object on Windows), the ring that keeps the end of its stderr, and its stop.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -14,12 +14,16 @@ use process_wrap::tokio::JobObject;
 use process_wrap::tokio::ProcessSession;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::builtin::names_package;
 use crate::cache::AgentInfo;
+use crate::codex::{bridge, server};
 use crate::codex_folder::Folder;
+use crate::route::Direct;
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// The only names an agent inherits from the worker's environment. Agent
@@ -124,14 +128,13 @@ pub fn child_env(
 fn path_of(env: &[(String, String)]) -> &str {
     env.iter()
         .rev()
-        .find(|(k, _)| {
-            if cfg!(windows) {
-                k.eq_ignore_ascii_case("PATH")
-            } else {
-                k == "PATH"
-            }
-        })
+        .find(|(k, _)| same_name(k, "PATH"))
         .map_or("", |(_, v)| v.as_str())
+}
+
+/// Whether two names are of one variable: on Windows also in another case.
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
 }
 
 /// The worker's environment as an agent inherits it: `PATH` is the agent
@@ -193,16 +196,7 @@ pub(crate) async fn read_output(
     end_marker: &str,
 ) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut command = CommandWrap::with_new(program, |c| {
-        c.args(args)
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-    });
-    as_agent(&mut command);
+    let mut command = reading(program, args, env, cwd, Stdio::piped());
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
@@ -256,6 +250,72 @@ pub(crate) async fn read_output(
     }
 }
 
+/// Like [`read_output`], for a program that ends by itself and whose answer
+/// counts only as a whole. It prints into a file: in a pipe, the end of a long
+/// answer is lost when the program exits before somebody has read it.
+pub(crate) async fn read_whole(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    cwd: &Path,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<String, String> {
+    let no_file = |e: std::io::Error| format!("no file for its answer: {e}");
+    let mut printed = tempfile::tempfile().map_err(no_file)?;
+    let out = printed.try_clone().map_err(no_file)?;
+    let mut command = reading(program, args, env, cwd, Stdio::from(out));
+    let child = command
+        .spawn()
+        .map_err(|e| format!("could not start: {e}"))?;
+    let mut guard = ChildGuard {
+        child,
+        exited: false,
+    };
+    let Ok(exit) = tokio::time::timeout(timeout, guard.wait()).await else {
+        let _ = guard.child.start_kill();
+        // Reaped, so no zombie keeps the group alive.
+        let _ = tokio::time::timeout(REAP_WAIT, guard.wait()).await;
+        return Err(format!("timed out after {} s", timeout.as_secs_f64()));
+    };
+    if exit.code != Some(0) {
+        return Err(match exit.code {
+            Some(code) => format!("ended with code {code}"),
+            None => "was stopped".to_string(),
+        });
+    }
+    // The program's writing moved the place we read from too.
+    printed.seek(SeekFrom::Start(0)).map_err(no_file)?;
+    let mut text = Vec::new();
+    let most = max_bytes as u64 + 1;
+    printed.take(most).read_to_end(&mut text).map_err(no_file)?;
+    if text.len() > max_bytes {
+        return Err(format!("printed more than {} KiB", max_bytes / 1024));
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// `program` as both reads start it, with `out` as its standard output.
+fn reading(
+    program: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    cwd: &Path,
+    out: Stdio,
+) -> CommandWrap {
+    let mut command = CommandWrap::with_new(program, |c| {
+        c.args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(Stdio::null());
+    });
+    as_agent(&mut command);
+    command
+}
+
 /// Killed when dropped, in its own session (unix) or job object (windows),
 /// so a stop reaches the whole group.
 fn as_agent(command: &mut CommandWrap) {
@@ -277,8 +337,46 @@ pub(crate) fn env_of(spec: &SpawnSpec) -> (Vec<(String, String)>, Folder) {
         spec.session,
         spec.also,
     );
+    for (name, value) in told_at_start(spec) {
+        if !env.iter().any(|(k, _)| same_name(k, name)) {
+            env.push((name.to_string(), value.to_string()));
+        }
+    }
     let folder = Folder::tell(spec, &mut env);
     (env, folder)
+}
+
+/// What a known program has to be told in its environment, under the entry's
+/// own `env`. `kilo acp` names its client only once Kilo has read that, so
+/// Kilo offers its model the question tool. That tool asks no ACP client, and
+/// the turn waits for an answer nobody can give.
+fn told_at_start(spec: &SpawnSpec) -> &'static [(&'static str, &'static str)] {
+    let kilo = kilo_command(spec.command)
+        // `npx`, or Node itself, runs the package named in its arguments.
+        || spec.args.iter().any(|arg| names_package(arg, "@kilocode/cli"));
+    match kilo {
+        true => &[("KILO_CLIENT", "acp")],
+        false => &[],
+    }
+}
+
+/// Use the same client for both lists and the chat. Kilo offers different
+/// tools to other clients.
+pub(crate) fn kilo_asks(env: &mut BTreeMap<String, String>) {
+    env.retain(|name, _| !same_name(name, "KILO_CLIENT"));
+    env.insert("KILO_CLIENT".into(), "acp".into());
+}
+
+pub(crate) fn kilo_command(command: &str) -> bool {
+    let program = Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str());
+    let program = program.unwrap_or_default();
+    // On Windows a program from npm is a `.cmd`.
+    let bare = [".exe", ".cmd"]
+        .iter()
+        .find_map(|end| program.strip_suffix(end));
+    matches!(bare.unwrap_or(program), "kilo" | "kilocode")
 }
 
 pub struct SpawnSpec<'a> {
@@ -315,6 +413,9 @@ pub struct ExitInfo {
 
 pub struct AgentProcess {
     pub rpc: RpcClient,
+    pub(crate) pi_rpc: bool,
+    /// When set, only this resume error means the session is gone.
+    pub(crate) missing_session: Option<i64>,
     folder: Folder,
     child: ChildGuard,
     stderr: Arc<Mutex<StderrRing>>,
@@ -323,11 +424,75 @@ pub struct AgentProcess {
     pid: Option<u32>,
 }
 
-/// Runs the command directly, no shell, with `child_env` as its whole
+/// Runs the command directly, no shell, with `env_of` as its whole
 /// environment. On unix it runs in its own session (setsid): with no
 /// controlling terminal a lost login fails fast instead of waiting on a TTY
 /// (`provider-antigravity/src/acp.rs`), and signals reach its whole group.
 pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    start(spec, false, |stdout, stdin, _| {
+        RpcClient::start(stdout, stdin, MAX_FRAME_BYTES)
+    })
+}
+
+/// Each bridge owns its arguments. Without one, use the entry as written.
+pub(crate) fn spawn_direct(
+    spec: &SpawnSpec,
+    direct: Option<Direct>,
+    resume: Option<&str>,
+    asks: bool,
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    match direct {
+        Some(Direct::Codex(command)) => spawn_codex(spec, command),
+        Some(Direct::Pi(program)) => {
+            let args = crate::pi::args(spec, resume);
+            let command = crate::pi::program(program, spec.env);
+            let spec = SpawnSpec {
+                command,
+                args: &args,
+                ..*spec
+            };
+            let (mut agent, inbound) = start(&spec, false, |stdout, stdin, _| {
+                crate::pi::bridge::connect(stdout, stdin, &spec)
+            })?;
+            agent.pi_rpc = true;
+            Ok((agent, inbound))
+        }
+        Some(Direct::OpenCode(_)) => crate::opencode::spawn(spec, asks),
+        None => spawn(spec),
+    }
+}
+
+fn spawn_codex(
+    spec: &SpawnSpec,
+    command: &str,
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
+    let args = server::ARGS.map(str::to_string);
+    let spec = SpawnSpec {
+        command,
+        args: &args,
+        // It is the adapter's; the app server gets it per thread.
+        iii_env: &[],
+        ..*spec
+    };
+    let options = bridge::Options {
+        iii_url: spec.engine_url.map(str::to_string),
+    };
+    start(&spec, false, |stdout, stdin, _| {
+        bridge::connect(stdout, stdin, options)
+    })
+}
+
+/// A server may announce its address on either pipe. The bridge drains both
+/// in that case, and none of its output goes into the stderr tail.
+pub(crate) fn start(
+    spec: &SpawnSpec,
+    both: bool,
+    connect: impl FnOnce(
+        ChildStdout,
+        ChildStdin,
+        Option<(ChildStderr, u32)>,
+    ) -> (RpcClient, UnboundedReceiver<Inbound>),
+) -> Result<(AgentProcess, UnboundedReceiver<Inbound>), SpawnError> {
     // Checked first: a missing directory is `NotFound` too, like a missing command.
     if !spec.cwd.is_dir() {
         let cwd = spec.cwd.display();
@@ -373,17 +538,29 @@ pub fn spawn(spec: &SpawnSpec) -> Result<(AgentProcess, UnboundedReceiver<Inboun
     // Longest first, so a value that contains another is replaced whole.
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let ring = Arc::new(Mutex::new(StderrRing::default()));
-    let stderr_task = tokio::spawn(read_stderr(stderr, ring.clone(), secrets));
-    let (rpc, inbound) = RpcClient::start(stdout, stdin, MAX_FRAME_BYTES);
+    let (stderr_task, extra) = if both {
+        (
+            None,
+            Some((stderr, pid.expect("a just started process has an id"))),
+        )
+    } else {
+        (
+            Some(tokio::spawn(read_stderr(stderr, ring.clone(), secrets))),
+            None,
+        )
+    };
+    let (rpc, inbound) = connect(stdout, stdin, extra);
     let process = AgentProcess {
         rpc,
+        pi_rpc: false,
+        missing_session: None,
         folder,
         child: ChildGuard {
             child,
             exited: false,
         },
         stderr: ring,
-        stderr_task: Some(stderr_task),
+        stderr_task,
         pid,
     };
     Ok((process, inbound))
@@ -418,7 +595,10 @@ impl AgentProcess {
     /// Closes stdin, then SIGTERM to the group, `grace` to exit, then SIGKILL
     /// to the group: the order of `provider-antigravity/src/acp.rs`.
     pub async fn stop(self, grace: Duration) -> ExitInfo {
-        self.rpc.close_input();
+        // pi exits immediately at EOF, even in the middle of cleanup.
+        if !self.pi_rpc || !cfg!(unix) {
+            self.rpc.close_input();
+        }
         self.child.stop(grace).await
     }
 }
@@ -633,6 +813,46 @@ mod tests {
         assert_eq!(env.len(), 3);
     }
 
+    // Prevents: a Kilo turn that waits for the answer to a question nobody saw.
+    #[test]
+    fn kilo_is_told_its_client_unless_the_entry_says_another() {
+        let client = |line: &str, own: &[(&str, &str)]| {
+            let mut words = line.split(' ').map(str::to_string);
+            let command = words.next().unwrap();
+            let env = env_of(&SpawnSpec {
+                command: &command,
+                args: &words.collect::<Vec<_>>(),
+                env: &map(own),
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path: None,
+                cwd: Path::new("/"),
+                also: &[],
+            })
+            .0;
+            let named = env.into_iter().filter(|(k, _)| k == "KILO_CLIENT");
+            named.map(|(_, v)| v).collect::<Vec<_>>()
+        };
+        for line in [
+            "kilo acp",
+            "/opt/kilo/kilo acp",
+            "kilo.exe acp",
+            "kilocode.cmd acp",
+            "npx -y @kilocode/cli@7.8.32 acp",
+            "node /opt/node_modules/@kilocode/cli/bin/kilo acp",
+        ] {
+            assert_eq!(client(line, &[]), ["acp"], "{line}");
+        }
+        assert_eq!(client("kilo", &[("KILO_CLIENT", "cli")]), ["cli"]);
+        if cfg!(windows) {
+            assert_eq!(client("kilo", &[("Kilo_Client", "cli")]).len(), 0);
+        }
+        for line in ["opencode acp", "kilo-other", "/kilo/agent", "npx cli acp"] {
+            assert!(client(line, &[]).is_empty(), "{line}");
+        }
+    }
+
     /// `name` as an executable file in `dir`.
     #[cfg(unix)]
     fn executable(dir: &Path, name: &str) {
@@ -754,6 +974,32 @@ mod tests {
         };
         assert_eq!(printed(&[HAS, LACKS, OWN]).await, "worker none entry");
         assert_eq!(printed(&[]).await, "none none entry");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_answer_is_read_whole_and_only_from_a_program_that_went_well() {
+        let env = [("PATH".to_string(), std::env::var("PATH").unwrap())];
+        let cwd = std::env::temp_dir();
+        let read = async |script: &str, most: usize, wait: Duration| {
+            read_whole(Path::new("sh"), &["-c", script], &env, &cwd, most, wait).await
+        };
+        let (most, wait) = (1024 * 1024, Duration::from_secs(20));
+        let long = read(
+            "head -c 300000 /dev/zero | tr '\\0' x; printf end",
+            most,
+            wait,
+        )
+        .await;
+        let long = long.unwrap();
+        assert_eq!(long.len(), 300_003);
+        assert!(long.ends_with("xend"));
+        let failed = read("printf '[1]'; exit 3", most, wait).await;
+        assert_eq!(failed.unwrap_err(), "ended with code 3");
+        let much = read("head -c 5000 /dev/zero", 2048, wait).await;
+        assert_eq!(much.unwrap_err(), "printed more than 2 KiB");
+        let late = read("printf '[1]'; sleep 30", most, Duration::from_millis(300)).await;
+        assert_eq!(late.unwrap_err(), "timed out after 0.3 s");
     }
 
     /// A shell that ignores SIGTERM, as does the `sleep` it leaves in its group.

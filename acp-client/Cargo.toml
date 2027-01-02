@@ -25,6 +25,7 @@ test-fixtures = []
 
 [dependencies]
 iii-sdk = "=0.27.0"
+iii-worker-paths = { path = "../crates/worker-paths" }
 iii-config-client = { path = "../crates/config-client" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
@@ -37,14 +38,21 @@ iii-attachment-names = { path = "../crates/attachment-names" }
 iii-caller-session = { path = "../crates/caller-session" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
+getrandom = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# The way from an agent to the person's gateway, so that no agent has its key.
+httpdate = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 process-wrap = { version = "10", features = ["tokio1"] }
 async-trait = "0.1"
 sha2 = "0.10"
 # A normal dependency: the probe opens its session in an empty temporary folder.
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util", "net"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `raw_value`: the person's own rules for OpenCode count in the order they stand in.
+serde_json = { version = "1", features = ["raw_value"] }
 # Codex's `config.toml`: the folders the person trusts. As Codex, it takes TOML 1.1.
 toml = "0.9.11"
 schemars = "0.8"

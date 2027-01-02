@@ -10,6 +10,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "clap",
+ "getrandom 0.3.4",
+ "httpdate",
+ "hyper",
+ "hyper-util",
  "iii-attachment-download",
  "iii-attachment-names",
  "iii-caller-session",
@@ -17,9 +21,11 @@ dependencies = [
  "iii-console-ui",
  "iii-helpers",
  "iii-sdk",
+ "iii-worker-paths",
  "libc",
  "portable-pty",
  "process-wrap",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
@@ -584,6 +590,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hyper"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -595,6 +607,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -851,6 +864,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-worker-paths"
+version = "0.1.0"
 
 [[package]]
 name = "indexmap"

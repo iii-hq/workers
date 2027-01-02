@@ -74,7 +74,7 @@ async fn adopt_writes_the_row_a_turn_resumes() {
         Some(json!({
             "session_id": "s1", "agent": "fake", "fingerprint": fingerprint,
             "cwd": folder, "acp_session_id": "fake-7", "context_owed": false,
-            "adopted": true,
+            "adopted": true, "asks_edits": true,
         }))
     );
 }

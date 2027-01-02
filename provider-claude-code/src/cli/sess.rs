@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cli::hooks::futures_lite::BoxFuture;
+use crate::cli::models::started::{Options, Started};
 use crate::cli::util::{BoundedMap, BoundedSet};
 
 /// Bumped when the way `claude` starts changes: a session started otherwise
@@ -65,6 +66,9 @@ pub struct Launch {
     /// shared before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_settings: bool,
+    /// The switches its settings file had (`models/started.rs`).
+    #[serde(default, skip_serializing_if = "Started::is_empty")]
+    pub options: Started,
     /// It was started as a conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
@@ -103,10 +107,17 @@ impl Launch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Want {
     pub model: Option<String>,
+    /// `default` for none named (`models::effort::DEFAULT`); None from a turn
+    /// that does not say.
     pub effort: Option<String>,
     /// The turn's `skip_permissions.on` (`skip.rs`); None from a harness
     /// that does not resolve the setting.
     pub skip_permissions: Option<bool>,
+    /// The switches picked for the model. None: the turn says nothing of
+    /// them, and the conversation keeps what it has; else what is not picked,
+    /// the effort included, is at its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Options>,
     /// The turn's `auto_compact` (`window.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
@@ -439,6 +450,12 @@ pub struct Sess {
     /// Held by a Try again (`permit.rs`): one at a time, so a second waits
     /// for the first's outcome instead of reading one off the screen.
     pub retrying: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The Chat was told that fast mode is picked and the replies come at
+    /// normal speed, until one comes fast (`mirror.rs`).
+    pub slow_said: bool,
+    /// The model Claude Code went on with by itself since its start
+    /// (`moved_model.rs`).
+    pub went: Option<crate::cli::moved_model::Went>,
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
@@ -623,6 +640,12 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// The last `model_options` a turn named: a turn without them keeps
+    /// these, also those a restart still waits for.
+    pub picks: Option<Value>,
+    /// What the Chat was last told of picks the model does not have
+    /// (`models/picks.rs`).
+    pub picks_told: Option<String>,
     /// A move to another account waits (D392), and the Chat was told so:
     /// the account in use it was to move to (`in_use.rs`). Told again for
     /// another account.
@@ -693,6 +716,8 @@ impl Sess {
             typed_entry: None,
             launching: Default::default(),
             retrying: Default::default(),
+            slow_said: false,
+            went: None,
             steers: Vec::new(),
             typing: Chain::new(),
             naming: Chain::new(),
@@ -753,6 +778,8 @@ impl Sess {
             behind_looks: 0,
             behind_blind: None,
             restart_held_told: false,
+            picks: None,
+            picks_told: None,
             move_held_told: None,
             in_use: Default::default(),
             switching: 0,
@@ -869,6 +896,12 @@ pub struct SavedSession {
     pub calls: Vec<(String, String)>,
     #[serde(default)]
     pub launch: Option<Launch>,
+    /// [`Sess::went`]: Claude Code goes on while the worker restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went: Option<crate::cli::moved_model::Went>,
+    /// [`Sess::picks`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<Value>,
     #[serde(default)]
     pub last_ts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1082,6 +1115,7 @@ mod tests {
             mode_reset: false,
             waits_ms: None,
             own_settings: true,
+            options: Default::default(),
             limited: false,
             auto_compact: None,
             engine_url: None,

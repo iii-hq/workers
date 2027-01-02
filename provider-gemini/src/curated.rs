@@ -117,6 +117,7 @@ pub fn enrich(id: &str) -> Model {
                 .map(|&l| ReasoningEffort {
                     effort: wire_level(l).into(),
                     description: None,
+                    default: false,
                 })
                 .collect(),
         ),

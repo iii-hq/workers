@@ -839,6 +839,22 @@
         ],
         "type": "object"
       },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
       "NotReady": {
         "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
         "oneOf": [
@@ -861,6 +877,16 @@
             "enum": [
               "signed_out"
             ],
+            "type": "string"
+          }
+        ]
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
             "type": "string"
           }
         ]
@@ -1756,6 +1782,16 @@
               "null"
             ]
           },
+          "model_options": {
+            "description": "What was picked from the model's `option_descriptors`, effort included, as `[{ id, value }]`. It wins over both. An option left out is at its default, an empty list is all of them at theirs, and without the field nothing was said.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "news": {
             "description": "`carry_on` is there only because the message is news: no send asked for it.",
             "type": "boolean"
@@ -1772,6 +1808,13 @@
             "type": "boolean"
           },
           "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoning_effort": {
+            "description": "The effort by the model's own name (`max`), or `default`, from a send that has no `model_options`. It wins over `thinking_level`, which has no word for every one.",
             "type": [
               "string",
               "null"

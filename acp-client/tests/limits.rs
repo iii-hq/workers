@@ -29,7 +29,11 @@ const fn codex(protocol: u8) -> Builtin {
         protocol,
         moves_sessions: false,
         account_family: None,
+        app_server: None,
+        env: &[],
+        shared_name: false,
         asks_in: &["workspace-write", "read-only"],
+        asks: acp_client::builtin::Asks::Seen,
     }
 }
 const V1: &[Builtin] = &[codex(1)];
@@ -258,7 +262,8 @@ async fn a_command_that_calls_iii_gets_what_the_limits_say() {
         assert_eq!(lab.got(3).await, "allow_once");
         assert_eq!(lab.ends("t1").await, "completed");
         assert!(lab.calls(ALWAYS).is_empty());
-        let refused = "Held may not run “iii call shop::wipe” here. Agents never call shop::wipe.";
+        // The chat is in another folder than the one the command would run in.
+        let refused = "Held may not run “iii call shop::wipe (folder: /work)” here. Agents never call shop::wipe.";
         assert!(lab.transcript().contains(refused), "{}", lab.transcript());
         assert_eq!(lab.modes(), ["workspace-write"]);
     }
@@ -486,6 +491,36 @@ async fn limits_hold_in_a_chat_on_full() {
     }
 }
 
+// Prevents: limits that loosen what a chat on Manual asks about.
+#[tokio::test]
+async fn limits_on_manual_ask_before_a_file_change_too() {
+    // What the last turn left is no pick of the person's.
+    for (chat, mode, left) in [
+        ("manual", "read-only", None),
+        ("manual", "read-only", Some(json!([]))),
+        ("manual", "workspace-write", Some(json!(["mode"]))),
+        ("auto", "workspace-write", None),
+    ] {
+        let mut script = json!({"answers": {
+            "session/new": {"result": listed("agent", &MODES)},
+            "session/set_config_option": {"result": listed(mode, &MODES)},
+        }, "prompts": [{}]});
+        script["answers"]["session/new"]["result"]["sessionId"] = json!("fake-1");
+        let lab = lab_with(V1, script, fast_run()).await;
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let settings = json!({"settings": {"mode": chat}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", settings);
+        if let Some(picks) = &left {
+            let record = json!({"session_id": "s1", "agent": "held", "rev": 1, "values": {"mode": "workspace-write"}, "picks": picks, "waiting": []});
+            lab.s.host.set_state_value(SCOPE, "s1", record);
+        }
+        lab.turn("t1", true).await;
+        assert_eq!(lab.ends("t1").await, "completed", "{chat}, {left:?}");
+        assert_eq!(lab.modes(), [mode], "{chat}, {left:?}");
+    }
+}
+
 // Prevents: a yes that holds for more than one command.
 #[tokio::test]
 async fn access_for_a_whole_turn_is_not_offered() {
@@ -505,7 +540,7 @@ async fn access_for_a_whole_turn_is_not_offered() {
             assert_eq!(lab.got(1).await, outcome, "{limited}");
             assert_eq!(lab.ends("t1").await, "completed");
             assert!(lab.calls("harness::ask::open").is_empty());
-            let told = "Held may not have “Additional sandbox permissions” here. In this conversation a yes holds for one command.";
+            let told = "Held may not have “Additional sandbox permissions (folder: /work)” here. In this conversation a yes holds for one command.";
             assert_eq!(lab.transcript().contains(told), limited);
         }
     }

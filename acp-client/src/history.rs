@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout_at};
 
-use crate::builtin::{iii_cli_env, missing_adapter};
+use crate::builtin::iii_cli_env;
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
 use crate::elicitation;
 use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::{MAX_DETAIL_CHARS, with_stderr};
-use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::process::{AgentProcess, SpawnError, SpawnSpec};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::transcript::{End, Mapper, StopReason, Write, cap, content_lines};
 use crate::turn::{NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT};
@@ -30,7 +30,7 @@ use crate::wire::{self, Wire};
 use crate::writer::{WRITE_TIMEOUT_MS, now_ms};
 
 pub const MAX_UPDATE_BYTES: usize = 256 * 1024;
-const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 2_000;
 const BATCH_ROWS: usize = 200;
 const BATCH_BYTES: usize = 1024 * 1024;
@@ -48,6 +48,10 @@ const EARLIER_CLOSE: &str = "</earlier_conversation>";
 const LEFT_OUT: &str = "Items left out for size:";
 /// How the block of what was said aloud begins (harness/src/said.rs, `HEAD`).
 pub const SAID_ALOUD: &str = "[Said aloud here since ";
+
+/// The update that says older messages were not even read (the bridge to
+/// Codex's app server sends it).
+pub(crate) const REPLAY_CUT: &str = "replay_cut";
 
 /// The replayed updates kept so far, newest last, with their sizes.
 #[derive(Debug, Default)]
@@ -79,6 +83,10 @@ impl Replay {
                 }
             }
             Some("tool_call" | "tool_call_update" | "plan") => {}
+            Some(REPLAY_CUT) => {
+                self.cut = true;
+                return;
+            }
             _ => return,
         }
         let mut size = bytes(&update);
@@ -550,7 +558,8 @@ impl Manager {
         agent_session_id: &str,
         cwd: &str,
     ) -> Loaded {
-        if let Some(missing) = missing_adapter(self.options.builtins, entry) {
+        let mut route = self.import_route(entry);
+        if let Some(missing) = route.blocked() {
             return Loaded::Failed(missing.to_string());
         }
         let timings = &self.options.probe;
@@ -570,8 +579,12 @@ impl Manager {
         let (budget, grace) = (timings.history, timings.stop_grace);
         let mut offer = wire::offer(entry.protocol, self.v2_refused(&entry.key));
         let (mut agent, replay, outcome) = loop {
-            let (agent, mut inbound) = match process::spawn(&spec) {
+            let (agent, mut inbound) = match route.spawn(&spec) {
                 Ok(started) => started,
+                Err(_) if route.direct.is_some() => match route.fall_back() {
+                    Ok(()) => continue,
+                    Err(missing) => return Loaded::Failed(missing.to_string()),
+                },
                 Err(SpawnError::NotFound(_)) => {
                     return Loaded::Failed(format!(
                         "`{}` was not found on the worker's PATH.",
@@ -583,7 +596,7 @@ impl Manager {
             let mut replay = Replay::default();
             let outcome = async {
                 let (session, replay) = (agent_session_id, &mut replay);
-                let params = wire::initialize_params(offer);
+                let params = wire::initialize_params(route.offer(offer));
                 let init = fenced(
                     &agent,
                     &mut inbound,
@@ -621,6 +634,16 @@ impl Manager {
                 Ok(true)
             }
             .await;
+            if outcome.is_err() && route.is_no_app_server(&agent) {
+                agent.stop(grace).await;
+                match route.fall_back() {
+                    Ok(()) => continue,
+                    Err(missing) => return Loaded::Failed(missing.to_string()),
+                }
+            }
+            if route.direct.is_some() {
+                break (agent, replay, outcome);
+            }
             if outcome.is_err() && agent.rpc.refused_v2() {
                 self.record_v2(&entry.key, &entry.fingerprint(), true).await;
                 agent.stop(grace).await;

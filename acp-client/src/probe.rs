@@ -6,6 +6,7 @@
 //! ready (a `failed` built-in only after its file changed), so a probe that
 //! ends ready leaves at most one empty session.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +17,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
+use crate::route::Route;
 use crate::rpc::Inbound;
 use crate::wire::{self, Wire};
 
@@ -73,10 +76,14 @@ pub(crate) enum Failure {
     Other(String),
 }
 
+/// `env` is the entry's own, with what is added for this start alone.
 /// `engine_url` is set as the agent's `III_URL` with `iii_env`, and
 /// `agent_path` as its `PATH` (under the entry's own `env`), as for a turn.
+#[allow(clippy::too_many_arguments)]
 pub async fn probe(
     entry: &AgentEntry,
+    env: &BTreeMap<String, String>,
+    route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
@@ -87,6 +94,8 @@ pub async fn probe(
         Ok(tmp) => {
             run(
                 entry,
+                env,
+                route,
                 engine_url,
                 iii_env,
                 agent_path,
@@ -112,8 +121,11 @@ pub async fn probe(
     cache
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     entry: &AgentEntry,
+    env: &BTreeMap<String, String>,
+    mut route: Route,
     engine_url: Option<&str>,
     iii_env: &[(&str, &str)],
     agent_path: Option<&str>,
@@ -124,7 +136,7 @@ async fn run(
     let spec = SpawnSpec {
         command: &entry.command,
         args: &entry.args,
-        env: &entry.env,
+        env,
         engine_url,
         iii_env,
         session: None,
@@ -132,23 +144,48 @@ async fn run(
         cwd,
         also: &[],
     };
+    // Nothing to start: failed, so a recheck waits for its file to change.
+    let install = |missing: &str| (ProbeStatus::Failed, Some(missing.to_string()));
+    if let Some(missing) = route.blocked() {
+        return install(missing);
+    }
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);
     loop {
-        let (mut agent, mut inbound) = match process::spawn(&spec) {
+        let (mut agent, mut inbound) = match route.spawn(&spec) {
             Ok(started) => started,
+            Err(_) if route.direct.is_some() => match route.fall_back() {
+                Ok(()) => continue,
+                Err(missing) => return install(missing),
+            },
             Err(SpawnError::NotFound(_)) => {
                 let detail = format!("`{}` was not found on the worker's PATH", entry.command);
                 return (ProbeStatus::Install, Some(detail));
             }
             Err(SpawnError::Failed(e)) => return (ProbeStatus::Failed, Some(e)),
         };
-        let outcome = talk(&entry.key, &agent, &mut inbound, timings, cwd, cache, offer).await;
+        let offered = route.offer(offer);
+        let outcome = talk(entry, &agent, &mut inbound, timings, &spec, cache, offered).await;
+        if outcome.is_err() && route.is_no_app_server(&agent) {
+            agent.stop(timings.stop_grace).await;
+            match route.fall_back() {
+                Ok(()) => continue,
+                Err(missing) => return install(missing),
+            }
+        }
         if outcome.is_err() && agent.rpc.refused_v2() {
             cache.v2_refused = true;
             agent.stop(timings.stop_grace).await;
             offer = Wire::V1;
             continue;
+        }
+        cache.direct = route.direct.is_some();
+        if cache.direct {
+            // A bridge that lists none should not keep the adapter's.
+            cache.available_commands.get_or_insert_default();
+        }
+        if route.is_pi() && outcome.is_ok() {
+            crate::pi::learn(cache);
         }
         let result = match outcome {
             Ok(()) => (ProbeStatus::Ready, None),
@@ -191,14 +228,16 @@ pub(crate) async fn with_stderr(
 
 /// The ACP exchange; the caller owns starting and stopping the process.
 async fn talk(
-    key: &str,
+    entry: &AgentEntry,
     agent: &AgentProcess,
     inbound: &mut UnboundedReceiver<Inbound>,
     timings: &ProbeTimings,
-    cwd: &Path,
+    spec: &SpawnSpec<'_>,
     cache: &mut AgentCache,
     offer: Wire,
 ) -> Result<(), Failure> {
+    let key = &entry.key;
+    let cwd = spec.cwd;
     let params = wire::initialize_params(offer);
     let init = call(agent, "initialize", params, timings.initialize).await?;
     cache.absorb_initialize(&init);
@@ -256,6 +295,24 @@ async fn talk(
             other => sign_in = signed_out(agent, other, asked).unwrap_or(sign_in),
         }
     }
+
+    // What it says of these changes is not read: the answers have it all.
+    let goose_profile = crate::habits::Habits::of(entry).is_goose()
+        && spec.env.contains_key(crate::gateway::WORD)
+        && spec.env.get("GOOSE_PATH_ROOT") != entry.env.get("GOOSE_PATH_ROOT");
+    let separate = spec.env.get(crate::gateway::WORD) != entry.env.get(crate::gateway::WORD)
+        && spec.env.contains_key(crate::gateway::WORD)
+        && ["copilot", "omp"]
+            .iter()
+            .any(|name| crate::gateway::profile::program(entry, name));
+    open_models(
+        agent,
+        cache,
+        session_id,
+        timings.close,
+        goose_profile || separate,
+    )
+    .await;
 
     // The cache is complete by now: a failed close or delete does not unmake that.
     let close = async {
@@ -385,7 +442,23 @@ mod tests {
         let path = std::env::var("PATH").ok();
         let (timings, mut cache) = (ProbeTimings::default(), AgentCache::new(""));
         let (path, cwd) = (path.as_deref(), at("tmp"));
-        let (status, detail) = run(&entry, None, &[], path, &timings, &cwd, &mut cache).await;
+        let route = Route {
+            direct: None,
+            missing: None,
+            asks: false,
+        };
+        let (status, detail) = run(
+            &entry,
+            &entry.env,
+            route,
+            None,
+            &[],
+            path,
+            &timings,
+            &cwd,
+            &mut cache,
+        )
+        .await;
         assert_eq!(status, ProbeStatus::Failed);
         let detail = detail.unwrap();
         assert!(detail.contains("2.18.0"), "{detail}");

@@ -190,7 +190,9 @@ describe('which logo', () => {
       join(repoRoot, 'acp-client/src/builtin.rs'),
       'utf8',
     ).split('pub const BUILTINS')[1]
-    const keys = [...table.matchAll(/\brow\(\s*"([a-z-]+)"/g)].map((m) => m[1])
+    const keys = [...table.matchAll(/\b(?:row|shared)\(\s*"([a-z-]+)"/g)].map(
+      (m) => m[1],
+    )
     expect(keys.length).toBeGreaterThan(30)
     const shown = new Set(HARNESSES.map(({ id }) => id))
     for (const key of keys) {
