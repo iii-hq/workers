@@ -20,9 +20,9 @@
 //!   every call, so a tab receives every event in one shape.
 //!
 //! "Same path ⇒ override" is console-worker policy: a path-keyed
-//! last-writer-wins registry. A later observer of a path supersedes the
-//! earlier one, which is late-rejected with `UI_ASSET_SUPERSEDED`, so at most
-//! one asset observer per path stays active in steady state.
+//! last-writer-wins registry. A later observer of the same path and target
+//! supersedes the earlier one, which is late-rejected with `UI_ASSET_SUPERSEDED`.
+//! A worker's page comes back when another worker that served the same file is gone.
 //!
 //! The SDK runs observer hooks one at a time per function, and these are two
 //! functions, so every added and removed observer of both — and the
@@ -57,7 +57,7 @@ pub const ASSET_FN: &str = "ade::ui::asset";
 /// The tabs' live feed of asset changes.
 pub const ON_ASSETS_CHANGED_FN: &str = "ade::ui::on-assets-changed";
 
-/// Late rejection of an asset observer a later observer of its path replaced.
+/// Late rejection of an asset observer a later observer of its path and target replaced.
 pub const CODE_SUPERSEDED: &str = "UI_ASSET_SUPERSEDED";
 /// Late rejection of an asset observer whose content could not be fetched.
 pub const CODE_FETCH_FAILED: &str = "UI_ASSET_FETCH_FAILED";
@@ -91,7 +91,7 @@ pub struct AssetArgs {
     /// `module` (served, imported on demand with `host.importModule`).
     pub kind: AssetKind,
     /// Asset identity. Convention: `<worker>/<name>.<ext>`. A later observer
-    /// of the same path supersedes this one.
+    /// of the same path and target supersedes this one.
     pub path: String,
 }
 
@@ -155,6 +155,7 @@ pub enum UiAssetsEvent {
 pub struct Asset {
     /// The `ade::ui::asset` observer that ships it.
     pub observer_id: String,
+    pub target: String,
     pub kind: AssetKind,
     /// First 16 hex chars of sha256(content) — the version that travels in
     /// events, the manifest, and `?v=` cache busting.
@@ -206,8 +207,8 @@ const UNDISABLEABLE_WORKER: &str = "console";
 
 #[derive(Default)]
 struct RegistryInner {
-    /// path → asset (content pinned to the advertised hash).
-    by_path: HashMap<String, Asset>,
+    /// path → assets (content pinned to the advertised hash).
+    by_path: HashMap<String, Vec<Asset>>,
     /// asset observer id → path. A removed observer carries only its id
     /// here, hence the second key.
     by_id: HashMap<String, String>,
@@ -223,11 +224,16 @@ impl RegistryInner {
         !self.disabled_workers.contains(worker_of(path))
     }
 
+    fn current_assets(&self) -> impl Iterator<Item = (&String, &Asset)> {
+        self.by_path
+            .iter()
+            .filter_map(|(path, assets)| Some((path, assets.last()?)))
+    }
+
     /// The served set, as a `sync` names it.
     fn served(&self) -> Vec<AssetRef> {
         let mut assets: Vec<AssetRef> = self
-            .by_path
-            .iter()
+            .current_assets()
             .filter(|(path, _)| self.is_enabled(path))
             .map(|(path, a)| AssetRef {
                 path: path.clone(),
@@ -255,7 +261,7 @@ impl UiRegistry {
         if !inner.is_enabled(path) {
             return None;
         }
-        let asset = inner.by_path.get(path)?;
+        let asset = inner.by_path.get(path)?.last()?;
         Some((
             asset.content.clone(),
             asset.content_type.clone(),
@@ -268,8 +274,7 @@ impl UiRegistry {
     pub fn manifest(&self) -> Vec<ManifestAsset> {
         let inner = self.lock();
         let mut assets: Vec<ManifestAsset> = inner
-            .by_path
-            .iter()
+            .current_assets()
             .filter(|(path, _)| inner.is_enabled(path))
             .map(|(path, a)| ManifestAsset {
                 path: path.clone(),
@@ -346,6 +351,7 @@ pub trait UiBus: Send + Sync + 'static {
 
 #[derive(Debug, Clone)]
 pub struct FetchedContent {
+    pub target: String,
     pub content: String,
     pub content_type: Option<String>,
 }
@@ -407,6 +413,7 @@ impl UiBus for SdkBus {
                         .and_then(Value::as_str)
                         .map(str::to_string);
                     return Ok(FetchedContent {
+                        target,
                         content,
                         content_type,
                     });
@@ -574,7 +581,7 @@ impl Processor {
         {
             let mut inner = self.registry.lock();
             let prev = std::mem::replace(&mut inner.disabled_workers, next);
-            for (path, asset) in &inner.by_path {
+            for (path, asset) in inner.current_assets() {
                 let worker = worker_of(path);
                 let was_disabled = prev.contains(worker);
                 let is_disabled = inner.disabled_workers.contains(worker);
@@ -650,6 +657,7 @@ impl Processor {
             tracing::warn!(path = %path, "style lint: {w}");
         }
         let asset = Asset {
+            target: fetched.target,
             observer_id: observer_id.to_string(),
             kind,
             hash: hash.clone(),
@@ -668,27 +676,30 @@ impl Processor {
             let mut inner = self.registry.lock();
             enabled = inner.is_enabled(&path);
 
-            if let Some(existing) = inner.by_path.get(&path) {
+            let assets = inner.by_path.entry(path.clone()).or_default();
+            if let Some(index) = assets.iter().position(|a| a.target == asset.target) {
+                let existing = &assets[index];
                 if existing.observer_id == observer_id && existing.hash == hash {
                     // Accepted again, nothing changed: publish nothing.
                     return;
                 }
                 if existing.observer_id != observer_id {
-                    // Supersede: last writer wins, including across workers.
+                    // Supersede: last writer wins.
                     tracing::warn!(
                         path = %path,
                         old_observer = %existing.observer_id,
                         new_observer = %observer_id,
                         "ui asset path observed again; superseding the previous observer"
                     );
-                    let old_id = existing.observer_id.clone();
-                    inner.by_id.remove(&old_id);
-                    superseded = Some(old_id);
+                    superseded = Some(existing.observer_id.clone());
                 }
+                assets.remove(index);
             }
-
+            assets.push(asset);
+            if let Some(old_id) = &superseded {
+                inner.by_id.remove(old_id);
+            }
             inner.by_id.insert(observer_id.to_string(), path.clone());
-            inner.by_path.insert(path.clone(), asset);
         }
 
         if let Some(old_id) = superseded {
@@ -719,17 +730,29 @@ impl Processor {
     /// own removal looks like.
     async fn remove_asset(&self, observer_id: &str) {
         let mut removed: Option<String> = None;
+        let mut restored = None;
         {
             let mut inner = self.registry.lock();
             if let Some(path) = inner.by_id.remove(observer_id) {
-                let matches = inner
-                    .by_path
-                    .get(&path)
-                    .is_some_and(|a| a.observer_id == observer_id);
-                if matches && inner.is_enabled(&path) {
+                let enabled = inner.is_enabled(&path);
+                let Some(assets) = inner.by_path.get_mut(&path) else {
+                    return;
+                };
+                let current = assets.last().is_some_and(|a| a.observer_id == observer_id);
+                assets.retain(|a| a.observer_id != observer_id);
+                if !current {
+                    return;
+                }
+                if let Some(asset) = assets.last() {
+                    restored = enabled.then(|| AssetRef {
+                        path,
+                        kind: asset.kind,
+                        hash: asset.hash.clone(),
+                    });
+                } else if enabled {
                     inner.by_path.remove(&path);
                     removed = Some(path);
-                } else if matches {
+                } else {
                     // Disabled worker: tabs never saw the asset, so no
                     // delete — just drop the held bytes.
                     inner.by_path.remove(&path);
@@ -737,7 +760,9 @@ impl Processor {
                 }
             }
         }
-        if let Some(path) = removed {
+        if let Some(asset) = restored {
+            self.bus.publish(UiAssetsEvent::Set { asset }).await;
+        } else if let Some(path) = removed {
             tracing::info!(path = %path, "ui asset removed");
             self.bus.publish(UiAssetsEvent::Delete { path }).await;
         }
@@ -843,7 +868,7 @@ pub fn start(iii: &Arc<IIIClient>) -> (Arc<UiRegistry>, UiControl) {
                  function as the target. Once the observer is active, the ADE worker calls this \
                  function with { path } for that observer alone, and the target receives \
                  { path } and answers { content, content_type? }, which the ADE worker serves. \
-                 A later observer of the same path supersedes the earlier one \
+                 A later observer of the same path and target supersedes the earlier one \
                  (UI_ASSET_SUPERSEDED); a failed fetch rejects the observer \
                  (UI_ASSET_FETCH_FAILED). An observer announced again after its worker \
                  reattached is fetched again.",
@@ -1103,14 +1128,15 @@ pub(crate) mod test_support {
             .insert(observer_id.to_string(), path.to_string());
         inner.by_path.insert(
             path.to_string(),
-            Asset {
+            vec![Asset {
+                target: observer_id.to_string(),
                 observer_id: observer_id.to_string(),
                 kind: AssetKind::Script,
                 hash: content_hash(content),
                 content: content.to_string(),
                 content_type: AssetKind::Script.content_type().to_string(),
                 warnings: Vec::new(),
-            },
+            }],
         );
     }
 }
@@ -1120,10 +1146,13 @@ mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
 
+    const PAGE: &str = "state/page.js";
+
     /// Scripted bus: canned content per path; records what it sends,
     /// publishes and rejects. Every observer is accepted unless refused.
     struct MockBus {
         content: StdMutex<HashMap<String, Result<String, String>>>,
+        target: StdMutex<String>,
         refused: StdMutex<HashSet<String>>,
         sent: StdMutex<Vec<(String, UiAssetsEvent)>>,
         published: StdMutex<Vec<UiAssetsEvent>>,
@@ -1134,6 +1163,7 @@ mod tests {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 content: StdMutex::new(HashMap::new()),
+                target: StdMutex::new("state::ui-content".to_string()),
                 refused: StdMutex::new(HashSet::new()),
                 sent: StdMutex::new(Vec::new()),
                 published: StdMutex::new(Vec::new()),
@@ -1146,6 +1176,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert(path.to_string(), Ok(content.to_string()));
+        }
+
+        async fn page(&self, p: &Processor, target: &str, id: &str) {
+            *self.target.lock().unwrap() = target.to_string();
+            self.set_content(PAGE, id);
+            p.commit_asset(id, script(PAGE)).await;
         }
 
         fn set_error(&self, path: &str, err: &str) {
@@ -1185,6 +1221,7 @@ mod tests {
         ) -> Result<FetchedContent, String> {
             match self.content.lock().unwrap().get(path) {
                 Some(Ok(c)) => Ok(FetchedContent {
+                    target: self.target.lock().unwrap().clone(),
                     content: c.clone(),
                     content_type: None,
                 }),
@@ -1420,11 +1457,116 @@ mod tests {
             ]
         );
 
+        assert_eq!(registry.lock().by_path[PAGE].len(), 1);
+
         // The superseded observer's removal arrives as an unknown id —
         // nothing removed, no delete.
         p.remove_asset("o1").await;
         assert!(registry.serve("state/page.js").is_some());
         assert_eq!(bus.published().len(), 2);
+    }
+
+    async fn two_pages() -> (Arc<MockBus>, Processor, Arc<UiRegistry>) {
+        let bus = MockBus::new();
+        let (p, registry) = processor(bus.clone());
+        bus.page(&p, "a", "a1").await;
+        bus.page(&p, "b", "b1").await;
+        assert!(bus.rejected().is_empty());
+        assert_eq!(registry.serve(PAGE).unwrap().0, "b1");
+        assert_eq!(registry.manifest().len(), 1);
+        assert_eq!(registry.workers()[0].assets, 1);
+        (bus, p, registry)
+    }
+
+    #[tokio::test]
+    async fn a_page_comes_back_and_is_announced_to_open_and_new_tabs() {
+        let (bus, p, registry) = two_pages().await;
+        p.remove_asset("b1").await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "a1");
+        assert_eq!(registry.manifest()[0].hash, content_hash("a1"));
+        assert_eq!(
+            bus.published(),
+            ["a1", "b1", "a1"].map(|c| set_of(PAGE, AssetKind::Script, c))
+        );
+        p.sync_tab("tab").await;
+        let UiAssetsEvent::Sync { assets } = &bus.sent()[0].1 else {
+            panic!("expected a sync");
+        };
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].hash, content_hash("a1"));
+    }
+
+    #[tokio::test]
+    async fn three_pages_come_back_in_turn() {
+        let (bus, p, registry) = two_pages().await;
+        bus.page(&p, "c", "c1").await;
+        for (id, content) in [("c1", "b1"), ("b1", "a1")] {
+            p.remove_asset(id).await;
+            assert_eq!(registry.serve(PAGE).unwrap().0, content);
+            assert_eq!(
+                bus.published().pop().unwrap(),
+                set_of(PAGE, AssetKind::Script, content)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_does_not_come_back_if_its_worker_left_first() {
+        let (bus, p, registry) = two_pages().await;
+        p.remove_asset("a1").await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "b1");
+        assert_eq!(bus.published().len(), 2);
+        p.remove_asset("b1").await;
+        assert!(registry.serve(PAGE).is_none());
+        assert_eq!(bus.published().pop().unwrap(), delete_of(PAGE));
+    }
+
+    #[tokio::test]
+    async fn a_restart_leaves_no_old_page_behind() {
+        let (bus, p, registry) = two_pages().await;
+        bus.page(&p, "a", "a2").await;
+        assert_eq!(
+            bus.rejected(),
+            [("a1".to_string(), CODE_SUPERSEDED.to_string())]
+        );
+        assert_eq!(registry.serve(PAGE).unwrap().0, "a2");
+        p.remove_asset("a2").await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "b1");
+        p.remove_asset("b1").await;
+        assert!(registry.serve(PAGE).is_none());
+        assert!(registry.lock().by_id.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ten_saves_leave_one_version() {
+        let bus = MockBus::new();
+        let (p, registry) = processor(bus.clone());
+        for i in 1..=10 {
+            bus.page(&p, "a", &i.to_string()).await;
+        }
+        assert_eq!(bus.rejected().len(), 9);
+        assert_eq!(registry.lock().by_id.len(), 1);
+        assert_eq!(registry.lock().by_path[PAGE].len(), 1);
+        assert_eq!(registry.serve(PAGE).unwrap().0, "10");
+        p.remove_asset("10").await;
+        assert!(registry.serve(PAGE).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_page_only_comes_back_when_enabled_again() {
+        let (bus, p, registry) = two_pages().await;
+        p.apply_disabled_workers(disabled(&["state"])).await;
+        let before = bus.published();
+        p.remove_asset("b1").await;
+        assert!(registry.serve(PAGE).is_none());
+        assert!(registry.manifest().is_empty());
+        assert_eq!(bus.published(), before);
+        p.apply_disabled_workers(disabled(&[])).await;
+        assert_eq!(registry.serve(PAGE).unwrap().0, "a1");
+        assert_eq!(
+            bus.published().pop().unwrap(),
+            set_of(PAGE, AssetKind::Script, "a1")
+        );
     }
 
     #[tokio::test]

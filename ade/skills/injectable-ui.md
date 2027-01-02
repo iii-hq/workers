@@ -501,7 +501,7 @@ reconnect.
 | Path rules | lowercase `[a-z0-9._-]` segments, no leading slash, no `.`/`..` segments, ≤ 512 chars; extension must match the kind (`.js` for scripts and modules, `.css`); **convention: first segment = worker name** — it becomes the `data-iii-ui` scope and the only human-readable attribution |
 | Content function | input `{ "path": string }` → output `{ "content": string, "content_type"?: string }` |
 | Size cap | 8 MiB per asset — a larger asset's observer is rejected (the driver fails first) |
-| Reload | a new observer of the same path with a changed content hash replaces the asset (the old observer is rejected as `UI_ASSET_SUPERSEDED`); unchanged content is a no-op |
+| Reload | a new observer of the same path and target replaces the asset (the old observer is rejected as `UI_ASSET_SUPERSEDED`). The same observer with unchanged content is a no-op |
 
 ## The dev loop (hot reload)
 

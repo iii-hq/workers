@@ -598,9 +598,9 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
 /// engine: a tab's observer receives the served set in a call for it alone
 /// once it is active; an asset observer's content function receives
 /// `{ path }` once the observer is active and its answer is served at
-/// `/ui/<path>` and announced to every tab as a `set`; a later observer of
-/// the path supersedes it; a failed fetch rejects the observer; removing the
-/// asset's observer announces a `delete`.
+/// `/ui/<path>` and announced to every tab as a `set`; another worker's
+/// observer of the path: when it is gone, the page comes back; a failed fetch
+/// rejects the observer; removing the last one announces a `delete`.
 async fn ui_assets(client: &IIIClient, base: &str) {
     const ASSET_FN: &str = "ade::ui::asset";
     const ON_ASSETS_CHANGED_FN: &str = "ade::ui::on-assets-changed";
@@ -690,7 +690,7 @@ async fn ui_assets(client: &IIIClient, base: &str) {
     );
     late.dispose().await.expect("dispose the late tab");
 
-    // A later observer of the path supersedes the first. Its fetch is a call
+    // Another worker observes the same path. Its fetch is a call
     // for it alone: the first observer's content function is not called.
     let next = observe_asset("module", PATH, "integration::ui-content-next");
     active(&next, "the superseding asset observer").await;
@@ -700,10 +700,7 @@ async fn ui_assets(client: &IIIClient, base: &str) {
         fetches.try_recv().is_err(),
         "the fetch for the superseding observer reached the first one's content function"
     );
-    assert_eq!(
-        rejected(&first, "the superseded asset observer").await,
-        "UI_ASSET_SUPERSEDED"
-    );
+    assert_eq!(first.state(), ObserverState::Active);
     let served = reqwest::get(format!("{base}/ui/{PATH}"))
         .await
         .expect("GET the asset");
@@ -720,8 +717,15 @@ async fn ui_assets(client: &IIIClient, base: &str) {
         "UI_ASSET_FETCH_FAILED"
     );
 
-    // Removing the asset's observer removes the asset.
     next.dispose().await.expect("dispose the asset observer");
+    let restored = asset_event(&mut tab_events, "set", PATH).await;
+    assert_eq!(restored["asset"]["hash"], first_hash);
+    let served = reqwest::get(format!("{base}/ui/{PATH}"))
+        .await
+        .expect("GET the asset");
+    assert_eq!(served.text().await.unwrap(), "export const version = 1\n");
+
+    first.dispose().await.expect("dispose the first observer");
     asset_event(&mut tab_events, "delete", PATH).await;
     let gone = reqwest::get(format!("{base}/ui/{PATH}"))
         .await
@@ -763,7 +767,6 @@ async fn ui_assets(client: &IIIClient, base: &str) {
     style.dispose().await.expect("dispose the style observer");
 
     tab.dispose().await.expect("dispose the tab");
-    let _ = first.dispose().await;
     let _ = broken.dispose().await;
 }
 
