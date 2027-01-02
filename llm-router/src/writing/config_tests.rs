@@ -111,6 +111,34 @@ fn the_last_scope_that_says_something_wins_field_by_field() {
 /// Prevents a limit the schema refuses from counting as "no limit" after the
 /// read at boot, which has no schema.
 #[test]
+fn a_repository_is_found_in_any_case_and_other_scopes_only_as_saved() {
+    let config = WritingConfig::from_json(&json!({
+        "style": "General.",
+        "scopes": {
+            "repo:Ada/App": { "style": "Of the app." },
+            "repo:Ada/Two": { "style": "Capitals." },
+            "repo:ada/two": { "style": "Small." },
+            "project:Shop": { "style": "Of the shop." },
+        },
+    }))
+    .unwrap();
+    for (scope, style) in [
+        ("repo:Ada/App", "Of the app."),
+        ("repo:ada/app", "Of the app."),
+        ("repo:ADA/APP", "Of the app."),
+        ("repo:ada/apps", "General."),
+        ("repo:Ada/Two", "Capitals."),
+        ("repo:ada/two", "Small."),
+        ("project:Shop", "Of the shop."),
+        ("project:shop", "General."),
+        ("ada/app", "General."),
+    ] {
+        let rules = config.rules("commit", &[scope.to_string()]);
+        assert_eq!(rules.style.as_deref(), Some(style), "{scope}");
+    }
+}
+
+#[test]
 fn a_limit_of_zero_is_refused_by_name() {
     let zero = json!({ "title": { "max_chars": 0 } });
     for (block, field) in [

@@ -43,6 +43,26 @@ pub async fn wait_for_functions(
         .await
 }
 
+/// Wait until the harness asks the approval gate about the calls of a turn. The
+/// gate registers its functions before it observes the hook, so they are there too.
+pub async fn wait_for_approval_gate(client: &Client, deadline: Deadline) -> anyhow::Result<()> {
+    deadline
+        .poll_until("the approval gate", DISCOVERY_POLL_INTERVAL, || async {
+            let listed = client
+                .call_with_deadline(
+                    "harness::hooks::list",
+                    json!({}),
+                    deadline,
+                    DEFAULT_CALL_TIMEOUT_MS,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            let bound = listed.to_string().contains(r#""target":"approval::gate""#);
+            Ok(bound.then_some(()))
+        })
+        .await
+}
+
 fn collect_function_ids(listed: &Value) -> BTreeSet<String> {
     let items = listed
         .as_array()

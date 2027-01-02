@@ -526,7 +526,7 @@ async fn a_fire_of_the_times_it_had_does_not_run_after_a_change() {
         let (keeper, id) = (keeper.keeper.clone(), id.clone());
         async move {
             let yearly = Wanted {
-                expression: Some("0 0 0 1 1 *".to_string()),
+                expression: Some(yearly_away_from_today()),
                 ..Wanted::default()
             };
             keeper.update(&id, None, yearly).await.is_ok()
@@ -572,6 +572,13 @@ fn hourly_away_from_now() -> String {
     format!("0 {minute} * * * *")
 }
 
+/// Once a year, half a year from today: whatever the date, it neither fired of
+/// late nor is about to.
+fn yearly_away_from_today() -> String {
+    let day = Utc::now() + TimeDelta::days(182);
+    day.format("0 0 0 %-d %-m *").to_string()
+}
+
 /// Every day, at the time it was `ago`.
 fn daily_since(ago: TimeDelta) -> String {
     (Utc::now() - ago).format("%-S %-M %-H * * *").to_string()
@@ -581,7 +588,7 @@ fn daily_since(ago: TimeDelta) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_long_after_the_last_fire_starts_from_now() {
     let hours = |hours: i64| TimeDelta::hours(hours);
-    let yearly = || wanted("0 0 0 1 1 *");
+    let yearly = || wanted(&yearly_away_from_today());
     let hourly = || wanted(&hourly_away_from_now());
     let at = |expression: String| Wanted {
         expression: Some(expression),
@@ -852,7 +859,7 @@ async fn a_late_run_behind_another_is_not_made_after_a_change() {
         }
         passed_by(at).await;
         let yearly = Wanted {
-            expression: Some("0 0 0 1 1 *".to_string()),
+            expression: Some(yearly_away_from_today()),
             ..Wanted::default()
         };
         match what {
@@ -1097,7 +1104,7 @@ async fn a_change_before_the_late_claim_is_written_tells_what_it_was_for() {
         let turn = entry.turn.lock().await;
         let due = entry.late_due().unwrap();
         let yearly = Wanted {
-            expression: Some("0 0 0 1 1 *".to_string()),
+            expression: Some(yearly_away_from_today()),
             ..Wanted::default()
         };
         match change {

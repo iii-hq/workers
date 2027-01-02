@@ -59,6 +59,7 @@ describe('one set of logos', () => {
         'components/chat/model-picker/looks/Sketch.tsx',
         'components/chat/model-picker/looks/iii/PickerLine.tsx',
         'components/projects/ProjectDot.tsx',
+        'components/sidebar/thread-row/UserAlertFilledIcon.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',
         'components/ui/ObserverIcon.tsx',

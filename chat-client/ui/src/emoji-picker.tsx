@@ -1,7 +1,6 @@
 import {
   Button,
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   Popover,
@@ -18,6 +17,7 @@ import { Custom, useTeamEmoji } from './custom'
 import { findEmoji, findTeamEmoji } from './emoji'
 import { EmojiGrid, type EmojiGridHandle } from './emoji-grid'
 import { useEmoji } from './every-emoji'
+import { Menu } from './menu'
 import { PanelTabs } from './panels/panel'
 import { useScreen } from './screen'
 
@@ -201,11 +201,11 @@ function TeamChoice({
       </button>
       <DropdownMenu onOpenChange={setMenu} open={menu}>
         <DropdownMenuTrigger aria-hidden className="tc-emoji__menu" tabIndex={-1} />
-        <DropdownMenuContent align="start" className="tc-menu--sub">
+        <Menu align="start">
           <DropdownMenuItem onSelect={onRemove}>
             <Trash2 size={16} /> Remove {name}
           </DropdownMenuItem>
-        </DropdownMenuContent>
+        </Menu>
       </DropdownMenu>
     </span>
   )

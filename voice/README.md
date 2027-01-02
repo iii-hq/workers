@@ -27,6 +27,7 @@ Three surfaces, one worker:
    lands in the composer when you stop, ready to edit before sending. `As I said
    it`, right above the composer, puts the words you said in its place, and
    another click puts it back.
+   Escape throws the recording away.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words
@@ -956,13 +957,13 @@ iii call voice::talk::stop talk_id=k_… talk_token=…
 
 ### In a conversation of the person's own
 
-A talk can also be in a conversation itself, whoever runs it: Home's chat of the iii app is one. `options` and `start`
-then take `conversation`, which is all the worker knows of it:
+A talk can also be in a conversation itself, whoever runs it: the chat of the iii app's Dashboard is one. `options`
+and `start` then take `conversation`, which is all the worker knows of it:
 
 ```json
 { "send": { "session_id": "home-…", "harness": "claude-code", "options": {} },
-  "brief": "Home, revision 12. …", "about": "what Home shows",
-  "name": "Home", "harness_name": "Claude Code", "acts_alone": false }
+  "brief": "The Dashboard, revision 12. …", "about": "what the Dashboard shows",
+  "name": "the Dashboard", "harness_name": "Claude Code", "acts_alone": false }
 ```
 
 `send` goes with every request to `harness::send`, with the person's words and a key; `brief` (8 KB at most) and the last
@@ -983,8 +984,8 @@ already. What differs from a side chat:
 - `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
 
 It needs the harness of this release (`own` of `harness::side-chat::said`), and does not look for it: with an older one
-the words that were no request are written nowhere, and a request may go past a card that waits. `home::chat::talk` does
-look, and says which worker to update.
+the words that were no request are written nowhere, and a request may go past a card that waits. `cockpit::dashboard::chat::talk`
+does look, and says which worker to update.
 
 ### How a talk goes
 
@@ -1045,11 +1046,12 @@ What it sends is below, and what the engine's traces keep of it is in
 
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
-  `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
+  `stt.cleanup.model`, or the one chosen for all texts in llm-router's settings
+  while that is empty, through llm-router. A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says. `voice::cleanup`
-  sends its `text` and `hints` to the model in `stt.cleanup.model` too, and when a
-  step calls it, only to one on the engine's own machine.
+  sends its `text` and `hints` to that same model, and when a step calls it, only
+  to one on the engine's own machine.
 - **A summary sends the whole message**, with `tts.summary` on, to the chat model
   in `tts.summary.model`, through llm-router. It is off by default, and a model
   outside the engine gets it only with that provider in `agreed`. As `text`
@@ -1101,7 +1103,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
 | `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it, and the text that `voice::cleanup` is given: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the text as it came. The `cleanup` field of either function overrides it. |
-| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
+| `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the model chosen for all texts in llm-router's `writing` settings, when one is chosen there, else the default model of the first configured provider. While the router names a choice but can't give it — or its `writing` block is invalid — the text stays as it was heard: only a model named here is asked then. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
 | `stt.whisper_cpp.command` | empty | Empty or `whisper-cli` uses embedded Whisper. An explicit path or custom command name selects an external program. |
