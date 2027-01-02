@@ -1,0 +1,475 @@
+[
+  {
+    "name": "beside it",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "img/quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/img/quay.png"
+      }
+    }
+  },
+  {
+    "name": "with what follows its name",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": " ./img/quay.png?x=1#top ",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/img/quay.png"
+      }
+    }
+  },
+  {
+    "name": "one folder up",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "../shared/quay.jpg",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/shared/quay.jpg"
+      }
+    }
+  },
+  {
+    "name": "from the top",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "/quay.webp",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "quay.webp"
+      }
+    }
+  },
+  {
+    "name": "over the top",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "../../../quay.png",
+    "file": null
+  },
+  {
+    "name": "from the top, over it",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "/../quay.png",
+    "file": null
+  },
+  {
+    "name": "as far as the top",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "../../quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "quay.png"
+      }
+    }
+  },
+  {
+    "name": "escapes",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "caf%C3%A9%20one.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/café one.png"
+      }
+    }
+  },
+  {
+    "name": "an escape beside what needs none",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "%20😀 caf%C3%A9.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/ 😀 café.png"
+      }
+    }
+  },
+  {
+    "name": "an escaped slash is one",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "a%2F..%2F..%2Fquay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/quay.png"
+      }
+    }
+  },
+  {
+    "name": "no escape at all",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "100%.png",
+    "file": null
+  },
+  {
+    "name": "escapes that are no text",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "%ff.png",
+    "file": null
+  },
+  {
+    "name": "an empty part",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "img//quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/img/quay.png"
+      }
+    }
+  },
+  {
+    "name": "a folder",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "img/quay.png/",
+    "file": null
+  },
+  {
+    "name": "nothing",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "  ",
+    "file": null
+  },
+  {
+    "name": "only what follows a name",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "#top",
+    "file": null
+  },
+  {
+    "name": "an address",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "https://example.com/quay.png",
+    "file": null
+  },
+  {
+    "name": "an address, in capitals",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "HTTPS://example.com/quay.png",
+    "file": null
+  },
+  {
+    "name": "another computer",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "//example.com/quay.png",
+    "file": null
+  },
+  {
+    "name": "a picture in the text",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "data:image/png;base64,AAAA.png",
+    "file": null
+  },
+  {
+    "name": "the worker’s own address, unsaid",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "iii://demo/acme/x/quay.png",
+    "file": null
+  },
+  {
+    "name": "the worker’s own address",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/",
+      "address": "iii://demo/acme/"
+    },
+    "says": "iii://demo/acme/x/quay%201.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "x/quay 1.png"
+      }
+    }
+  },
+  {
+    "name": "of another place",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/",
+      "address": "iii://demo/acme/"
+    },
+    "says": "iii://demo/other/x/quay.png",
+    "file": null
+  },
+  {
+    "name": "a drawing",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "mark.svg",
+    "file": null
+  },
+  {
+    "name": "no picture",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "quay.pdf",
+    "file": null
+  },
+  {
+    "name": "one that may hold keys",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "id_rsa.png",
+    "file": null
+  },
+  {
+    "name": "a file at the top",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": ""
+    },
+    "says": "quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "quay.png"
+      }
+    }
+  },
+  {
+    "name": "a folder said without its last slash",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme"
+      },
+      "field": "key",
+      "folder": "blog/post"
+    },
+    "says": "quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/quay.png"
+      }
+    }
+  },
+  {
+    "name": "the field is in the payload already",
+    "nearby": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "x"
+      },
+      "field": "key",
+      "folder": "blog/post/"
+    },
+    "says": "quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "bucket": "acme",
+        "key": "blog/post/quay.png"
+      }
+    }
+  },
+  {
+    "name": "no payload",
+    "nearby": {
+      "fn": "demo::read",
+      "field": "path",
+      "folder": "a/"
+    },
+    "says": "quay.png",
+    "file": {
+      "fn": "demo::read",
+      "payload": {
+        "path": "a/quay.png"
+      }
+    }
+  }
+]

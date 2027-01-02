@@ -27,6 +27,8 @@ export interface Env {
   hinge?: { at: number; size: number } | null
   /** Catalogue 12: the app sends files itself (`filesTo`, `?upload=files`), as on a computer. Sent only when the test gives it. */
   sendsFiles?: boolean
+  /** Catalogue 14: what the host draws after its `catalog`, while one between them is missing. Sent only when the test gives it. */
+  draws?: readonly number[]
 }
 
 export declare const DEFAULT_ENV: Readonly<Env>
@@ -72,6 +74,8 @@ export interface ReadyInfo {
   widgets?: Record<string, unknown>[]
   /** Catalogue 10: the message declarations (absent when the app has none). */
   messages?: { id: string; of: string[]; when: 'done' | 'started'; catalog: number; reads?: string[] }[]
+  /** Catalogue 14: those before `catalog` that the app uses nothing of (absent when there is none). */
+  without?: number[]
 }
 
 export interface Card {
@@ -91,7 +95,7 @@ export interface TestHostOptions {
    * The catalogue this host renders (`init.catalog`; default the SDK's,
    * `catalog.json` › catalogVersion). A bundle whose `ready` needs a newer
    * one fails to load (`VmFailure` kind `catalog`), as the app shows
-   * "Needs a newer iii app".
+   * "Needs a newer iii app"; `env.draws` is what the host draws before its turn.
    */
   catalog?: number
   appKey?: string
@@ -272,7 +276,11 @@ export interface TestHost {
   readonly shared: Json[]
   readonly saved: Json[]
   readonly opened: string[]
+  /** What `iii.openUrl` brings to the person's device (catalogue 14): the address, what it asked, and the names of several. */
+  readonly brought: { url: string; as: 'save=downloads' | 'save=as' | 'open=app'; files?: string[] }[]
   readonly focusRequests: Json[]
+  /** What `iii.ui.reveal` showed (catalogue 14): the List or the Mosaic, and the item, null for the start. */
+  readonly revealed: { node: number; key: string | number | null }[]
   /** What `iii.chat` asked, in order. */
   readonly chats: ({ text: string } | { session: string })[]
   /** The recordings the app made, the last one maybe still running. */
@@ -473,10 +481,16 @@ export interface TestHost {
    * `end`. A page with no height needs `h`, which on a device its box gives. Resolves with the size it ended at.
    */
   resize(target: Target, w: number, options?: { h?: number; scale?: number }): Promise<[w: number, h: number]>
-  /** The box of a DataGrid's row tapped: shown at once, then `check [keys]`; `shift` marks every row from the last one. */
+  /**
+   * The box of a DataGrid's row tapped: shown at once, then `check [keys]`; `shift` marks every row from the last one.
+   * An item of a List with `checked` (catalogue 14): a click with Ctrl, and with `shift` every item from the one
+   * marked or pressed last, and no other.
+   */
   check(target: Target, key: string | number, options?: { shift?: boolean }): Promise<void>
-  /** The box in a DataGrid's header tapped (wide window): every row marked, or none when all of them are. */
+  /** The box in a DataGrid's header tapped (wide window): every row marked, or none when all of them are. In a List, Ctrl with A. */
   checkAll(target: Target): Promise<void>
+  /** Escape on a List with something marked (catalogue 14): `check [[]]`. */
+  checkNone(target: Target): Promise<void>
   /** A Video got to `seconds`, playing (the default) or not: `time`. Throws at one without a `src`, and in a widget. */
   time(target: Target, seconds: number, playing?: boolean): Promise<void>
   /**
@@ -506,6 +520,18 @@ export interface TestHost {
    * index, source id]` on the target. Both Lists need the same `dragGroup`, and the target `onDrop`.
    */
   drop(target: Target, key: string | number, index: number, source?: Target): Promise<void>
+  /**
+   * The same on a List with `dropField` (catalogue 14): item `key` onto the item `onto`, or with null onto the List
+   * itself: `drop [key, -1, source id, {keys, key, copy}]`, with everything marked in the source when `key` is.
+   */
+  dropOnto(
+    target: Target,
+    onto: string | number | null,
+    key: string | number,
+    options?: { copy?: boolean; source?: Target },
+  ): Promise<void>
+  /** The keys as they are drawn: of a List with `order` (catalogue 14), in that order; `keys` gives them as they came. */
+  drawn(target: Target): (string | number)[]
   /** A List's items, or a DataGrid's rows (`{key, cells, tones?}`), as the host holds them. */
   items(target: Target): Json[]
   /** The keys of a List's items, or of a DataGrid's rows, in order. */

@@ -123,9 +123,13 @@ export function nodeById(id: unknown): ElementNode | undefined {
  * says), and the one its widgets and messages run at (0 without either):
  * their declarations state their own minimum (at least 4, or 10 for a
  * message), so what catalogue 4 or later added needs no newer catalogue for
- * the app's pages.
+ * the app's pages. And the ones before it that the app says it does without.
  */
-export const appCatalog = { version: 1, widgets: 0 }
+export const appCatalog: { version: number; widgets: number; without: readonly number[] } = {
+  version: 1,
+  widgets: 0,
+  without: [],
+}
 
 /**
  * The catalogue the iii app draws (0 until its `init`), and whether the
@@ -142,6 +146,7 @@ const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
 
 /** Whether the app, or for what catalogue 4 or later added one of its widgets, declares catalogue `since`. */
 export const declares = (since: number): boolean =>
+  !appCatalog.without.includes(since) &&
   since <= (since >= WIDGETS_SINCE ? Math.max(appCatalog.version, appCatalog.widgets) : appCatalog.version)
 
 /**
@@ -162,7 +167,9 @@ export function checkSince(name: string, since: number | undefined = SINCE[name]
     warnOnce(
       forWidgets
         ? `${name} is for a widget's view: declare the widget in defineApp({ widgets })`
-        : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
+        : appCatalog.without.includes(since)
+          ? `${name} is catalogue ${since}, and this app says that it does without it`
+          : `${name} is catalogue ${since}, and this app declares ${appCatalog.version}: defineApp({ catalog: ${since}, … }), and NativeUi::catalog(${since}) in the worker`,
     )
   }
 }

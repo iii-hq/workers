@@ -10,7 +10,9 @@ import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
 import { MessageRule } from '../messages.mjs'
 import { inOrder } from '../mosaic.mjs'
+import { missing } from '../opens.mjs'
 import { placeTiles } from '../parts.mjs'
+import { inOrder as drawnIn } from '../rows.mjs'
 import { nearest, placed, placedLabels, pressAt, resizeTo } from '../surface.mjs'
 import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
@@ -159,6 +161,12 @@ const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend
 /** Those of catalogue 11. */
 const CATALOG_11_METHODS = new Set(['filesPick', 'filesSend', 'filesDrop'])
 
+/** That of catalogue 14. */
+const CATALOG_14_METHODS = new Set(['reveal'])
+
+/** An address that brings a file of the worker's to the person's device (catalogue 14, openUrl). */
+const BRINGS = /^iii:[^?]*\?(save=downloads|save=as|open=app)$/
+
 /** The requests that take a file of the worker from catalogue 7 on. */
 const TAKE_FILES = new Set(['clipboardWrite', 'share', 'saveFile'])
 
@@ -202,6 +210,8 @@ const NOTHING_TO_CHOOSE_FROM =
   'nobody pressed, held or chose something on this page in the last 5 seconds, or something else came of it already'
 
 const UNTOUCHED_PAGE = 'nobody pressed, held or chose something on a page of this app in the last 60 seconds'
+
+const NOT_BROUGHT = 'nobody pressed, held or chose something on a page of this app in the last 5 seconds'
 
 /** Mosaic.actions. */
 const slotOfActions = 3
@@ -255,6 +265,10 @@ const DATA_SELECT = {
     Number.isInteger(i) && i >= 0 && i < (prop('titles') ?? []).length && i !== prop('at') ? null : 'is no other place',
   Sentence: ([id], prop) => (typeof id === 'string' && ids(prop('parts')).includes(id) ? null : 'is not a slot'),
   DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
+  List: ([key], prop, node) => {
+    if (!prop('follow')) return 'is chosen by the arrows, and there is no follow,'
+    return node.items.some((it) => it[prop('keyField') || 'key'] === key) ? null : 'is not the key of an item'
+  },
   Mosaic: ([key], prop, node) => {
     const keys = node.items.map((it) => it[prop('keyField') || 'key'])
     if (!keys.includes(key)) return 'is not the key of an item'
@@ -387,7 +401,11 @@ class TestHost {
     this.shared = []
     this.saved = []
     this.opened = []
+    /** What `iii.openUrl` brings to the person's device (catalogue 14): `{ url, as, files? }`. */
+    this.brought = []
     this.focusRequests = []
+    /** What `iii.ui.reveal` showed: `{ node, key }`, a null key for the start. */
+    this.revealed = []
     /** What `iii.chat` asked: `{ text }` or `{ session }`. */
     this.chats = []
     /** sub → { fn, args, filters }: the observers the app holds. */
@@ -413,7 +431,7 @@ class TestHost {
     this.unmountedRoots = []
     /** Buttons held now: node id → the phase they are in. */
     this.held = new Map()
-    /** A DataGrid's box marked or unmarked last, by node id: where a shift click starts. */
+    /** The row of a DataGrid, or the item of a List, marked or unmarked last, by node id: where a shift click starts. */
     this.lastChecked = new Map()
     /** The person's last touch, `{at, inst}`: what a recording may start from. */
     this.touch = null
@@ -510,11 +528,16 @@ class TestHost {
     }
     // The app's version handshake (design §5.6): it never mounts a bundle
     // that needs a newer catalogue, and shows "Needs a newer iii app".
-    if (this.ready.catalog > this.catalog) {
+    if (missing({ catalog: this.catalog, draws: this._draws() }, this.ready).length) {
       this._fail('catalog', `the bundle needs catalog ${this.ready.catalog}; this host renders ${this.catalog}`)
     }
     if (this.options.autoInit !== false) this._enqueue([1, this.initInfo()])
     this._report()
+  }
+
+  /** What it draws before its turn: never an older one's number, nor its own. */
+  _draws() {
+    return (this.envState.draws ?? []).filter((version) => version > this.catalog)
   }
 
   /** The `init` info this host sends (design §5.6). */
@@ -528,6 +551,7 @@ class TestHost {
     }
     if (this.catalog < 7) delete env.hinge
     if (this.catalog < 12) delete env.sendsFiles
+    if (env.draws) env.draws = this._draws()
     return {
       catalog: this.catalog,
       features: [...catalog.features],
@@ -875,8 +899,14 @@ class TestHost {
     this.pending.set(reqId, { method: name ?? method, args })
     const ns = this.ns
     const ui = this.uiAnswers
-    const since = CATALOG_6_METHODS.has(name) ? 6 : CATALOG_11_METHODS.has(name) ? 11 : 1
-    if (this.catalog < since) {
+    const since = CATALOG_6_METHODS.has(name)
+      ? 6
+      : CATALOG_11_METHODS.has(name)
+        ? 11
+        : CATALOG_14_METHODS.has(name)
+          ? 14
+          : 1
+    if (this.catalog < since && !this._draws().includes(since)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
     // An older host reads no file: the SDK refuses it before this.
@@ -984,9 +1014,20 @@ class TestHost {
       case 'focus':
         this.focusRequests.push(args)
         return this._respond(reqId, true, null)
+      case 'reveal': {
+        const n = this.model.nodes.get(args.node)
+        if (!n?.items || n.type === typesByName.get('DataGrid').tag) {
+          return this._error(reqId, 'invalid', `node ${args.node} is not a List nor a Mosaic`)
+        }
+        const keyField = this.model.keyField(n)
+        const shown = args.key === undefined || n.items.some((it) => it[keyField] === args.key)
+        if (shown) this.revealed.push({ node: args.node, key: args.key ?? null })
+        return this._respond(reqId, true, { shown })
+      }
       case 'clipboardWrite':
         return this._copy(reqId, args)
       case 'openUrl':
+        if (own && (args.files !== undefined || BRINGS.test(args.url))) return this._bring(reqId, args)
         if (own) {
           // An address of the worker's own (catalogue 10): the app opens it, and asks nobody.
           if (this._fromWidget() && !this._lately(this.widgetTouch)) return this._error(reqId, 'forbidden', UNTOUCHED)
@@ -1077,6 +1118,27 @@ class TestHost {
   /** An address of the app's own worker, `iii://<ns>/…`, in an app that opens them (catalogue 10). */
   _ownAddress(url) {
     return this.catalog >= 10 && String(url).startsWith(`iii://${this.ns}/`)
+  }
+
+  /** `openUrl` of an address that brings files to the person's device (catalogue 14): in `brought`, once it was asked. */
+  _bring(reqId, { url, files }) {
+    const [address, asks] = url.split('?')
+    const most = catalog.limits.maxFilesSaved
+    const names = (list) => list.length <= most && list.every((f) => typeof f === 'string' && f && !f.includes('/'))
+    const several = files !== undefined
+    if (
+      several !== address.endsWith('/') ||
+      (several && !(asks === 'save=downloads' && files.length && names(files)))
+    ) {
+      return this._error(
+        reqId,
+        'invalid',
+        `${url} with files: a folder's address, ?save=downloads and 1 to ${most} names`,
+      )
+    }
+    if (!this.deck.length || !this._lately(this.pageTouch)) return this._error(reqId, 'forbidden', NOT_BROUGHT)
+    this.brought.push({ url: address, as: asks, ...(several ? { files } : {}) })
+    return this._respond(reqId, true, { opened: true })
   }
 
   /** A request comes from a widget: one is on screen, and none of the app's pages. It doesn't say which. */
@@ -2274,29 +2336,44 @@ class TestHost {
   /**
    * The person taps the box of row `key` of a DataGrid with `checked`:
    * shown at once, then `check [keys]`. With `{shift: true}`, a shift click:
-   * every row from the last one marked to this one is marked.
+   * every row from the last one marked to this one is marked. An item of a
+   * List with `checked` (catalogue 14): a click with Ctrl, or with Shift,
+   * which leaves no other marked and may begin where a press was.
    */
   async check(target, key, { shift = false } = {}) {
     const { n, marked } = this._boxes(target, 'check')
-    const rows = n.items.map((row) => row.key)
+    const rows = this._shownKeys(n)
     const at = rows.indexOf(key)
-    if (at < 0) throw new Error(`check: ${JSON.stringify(key)} is not the key of a row of DataGrid ${n.id}`)
+    const list = n.type === typesByName.get('List').tag
+    if (at < 0) {
+      throw new Error(
+        `check: ${JSON.stringify(key)} is not the key of ${list ? 'an item of List' : 'a row of DataGrid'} ${n.id}`,
+      )
+    }
     const from = shift ? rows.indexOf(this.lastChecked.get(n.id)) : -1
-    if (from >= 0) for (const k of rows.slice(Math.min(from, at), Math.max(from, at) + 1)) marked.add(k)
-    else if (marked.has(key)) marked.delete(key)
+    if (from >= 0) {
+      if (list) marked.clear()
+      for (const k of rows.slice(Math.min(from, at), Math.max(from, at) + 1)) marked.add(k)
+      // Shift goes on from where it began.
+      if (list) return this._mark(n, marked)
+    } else if (marked.has(key)) marked.delete(key)
     else marked.add(key)
     this.lastChecked.set(n.id, key)
     await this._mark(n, marked)
   }
 
-  /** The person taps the box in a DataGrid's header (wide window): marks every row, or none when all of them are. */
+  /**
+   * The person taps the box in a DataGrid's header (wide window): marks every row, or none when all of them are. In a
+   * List (catalogue 14), Ctrl or Cmd with A: every item.
+   */
   async checkAll(target) {
     const { n, marked } = this._boxes(target, 'checkAll')
-    if (this.envState.windowClass !== 'wide') {
+    const list = n.type === typesByName.get('List').tag
+    if (!list && this.envState.windowClass !== 'wide') {
       throw new Error('checkAll: a DataGrid has no header in a compact window')
     }
-    const rows = n.items.map((row) => row.key)
-    const all = rows.every((k) => marked.has(k))
+    const rows = this._shownKeys(n)
+    const all = !list && rows.every((k) => marked.has(k))
     for (const k of rows) {
       if (all) marked.delete(k)
       else marked.add(k)
@@ -2304,19 +2381,27 @@ class TestHost {
     await this._mark(n, marked)
   }
 
+  /** Escape on a List with something marked (catalogue 14): `check [[]]`. */
+  async checkNone(target) {
+    const { n, marked } = this._boxes(target, 'checkNone')
+    if (n.type !== typesByName.get('List').tag) throw new Error(`checkNone: node ${n.id} is not a List`)
+    if (!marked.size) throw new Error(`checkNone: nothing is marked in List ${n.id}, and Escape goes on`)
+    await this._mark(n, new Set())
+  }
+
   _boxes(target, what) {
     const { id, type } = this.find(target)
-    if (type !== 'DataGrid') throw new Error(`${what}: node ${id} is a ${type}`)
+    if (type !== 'DataGrid' && type !== 'List') throw new Error(`${what}: node ${id} is a ${type}`)
     const n = this.model.nodes.get(id)
     const checked = this._reader(n)('checked')
-    if (!Array.isArray(checked)) throw new Error(`${what}: DataGrid ${id} has no boxes: checked is not an array`)
+    if (!Array.isArray(checked)) throw new Error(`${what}: ${type} ${id} has no boxes: checked is not an array`)
     this._subscribed(id, 'check')
     return { n, marked: new Set(checked) }
   }
 
   /** The keys marked, in the order of the rows, then those of rows a filter hides, in the order they had. */
   async _mark(n, marked) {
-    const rows = n.items.map((row) => row.key)
+    const rows = this._shownKeys(n)
     const keys = [...rows.filter((k) => marked.has(k)), ...[...marked].filter((k) => !rows.includes(k))]
     n.props.set(propByName(n.type, 'checked').tag, keys)
     this._enqueue([2, n.id, eventsByName.get('check').tag, [keys]])
@@ -2539,16 +2624,9 @@ class TestHost {
    * leaves: a script that does not splice them puts the item back.
    */
   async drop(target, key, index, source = target) {
-    const to = this._list(target, 'drop')
-    const from = this._list(source, 'drop')
-    const group = to.props.get(propByName(to.type, 'dragGroup').tag)
-    if (group == null) throw new Error(`drop: List ${to.id} has no dragGroup`)
-    if (from.props.get(propByName(from.type, 'dragGroup').tag) !== group) {
-      throw new Error(`drop: List ${from.id} is not in the drag group ${JSON.stringify(group)}`)
-    }
-    const keyField = from.props.get(16) ?? 'key'
-    if (!from.items.some((it) => it[keyField] === key)) {
-      throw new Error(`drop: List ${from.id} has no item ${JSON.stringify(key)}`)
+    const { to, from } = this._dragged(target, key, source)
+    if (this._reader(to)('dropField') != null) {
+      throw new Error(`drop: List ${to.id} has a dropField, so nothing goes between two items: dropOnto`)
     }
     const max = to.items.length - (to === from ? 1 : 0)
     if (!(Number.isInteger(index) && index >= 0 && index <= max)) {
@@ -2557,6 +2635,45 @@ class TestHost {
     const tag = this._subscribed(to.id, 'drop')
     this._enqueue([2, to.id, tag, [key, index, from.id]])
     await this.settle()
+  }
+
+  /**
+   * The person drags item `key` of the List `source` (default: the target) onto the item `onto` of the List `target`,
+   * which has a `dropField`, or with null onto the List itself: `drop [key, -1, source id, {keys, key, copy}]`. All
+   * that is marked in the source goes when `key` is; `copy`: Alt is held.
+   */
+  async dropOnto(target, onto, key, { copy = false, source = target } = {}) {
+    const { to, from } = this._dragged(target, key, source)
+    const field = this._reader(to)('dropField')
+    if (field == null) throw new Error(`dropOnto: List ${to.id} has no dropField`)
+    const checked = this._reader(from)('checked')
+    const keys = checked?.includes(key) ? this._shownKeys(from).filter((k) => checked.includes(k)) : [key]
+    if (onto === null && to === from) throw new Error(`dropOnto: what is dragged is in List ${to.id} already`)
+    if (onto !== null) {
+      const item = to.items.find((it) => it[this.model.keyField(to)] === onto)
+      if (item?.[field] !== true)
+        throw new Error(`dropOnto: nothing goes onto ${JSON.stringify(onto)} of List ${to.id}`)
+      if (to === from && keys.includes(onto)) throw new Error(`dropOnto: ${JSON.stringify(onto)} is what is dragged`)
+    }
+    const tag = this._subscribed(to.id, 'drop')
+    this._enqueue([2, to.id, tag, [key, -1, from.id, { keys, key: onto, copy }]])
+    await this.settle()
+  }
+
+  /** The Lists of a drag of item `key`: both in one drag group, and the item there. */
+  _dragged(target, key, source) {
+    const to = this._list(target, 'drop')
+    const from = this._list(source, 'drop')
+    const group = to.props.get(propByName(to.type, 'dragGroup').tag)
+    if (group == null) throw new Error(`drop: List ${to.id} has no dragGroup`)
+    if (from.props.get(propByName(from.type, 'dragGroup').tag) !== group) {
+      throw new Error(`drop: List ${from.id} is not in the drag group ${JSON.stringify(group)}`)
+    }
+    const keyField = this.model.keyField(from)
+    if (!from.items.some((it) => it[keyField] === key)) {
+      throw new Error(`drop: List ${from.id} has no item ${JSON.stringify(key)}`)
+    }
+    return { to, from }
   }
 
   _list(target, what) {
@@ -2568,6 +2685,17 @@ class TestHost {
   /** A List's items, or a DataGrid's rows (`{key, cells}`), as the host holds them. */
   items(target) {
     return this._rows(target, 'items').items
+  }
+
+  /** The keys as they are drawn: of a List with `order` (catalogue 14), in that order. */
+  drawn(target) {
+    return this._shownKeys(this._rows(target, 'drawn'))
+  }
+
+  _shownKeys(n) {
+    const keyField = this.model.keyField(n)
+    const order = n.type === typesByName.get('List').tag ? this._reader(n)('order') : null
+    return drawnIn(n.items, order).map((it) => it[keyField])
   }
 
   /** The keys of a List's items, or of a DataGrid's rows, in order. */
@@ -2679,6 +2807,8 @@ class TestHost {
 
   async itemPress(listTarget, key, node) {
     const { type } = this._templateNode(listTarget, key, node).drawn
+    // Shift marks from here on.
+    if (node === undefined) this.lastChecked.set(this.find(listTarget).id, key)
     return this.itemEmit(listTarget, key, node, 'press', type === 'Image' ? pictureTap() : [])
   }
 

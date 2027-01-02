@@ -65,6 +65,13 @@ export interface AppDefinition {
    * it), and give the worker's descriptor the same (`NativeUi::catalog(2)`).
    */
   catalog?: number
+  /**
+   * Catalogue 14: those before `catalog` that the app uses nothing of. An iii app may draw 14 before 13 is there
+   * (`iii.env.draws`), and opens the app with `{ catalog: 14, without: [13] }`; one that draws neither shows "Needs a
+   * newer iii app" as ever. Give the worker's descriptor the same (`NativeUi::without(&[13])`). The SDK warns when a
+   * type or a prop of one of them is used.
+   */
+  without?: readonly number[]
   pages: Record<string, PageComponent | PageOptions>
   /**
    * The app's widgets (catalogue 4), by id (`[a-z][a-z0-9-]{0,31}`, at most
@@ -106,6 +113,10 @@ export function defineApp(app: AppDefinition): void {
   if (!Number.isInteger(catalog) || catalog < 1 || catalog > CATALOG_VERSION) {
     throw new Error(`defineApp: catalog is a version from 1 to ${CATALOG_VERSION} (this SDK's), got ${catalog}`)
   }
+  const without = app.without ?? []
+  if (!without.every((n) => Number.isInteger(n) && n > 1 && n < catalog)) {
+    throw new Error(`defineApp: without [${without}]: only catalogues from 2 to ${catalog - 1}`)
+  }
   const entries = Object.entries(app?.pages ?? {})
   if (!entries.some(([name]) => name === ROOT_PAGE)) throw new Error('defineApp: the pages need a "root" page')
   for (const [name, page] of entries) {
@@ -128,6 +139,7 @@ export function defineApp(app: AppDefinition): void {
   if (app?.messages?.length && !messages.length)
     throw new Error('defineApp: message 0: is not a defineMessage(…) result')
   appCatalog.version = catalog
+  appCatalog.without = without
   appCatalog.widgets = Math.max(
     0,
     ...[...declaredWidgets.values()].map((w) => w.decl.catalog),
@@ -142,6 +154,7 @@ export function defineApp(app: AppDefinition): void {
       pages: [...declaredPages].map(([name, d]) => ({ name, modal: d.modal, fullScreen: d.fullScreen })),
       ...(declaredWidgets.size ? { widgets: [...declaredWidgets.values()].map((w) => w.decl) } : {}),
       ...(messages.length ? { messages } : {}),
+      ...(without.length ? { without } : {}),
     } as unknown as JsonObject,
   ])
 }

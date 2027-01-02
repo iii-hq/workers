@@ -131,13 +131,17 @@ for catalogue 9 (`RemoteScreen.foot`, `mark` and `onDrag`, `Image.mark`),
 `catalog: 10` for catalogue 10 in a page (`Band`; a message says 10 by itself,
 or its own `catalog` where the pages need a newer one),
 `catalog: 11` for catalogue 11 (`iii.files`), `catalog: 12` for catalogue 12
-(`FileFace`, `FileView`, `Mosaic`, `Band.ground`, `Page.titleEnd`), and give the worker's descriptor the same
+(`FileFace`, `FileView`, `Mosaic`, `Band.ground`, `Page.titleEnd`),
+`catalog: 14` for catalogue 14 (`List.follow`, `order`, `typeAhead`, `checked`,
+`dropField` and `resize`, `ListRow.titleCut`, `FileView.nearby`,
+`iii.ui.reveal`, and `iii.openUrl` that brings a file to the device), and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
-generated `SINCE` table says which version added what). Three fail instead
+generated `SINCE` table says which version added what). Four fail instead
 (`unsupported`): a file given to a request, in an iii app that draws less than
-7; a `text` given to `iii.chat.open`, in one that draws less than 9; and
-`iii.files.pick`, in one that draws less than 11. They ask nothing of what the
+7; a `text` given to `iii.chat.open`, in one that draws less than 9;
+`iii.files.pick`, in one that draws less than 11; and `iii.openUrl` with
+`?save=` or `?open=`, in one that doesn't draw 14. They ask nothing of what the
 app declared, but for a file in some iii apps for Android of catalogues 7 to 9
 ([below](#catalogue-7-a-surface-of-boards-before-and-after-a-page-at-its-own-width)).
 An app that needs none of it keeps 1, as the browser does, and runs on older
@@ -159,6 +163,20 @@ app, whatever it declares, where this README says so: catalogues 9 and 11, all
 of them, and, of catalogue 7, a file given to a request.
 Read it in a component or a handler: as the bundle loads, the app hasn't said
 it yet and it is 1.
+
+**`drawsCatalog(14)` asks the same and hears of one more case.** The number is
+cumulative, and the iii app of one system may have a catalogue before all that
+came earlier: it says its number as it is, and the others in `iii.env.draws`.
+`drawsCatalog(n)` is true for both, so ask it where a piece doesn't lean on
+those of the catalogues between.
+
+**An app that declares such a catalogue says what it does without.**
+`defineApp({ catalog: 14, without: [13] })` is for an app that uses pieces of
+14 and none of 13: an iii app that draws 14 and not 13 yet opens it, and the
+SDK warns if a piece of 13 is used after all. The descriptor says the same,
+`NativeUi::catalog(14).without(&[13])`. An iii app that is out already knows
+neither word: it goes by the number, and one that draws 12 shows "Needs a
+newer iii app", or keeps its own screen where the worker's UI `replaces` one.
 
 Widgets (catalogue 4, below) don't raise it: each declaration carries its
 own catalogue, so the pages keep running on older apps, and a widget's view
@@ -1750,6 +1768,64 @@ somewhere (Build, below).
   `filesTo` too, a worker would have to tell the app which of its functions say whether a name is there and take a
   folder's files in pieces; there is no declaration for that yet.
 
+### Catalogue 14: rows in order, several at once, and into a folder
+
+What a list of files needs on a computer, and what any other List gains by it.
+
+- **`List.order`** has the app order the items, by their fields: nothing is sent again when the person sorts, and a
+  splice may put an item anywhere, since where it came is not where it is drawn. Numbers by their size, names as a
+  person reads them (capitals don't count, 2 before 10), the same on every iii app. An item without the field is last
+  either way. Folders before files is a first entry on a field that says which it is.
+
+  ```tsx
+  <List source={files} order={[{ field: 'isFile' }, { field: by(), dir: dir() }, { field: 'name' }]} … />
+  ```
+
+- **`List.follow`** is for a list with what it is about beside it: `onSelect(key)` comes when the arrows have rested on
+  an item for 120 ms, so holding one asks for nothing on the way. `typeAhead="name"` has typed letters go to the item
+  whose name begins with them; a page with shortcuts of one letter keeps them while another thing has the focus.
+- **`List.checked`** marks several, as `DataGrid.checked` does: keep the keys in a signal that `onCheck(keys)` updates.
+  Ctrl or Cmd with a click, Shift for a stretch, Ctrl or Cmd with A, Escape; a marked item is filled as the picked one.
+  A plain click is still `onPress`, and takes no mark off: do that where it should. On a phone an array means that the
+  person is choosing, and a tap marks: give it from a menu (Select), and null when it is over.
+- **`List.dropField`** is the field that is true in the items something can be dropped on. With `dragGroup`, an item (or
+  all that is marked) then goes onto another, or into the List itself, and nothing between two items:
+
+  ```tsx
+  <List dragGroup="files" dropField="isFolder"
+    onDrop={(_key, _index, source, onto) => move(onto.keys, onto.key ?? folder, { copy: onto.copy })} … />
+  ```
+
+  Nobody can drag with a keyboard or a screen reader, so have the same in a menu.
+- **`List.resize`**, `[min, max]`, is a divider at the List's end edge, on a computer: `onCommit(width)` once it is let
+  go. Keep it, and give it back in `width`.
+- **`ListRow titleCut="middle"`** keeps both ends of a name that is too long (`harbour-at-ni…0412.png`).
+- **`iii.ui.reveal(list, key)`** brings an item into view, in a List or a Mosaic: what the person has just made,
+  wherever the order put it. It resolves false when it isn't there.
+- **`FileView`** plays a sound, and shows the beginning of a text, or the names in a ZIP, however large the file is. A
+  `Video` takes a file of any size too. **`FileView.nearby`** says how a picture that a Markdown names beside itself is a
+  file of the worker's, and nothing else changes: an address is never fetched.
+
+  ```tsx
+  <FileView name="Notes.md" file={{ fn: 'storage::read', payload: { bucket, key }, key: etag }}
+    nearby={{ fn: 'storage::read', payload: { bucket }, field: 'key', folder: 'acme/notes/' }} />
+  ```
+
+  `img/quay.png` in that text is `storage::read` with `key: 'acme/notes/img/quay.png'`. The app doesn't guess: the page
+  says the folder, the field and the function.
+- **Files of the worker's brought to the person's device**, by their address, as `?upload=` takes them the other way:
+
+  ```tsx
+  iii.openUrl(`iii://storage/${bucket}/${key}?save=downloads`)     // ?save=as asks where, ?open=app opens it in its program
+  iii.openUrl(`iii://storage/${bucket}/${folder}?save=downloads`, { files: names })
+  ```
+
+  Within 5 s of a touch. The app does all of it, whatever the size, and goes on when the page closes; the script hears
+  nothing. Today Storage's addresses alone lead anywhere, for the reason `filesTo` gives, and every other worker has
+  `iii.saveFile`, up to 100 MB. Escape each part of the path (`encodeURIComponent`): a name may have a `?` in it.
+- **`NativeUi::links("open")`** in the descriptor: an address of the worker's own, pressed in the Chat, a terminal or a
+  note, opens that page with the address in `uri`.
+
 ### Home widgets (catalogue 4)
 
 A widget is a small view of the worker on the iii app's Home, next to its
@@ -2482,6 +2558,22 @@ await host.itemPress('wall', 'kyoto.png', 'open')  // a button of `actions`, whi
 await host.emit('report', 'step', [1])             // the right arrow, or a swipe: step [by]
 ```
 
+The catalogue 14 ones, of a List:
+
+```ts
+host.drawn('files')                                // the keys in the order they are drawn; keys() gives them as they came
+await host.select('files', 'notes.md')             // the arrows rested there: select [key], with follow
+await host.check('files', 'a.pdf')                 // Ctrl and a click; { shift: true }: from the last one pressed or marked to this one
+await host.checkAll('files')                       // Ctrl with A; checkNone: Escape
+await host.dropOnto('files', 'invoices/', 'a.pdf') // onto a folder, with all that is marked; null: the List itself
+await host.dropOnto('beside', null, 'a.pdf', { source: 'files', copy: true })
+await host.emit('files', 'commit', [312])          // the divider of resize was let go
+host.revealed                                      // [{ node, key }], what iii.ui.reveal showed
+host.brought                                       // [{ url, as: 'save=as', files? }], what iii.openUrl brings to the device
+```
+
+`createTestHost({ bundle, catalog: 12, env: { draws: [14] } })` is an iii app that draws 14 before 13.
+
 `@iii-dev/native-ui/mosaic` works out where a rule puts the pieces (`placesOf`, `wrongRule`), and
 `@iii-dev/native-ui/face` what a FileFace makes of a file (`kindOf`, `faceOf`).
 
@@ -2659,7 +2751,11 @@ and outline, and when one that is scrolled starts and stops),
 `vectors/message.json` (that of `message`: which commands of the agent's shell
 are a call of this engine, which calls of an answer are one message, when it may
 take another height, what waits for a touch, and which words are one line in the
-Context) and
+Context),
+`vectors/rows.json` (that of `list`: the order of the items, and where typed
+letters go), `vectors/nearby.json` (`media.nearby`: which file of the worker's a
+picture of a Markdown is, and which is none), `vectors/opens.json`
+(`protocol.opens`: whether an iii app opens a bundle) and
 `vectors/files.json` (the person's files, `media.files` and `media.pieces`:
 what is left of a name, the type, what `accept` takes, the ways a phone offers,
 what a pick says of the files chosen, the placeholders filled, where the pieces
@@ -2670,7 +2766,9 @@ rules, and its first comment says what each key of them means. Surface's is
 host's author may read or import (`@iii-dev/native-ui/surface`): it answers
 what a case that isn't in the file would. Parts' is
 [`src/parts.mjs`](src/parts.mjs) (`@iii-dev/native-ui/parts`), in the same way,
-and message's [`src/messages.mjs`](src/messages.mjs).
+message's [`src/messages.mjs`](src/messages.mjs), and catalogue 14's
+[`src/rows.mjs`](src/rows.mjs), [`src/nearby.mjs`](src/nearby.mjs) and
+[`src/opens.mjs`](src/opens.mjs).
 
 ## The wire, as this SDK writes it
 
@@ -2699,7 +2797,7 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
-node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, media.files, media.pieces, chatStart, surface or parts
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region, media.files, media.pieces, media.nearby, chatStart, surface, parts, rows or opens
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
 pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5, 6, 7 and 8 too)
 ```

@@ -72,9 +72,18 @@ export interface Env {
    * older one asks before it uses a newer piece (`iii.env.catalog >= 9`), to
    * have another way where the app can't draw it. It never changes while the
    * script runs. Every iii app has always sent it, with `init`: while the
-   * bundle loads it is still 1, so read it in a component or a handler.
+   * bundle loads it is still 1, so read it in a component or a handler. For a
+   * piece that one of the apps drew before all that came earlier, ask
+   * `drawsCatalog(14)`.
    */
   catalog: number
+  /**
+   * Catalogues after `catalog` that the iii app draws already, while one
+   * between them is missing: `drawsCatalog` looks here too. Empty where
+   * nothing is out of order, and on an older iii app. As `catalog`, it never
+   * changes and is there once `init` came.
+   */
+  draws: readonly number[]
 }
 
 export interface CallOptions {
@@ -153,6 +162,11 @@ export interface Ui {
   }): Promise<string | null>
   /** Asks for (or drops) the focus of a TextField; only on the top card of the visible tab. */
   focus(node: NodeRef, focused?: boolean): void
+  /**
+   * Brings the item `key` of a List or a Mosaic into view (catalogue 14), or the start of it with no `key`: what the
+   * person has just made, wherever the order puts it. False when there is no such item.
+   */
+  reveal(node: NodeRef, key?: string | number): Promise<boolean>
 }
 
 export interface Nav {
@@ -455,8 +469,13 @@ export interface Iii {
    * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
    * message both, within 5 s of a touch on it. With `iii.env.sendsFiles`, a folder's address with `?upload=files` or
    * `?upload=folder` lets the person choose what the app then sends there.
+   *
+   * Catalogue 14: a file's address with `?save=downloads`, `?save=as` or `?open=app` has the app bring the file to the
+   * person's device: into Downloads, where they say, or into the program that opens such files. `files` are the names of
+   * several of a folder, with the folder's address and `?save=downloads`. From a page, within 5 s of a touch. The app
+   * says how it goes, and the script hears nothing of it. An older iii app: `unsupported`.
    */
-  openUrl(url: string): Promise<boolean>
+  openUrl(url: string, opts?: { files?: readonly string[] }): Promise<boolean>
   /**
    * The system's own sheet for sharing. It resolves when the sheet is shown,
    * not when something was sent: don't say "Sent" then. With a file the worker has (catalogue
@@ -523,6 +542,7 @@ const ENV_DEFAULTS: Env = {
   hinge: null,
   sendsFiles: false,
   catalog: 1,
+  draws: [],
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -598,10 +618,19 @@ function fileOf(asked: string, file: HostFile): JsonObject {
   return args({ fn: file.fn, payload: file.payload, key: file.key })
 }
 
-/** Why the iii app that runs this one can't do `what`, whatever this app declares: it draws a catalogue before `version`. */
+/**
+ * Whether the iii app that runs this one draws catalogue `version`: it is `iii.env.catalog` or an older one, or one of
+ * those it drew before their turn (`iii.env.draws`). What an app that declares an older catalogue asks before it uses
+ * a newer piece, to have another way where the iii app can't draw it.
+ */
+export function drawsCatalog(version: number): boolean {
+  return env.catalog >= version || env.draws.includes(version)
+}
+
+/** Why the iii app that runs this one can't do `what`, whatever this app declares: it doesn't draw catalogue `version`. */
 function older(version: number, what: string): IiiError | null {
   const draws = hostInfo?.catalog
-  if (Number(draws) >= version) return null
+  if (Number(draws) >= version || env.draws.includes(version)) return null
   return new IiiError('unsupported', `${what} is catalogue ${version}, this iii app draws ${draws}`)
 }
 
@@ -694,6 +723,9 @@ const ui: Ui = {
   },
   focus(node, focused = true) {
     notify(METHOD.focus, { node: node.id, focused })
+  },
+  reveal(node, key) {
+    return request(METHOD.reveal, args({ node: node.id, key })).then((v) => field<boolean>('shown', false)(v) === true)
   },
 }
 
@@ -924,14 +956,18 @@ export const iii: Iii = {
       await request(METHOD.clipboardWrite, { file: fileOf('iii.clipboard.writeFile', file), as })
     },
   },
-  openUrl(url) {
+  openUrl(url, opts) {
     const own = `iii://${iii.app.ns}/`
     if (!URL_SCHEMES.test(String(url)) && !String(url).startsWith(own)) {
       return Promise.reject(
         new IiiError('forbidden', `openUrl only opens http, https and mailto URLs, and ${own}… (not ${url})`),
       )
     }
-    return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
+    const brings = /^iii:[^?]*\?(save|open)=/.test(url) && older(14, 'iii.openUrl that brings a file')
+    if (brings) return Promise.reject(brings)
+    return request(METHOD.openUrl, args({ url: String(url), files: opts?.files as JsonValue })).then(
+      (v) => field<boolean>('opened', false)(v) === true,
+    )
   },
   async share(item) {
     const it: Partial<ShareText & ShareFile & ShareHostFile> = item ?? {}

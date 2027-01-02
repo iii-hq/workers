@@ -236,6 +236,17 @@ export const SINCE: Readonly<Record<string, number>> = {
   FileView: 12,
   Mosaic: 12,
   'Page.titleEnd': 12,
+  'List.follow': 14,
+  'List.order': 14,
+  'List.typeAhead': 14,
+  'List.checked': 14,
+  'List.dropField': 14,
+  'List.resize': 14,
+  'List.onSelect': 14,
+  'List.onCheck': 14,
+  'List.onCommit': 14,
+  'ListRow.titleCut': 14,
+  'FileView.nearby': 14,
 }
 
 export function sinceOf(key: string): number {
@@ -315,6 +326,12 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     title: 'What files look like, one of them whole, and a wall of them',
     added:
       'FileFace, what a file looks like, small: its picture, its first page, the bars of a table, a palette, the wave of a sound, its first words. The app reads it and draws it. FileView, one file, whole, in the app’s own viewer: a PDF, a text, a table, JSON, Markdown, what is in a ZIP. Mosaic, pieces of different sizes that touch, placed by the app from a rule: one item more is one item sent, and new ones wait while the person is further down. Band.ground, black in both themes, for words over a picture. Page.titleEnd, a place right after the title.',
+  },
+  {
+    version: 14,
+    title: 'Rows in order, several at once, and into a folder',
+    added:
+      'For a List: order, by which the app orders the items and the script sends none again; follow, the item the arrows rest at; typeAhead; checked, several marked with Ctrl, Shift or a menu on a phone; dropField, items that others are dropped on; resize, a divider the person drags. ListRow.titleCut, which keeps both ends of a name. iii.ui.reveal, which brings an item into view. FileView plays a sound, shows the beginning of a text of any size and, with nearby, the pictures a Markdown names beside itself; a Video has no limit of size. iii.openUrl brings files of Storage to the person’s device (?save=downloads, ?save=as, ?open=app). defineApp({ without }) and iii.env.draws, for iii apps that draw one catalogue before another.',
   },
 ]
 

@@ -1,0 +1,742 @@
+{
+  "orders": [
+    {
+      "name": "no order: as they came",
+      "items": [
+        {
+          "name": "b"
+        },
+        {
+          "name": "a"
+        }
+      ],
+      "order": null,
+      "drawn": [0, 1]
+    },
+    {
+      "name": "an empty one too",
+      "items": [
+        {
+          "name": "b"
+        },
+        {
+          "name": "a"
+        }
+      ],
+      "order": [],
+      "drawn": [0, 1]
+    },
+    {
+      "name": "capitals don’t count",
+      "items": [
+        {
+          "name": "banana"
+        },
+        {
+          "name": "Apple"
+        },
+        {
+          "name": "cherry"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [1, 0, 2]
+    },
+    {
+      "name": "only capitals tell them apart",
+      "items": [
+        {
+          "name": "kyoto"
+        },
+        {
+          "name": "Kyoto"
+        },
+        {
+          "name": "KYOTO"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [2, 1, 0]
+    },
+    {
+      "name": "2 before 10",
+      "items": [
+        {
+          "name": "week 10"
+        },
+        {
+          "name": "week 2"
+        },
+        {
+          "name": "week 1"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [2, 1, 0]
+    },
+    {
+      "name": "fewer zeros first",
+      "items": [
+        {
+          "name": "007"
+        },
+        {
+          "name": "7"
+        },
+        {
+          "name": "07"
+        },
+        {
+          "name": "8"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [1, 2, 0, 3]
+    },
+    {
+      "name": "digits longer than a number holds",
+      "items": [
+        {
+          "name": "a99999999999999999999"
+        },
+        {
+          "name": "a100000000000000000000"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [0, 1]
+    },
+    {
+      "name": "the shorter first",
+      "items": [
+        {
+          "name": "report.pdf"
+        },
+        {
+          "name": "report"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [1, 0]
+    },
+    {
+      "name": "digits and letters",
+      "items": [
+        {
+          "name": "a"
+        },
+        {
+          "name": "1"
+        },
+        {
+          "name": "b1"
+        },
+        {
+          "name": "b"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [1, 0, 3, 2]
+    },
+    {
+      "name": "accents count, as units",
+      "items": [
+        {
+          "name": "ébano"
+        },
+        {
+          "name": "zebra"
+        },
+        {
+          "name": "Éter"
+        },
+        {
+          "name": "eco"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [3, 1, 0, 2]
+    },
+    {
+      "name": "other writings",
+      "items": [
+        {
+          "name": "東京"
+        },
+        {
+          "name": "Ωmega"
+        },
+        {
+          "name": "ωhm"
+        },
+        {
+          "name": "яблоко"
+        },
+        {
+          "name": "Ёлка"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [2, 1, 3, 4, 0]
+    },
+    {
+      "name": "one whose lower case is two",
+      "items": [
+        {
+          "name": "İzmir"
+        },
+        {
+          "name": "izmir"
+        },
+        {
+          "name": "j"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [1, 0, 2]
+    },
+    {
+      "name": "outside the first plane",
+      "items": [
+        {
+          "name": "😀"
+        },
+        {
+          "name": "z"
+        },
+        {
+          "name": "￮"
+        }
+      ],
+      "order": [
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [1, 0, 2]
+    },
+    {
+      "name": "turned around",
+      "items": [
+        {
+          "name": "a"
+        },
+        {
+          "name": "B"
+        },
+        {
+          "name": "c"
+        }
+      ],
+      "order": [
+        {
+          "field": "name",
+          "dir": "desc"
+        }
+      ],
+      "drawn": [2, 1, 0]
+    },
+    {
+      "name": "a direction nobody knows is asc",
+      "items": [
+        {
+          "name": "b"
+        },
+        {
+          "name": "a"
+        }
+      ],
+      "order": [
+        {
+          "field": "name",
+          "dir": "down"
+        }
+      ],
+      "drawn": [1, 0]
+    },
+    {
+      "name": "folders first, then the largest",
+      "items": [
+        {
+          "name": "week-10.pdf",
+          "size": 90,
+          "at": 3,
+          "file": true
+        },
+        {
+          "name": "Invoices",
+          "file": false
+        },
+        {
+          "name": "week-2.pdf",
+          "size": 400,
+          "at": 1,
+          "file": true
+        },
+        {
+          "name": "archive",
+          "file": false
+        },
+        {
+          "name": "Notes.md",
+          "size": 90,
+          "file": true
+        }
+      ],
+      "order": [
+        {
+          "field": "file"
+        },
+        {
+          "field": "size",
+          "dir": "desc"
+        },
+        {
+          "field": "name"
+        }
+      ],
+      "drawn": [3, 1, 2, 4, 0]
+    },
+    {
+      "name": "without the field: last",
+      "items": [
+        {
+          "name": "week-10.pdf",
+          "size": 90,
+          "at": 3,
+          "file": true
+        },
+        {
+          "name": "Invoices",
+          "file": false
+        },
+        {
+          "name": "week-2.pdf",
+          "size": 400,
+          "at": 1,
+          "file": true
+        },
+        {
+          "name": "archive",
+          "file": false
+        },
+        {
+          "name": "Notes.md",
+          "size": 90,
+          "file": true
+        }
+      ],
+      "order": [
+        {
+          "field": "at"
+        }
+      ],
+      "drawn": [2, 0, 1, 3, 4]
+    },
+    {
+      "name": "turned around, last too",
+      "items": [
+        {
+          "name": "week-10.pdf",
+          "size": 90,
+          "at": 3,
+          "file": true
+        },
+        {
+          "name": "Invoices",
+          "file": false
+        },
+        {
+          "name": "week-2.pdf",
+          "size": 400,
+          "at": 1,
+          "file": true
+        },
+        {
+          "name": "archive",
+          "file": false
+        },
+        {
+          "name": "Notes.md",
+          "size": 90,
+          "file": true
+        }
+      ],
+      "order": [
+        {
+          "field": "at",
+          "dir": "desc"
+        }
+      ],
+      "drawn": [0, 2, 1, 3, 4]
+    },
+    {
+      "name": "still equal: as they came",
+      "items": [
+        {
+          "name": "week-10.pdf",
+          "size": 90,
+          "at": 3,
+          "file": true
+        },
+        {
+          "name": "Invoices",
+          "file": false
+        },
+        {
+          "name": "week-2.pdf",
+          "size": 400,
+          "at": 1,
+          "file": true
+        },
+        {
+          "name": "archive",
+          "file": false
+        },
+        {
+          "name": "Notes.md",
+          "size": 90,
+          "file": true
+        }
+      ],
+      "order": [
+        {
+          "field": "file"
+        }
+      ],
+      "drawn": [1, 3, 0, 2, 4]
+    },
+    {
+      "name": "numbers before texts",
+      "items": [
+        {
+          "v": "a"
+        },
+        {
+          "v": 10
+        },
+        {
+          "v": 9
+        },
+        {
+          "v": "1"
+        },
+        {
+          "v": null
+        },
+        {
+          "v": true
+        }
+      ],
+      "order": [
+        {
+          "field": "v"
+        }
+      ],
+      "drawn": [5, 2, 1, 3, 0, 4]
+    },
+    {
+      "name": "what is neither is not there",
+      "items": [
+        {
+          "v": [1]
+        },
+        {
+          "v": "b"
+        },
+        {
+          "v": {
+            "a": 1
+          }
+        },
+        {
+          "v": "a"
+        }
+      ],
+      "order": [
+        {
+          "field": "v"
+        }
+      ],
+      "drawn": [3, 1, 0, 2]
+    },
+    {
+      "name": "a fourth entry isn’t read",
+      "items": [
+        {
+          "a": 1,
+          "b": 1,
+          "c": 1,
+          "d": 2
+        },
+        {
+          "a": 1,
+          "b": 1,
+          "c": 1,
+          "d": 1
+        }
+      ],
+      "order": [
+        {
+          "field": "a"
+        },
+        {
+          "field": "b"
+        },
+        {
+          "field": "c"
+        },
+        {
+          "field": "d"
+        }
+      ],
+      "drawn": [0, 1]
+    }
+  ],
+  "letters": [
+    {
+      "name": "one letter",
+      "drawn": ["archive", "notes", "week"],
+      "focus": -1,
+      "typed": [
+        {
+          "letter": "w",
+          "ms": 0
+        }
+      ],
+      "goes": [2]
+    },
+    {
+      "name": "a word",
+      "drawn": ["harbour", "hills", "hill-2"],
+      "focus": 0,
+      "typed": [
+        {
+          "letter": "h",
+          "ms": 0
+        },
+        {
+          "letter": "i",
+          "ms": 300
+        },
+        {
+          "letter": "l",
+          "ms": 600
+        }
+      ],
+      "goes": [0, 1, 1]
+    },
+    {
+      "name": "too late: another word",
+      "drawn": ["harbour", "ink", "hill"],
+      "focus": 0,
+      "typed": [
+        {
+          "letter": "h",
+          "ms": 0
+        },
+        {
+          "letter": "i",
+          "ms": 1000
+        }
+      ],
+      "goes": [0, 1]
+    },
+    {
+      "name": "just in time",
+      "drawn": ["harbour", "ink", "hill"],
+      "focus": 0,
+      "typed": [
+        {
+          "letter": "h",
+          "ms": 0
+        },
+        {
+          "letter": "i",
+          "ms": 999
+        }
+      ],
+      "goes": [0, 2]
+    },
+    {
+      "name": "the same letter again: the next one",
+      "drawn": ["aa", "ab", "b", "ac"],
+      "focus": 0,
+      "typed": [
+        {
+          "letter": "a",
+          "ms": 0
+        },
+        {
+          "letter": "a",
+          "ms": 200
+        }
+      ],
+      "goes": [0, 1]
+    },
+    {
+      "name": "and round",
+      "drawn": ["aa", "ab", "b", "ac"],
+      "focus": 3,
+      "typed": [
+        {
+          "letter": "a",
+          "ms": 0
+        },
+        {
+          "letter": "a",
+          "ms": 200
+        }
+      ],
+      "goes": [0, 1]
+    },
+    {
+      "name": "from one that doesn’t begin so",
+      "drawn": ["aa", "ab", "b", "ac"],
+      "focus": 2,
+      "typed": [
+        {
+          "letter": "a",
+          "ms": 0
+        },
+        {
+          "letter": "a",
+          "ms": 200
+        }
+      ],
+      "goes": [0, 1]
+    },
+    {
+      "name": "accents and capitals don’t count",
+      "drawn": ["Zoo", "Água", "era"],
+      "focus": -1,
+      "typed": [
+        {
+          "letter": "a",
+          "ms": 0
+        },
+        {
+          "letter": "G",
+          "ms": 100
+        }
+      ],
+      "goes": [1, 1]
+    },
+    {
+      "name": "typed with an accent",
+      "drawn": ["zoo", "agua"],
+      "focus": -1,
+      "typed": [
+        {
+          "letter": "Á",
+          "ms": 0
+        }
+      ],
+      "goes": [1]
+    },
+    {
+      "name": "a space among letters",
+      "drawn": ["week", "week 2"],
+      "focus": -1,
+      "typed": [
+        {
+          "letter": "w",
+          "ms": 0
+        },
+        {
+          "letter": "e",
+          "ms": 10
+        },
+        {
+          "letter": "e",
+          "ms": 20
+        },
+        {
+          "letter": "k",
+          "ms": 30
+        },
+        {
+          "letter": " ",
+          "ms": 40
+        }
+      ],
+      "goes": [0, 0, 0, 0, 1]
+    },
+    {
+      "name": "a space first is none",
+      "drawn": ["week", " odd"],
+      "focus": 0,
+      "typed": [
+        {
+          "letter": " ",
+          "ms": 0
+        }
+      ],
+      "goes": [-1]
+    },
+    {
+      "name": "none begins so",
+      "drawn": ["week", "notes"],
+      "focus": 1,
+      "typed": [
+        {
+          "letter": "x",
+          "ms": 0
+        }
+      ],
+      "goes": [-1]
+    },
+    {
+      "name": "nothing there",
+      "drawn": [],
+      "focus": -1,
+      "typed": [
+        {
+          "letter": "a",
+          "ms": 0
+        }
+      ],
+      "goes": [-1]
+    }
+  ]
+}

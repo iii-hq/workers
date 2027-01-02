@@ -50,6 +50,8 @@ pub fn register(iii: &Arc<IIIClient>) -> iii_native_ui::NativeUiHandle {
 | Home widgets (catalogue 4) | none | `.widgets(include_str!(…"/native-ui/dist/native.widgets.json"))` |
 | Messages of the Chat (catalogue 10) | none | `.messages(include_str!(…"/native-ui/dist/native.messages.json"))` |
 | Takes the place of a built-in of the iii app | none | `.replaces("storage")` |
+| Catalogues before that one that the bundle uses nothing of (catalogue 14) | none | `.without(&[13])` |
+| The page that `iii://<ns>/…` opens (catalogue 14) | none | `.links("open")` |
 
 What `register` does:
 
@@ -68,7 +70,11 @@ What `register` does:
   has no `app`, and no iii app lists it. `.replaces(key)` writes
   `v: 2` and `replaces: key`: an iii app that has that built in and can't draw
   this catalogue keeps its own, with the worker's messages alone; one from
-  before catalogue 10 refuses the whole descriptor;
+  before catalogue 10 refuses the whole descriptor. `.without(&[13])` writes
+  `without: [13]` beside `catalog: 14`, for an app that draws 14 before 13 is
+  there: one that is out already knows `catalog` alone and refuses it as ever.
+  `.links(page)` writes `links: page`, a name of `defineApp`'s pages that this
+  crate can't check;
 - the handler answers `{path}` with `{content, hash, size}` (it ignores the
   engine's `_caller_worker_id`) and any other path with the error code
   `UNKNOWN_NATIVE_UI_ASSET`;
@@ -90,7 +96,9 @@ outside 1–120 (or only whitespace), an icon that is not a kebab-case Lucide
 name of at most 64 bytes, a `replaces` outside `[a-z][a-z0-9-]{0,31}` or
 without `.app`, a bundle path outside `[a-z0-9._/-]`, over 512
 bytes, with a leading `/`, without `.js`, with empty, `.` or `..` segments
-or not under `<ns>/`, an empty bundle or one above 1 MiB, catalog 0, and
+or not under `<ns>/`, an empty bundle or one above 1 MiB, catalog 0, a
+`without` that isn't from 2 to the one before `catalog`, a `links` outside
+1–64 characters, and
 `metadata()` or `register` before `.app` and `.bundle`.
 `NativeUi::metadata()` gives the descriptor for a worker's own tests.
 

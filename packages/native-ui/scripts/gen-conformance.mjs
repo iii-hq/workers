@@ -820,6 +820,25 @@ export const FLOWS = [
       await h.emit('report', 'error', ['unsupported: damaged'])
     },
   },
+  {
+    name: 'catalog14-rows',
+    app: 'catalog14-rows',
+    description:
+      'Catalogue 14, and ready says without [13]. A List (30) of four files with follow (25), order (26), typeAhead (27), checked (28), dropField (29) beside dragGroup, and resize (30), with select, drop, commit and check in its events; its template is a ListRow with titleCut (35, 1). select [key] is the item the arrows rested at; check [keys] marks two, which comes back in checked; By size sets order alone and sends no item. drop [key, -1, source, {keys, key, copy}] onto a folder takes the two marked out of the source: two listSplice. The same into the other List, whose key is null. commit [width] comes back in width. New file is a listSplice of one item and reveal (25) of it, {shown: true}, and of one that is not there, {shown: false}. Download is openUrl (31) of a folder of the worker with ?save=downloads and files. And a FileView (63) with nearby (22).',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.select('files', 'Notes.md')
+      await h.press('by-size')
+      await h.check('files', 'week-10.pdf')
+      await h.check('files', 'week-2.pdf')
+      await h.press('save')
+      await h.dropOnto('files', 'invoices/', 'week-2.pdf')
+      await h.press('make')
+      await h.dropOnto('beside', null, 'Notes.md', { source: 'files', copy: true })
+      await h.emit('files', 'commit', [312])
+    },
+  },
 ]
 
 /** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns, long ones of numbers in full lines. */
