@@ -333,7 +333,7 @@ async fn open_card(
     let translated = card.get("kind") != Some(&json!("function"));
     let high = card.get("risk").and_then(|risk| risk.get("level")) == Some(&json!("high"));
     let kept = match (&rule, translated) {
-        _ if high => None,
+        _ if high || record.asks_first().is_some() => None,
         (Some(rule), true) => Some(json!({ "text": rule, "plain": rule })),
         (None, false) if allowed_by_name(function_id) => {
             let named = function_name(function_id, namespace);

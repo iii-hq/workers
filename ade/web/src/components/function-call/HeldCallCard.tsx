@@ -115,7 +115,10 @@ export function HeldCallCard({ messageId, call, onAnswer }: HeldCallCardProps) {
             ? 'This request is too long to show whole, so it cannot be approved here.'
             : 'Asked by the conversation’s limits. It runs only once you approve it.'}
         </p>
-        <div className="flex items-center gap-2" data-approval-actions="">
+        <div
+          className="flex flex-wrap items-center gap-2"
+          data-approval-actions=""
+        >
           {call.truncated ? null : (
             <Button
               data-message-action="approve"
@@ -136,6 +139,7 @@ export function HeldCallCard({ messageId, call, onAnswer }: HeldCallCardProps) {
           {call.always && !call.truncated ? (
             <Button
               variant="secondary"
+              data-message-action="always-allow"
               onClick={() => void answer('always')}
               disabled={idle}
             >

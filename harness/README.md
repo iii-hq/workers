@@ -4136,7 +4136,9 @@ first before goes on asking, whatever another one sends it. The person's own mes
 of theirs. A turn that a program's send starts after such a turn asks too, until
 the person writes. So do the turns of an observer that a program makes then, for
 as long as it lives: when a canvas was connected to a chat just after a rule's
-turn, write in the chat, then connect the canvas again. A message or a sub-agent
+turn, write in the chat, end the canvas's observer there (`harness::unobserve`),
+then connect the canvas again. While that observer lives, connecting the same
+chat keeps it as it is. A message or a sub-agent
 from such a turn to another harness is refused (`limits_not_held`). What the
 session refuses stays refused. An approval gate is asked first, as always; a
 call it held and let go is asked about once more, on the harness's own card. A

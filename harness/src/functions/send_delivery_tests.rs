@@ -1775,6 +1775,32 @@ async fn a_session_whose_turn_finished_unmetered_joins_a_ledger_on_its_next_send
     assert_eq!(tokens.reserved, 15);
 }
 
+/// Prevents: a notification that a waiting turn reads without the limits it
+/// brings, because the delivery broke off between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_turn_is_held_to_a_messages_limits_before_it_can_read_it() {
+    use crate::types::turn::{AtMost, Held};
+    for (status, at_most) in [
+        (TurnStatus::AwaitingFunctions, Some(AtMost::Ask)),
+        (TurnStatus::Completed, None),
+    ] {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        stack.data.lock().unwrap().fail_appends = 1;
+        let tell = async || {
+            let message = AgentMessage::user_text("[notification] {}");
+            let held = Held::To(Some(AtMost::Ask));
+            inject(&stack.deps, "s", message, Some("e_1"), None, held).await
+        };
+        assert!(tell().await.is_err(), "the append failed");
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        assert_eq!(turn.unwrap().unwrap().at_most, at_most, "{status:?}");
+        tell().await.unwrap();
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        assert_eq!(turn.unwrap().unwrap().at_most, Some(AtMost::Ask));
+    }
+}
+
 /// A turn that asks first does so on whatever model it goes on, and the one the
 /// person starts next is as free as its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

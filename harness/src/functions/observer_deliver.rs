@@ -690,7 +690,12 @@ async fn fire(
     };
 
     let event = match conditions::evaluate(deps, &binding, event).await {
-        Ok(event) => event,
+        Ok(event) if binding.conditions.is_empty() => event,
+        // A condition can put another event in its place. Cut before the brake
+        // stores it.
+        Ok(event) => clean_value(deps, agent, event)
+            .await
+            .unwrap_or_else(HeldBack::event),
         Err(mut skip) => {
             skip.reason = clean_text(deps, agent, skip.reason).await;
             // A skipped fire does NOT consume the lifecycle: a barrier that
@@ -806,12 +811,11 @@ async fn claim_and_dispatch(
     let fires_after = claimed.fires;
     let retiring = binding.retires_after_fire(fires_after);
 
-    // A condition can put another event in its place, and a report is new.
+    // A report is new; what a condition put in the event's place is cut already.
     let agent = Reader::agent(&binding.owner.session_id);
-    let event = match binding.conditions.is_empty() && crate::child_report::mode(&claimed).is_none()
-    {
-        true => event,
-        false => clean_value(deps, agent, event)
+    let event = match crate::child_report::mode(&claimed) {
+        None => event,
+        Some(_) => clean_value(deps, agent, event)
             .await
             .unwrap_or_else(HeldBack::event),
     };
@@ -1150,9 +1154,7 @@ async fn try_release(deps: &Deps, binding_id: &str) -> Result<Next, crate::error
     turn?;
     let decided = {
         let _writer = deps.brake_locks.guard(binding_id).await;
-        store
-            .update_brake(&binding, |brake| brake.on_release(now, ending))
-            .await?
+        store.release_collected(&binding, now, ending).await?
     };
     let (batch, binding) = match decided {
         Some((Verdict::Send(batch), binding)) => (batch, binding),
@@ -3277,6 +3279,7 @@ mod tests {
         fake.data.lock().unwrap().private = Some(KEY);
         // Known, and with it that there is no gate to ask.
         let known = [
+            "payments::explains",
             "payments::fails",
             "payments::repeats",
             "state::barrier",
@@ -3349,6 +3352,24 @@ mod tests {
             "{kept}"
         );
         assert!(!format!("{result:?}").contains(KEY), "{result:?}");
+    }
+
+    /// What a condition puts in the event's place is stored too, when it waits
+    /// for others.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_conditions_own_event_waits_without_the_value() {
+        let collects = json!({
+            "conditions": [{ "function_id": "payments::explains" }],
+            "dedup_key": { "collect": true },
+            "brake": { "held": { "events": ["{}"], "count": 1, "release_at": i64::MAX / 2 } },
+        });
+        let (fake, result) = fired(collects, json!({ "sale": 1 })).await;
+        assert_eq!(result.gate.as_deref(), Some("collecting"), "{result:?}");
+        let binding = fake.deps.bindings().await.get("b_1").await.unwrap();
+        let held = binding.unwrap().brake.unwrap().held.unwrap();
+        assert_eq!(held.events, ["{}", r#"{"key":"[private]"}"#]);
+        let kept = kept(&fake);
+        assert!(!kept.contains(KEY), "{kept}");
     }
 
     /// Whether a filter matched is an answer, so nothing says it did: not a

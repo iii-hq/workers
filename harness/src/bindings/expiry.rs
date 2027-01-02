@@ -91,7 +91,11 @@ pub async fn sweep(deps: &Deps) -> usize {
             retired += usize::from(retire_due(deps, &binding.id, now).await);
         } else {
             schedule_deadline(deps, &binding);
-            crate::functions::observer_deliver::schedule_release(deps, &binding);
+            // A set timer may know more than this list, which is from before
+            // the waits above.
+            if !deps.collect_timers.is_armed(&binding.id) {
+                crate::functions::observer_deliver::schedule_release(deps, &binding);
+            }
             // Retries a re-observe after an absence that could not finish.
             super::gc::spawn_observe_again(deps, &binding.id);
         }

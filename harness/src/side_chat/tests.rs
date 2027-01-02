@@ -339,6 +339,9 @@ impl Data {
                 None => crate::private_form::tests::scrubbed(p, self.private),
             },
             "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // A condition that puts an event of its own in the other's place.
+            "payments::explains" => json!({ "decision": "allow",
+                "payload": { "key": crate::private_form::tests::KEY } }),
             // Two workers whose errors quote what they were given.
             "payments::fails" => {
                 let said = format!(
