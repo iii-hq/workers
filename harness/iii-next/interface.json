@@ -79,7 +79,7 @@
     "src/tree.iii": "sha256:9a38d73b97ad3e0100a00aa068375af2d98d8fb65b752d39d56f3554981e965b",
     "src/window.iii": "sha256:00cafcbb3e0060b19236de3b2c739c842f686301a49ac6ab9374b8f5dce5986a",
     "consult-prompt.txt": "sha256:602a3d71f483cf91c42257eae8bf7185d7144e605a75bcfc59c556a1319016ba",
-    "dist/commit.txt": "sha256:579631e06efdcee0347b82750d7c53e60406871cfe093c5e1511a7721e5edc66",
+    "dist/commit.txt": "sha256:2fc62f4fe0d7b0948a8f3b15fa49d7e35a4f7caa827683177f149e090c66b020",
     "dist/default-prompt.txt": "sha256:05c76f4742303212e2a4035e982f5391401ef3f8d2796cc77503e9dd1a10687c",
     "dist/page.js": "sha256:75f8f1386af7889f211cf6da8761fd9e23f963681f1f700f7ea60ae234b7364a",
     "dist/styles.css": "sha256:dd13d1b9edb812debd4e8ab0250064fff64df743f54940f78e01cb09a3123971",
