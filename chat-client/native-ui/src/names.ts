@@ -6,6 +6,7 @@ import { iii } from '@iii-dev/native-ui'
 import { calledBy, namedAt } from '../../ui/src/names'
 import { plain } from '../../ui/src/plain'
 import type { Message, PersonRef } from './api'
+import { draws13 } from './drawn'
 import { CODE, literal } from './links'
 import { people } from './state'
 
@@ -43,7 +44,7 @@ export const named = (text: string) =>
 /** What a message says in one line, or else what it carries. */
 export const lineOf = (m: Pick<Message, 'text' | 'files'>) => named(m.text) || m.files.map((f) => f.name).join(', ')
 
-const PERSON = 'person:'
+export const PERSON = 'person:'
 
 /** In Markdown: a link to their page. Whoever reads it, and everyone, stands out in bold. */
 export const withNames = (text: string, all: readonly Named[], me: string | undefined) =>
@@ -55,7 +56,8 @@ export const withNames = (text: string, all: readonly Named[], me: string | unde
         : eachName(part, all, (person, word) => {
             if (!person) return `**@${literal(word)}**`
             const name = `@${literal(person.display_name)}`
-            return `[${person.name === me ? `**${name}**` : name}](${PERSON}${encodeURIComponent(person.name)})`
+            // Where the app draws a name as one, nothing else is needed to find one's own.
+            return `[${person.name === me && !draws13() ? `**${name}**` : name}](${PERSON}${encodeURIComponent(person.name)})`
           }),
     )
     .join('')

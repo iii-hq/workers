@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { ThreadItem } from '../../ui/src/api'
-import { channel, linkOf, message, open, person, pick, world } from './fake'
+import { channel, draws13, linkOf, message, open, person, pick, world } from './fake'
 
 /** The list without the views over it. */
 const rowsOf = (host: { items: (tag: string) => unknown[] }) =>
@@ -312,9 +312,10 @@ describe('a conversation', () => {
     const { host, did } = await open(w)
     await host.itemPress('conversations', 'general')
     await host.tick(20)
+    const said = (emoji: string) => (draws13 ? { text: emoji, count: '1' } : { text: `${emoji} 1`, count: '' })
     expect(host.items('messages')[0]).toMatchObject({
-      reaction0: { on: true, text: '🎉 1', mine: false },
-      reaction1: { on: true, text: '👍 1', mine: true },
+      reaction0: { on: true, ...said('🎉'), mine: false },
+      reaction1: { on: true, ...said('👍'), mine: true },
       reaction2: { on: false },
     })
     await host.itemPress('messages', 'a', { testTag: 'reaction-0' })
@@ -1259,14 +1260,16 @@ test('a conversation is as wide as in the ADE, in the middle, and its cards are 
   await host.tick(20)
   const drawn = () => {
     const [card] = host.findAll('page-0', { templates: true })
-    return [host.prop('messages', 'contentPadding'), card?.props?.width ?? null]
+    const [over, side] = host.prop('messages', 'contentPadding') as [number, number]
+    // The ground of a message that is pointed at goes past its words.
+    return [[over, side + (draws13 ? 12 : 0)], card?.props?.width ?? null]
   }
   // An older app does not say how wide it is: then as for a small window.
-  expect(drawn()).toEqual([[14, 30], 395])
+  expect(drawn()).toEqual([[14, 30], draws13 ? 400 : 395])
   await host.env({ width: 390, windowClass: 'compact' })
   expect(drawn()).toEqual([[14, 14], null])
   await host.env({ width: 720, windowClass: 'wide' })
-  expect(drawn()).toEqual([[14, 30], 215])
+  expect(drawn()).toEqual([[14, 30], draws13 ? 251 : 215])
   // 360 of the list and its line, and 760 in the middle of the rest.
   await host.env({ width: 1481 })
   expect(drawn()).toEqual([[14, 180], 400])

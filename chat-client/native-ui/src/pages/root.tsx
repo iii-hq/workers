@@ -34,6 +34,7 @@ import { calls, isNew, listed, rowsOf, type Stays, staying } from '../../../ui/s
 import { type Conversation, inside, lockedWords, type Status, silent } from '../api'
 import { useConversationMenu, useSectionMenu } from '../conversation-menu'
 import { askDays, isToday } from '../days'
+import { draws13, newIcon } from '../drawn'
 import { fold, listOptions, setListOptions } from '../list-options'
 import { named } from '../names'
 import { dot } from '../own'
@@ -48,10 +49,12 @@ import {
   Head,
   hasHeads,
   isBeside,
+  isComputer,
   isOpened,
   isWide,
   joined,
   Lead,
+  LIST,
   Loading,
   type Look,
   lookOf,
@@ -108,6 +111,8 @@ interface Line extends Look, Counted {
   kind: 0 | 1 | 2
   title: string
   tone: Tone
+  /** Something is new in it, or it is the one that is read. */
+  weight: 'semibold' | 'medium'
   subtitle: string
   /** Of one line: a face, and an icon that stands without a tile. */
   hasFace: boolean
@@ -139,6 +144,7 @@ const EMPTY: Line = {
   kind: 0,
   title: '',
   tone: 'default',
+  weight: 'semibold',
   subtitle: '',
   hasFace: false,
   glyph: null,
@@ -177,6 +183,7 @@ function line(c: Conversation, selected: boolean): Line {
     kind: wide ? 2 : 0,
     title: person?.status?.emoji ? `${c.title}  ${person.status.emoji}` : c.title,
     tone: wide && !fresh && !selected ? 'muted' : 'default',
+    weight: wide && !fresh && !selected ? 'medium' : 'semibold',
     subtitle: said ? (other && !c.last?.mine ? said : `${who}: ${said}`) : c.topic,
     hasFace: !!other,
     glyph: look.icon,
@@ -210,6 +217,7 @@ const other = (key: string, title: string, subtitle: string, icon: IconName): Li
   kind: isBeside() ? 2 : 0,
   title,
   tone: isBeside() ? 'muted' : 'default',
+  weight: isBeside() ? 'medium' : 'semibold',
   subtitle,
   shape: 'circle',
   icon,
@@ -219,7 +227,12 @@ const other = (key: string, title: string, subtitle: string, icon: IconName): Li
 
 const BROWSE = 'browse'
 const browseLine = (more: number): Line =>
-  other(BROWSE, 'Browse channels', more > 0 ? `${more} more to join` : 'All channels of the team', 'folder')
+  other(
+    BROWSE,
+    'Browse channels',
+    more > 0 ? `${more} more to join` : 'All channels of the team',
+    newIcon('folder-search', 'folder'),
+  )
 
 const LOCKED = 'locked'
 /** What opens once this machine is let in: how much, and not with whom, which nobody told it. */
@@ -253,41 +266,63 @@ const Glyph = (props: { of: Prop<IconName>; visible?: Prop<boolean> }) => (
 )
 
 /**
- * A row of one line. The app's own is never lower than 48; here the name goes over all of the row and takes the presses.
+ * A row of one line. An older app's own is never lower than 48: there the name goes over all of the row and takes the
+ * presses.
  */
 const Slim = <T,>(props: {
   testTag: string
   height: number
   title: Prop<string>
   tone: Prop<Tone>
+  weight: Prop<Line['weight']>
   selected?: Prop<boolean>
   room: Prop<Room>
   /** What is heard of all that stands in it. */
   says?: string
   onPress: (item: T) => void
   onLongPress?: (item: T) => void
-  children: JSX.Element
-}) => (
-  <Box height={props.height} padding={[0, 8]}>
-    <Card visible={props.selected ?? false} selected width={-1} height={-1} />
-    <Row width={-1} height={-1} gap={8} padding={[0, 10]} align="center">
-      {props.children}
-    </Row>
-    <Text
+  /** Before the title, and at the end. */
+  lead: JSX.Element
+  end: JSX.Element
+}) =>
+  draws13() && isWide() ? (
+    <ListRow
       testTag={props.testTag}
-      width={-1}
-      height={-1}
-      role="strong"
-      maxLines={1}
-      padding={props.room}
+      compact
+      title={props.title}
       tone={props.tone}
-      text={props.title}
+      titleWeight={props.weight}
+      selected={props.selected ?? false}
       a11yLabel={props.says}
+      leading={props.lead}
+      trailing={props.end}
       onPress={props.onPress as () => void}
       onLongPress={props.onLongPress as (() => void) | undefined}
     />
-  </Box>
-)
+  ) : (
+    <Box height={props.height} padding={[0, 8]}>
+      <Card visible={props.selected ?? false} selected width={-1} height={-1} />
+      <Row width={-1} height={-1} gap={8} padding={[0, 10]} align="center">
+        {props.lead}
+        <Spacer weight={1} />
+        {props.end}
+      </Row>
+      <Text
+        testTag={props.testTag}
+        width={-1}
+        height={-1}
+        role="strong"
+        fontWeight={props.weight}
+        maxLines={1}
+        padding={props.room}
+        tone={props.tone}
+        text={props.title}
+        a11yLabel={props.says}
+        onPress={props.onPress as () => void}
+        onLongPress={props.onLongPress as (() => void) | undefined}
+      />
+    </Box>
+  )
 
 /** Beside a conversation: something was begun in it, it is silent, its person takes no notices, somebody named one. */
 const Marks = (props: { row: Bound<Line> }) => (
@@ -320,14 +355,13 @@ const Views = () => (
           height={slim()}
           title={view.label}
           tone={view.count() > 0 ? 'default' : 'muted'}
+          weight={view.count() > 0 ? 'semibold' : 'medium'}
           says={joined(', ', view.label, view.count() > 0 && `${view.count()} ${view.counts}`)}
           room={roomFor(20)}
           onPress={() => void iii.nav.push(view.id)}
-        >
-          <Glyph of={view.icon} />
-          <Spacer weight={1} />
-          <Count row={counted(view.count(), view.counts)} />
-        </Slim>
+          lead={<Glyph of={view.icon()} />}
+          end={<Count row={counted(view.count(), view.counts)} />}
+        />
       )}
     </For>
   </Column>
@@ -439,6 +473,7 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
             height={60}
             padding={[0, 18]}
             title={row.title}
+            titleWeight={row.weight}
             subtitle={row.subtitle}
             subtitleTone="muted"
             onPress={(item: Line) => press(item.key)}
@@ -485,17 +520,24 @@ function Conversations(props: { onHold: (c: Conversation) => void; onHoldPart: (
             height={slim()}
             title={row.title}
             tone={row.tone}
+            weight={row.weight}
             selected={row.selected}
             room={row.room}
             onPress={(item: Line) => press(item.key)}
             onLongPress={(item: Line) => hold(item.key)}
-          >
-            <Lead visible={row.hasFace} row={row} status={row.active} size={SMALL} />
-            <Glyph visible={row.hasGlyph} of={row.glyph} />
-            <Spacer weight={1} />
-            <Marks row={row} />
-            <Count row={row} />
-          </Slim>
+            lead={
+              <Box>
+                <Lead visible={row.hasFace} row={row} status={row.active} size={SMALL} />
+                <Glyph visible={row.hasGlyph} of={row.glyph} />
+              </Box>
+            }
+            end={
+              <Row gap={8} align="center">
+                <Marks row={row} />
+                <Count row={row} />
+              </Row>
+            }
+          />
         ),
       ]}
       empty={
@@ -555,7 +597,7 @@ export function RootPage() {
         ref={(node) => {
           plus = node
         }}
-        icon="pencil"
+        icon={newIcon('square-pen', 'pencil')}
         label="New message"
         visible={writes()}
         onPress={() => void add()}
@@ -616,6 +658,7 @@ export function RootPage() {
       title="Team chat"
       subtitle={words()}
       topBar={!hasHead()}
+      onPress={ready() ? own : undefined}
       leading={<OwnTile visible={ready() && !hasHead()} />}
       actions={
         <Show when={!hasHead()}>
@@ -646,6 +689,7 @@ export function RootPage() {
               <ListDetail
                 testTag="split"
                 listTitle="Conversations"
+                listWidth={isComputer() ? LIST : null}
                 detailFullHeight
                 showDetail={open() !== null}
                 onDismiss={() => setOpen(null)}

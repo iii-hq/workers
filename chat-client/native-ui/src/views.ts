@@ -1,5 +1,6 @@
 /** The views at the top of the list of conversations: what is looked for across all of them. One entry for each. */
 import type { Component, IconName, JsonObject } from '@iii-dev/native-ui'
+import { newIcon } from './drawn'
 import { ActivityPage } from './pages/activity'
 import { DraftsPage } from './pages/drafts'
 import { LaterPage } from './pages/later'
@@ -13,7 +14,7 @@ export interface View {
   /** Also the name of its page. */
   id: string
   label: string
-  icon: IconName
+  icon(): IconName
   page: Component<{ params: JsonObject }>
   /** Whether it has a line now. */
   when(): boolean
@@ -31,7 +32,7 @@ export const VIEWS: readonly View[] = [
   {
     id: 'unreads',
     label: 'Unreads',
-    icon: 'inbox',
+    icon: () => 'inbox',
     page: UnreadsPage,
     when: () => isIn() || unreadTalks() > 0,
     count: unreadTalks,
@@ -40,7 +41,7 @@ export const VIEWS: readonly View[] = [
   {
     id: 'threads',
     label: 'Threads',
-    icon: 'message-square',
+    icon: () => newIcon('message-square-text', 'message-square'),
     page: ThreadsPage,
     when: () => isIn() || threads().length > 0,
     count: unreadThreads,
@@ -49,7 +50,7 @@ export const VIEWS: readonly View[] = [
   {
     id: 'activity',
     label: 'Activity',
-    icon: 'bell',
+    icon: () => 'bell',
     page: ActivityPage,
     when: isIn,
     count: activity,
@@ -58,7 +59,7 @@ export const VIEWS: readonly View[] = [
   {
     id: 'later',
     label: 'Later',
-    icon: 'flag',
+    icon: () => 'flag',
     page: LaterPage,
     when: isIn,
     count: due,
@@ -67,7 +68,7 @@ export const VIEWS: readonly View[] = [
   {
     id: 'drafts',
     label: 'Drafts and sent',
-    icon: 'send',
+    icon: () => 'send',
     page: DraftsPage,
     // A phone has less room: there it stands only while something is in it.
     when: () => (isWide() && isIn()) || begun().length + scheduled().length > 0,

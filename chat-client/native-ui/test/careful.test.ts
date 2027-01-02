@@ -2,7 +2,7 @@
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, test } from 'vitest'
 import type { DraftItem } from '../../ui/src/api'
-import { channel, message, open, person, pick, world } from './fake'
+import { channel, draws13, message, open, person, pick, world } from './fake'
 
 type Host = Awaited<ReturnType<typeof open>>['host']
 const ana = { name: 'ana', display_name: 'Ana' }
@@ -244,7 +244,8 @@ test('in an open channel no private one is offered, in a private one they are', 
 })
 
 describe('marks', () => {
-  test('left open are closed when the message goes', async () => {
+  // In a newer app a button puts both ends of a mark around the caret.
+  test.skipIf(draws13)('left open are closed when the message goes', async () => {
     const { host, did } = await open(world())
     await into(host)
     await press(host, 'format')
@@ -254,7 +255,7 @@ describe('marks', () => {
     expect(did('message::send')[0]).toMatchObject({ text: '**left open**' })
   })
 
-  test('make room for what completes a word', async () => {
+  test.skipIf(draws13)('make room for what completes a word', async () => {
     const { host } = await open(world())
     await into(host)
     await press(host, 'format')
@@ -274,7 +275,8 @@ describe('marks', () => {
       await type(host, text)
       seen.add(last())
     }
-    expect(seen.size).toBe(4)
+    // A list of names that lies over the page moves nothing in it.
+    expect(seen.size).toBe(draws13 ? 3 : 4)
     expect(seen.has(before)).toBe(true)
     await type(host, '')
     await press(host, 'format')

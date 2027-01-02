@@ -20,6 +20,7 @@ import {
   Image,
   iii,
   itemHandler,
+  type JSX,
   List,
   ListRow,
   Markdown,
@@ -36,11 +37,12 @@ import type { Conversation, Reaction as Given, Message } from '../api'
 import { act, call, silent } from '../api'
 import { Question, ThingCard, VoiceLine } from '../carried'
 import { askDays, dayOf, past } from '../days'
+import { draws13, newIcon } from '../drawn'
 import { EmojiSheet } from '../emoji-sheet'
 import { useHand } from '../hand'
 import { askLinks, openLink, openTo } from '../links'
-import { type Entry, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
-import { named, showPerson } from '../names'
+import { type Entry, hasAgents, menuOf, type OnMessage, takesReactions, wordsOf } from '../message-actions'
+import { named, PERSON, showPerson } from '../names'
 import { Bot, CARD, edge, Face, FILE, isComputer, isOpened, isWide, Loading, NotRead, Tile } from '../parts'
 import { answerTo } from '../question'
 import { ofMessage, useRemind } from '../remind'
@@ -48,8 +50,8 @@ import {
   type Attached,
   filesOf,
   type Card as LinkCard,
-  MENU,
   type Row as MessageRow,
+  menuRoom,
   type Passed,
   pagesOf,
   type Reaction,
@@ -66,6 +68,13 @@ import { openFile, pickFile } from './files'
 
 /** As many as stand beside each other on a small phone, with the button for the others. */
 const FEW = QUICK.slice(0, 5)
+
+/** Those under a pointer: with what else is done there they stand over the words. */
+const THREE = QUICK.slice(0, 3)
+/** So far the ground of a message goes past its words. */
+const GROUND = 12
+/** How large a button under a pointer is. */
+const TOOL = 34
 
 /** Rows in a Sheet: it brings its own sides. */
 const FLUSH: [number, number] = [0, 1]
@@ -99,7 +108,7 @@ export function Messages(props: {
   const room = () => props.column - 2 * props.side - indent()
   /** A card is no wider than it is worth. Where there is no more room than that, as on a phone, it takes the line. */
   const width = (most: number) => {
-    const free = room() - MENU
+    const free = room() - menuRoom()
     return free > most ? most : isWide() && !props.narrow ? free : null
   }
   /** An open foldable is a phone to the app, and has the room of a small window. */
@@ -240,14 +249,19 @@ export function Messages(props: {
     else setChosen(on)
   }
   const showMenu = async (on: OnMessage) => {
+    const react = {
+      label: 'React…',
+      icon: newIcon('smile', 'heart'),
+      run: () => setReacting(on.message),
+      destructive: false,
+      divider: false,
+    }
     const all = [
-      ...(takesReactions(on)
-        ? [{ label: 'React…', icon: 'heart' as const, run: () => setReacting(on.message), destructive: false }]
-        : []),
-      ...menuOf(on).flat(),
+      ...(takesReactions(on) ? [react] : []),
+      ...menuOf(on).flatMap((group, at) => group.map((entry, i) => ({ ...entry, divider: at > 0 && i === 0 }))),
     ]
     const which = await iii.ui.actionMenu(null, {
-      actions: all.map(({ label, icon, destructive }) => ({ label, icon, destructive })),
+      actions: all.map(({ label, icon, destructive, divider }) => ({ label, icon, destructive, divider })),
     })
     await all[which]?.run()
   }
@@ -308,6 +322,7 @@ export function Messages(props: {
       selected={p.of.mine}
       hue={p.of.hue}
       text={p.of.text}
+      count={p.of.count}
       onPress={(row: MessageRow) => {
         const m = find(row)
         react(m, m?.reactions[p.at]?.emoji)
@@ -321,22 +336,23 @@ export function Messages(props: {
       testTag={`page-${p.at}`}
       visible={p.of.on}
       width={width(CARD)}
-      padding={p.of.room}
+      flush
+      padding={draws13() ? null : p.of.room}
       onPress={(row: MessageRow) => page(row, p.at)}
       onLongPress={menu}
     >
-      <Row gap={12} align="center">
+      <Row gap={draws13() ? 14 : 12} align="center" padding={draws13() ? p.of.room : 0}>
         <Image
           visible={p.of.hasPicture}
           file={p.of.picture}
-          width={84}
-          height={72}
-          radius={8}
+          width={draws13() ? 92 : 84}
+          height={draws13() ? 92 : 72}
+          radius={draws13() ? 0 : 8}
           fit="cover"
           a11yLabel="Picture of the page"
         />
         <Column gap={2} weight={1}>
-          <Text role="strong" maxLines={1} text={p.of.title} />
+          <Text role="strong" fontWeight="semibold" maxLines={1} text={p.of.title} />
           <Text role="small" tone="muted" maxLines={2} text={p.of.text} />
           <Text visible={p.of.hasSite} role="small" tone="faint" maxLines={1} text={p.of.site} />
         </Column>
@@ -357,7 +373,8 @@ export function Messages(props: {
     <Card
       testTag="passed"
       visible={p.of.on}
-      selected
+      kind={draws13() ? 'quiet' : 'card'}
+      selected={!draws13()}
       gap={6}
       padding={[7, 11]}
       alignSelf={hasLine() ? 'start' : 'stretch'}
@@ -365,7 +382,7 @@ export function Messages(props: {
       onLongPress={menu}
     >
       <Row gap={8} align="center">
-        <Text role="smallStrong" maxLines={1} text={p.of.by} />
+        <Text role="smallStrong" fontWeight="semibold" maxLines={1} text={p.of.by} />
         <Text
           visible={p.of.isBrief}
           role="small"
@@ -380,6 +397,7 @@ export function Messages(props: {
         <Markdown
           visible={p.of.hasText}
           dense
+          names={PERSON}
           text={p.of.text}
           images={p.of.images}
           onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
@@ -400,7 +418,14 @@ export function Messages(props: {
       </Row>
       <Row visible={p.row.hasReplies} gap={8} align="center" padding={[2, 0]}>
         <Image src={p.row.repliers} width={p.row.repliersWidth} height={20} a11yLabel="Who answered" />
-        <Text testTag="answers" role="strong" padding={[4, 0]} text={p.row.replies} onPress={thread} />
+        <Text
+          testTag="answers"
+          role="strong"
+          fontWeight="semibold"
+          padding={[4, 0]}
+          text={p.row.replies}
+          onPress={thread}
+        />
         <Badge visible={p.row.hasFresh} hue="teal" text={p.row.fresh} />
         <Row gap={4}>
           <Text role="small" tone="muted" text="Last one" />
@@ -421,6 +446,8 @@ export function Messages(props: {
         testTag="words"
         visible={p.row.hasText}
         selectable
+        size={15}
+        names={PERSON}
         text={p.row.text}
         images={p.row.images}
         onLink={itemHandler((_: MessageRow, href: string) => openLink(href))}
@@ -453,21 +480,76 @@ export function Messages(props: {
       <Under row={p.row} />
     </Column>
   )
-  const More = (p: { row?: Bound<MessageRow> }) => (
-    <IconButton
-      testTag="menu"
-      visible={p.row?.hasMenu ?? true}
-      icon="ellipsis"
-      label="More about this message"
-      size={24}
-      tone="faint"
-      onPress={menu}
-    />
+  const More = (p: { row?: Bound<MessageRow> }) =>
+    draws13() ? null : (
+      <IconButton
+        testTag="menu"
+        visible={p.row?.hasMenu ?? true}
+        icon="ellipsis"
+        label="More about this message"
+        size={24}
+        tone="faint"
+        onPress={menu}
+      />
+    )
+  /** What a pointer finds at a message: three reactions, and what is done most. A finger holds it for the menu. */
+  const Tools = (p: { row: Bound<MessageRow> }) => (
+    <Card testTag="tools" visible={p.row.hasMenu} kind="raised">
+      <Row height={40} padding={[0, 5]} align="center">
+        <Row visible={props.writable ? p.row.isSent : false}>
+          {THREE.map((emoji) => (
+            <Text
+              testTag={`react-${emoji}`}
+              width={TOOL}
+              padding={[7, 0]}
+              size={16}
+              align="center"
+              text={emoji}
+              a11yLabel={`React with ${emoji}`}
+              onPress={(row: MessageRow) => react(find(row), emoji)}
+            />
+          ))}
+        </Row>
+        <IconButton
+          testTag="tool-reply"
+          visible={props.thread ? false : p.row.isSent}
+          icon="reply"
+          label="Reply in a thread"
+          size={TOOL}
+          onPress={thread}
+        />
+        <IconButton
+          testTag="tool-agent"
+          visible={hasAgents() ? p.row.isSent : false}
+          icon="bot"
+          label="Give it to an agent"
+          size={TOOL}
+          onPress={(row: MessageRow) => {
+            const m = find(row)
+            if (m) hand.agent(m)
+          }}
+        />
+        <IconButton testTag="menu" icon="ellipsis" label="More about this message" size={TOOL} onPress={menu} />
+      </Row>
+    </Card>
   )
+  /** A message, as it is held or pointed at. An older app knows neither: there each has a button for its menu. */
+  const Held = (p: { row: Bound<MessageRow>; over: number; children: JSX.Element }) =>
+    draws13() ? (
+      <Card testTag="held-message" kind="plain" onLongPress={menu}>
+        <Box width={-1} hover={<Tools row={p.row} />}>
+          <Column width={-1} padding={[p.over, GROUND, below(), GROUND]}>
+            {p.children}
+          </Column>
+        </Box>
+      </Card>
+    ) : (
+      <Column padding={[p.over, 0, below(), 0]}>{p.children}</Column>
+    )
   /** Over a message: that it stands in a thread and in the conversation. */
   const Over = (p: { row: Bound<MessageRow> }) => (
     <Row visible={p.row.hasAlso} gap={6} padding={[0, 0, 2, indent()]} align="center">
-      <Icon name="message-square" size={12} tone="faint" />
+      <Icon name={newIcon('message-square-text', 'message-square')} size={12} tone="faint" />
       <Text
         testTag="also"
         role="small"
@@ -507,7 +589,7 @@ export function Messages(props: {
         testTag={props.thread ? 'replies' : 'messages'}
         weight={1}
         anchor={goesOn ? null : 'bottom'}
-        contentPadding={[14, props.side]}
+        contentPadding={[14, props.side - (draws13() ? GROUND : 0)]}
         source={list}
         onStartReached={() => void props.talk.older()}
         onEndReached={props.talk.ended}
@@ -527,7 +609,7 @@ export function Messages(props: {
         }
         templates={[
           (row) => (
-            <Column padding={[over(), 0, below(), 0]}>
+            <Held row={row} over={over()}>
               <Over row={row} />
               <Row gap={gap()} align="start">
                 <Avatar
@@ -547,6 +629,7 @@ export function Messages(props: {
                       <Text
                         testTag="author"
                         role="strong"
+                        fontWeight="semibold"
                         text={row.name}
                         maxLines={1}
                         onPress={author}
@@ -562,32 +645,34 @@ export function Messages(props: {
                   <Body row={row} />
                 </Column>
               </Row>
-            </Column>
+            </Held>
           ),
           (row) => (
-            <Row gap={gap()} padding={[0, 0, 0, indent()]} align="start">
-              <Column weight={1} padding={[2, 0, below(), 0]}>
-                <Body row={row} />
-              </Column>
-              <More />
-            </Row>
+            <Held row={row} over={2}>
+              <Row gap={gap()} padding={[0, 0, 0, indent()]} align="start">
+                <Column weight={1}>
+                  <Body row={row} />
+                </Column>
+                <More />
+              </Row>
+            </Held>
           ),
           (row) => (
-            <Column gap={4} padding={[over(), 0, below(), 0]}>
+            <Held row={row} over={over()}>
               <Over row={row} />
               <Row visible={row.isEvent} wrap gap={8} justify="center" align="center">
                 <Text testTag="happened" role="small" tone="muted" align="center" text={row.name} />
                 <Timestamp at={row.at} style="time" role="codeSmall" tone="faint" />
               </Row>
               <Row visible={row.me} gap={8} padding={[0, 0, 0, indent()]} align="center">
-                <Markdown weight={1} text={row.text} images={row.images} />
+                <Markdown weight={1} size={15} names={PERSON} text={row.text} images={row.images} />
                 <Marks row={row} />
                 <More row={row} />
               </Row>
-              <Column gap={6} padding={[0, 0, 0, indent()]}>
+              <Column gap={6} padding={[4, 0, 0, indent()]}>
                 <Under row={row} />
               </Column>
-            </Column>
+            </Held>
           ),
           (row) => (
             <Column>
@@ -644,7 +729,7 @@ export function Messages(props: {
                 </For>
                 <IconButton
                   testTag="more-reactions"
-                  icon="heart"
+                  icon={newIcon('smile', 'heart')}
                   label="More reactions"
                   size={48}
                   onPress={() => {

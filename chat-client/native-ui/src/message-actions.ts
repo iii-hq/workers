@@ -2,6 +2,7 @@
 import { type IconName, iii } from '@iii-dev/native-ui'
 import type { Linked, Message } from './api'
 import { act, call } from './api'
+import { newIcon } from './drawn'
 import { pickFile } from './pages/files'
 import { forwardMessage } from './pages/forward'
 import { joined } from './parts'
@@ -56,6 +57,8 @@ export const copyLink = (message: string) =>
 
 export const pin = (message: string, on: boolean) => act(() => call('message::pin', { message, on }))
 
+export const hasAgents = () => !outside() && !!status()?.can.agents
+
 export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'retry',
@@ -77,7 +80,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'reply',
     label: 'Reply in a thread',
-    icon: 'message-square',
+    icon: () => newIcon('message-square-text', 'message-square'),
     group: 'answer',
     when: (on) => !on.thread,
     run: (on) => on.reply(),
@@ -85,7 +88,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
   {
     id: 'quote',
     label: 'Quote',
-    icon: 'message-square-more',
+    icon: () => newIcon('message-square-quote', 'message-square-more'),
     group: 'answer',
     when: (on) => on.writable,
     run: ({ message: m, thread }) => quoteIn(thread ? (m.thread ?? m.id) : m.conversation, m.id),
@@ -166,7 +169,7 @@ export const MESSAGE_ACTIONS: readonly MessageAction[] = [
     label: 'Give it to an agent',
     icon: 'bot',
     group: 'hand',
-    when: () => !outside() && !!status()?.can.agents,
+    when: hasAgents,
     run: (on) => on.agent(),
   },
   {

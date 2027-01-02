@@ -17,6 +17,7 @@ import {
 } from '@iii-dev/native-ui'
 import { SERVER_SEES } from '../../../ui/src/people'
 import { type AboutPerson, act, call, type Moment } from '../api'
+import { newIcon } from '../drawn'
 import { EmojiChoice } from '../emoji-sheet'
 import { listOptions, setListOptions } from '../list-options'
 import { known, mine, prefs, setPrefs } from '../own'
@@ -246,7 +247,7 @@ function StatusForm() {
           <Button
             testTag="status-emoji"
             a11yLabel="Emoji of the status"
-            icon={now().emoji ? null : 'heart'}
+            icon={now().emoji ? null : newIcon('smile', 'heart')}
             text={now().emoji}
             onPress={() => setChoosing(true)}
           />

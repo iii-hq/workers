@@ -2,9 +2,21 @@
  * The pieces around a message that is being written. They know little of the chat: names, words and what a press does
  * are given to them.
  */
-import type { IconName, JSX, NodeRef } from '@iii-dev/native-ui'
+import type {
+  FieldKey,
+  IconName,
+  JSX,
+  LookRun,
+  MessageText,
+  NodeRef,
+  PickedFile,
+  PickOptions,
+  RefusedFile,
+  TextRange,
+} from '@iii-dev/native-ui'
 import {
   Avatar,
+  Band,
   Box,
   Button,
   Card,
@@ -19,6 +31,7 @@ import {
   iii,
   ListRow,
   Markdown,
+  MessageField,
   Progress,
   Row,
   Scroll,
@@ -40,10 +53,11 @@ import {
 import { type Choice, LISTS } from '../../ui/src/complete'
 import type { Held, PersonRef, Thing } from './api'
 import type { Attached } from './attached'
+import { draws13 } from './drawn'
 import { crossOf, figureOn, groundOf } from './face'
 import { withNames } from './names'
-import { Bot, dots, Face, isWide, tall } from './parts'
-import { emojiFile, fileIcon, markdown, size, workerOf } from './rows'
+import { Bot, dots, Face, isComputer, isWide, tall } from './parts'
+import { emojiFile, fileIcon, largeOn, markdown, size, workerOf } from './rows'
 import { me, people } from './state'
 
 /** What looks out over the field where a place has a rule: who writes there, and what the rule is. Its foot is behind the field. */
@@ -76,6 +90,8 @@ const ICONS: Record<string, IconName> = {
 
 /** A row of one line, and of two. As many show as leave the messages in sight; the half of one says there are more. */
 const ONE = 48
+/** Under a pointer. */
+const NEAR = 40
 const TWO = 56
 const most = () => (iii.env.height > 700 ? 312 : 216)
 
@@ -89,20 +105,33 @@ const Glyph = (props: { of: Choice }) => {
 }
 
 /** What completes the word at the end, over the field and as wide as it. */
-export function Offer(props: { mark: string; choices: readonly Choice[]; onChoose: (choice: Choice) => void }) {
+export function Offer(props: {
+  mark: string
+  choices: readonly Choice[]
+  /** The one that the arrows are at. */
+  picked: number
+  onChoose: (choice: Choice) => void
+}) {
   // Side by side on a phone, what is said of a command would leave no room for its name. Of a person it is short.
   const isNarrow = () => !isWide() && props.mark === '/'
-  const row = () => (isNarrow() ? TWO : ONE)
+  const row = () => (isNarrow() ? TWO : draws13() && isWide() ? NEAR : ONE)
   return (
-    <Card testTag="choices" padding={[10, 4, 4, 4]} gap={0}>
-      <Text role="micro" tone="muted" padding={[0, 10, 4, 10]} text={LISTS[props.mark]} />
+    <Card
+      testTag="choices"
+      kind={draws13() ? 'raised' : 'card'}
+      padding={draws13() ? [12, 0, 6, 0] : [10, 4, 4, 4]}
+      gap={0}
+    >
+      <Text role="micro" tone="muted" padding={draws13() ? [0, 18, 6, 18] : [0, 10, 4, 10]} text={LISTS[props.mark]} />
       <Scroll height={Math.min(props.choices.length * row(), most())}>
         <For each={props.choices}>
-          {(c) => (
+          {(c, at) => (
             <ListRow
               testTag={`choice-${c.key}`}
               height={row()}
-              padding={[0, 10]}
+              compact
+              selected={draws13() && at() === props.picked}
+              padding={draws13() ? null : [0, 10]}
               title={c.label}
               subtitle={isNarrow() ? c.hint : ''}
               leading={<Glyph of={c} />}
@@ -231,34 +260,70 @@ export const GoingThing = (props: { of: Thing; at: number; width: number; onOut:
 )
 
 /**
- * The words. The field of catalogue 13, `MessageField`, comes in place of this one and of nothing else: it takes the
- * same words and says the same.
+ * The words: in the app's field for messages, where a mark, a name and a piece of code look as they will, Enter sends
+ * and files are pasted; in an older app in a field of two lines, which has none of that.
  */
 export const Words = (props: {
   testTag: string
   ref: (node: NodeRef) => void
   placeholder: string
-  value: string
-  onChange: (typed: string) => void
+  value: string | MessageText
+  look: LookRun[]
+  keys: FieldKey[] | null
+  takesFiles: PickOptions | null
+  /** Of an older app: the words alone. */
+  onChange: (words: string) => void
+  onType: (words: string, caret: TextRange) => void
+  onKey: (key: FieldKey) => void
+  onSubmit: () => void
+  onFiles: (files: PickedFile[], refused: RefusedFile[]) => void
 }) => (
-  <TextField
-    testTag={props.testTag}
-    ref={props.ref}
-    role="body"
-    lines={2}
-    placeholder={props.placeholder}
-    value={props.value}
-    onChange={props.onChange}
-  />
+  <Show
+    when={draws13()}
+    fallback={
+      <TextField
+        testTag={props.testTag}
+        ref={props.ref}
+        role="body"
+        lines={2}
+        placeholder={props.placeholder}
+        value={typeof props.value === 'string' ? props.value : props.value.text}
+        onChange={props.onChange}
+      />
+    }
+  >
+    <MessageField
+      testTag={props.testTag}
+      ref={props.ref}
+      a11yLabel={props.placeholder}
+      padding={[14, 18, 8, 18]}
+      placeholder={props.placeholder}
+      value={props.value}
+      look={props.look}
+      keys={props.keys}
+      takesFiles={props.takesFiles}
+      onChange={props.onType}
+      onKey={props.onKey}
+      onSubmit={props.onSubmit}
+      onFiles={props.onFiles}
+    />
+  </Show>
 )
 
 /** Under the words when they name what there is to choose. */
 export const MakeIt = (props: { options: readonly string[]; onPress: () => void }) => (
-  <Card testTag="make-it" selected padding={[10, 12]} onPress={props.onPress}>
+  <Card
+    testTag="make-it"
+    kind={draws13() ? 'quiet' : 'card'}
+    selected={!draws13()}
+    padding={[10, 12]}
+    onPress={props.onPress}
+  >
     <Row gap={10} align="center">
       <Icon name="wand-sparkles" size={14} />
       <Text role="strong" maxLines={1} text="Make it something they can press" />
       <Text role="small" tone="muted" weight={1} maxLines={1} text={props.options.join(', ')} />
+      <Text visible={draws13() && isComputer()} role="codeSmall" tone="faint" text="Tab" />
     </Row>
   </Card>
 )
@@ -294,6 +359,48 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
   }
   const large = () => Math.min(48, wide() - 16)
   const isBig = () => wide() >= 100
+  const Worded = (option: () => string, at: number) => (
+    <TextField
+      testTag={`option-text-${at}`}
+      role="smallStrong"
+      placeholder="Answer"
+      value={option()}
+      onChange={(text) => rename(at, text)}
+    />
+  )
+  /** An answer with all that it says on its colour, as it will be in the message. */
+  const Filled = (option: () => string, at: number) => {
+    const number = () => figureOf(option()) ?? ''
+    const Out = () => (
+      <IconButton
+        testTag={`option-out-${at}`}
+        visible={props.of.options.length > 2}
+        icon="x"
+        label={`Take ${option()} away`}
+        size={28}
+        onPress={() => props.onChange(withoutOption(props.of, at))}
+      />
+    )
+    return (
+      <Card flush>
+        <Band fill={colourOfOption(option(), at)} height={tall()} padding={[6, 4, 10, isBig() ? 12 : 7]}>
+          <Row align="start">
+            <Text size={largeOn(number(), wide())} fontWeight="semibold" weight={1} maxLines={1} text={number()} />
+            <Show when={isBig()}>
+              <Out />
+            </Show>
+          </Row>
+          <Spacer weight={1} />
+          <Show when={!isBig()}>
+            <Row justify="end">
+              <Out />
+            </Row>
+          </Show>
+          <Column padding={[0, isBig() ? 8 : 3, 0, 0]}>{Worded(option, at)}</Column>
+        </Band>
+      </Card>
+    )
+  }
   return (
     <>
       <Card testTag="ask" padding={[8, 10, 10, 10]} gap={10}>
@@ -312,39 +419,35 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
           <Index each={props.of.options}>
             {(option, at) => (
               <Column testTag={`option-${at}`} width={wide()} gap={2}>
-                <Box>
-                  <Image
-                    src={groundOf(colourOfOption(option(), at), wide(), tall())}
-                    width={-1}
-                    height={tall()}
-                    radius={10}
-                    fit="cover"
-                  />
-                  <Column padding={[isBig() ? 8 : 4, 8]}>
-                    <Image visible={!!pictures(option())} src={pictures(option())} width={large()} height={large()} />
-                  </Column>
-                  {/* Beside the number, or on a phone under it. */}
-                  <Column width={-1} height={tall()} padding={4}>
-                    <Spacer visible={!isBig()} weight={1} />
+                <Show when={!draws13()} fallback={Filled(option, at)}>
+                  <Box>
                     <Image
-                      testTag={`option-out-${at}`}
-                      visible={props.of.options.length > 2}
-                      src={crossOf()}
-                      width={28}
-                      height={28}
-                      alignSelf="end"
-                      a11yLabel={`Take ${option()} away`}
-                      onPress={() => props.onChange(withoutOption(props.of, at))}
+                      src={groundOf(colourOfOption(option(), at), wide(), tall())}
+                      width={-1}
+                      height={tall()}
+                      radius={10}
+                      fit="cover"
                     />
-                  </Column>
-                </Box>
-                <TextField
-                  testTag={`option-text-${at}`}
-                  role="smallStrong"
-                  placeholder="Answer"
-                  value={option()}
-                  onChange={(text) => rename(at, text)}
-                />
+                    <Column padding={[isBig() ? 8 : 4, 8]}>
+                      <Image visible={!!pictures(option())} src={pictures(option())} width={large()} height={large()} />
+                    </Column>
+                    {/* Beside the number, or on a phone under it. */}
+                    <Column width={-1} height={tall()} padding={4}>
+                      <Spacer visible={!isBig()} weight={1} />
+                      <Image
+                        testTag={`option-out-${at}`}
+                        visible={props.of.options.length > 2}
+                        src={crossOf()}
+                        width={28}
+                        height={28}
+                        alignSelf="end"
+                        a11yLabel={`Take ${option()} away`}
+                        onPress={() => props.onChange(withoutOption(props.of, at))}
+                      />
+                    </Column>
+                  </Box>
+                  {Worded(option, at)}
+                </Show>
               </Column>
             )}
           </Index>

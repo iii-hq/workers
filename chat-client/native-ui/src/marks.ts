@@ -71,11 +71,10 @@ export function closed(text: string, begun: ReadonlySet<Mark>): string {
 }
 
 /** Null: that is no address. */
-export function withLink(text: string, typed: string): string | null {
+export function withLink(text: string, typed: string, word = lastWord(text)): string | null {
   const address = /^(https?:\/\/|mailto:)/i.test(typed.trim()) ? typed.trim() : `https://${typed.trim()}`
   if (!/^(https?:\/\/[^\s/()]+\.?[^\s()]*|mailto:[^\s()]+@[^\s()]+)$/i.test(address)) return null
-  const word = lastWord(text)
-  return word ? `${text.slice(0, -word.length)}[${word}](${address})` : `${text}${address}`
+  return word ? `${text.slice(0, -word.length)}[${word.replace(/\s+/g, ' ')}](${address})` : `${text}${address}`
 }
 
 /** The word a link is put on. */

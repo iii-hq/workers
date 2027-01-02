@@ -1,5 +1,6 @@
 import { createEffect, createList, EmptyState, iii, List, ListRow, Page, Row, Timestamp } from '@iii-dev/native-ui'
 import type { Message, ThreadItem } from '../api'
+import { newIcon } from '../drawn'
 import { lineOf } from '../names'
 import { Count, type Counted, counted, firstName, Lead, type Look, lookOfPerson } from '../parts'
 import { refresh, threads } from '../state'
@@ -62,7 +63,7 @@ export function ThreadsPage() {
         ]}
         empty={
           <EmptyState
-            icon="message-square"
+            icon={newIcon('message-square-text', 'message-square')}
             title="No threads yet"
             description="The ones you begin, answer in or are named in show here."
           />

@@ -168,6 +168,10 @@ const Foot = (props: {
   field: Field
   onReady: (send: () => void) => void
 }) => {
+  const lastOwn = () => {
+    const own = props.talk.messages().filter((m) => m.mine && m.seq > 0 && !m.deleted && !m.happened && !m.app)
+    return own[own.length - 1]
+  }
   createEffect(() => {
     // Nobody is heard where nothing can be sent.
     if (props.conversation && !canWrite(props.conversation)) props.field.recorder.drop()
@@ -185,6 +189,7 @@ const Foot = (props: {
               column={props.column}
               of={props.field}
               onSent={props.talk.wrote}
+              lastOwn={lastOwn}
               onReady={props.onReady}
             />
           </Show>
@@ -310,7 +315,7 @@ export function ConversationView(props: {
         status={dot(other())}
         size={p.size}
         alignSelf="center"
-        // The app's title takes no press: on a phone what stands beside it does, and the menu has a button.
+        // An older app's title takes no press: on a phone what stands beside it does, and the menu has a button.
         onPress={() => (isDesk() ? menu() : details())}
       />
     )
@@ -392,6 +397,7 @@ export function ConversationView(props: {
       title={title()}
       subtitle={under(talk, subtitle())}
       topBar={!hasHead()}
+      onPress={c() ? details : undefined}
       leading={
         <Show when={!hasHead()}>
           <Picture size={32} />

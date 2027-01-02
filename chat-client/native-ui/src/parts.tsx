@@ -17,6 +17,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import type { Conversation, PersonRef } from './api'
+import { draws13 } from './drawn'
 import { digitsOf, faceOf } from './face'
 import { me } from './state'
 
@@ -197,10 +198,12 @@ const COLUMN = 760
 export const CARD = 400
 export const FILE = 340
 export const QUESTION = 560
-/** How tall the colour of an answer is, with its number and those who chose it on it. */
-export const tall = () => (isWide() ? 112 : 100)
+/** How tall the colour of an answer is, with its number and those who chose it on it, and in a newer app its words. */
+export const tall = () => (draws13() ? (isWide() ? 148 : 132) : isWide() ? 112 : 100)
+/** How wide the list is on a computer. An older app has its own measure. */
+export const LIST = 288
 /** The list beside an open conversation, with its line. */
-const list = () => (isComputer() ? 321 : 361)
+const list = () => (isComputer() ? (draws13() ? LIST : 320) + 1 : 361)
 /** The thread beside the conversation, with its line, and the least that is left to read the conversation in. */
 export const THREAD = 372
 const LEAST = 480
@@ -247,7 +250,15 @@ export const Head = (props: {
     <Row height={64} gap={12} padding={[0, props.sides[1], 0, props.sides[0]]} align="center">
       {props.leading}
       <Column weight={1} gap={0}>
-        <Text testTag={props.testTag} role="heading" maxLines={1} text={props.title} onPress={props.onTitle} />
+        <Text
+          testTag={props.testTag}
+          role="heading"
+          size={15}
+          fontWeight="semibold"
+          maxLines={1}
+          text={props.title}
+          onPress={props.onTitle}
+        />
         <Text
           visible={!!props.subtitle}
           role="small"

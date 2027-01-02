@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { DraftItem, Scheduled } from '../../ui/src/api'
-import { command, message, open, person, teamEmoji, type World, world } from './fake'
+import { command, draws13, message, open, person, teamEmoji, type World, world } from './fake'
 
 type Host = Awaited<ReturnType<typeof open>>['host']
 const PAUSE = 2_100
@@ -10,7 +10,8 @@ const into = async (host: Host, id = 'general') => {
   await host.itemPress('conversations', id)
   await host.tick(20)
 }
-const field = (host: Host, tag = 'message') => host.prop(tag, 'value')
+const field = (host: Host, tag = 'message') =>
+  draws13 && (tag === 'message' || tag === 'reply') ? host.field(tag).text : String(host.prop(tag, 'value'))
 const type = async (host: Host, text: string, tag = 'message') => {
   await host.type(tag, text)
   await host.tick(20)
@@ -320,10 +321,14 @@ describe('under the words', () => {
     expect(host.findAll('formatting')).toHaveLength(0)
     await press(host, 'format')
     await press(host, 'mark-bold')
-    expect([field(host), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **', true])
-    await type(host, 'fine :lgtm: **really')
+    expect([field(host), host.prop('mark-bold', 'selected')]).toEqual([
+      draws13 ? 'fine :lgtm: ****' : 'fine :lgtm: **',
+      true,
+    ])
+    if (draws13) await host.field('message').type('really')
+    else await type(host, 'fine :lgtm: **really')
     await press(host, 'mark-bold')
-    expect([field(host), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **really**', false])
+    expect([field(host).trim(), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **really**', false])
   })
 
   test('puts a link on the last word, and takes only an address', async () => {
@@ -493,7 +498,9 @@ describe("the team's emoji", () => {
     const row = (key: string) => (host.items('messages') as Record<string, any>[]).find((r) => r.key === key)
     expect(row('a')?.text.trim()).toBe('It is ![:lgtm:](emoji:lgtm) and `:lgtm:` at https://a.dev/:lgtm: or :gone:')
     expect(row('a')?.images['emoji:lgtm'].file.payload).toEqual({ file: 'file-lgtm' })
-    expect(row('a')?.reaction0.text).toBe(':lgtm: 1')
+    expect(row('a')?.reaction0).toMatchObject(
+      draws13 ? { text: ':lgtm:', count: '1' } : { text: ':lgtm: 1', count: '' },
+    )
     expect(row('b')?.images).toEqual({})
     await host.itemPress('messages', 'a', 'reaction-0')
     await host.tick(20)
