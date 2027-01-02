@@ -81,7 +81,12 @@ pub async fn project(session: &SessionClient, record: &TurnRecord) {
     write(session, &record.session_id, status, reason).await;
 }
 
-async fn write(session: &SessionClient, session_id: &str, status: &str, reason: Option<&str>) {
+pub(crate) async fn write(
+    session: &SessionClient,
+    session_id: &str,
+    status: &str,
+    reason: Option<&str>,
+) {
     for attempt in 1..=WRITE_ATTEMPTS {
         match session.set_status(session_id, status, reason).await {
             Ok(()) => return,

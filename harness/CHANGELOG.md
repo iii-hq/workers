@@ -90,6 +90,47 @@
   Scripts can't call `harness::regenerate-title` either; it belongs to the person.
 - Scripts can't call or observe `harness::chat-key::*`, as agents can't. A test compares the
   two lists from now on.
+- **A schedule's message survives a provider that is away.** With `options.carry_on` on
+  `harness::send`, a turn that fails at a usage limit, because the provider gives no
+  answer or because it wants a new sign-in runs again by itself, with no second message:
+  after 2, 5, 15 and 30 minutes, then every hour for a day. `harness::status` and
+  `harness::on-turn-completed` say so (`waiting_for_provider`), so do
+  `harness::usage-limits::list` (`provider_waits`) and `::on-changed` (`provider_wait`),
+  and `harness::usage-limits::dont-wait` takes `by`. A turn that wrote something and then lost
+  its provider is not run again, nor one whose failure names no reason. An agent that wants a sign-in now gives its turn the failure
+  code `llm.auth_expired`; where the provider or the agent has a code of its own for
+  that, the failure's `details` say `signed_out`.
+- **A chat at its usage limit looks again as soon as there is room.** When another
+  chat on the same model and account gets an answer, the ones that wait for that limit
+  try at once instead of at the time the provider named, every 30 minutes at most.
+- **News isn't sent into a usage limit that is known.** A notification that starts a turn
+  of its own, or a send with `options.carry_on`, waits for the time this chat or another
+  one on the same model and account was told, without asking the provider, and starts then by
+  itself, also with `limits.carry_on` off. What a person writes or retries goes at once.
+  A limit of five hours counts for every model of the account, a weekly one for its model. At
+  Antigravity, where each of two groups of models has its own five hours, every limit counts for its model.
+- **A chat at its usage limit follows your account rule.** When the rule switches to an
+  account with room, the chat carries on there within a minute instead of waiting for the
+  old one, and says so in one line. A pin keeps its account.
+- **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
+  (internal) says whether a chat, or a new one with a given model, would run into a
+  usage limit the harness knows of, and when to ask again.
+- **A chat at its usage limit carries on by itself.** With the new Chat setting
+  `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
+  answer hit its provider's usage limit waits until the limit is back and then
+  runs the failed answer again, once, as `harness::retry` does, in iii's loop
+  and in every harness that declares `retry`. Without a time from the provider
+  it tries after 2, 5 and 15 minutes and then gives up. It survives a restart,
+  does not start more than 24 hours late, nor while the chat is archived or a
+  card is open, and `harness::stop` ends the wait. `harness::usage-limits::list`,
+  `::carry-on` and `::dont-wait` (internal) read and change it per chat, and
+  `harness::usage-limits::on-changed` says every change. `harness::status` carries
+  `waiting_for_limit` while the failed turn is not the end. A sub-agent's parent
+  hears of the failure only when the sub-agent no longer waits; of a wait of more
+  than five minutes it is told once, unless it would run into the same limit. A
+  sub-agent doesn't start by itself while its parent is archived, unless a person
+  told that sub-agent to carry on. A side chat that
+  consults another harness's conversation only says when the limit is back.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
@@ -999,6 +1040,18 @@
   the first answer was overwritten. When its storage failed, the turn ended as
   failed. The write is tried again for about a minute now. It and the write of a
   function's result are also tried again when the store went away during the call.
+- **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
+  `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
+  for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
+  Linear is enough; any worker links an item of its own by `kind`, `provider`
+  and `key`. The links are the root session's metadata (`linked_items`), so
+  `session::list` carries them. What was unlinked is not linked again by itself.
+  An agent of iii's own harness links and unlinks with a direct call only, in its
+  own chat: not from a shell command, a call inside another or a script.
+- **A chat's metadata is no longer written back whole.** A send that stored the
+  folder, model or language, a worktree the session moved to and a re-tasked
+  sub-agent each wrote back what they had read, and so undid what somebody else
+  had changed meanwhile, such as a link. They write only their own keys now.
 - **A local model's path no longer goes into the anonymous usage reports.** A
   model named by a path or a model file is reported as `local`. A relative folder
   with no file ending looks like any other model id and stays.

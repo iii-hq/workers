@@ -49,6 +49,7 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::linked_items;
 use crate::titles::regenerate;
 
 pub const SEND_ID: &str = "harness::send";
@@ -424,6 +425,34 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         link_card::ID,
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINK_ID,
+        linked_items::LINK_DESC,
+        |d, r| async move { linked_items::link(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::UNLINK_ID,
+        linked_items::UNLINK_DESC,
+        |d, r| async move { linked_items::unlink(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINKS_ID,
+        linked_items::LINKS_DESC,
+        |d, r| async move { linked_items::links(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINKED_CHATS_ID,
+        linked_items::LINKED_CHATS_DESC,
+        |d, r| async move { linked_items::linked_chats(&d, r).await },
     );
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
@@ -874,13 +903,42 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     }
 
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
-    // control-plane like the rest (D37). Agents are denied `harness::retry`.
+    // control-plane like the rest (D37). Agents are denied `harness::retry`,
+    // and `harness::usage-limits::*`, what a chat does at its usage limit.
     register_internal(
         iii,
         deps,
         crate::accounts::RETRY_ID,
         crate::accounts::RETRY_DESC,
         |d, r| async move { crate::accounts::retry(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::LIST_ID,
+        crate::limit_wait::LIST_DESC,
+        |d, r| async move { crate::limit_wait::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CHECK_ID,
+        crate::limit_wait::CHECK_DESC,
+        |d, r| async move { crate::limit_wait::check(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CARRY_ON_ID,
+        crate::limit_wait::CARRY_ON_DESC,
+        |d, r| async move { crate::limit_wait::carry_on(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::DONT_WAIT_ID,
+        crate::limit_wait::DONT_WAIT_DESC,
+        |d, r| async move { crate::limit_wait::dont_wait(&d, r).await },
     );
     register_internal(
         iii,
@@ -1170,10 +1228,10 @@ mod tests {
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::agent::extend` and
-    /// `harness::todo`, which the model must find. The sidechat functions
-    /// of phase 2 are control-plane too (D37), and so are phase 4's
-    /// `harness::retry` and `harness::metrics::account-split`.
+    /// `harness::link-card`) plus `harness::agent::extend`, `harness::todo` and
+    /// the links of a chat (`harness::link` and its kin), which the model must
+    /// find. The sidechat functions of phase 2 are control-plane too (D37), and
+    /// so are phase 4's `harness::retry` and `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;
@@ -1200,6 +1258,11 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::dont-wait",
+            "harness::usage-limits::on-changed",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::harnesses::list",
@@ -1259,7 +1322,10 @@ mod tests {
                 "harness::ask",
                 "harness::ask::list",
                 "harness::ask::withdraw",
+                "harness::link",
                 "harness::link-card",
+                "harness::linked-chats",
+                "harness::links",
                 "harness::metrics",
                 "harness::observe",
                 "harness::observers::dispose",
@@ -1270,6 +1336,7 @@ mod tests {
                 "harness::status",
                 "harness::tell",
                 "harness::todo",
+                "harness::unlink",
                 "harness::unobserve",
             ]
         );
