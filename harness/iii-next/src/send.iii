@@ -23,7 +23,9 @@ export fn send(
   /// Applied when this send creates the session.
   session: SessionInit?,
   options: SendOptions?,
-): Sent throws SendError {
+  /// The harness that runs the conversation. Omit it for the one that it is in, or `iii` for a new one.
+  harness: String?,
+): Sent throws SendError | Refusal {
   const text = text_sent(message)?
   const id = session_id.or("s_${uuid()}")
   // Two sends with one key wait for each other, and the second finds what the first wrote.
@@ -36,7 +38,7 @@ export fn send(
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
-  const sent = arrive(id, arrival, said, model, provider, session, options)?
+  const sent = arrive(id, arrival, said, model, provider, session, options, harness)?
   idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
   return sent
 }
@@ -63,24 +65,33 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 }
 fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
 
-fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?): Sent throws SendError {
+fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, harness: String?): Sent throws SendError | Refusal {
+  const runner = runner_for(id, harness, preview)?
   const before = load(id)
   const old = before.map(t => t.options)
-  const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
+  const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None if runner != None => "", None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
   const group = if provider != None || model != None { provider } else { old.then(o => o.provider) }
   if before == None {
     const s = session.or(SessionInit {})
-    call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: s.metadata })
+    call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: with_folder(s.metadata, options, runner), harness: runner.map(r => r.harness).or(III) })
   }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
+  if before.map(t => steered(t, a)).or(false) { return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true } }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-    if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) }) }
     const o = over(options, now_there.map(t => t.options), named, group)
+    const late = { ..a, after_stop: now_there.map(t => t.stopped).or(false), turn_opts: runner.map(_ => o) }
+    if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([late]) }) }
+    if now_there.map(t => keeps_waiting(t)).or(false) && !runner.map(r => from_worker(r)).or(false) {
+      waits = true
+      const again = now_there.map(t => retried_elsewhere({ ..t, inbox: t.inbox.concat([late]) }))
+      again ?> { Some(t) => go_on(t, None), None => {} }
+      return again
+    }
     const t = now_there ?> {
-      Some(t) => fresh(t, o, [a])
-      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }
+      Some(t) => { ..fresh(t, o, [a]), runner }
+      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, runner, prompt: if runner == None { Some(new_prompt(id, o, preview)) } else { None }, inbox: [a], created_at: now(), updated_at: now() }
     }
     go_on(t, Some(preview))
     return Some(t)
@@ -89,6 +100,12 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   if !waits { return { session_id: id, turn_id } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true }
+}
+
+/// A conversation of another harness keeps the folder that it began in.
+fn with_folder(metadata: Json?, options: SendOptions?, runner: Runner?): Json? {
+  const root = options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")).filter(_ => runner != None) ?> { Some(r) => r, None => { return metadata } }
+  return Some(metadata.or({}).and("fs_scope", { root }))
 }
 
 fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
@@ -116,7 +133,7 @@ export type WhyFailed = { code: String, retryable: Bool, details: Json? }
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Json[] = [], observing: Bool = false, expects_wake: Bool = false, open_asks: Int = 0,
-  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, account: AccountRef?,
+  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, context: WindowUse?, account: AccountRef?,
   transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
@@ -125,7 +142,7 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
   queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
-  account: if verbose { t.account } else { None },
+  context: if verbose { t.runner.then(r => r.context) } else { None }, account: if verbose { t.account } else { None },
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
   partial_result_available: if verbose { Some(t.partial) } else { None }, todo: t.todo,
   created_at: t.created_at, updated_at: t.updated_at,
@@ -143,9 +160,10 @@ export fn stop_turn as "stop"(session_id: String, turn_id: String?): { stopping:
   t.filter(_ => stopping) ?> {
     Some(t) => {
       words_for(t.turn_id).put(Halt)
+      stop_elsewhere(t)
       // No step runs while a call is held or the next one waits, so a new one ends the turn.
       if t.wakes_at != None || t.calls.any(c => c.stage == Held) { go_on(t, None) }
-      call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} }
+      if t.runner == None { call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} } }
     }
     None => {}
   }

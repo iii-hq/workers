@@ -40,6 +40,7 @@ fn plain(f: TurnFailure): Plain = f.class.or(f.code) ?> {
   "llm.auth_expired" => { summary: "The provider did not accept the sign-in.", action: "Sign in to the provider again, or check its key, then try again." }
   "llm.context_overflow" => { summary: "The conversation is too long for this model.", action: "Compact the conversation or choose a model with a larger context, then try again." }
   "llm.usage_limit" => { summary: "The account reached its usage limit.", action: "Wait until the limit resets, or continue with another account." }
+  _ if f.code.starts_with("harness_") => { summary: f.message, action: "Try again." }
   _ => { summary: "The turn could not be completed.", action: "Try again." }
 }
 fn failure_entry(t: Talk, f: TurnFailure): Json {
@@ -88,7 +89,7 @@ const ALARMS = "harness_alarm"
 const LOOK_EVERY = 15000
 /// Who waits for an alarm is a little late at most. After this long nobody does.
 const LATE = 5000
-fn alarm_key(a: Alarm): String = "${a.session_id}:${a.turn_id}:${a.step}"
+fn alarm_key(a: Alarm): String = "${a.session_id}:${a.turn_id}:${a.step}:${a.at}"
 
 /// Do it before the record says that the step waits, as with `go_on`.
 fn wake_at(a: Alarm) {
