@@ -31,6 +31,12 @@ const REFUSED: [&str; 14] = [
     "cockpit::context::on-changed",
     "cockpit::state::compare-and-set",
 ];
+/// Those that have no id of before, and whether an agent calls them freely.
+const OF_NOW: [(&str, bool); 3] = [
+    ("cockpit::open", true),
+    ("cockpit::here", false),
+    ("cockpit::on-open", false),
+];
 /// A deny would keep agents from observing them.
 const NO_RULE: [&str; 2] = [
     "cockpit::dashboard::on-changed",
@@ -69,6 +75,9 @@ fn both_files_let_agents_arrange_the_dashboard_and_speak_for_no_device() {
         for id in NO_RULE {
             assert_eq!(verdict(&rules, id), None, "{id}");
         }
+        for (id, free) in OF_NOW {
+            assert_eq!(verdict(&rules, id), Some(free), "{id}");
+        }
     }
 }
 
@@ -95,7 +104,8 @@ async fn no_function_is_forgotten() {
             true => iii_renamed_functions::other_name(&id).expect("its other name"),
             false => id,
         };
-        let mut decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE);
+        let of_now = OF_NOW.iter().map(|(id, _)| id);
+        let mut decided = FREE.iter().chain(&REFUSED).chain(&NO_RULE).chain(of_now);
         assert!(decided.any(|known| *known == id), "{id}");
     }
 }

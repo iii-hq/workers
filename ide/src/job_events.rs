@@ -473,6 +473,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            cwd: None,
         }))
     }
 
