@@ -7,6 +7,8 @@ enum Do {
   /// This step has its reply: go on with the next.
   Advance
   Generate
+  /// The worker of another harness runs this turn.
+  HandOver
   /// The provider failed, and may not the next time.
   Resume
   /// Calls that can run side by side.
@@ -26,6 +28,7 @@ const SIDE_BY_SIDE = 16
 fn may_start(c: Call): Bool = c.came == None && (c.stage == New || c.stage == Began && c.again)
 
 fn next(t: Talk): Do {
+  t.runner ?> { Some(r) => { return next_elsewhere(t, r) }, None => {} }
   for c in t.calls {
     if c.stage == Done { continue }
     c.came ?> { Some(came) => { return Note { call: c, came } }, None => {} }
@@ -47,4 +50,12 @@ fn next(t: Talk): Do {
   // A question ends the turn. When another call was held meanwhile, the model hears first what came of it.
   if t.answered || t.replied && t.asked != None && !t.calls.any(c => c.hold != None) { return if is_due(t) { Compact } else { End(Completed) } }
   return if t.replied { Advance } else { Generate }
+}
+/// Another harness gets one message for each turn, once, and its worker reports how the turn ended.
+fn next_elsewhere(t: Talk, r: Runner): Do {
+  if r.entry_id == None && !t.stopped { return Take }
+  if t.failure != None { return End(Failed) }
+  if t.answered { return End(Completed) }
+  if t.stopped && (r.over || !r.handed) { return End(Cancelled) }
+  return if r.handed { Wait } else { HandOver }
 }

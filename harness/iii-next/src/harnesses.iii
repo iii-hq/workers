@@ -1,0 +1,121 @@
+// The harnesses of this engine: the loop of iii, and every worker that says with `<id>::harness::describe` that it runs an agent.
+
+/// What a harness can do. The Chat shows a control only for what is here.
+export type HarnessCan = {
+  accounts: Bool = false, attachments: Bool = false, background: Bool = false, compact: Bool = false, delegation: Bool = false, effort: Bool = false, instructions: Bool = false,
+  limits: Bool = false, model: Bool = false, permissions: Bool = false, profiles: Bool = false, retry: Bool = false, said: Bool = false, side_chats: Bool = false, steer: Bool = false,
+  stop: Bool = false, switch_from: Bool = false, switch_to: Bool = false, ..
+}
+export type Described = {
+  id: String, name: String, description: String = "", worker: String = "", state: String = "soon", detail: String?, limits_detail: String?,
+  /// The id of a provider whose mark the apps carry, and the harness's own.
+  mark: String?, icon_svg: String?,
+  /// The family of `accounts::list` that its turns run on.
+  account_family: String?,
+  capabilities: HarnessCan, ..
+}
+const BUILT_IN = Described {
+  id: III, name: III, description: "Built in: any model, your functions and agents", worker: "harness", state: "ready", account_family: Some(CLAUDE),
+  capabilities: { model: true, effort: true, profiles: true, attachments: true, compact: true, stop: true, accounts: true, retry: true, steer: true, said: true, side_chats: true, instructions: true, limits: true },
+}
+const SAYS = "::harness::describe"
+const STATES = ["ready", "sign_in", "install", "soon"]
+const ICON_MOST = 32768
+
+/// What the worker of this harness says of it now. Only the worker with its name counts.
+fn described(id: String): Described? = call("${id}${SAYS}", {}) with { timeout: 3000 } ?> { Ok(d) => tidy(d).filter(d => d.id == id), Err(_) => None }
+fn is_id(s: String): Bool = s != "" && s.len() <= 64 && s.chars().all(c => "abcdefghijklmnopqrstuvwxyz0123456789-_".contains(c))
+fn tidy(d: Json): Described? = d.and("capabilities", d.get("capabilities").or({})).read<Described>().filter(d => is_id(d.id)).map(d => {
+  ..d, state: if STATES.contains(d.state) { d.state } else { "soon" }, worker: if d.worker == "" { d.id } else { d.worker },
+  mark: d.mark.filter(m => is_id(m)), icon_svg: d.icon_svg.filter(i => i.trim().starts_with("<svg") && i.trim().ends_with("</svg>") && i.len() <= ICON_MOST),
+  account_family: d.account_family.filter(f => f != CLAUDE && ["codex", "antigravity", d.id].contains(f)) ?> { Some(f) => Some(f), None => if d.capabilities.accounts { Some(CLAUDE) } else { None } },
+  limits_detail: d.limits_detail.filter(_ => !d.capabilities.limits),
+})
+fn all_described(): Described[] {
+  const ids = ask("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(SAYS)).unique().sorted()
+  const asked = ids.map(id => spawn one_described(id))
+  const all = asked.map(a => a.join()).compact().filter(d => d.d.id != III)
+  // Two that claim one id: the worker with that name has it, else the first.
+  const one = all.map(d => d.d.id).unique().map(id => all.find(d => d.d.id == id && d.from == "${id}${SAYS}") ?> { Some(d) => Some(d), None => all.find(d => d.d.id == id) }).compact().map(d => d.d)
+  return one.sorted_by(d => "${STATES.index_of(d.state).or(9)}${d.name.lower()}")
+}
+fn one_described(from: String): { d: Described, from: String }? = call(from, {}) with { timeout: 3000 } ?> { Ok(d) => tidy(d).map(d => { d, from }), Err(_) => None }
+
+/// List the harnesses that a conversation can run in.
+export fn harnesses_list as "harnesses::list"(): { default: String, harnesses: Described[] } metadata { internal: true } = { default: III, harnesses: [BUILT_IN].concat(all_described()) }
+
+fn known_harness(id: String): Described throws Refusal = if id == III { BUILT_IN } else { all_described().find(d => d.id == id) ?> {
+  Some(d) => d
+  None => throw refused("unknown_harness", "no harness \"${id}\" on this engine; harness::harnesses::list names them", { harness: id })
+} }
+/// List the models that a conversation in this harness can pick.
+export fn harness_models as "harnesses::models"(harness: String = "iii", ..): { harness: String, providers: Json[], models: Json[] } throws Refusal metadata { internal: true } {
+  const d = known_harness(harness)?
+  const all: Json = if harness == III {
+    { providers: call("router::provider::list", {}) with { timeout: 10000 }.items_at("providers"), models: call("router::models::list", { capability: "chat" }) with { timeout: 10000 }.items_at("models") }
+  } else { if d.capabilities.model { call("${harness}::harness::models", {}) with { timeout: 10000 } } else { {} } }
+  return { harness, providers: all.items_at("providers").filter(p => p.text_at("id") != None), models: all.items_at("models").filter(m => m.text_at("id") != None && m.text_at("provider") != None) }
+}
+export type SlashCommand = { name: String, description: String = "", input_hint: String?, .. }
+/// List the slash commands of the harness's own agent. The loop of iii has none.
+export fn harness_commands as "harnesses::commands"(harness: String = "iii", ..): { harness: String, commands: SlashCommand[] } throws Refusal metadata { internal: true } {
+  known_harness(harness)?
+  const all: Json = if harness == III { {} } else { call("${harness}::harness::commands", {}) with { timeout: 10000 } ?> { Ok(c) => c, Err(e) if e.code == "function_not_found" => null, Err(e) => throw e } }
+  return { harness, commands: all.items_at("commands").map(c => c.read<SlashCommand>()).compact() }
+}
+/// The models of a harness changed: read `harnesses::models` again.
+export event on_models_changed as "harnesses::on-models-changed"(harness: String, provider: String?)
+router::models::on-changed ~> (provider: String?) => { on_models_changed(III, provider) }
+router::provider::on-changed ~> (provider: String?) => { on_models_changed(III, provider) }
+
+// ── a conversation that goes to another harness
+
+/// Move a conversation to another harness, between two turns.
+export fn switch_harness as "switch"(session_id: String, harness: String, ..): { session_id: String, from: String, to: String } throws Refusal | SendError metadata { internal: true } {
+  const meta = ask("session::get", { session_id }).get("meta").filter(m => m != null) ?> { Some(m) => m, None => throw InvalidRequest { why: "session `${session_id}` does not exist" } }
+  const from = meta.text_at("harness").or(meta.text_at("metadata.agent").or(III))
+  const all = all_described()
+  const to = all.find(d => d.id == harness)
+  const name = to.map(d => d.name).or(harness)
+  if harness != III && to.filter(d => d.state == "ready" && registered("${harness}::harness::turn")) == None { throw refused("target_unavailable", "${name} is not available on this engine.", { session_id, to: harness }) }
+  if !to.map(d => d.capabilities.switch_to).or(false) { throw refused("target_cannot_switch", "${name} can't take over a chat.", { session_id, to: harness }) }
+  const was = all.find(d => d.id == from)
+  const t = load(session_id)
+  const reason = [
+    { on: from == harness, reason: "same_harness", why: "This chat already runs in ${name}." },
+    { on: from == III || meta.text_at("harness") == None || meta.text_at("metadata.parent_session_id") != None, reason: "not_switchable", why: "This chat runs in ${from}, which can't switch harness yet. Start a new chat in ${name} instead." },
+    { on: was.map(d => !d.capabilities.switch_from).or(false), reason: "source_cannot_switch", why: "${was.map(d => d.name).or(from)} can't give a chat to another harness." },
+    { on: t.map(t => is_running(t) || t.owed).or(false), reason: "turn_running", why: "The agent is still working. Switch when it stops." },
+    { on: t.map(t => !t.inbox.is_empty()).or(false), reason: "queued_messages", why: "Messages wait for the agent. Switch when it has read them." },
+    { on: t.map(t => open_asks(t) > 0).or(false), reason: "open_asks", why: "A question waits for you. Answer or dismiss it, then switch." },
+    { on: t.map(t => !t.watches.is_empty()).or(false), reason: "observing", why: "The agent waits for something to happen. Stop it, then switch." },
+  ].find(r => r.on)
+  reason ?> { Some(r) => throw not_switched(r.reason, r.why, session_id, from, harness), None => {} }
+  if was != None || registered("${from}::harness::release") {
+    const released = call("${from}::harness::release", { session_id }) with { timeout: 15000 } ?> { Ok(r) => r.text_at("status").or(""), Err(_) => "" }
+    if released == "busy" { throw not_switched("agent_busy", "The agent is still working. Switch when it stops.", session_id, from, harness) }
+    if released != "released" { throw not_switched("release_failed", "${from} did not give the chat up. Try again.", session_id, from, harness) }
+  }
+  ask("state::delete", { scope: TALKS, key: session_id })
+  ask("session::set-harness", { session_id, harness, unset: ["model", "thinking_level", "speed", "account_in_use"] })
+  add_custom(session_id, "e_switch_${uuid()}", "harness_switch", { from, to: harness })
+  return { session_id, from, to: harness }
+}
+fn not_switched(reason: String, why: String, session_id: String, from: String, to: String): Refusal = refused("switch_refused", why, { reason, session_id, from, to })
+
+/// The agent's own name for its conversation, and a line on its work. What a person wrote stays.
+export fn agent_named as "agent-named"(session_id: String, title: String?, description: String?, ..): { title: Bool, description: Bool } metadata { internal: true } {
+  const meta = ask("session::get", { session_id }).get("meta").filter(m => m != null) ?> { Some(m) => m, None => { return { title: false, description: false } } }
+  const m = meta.get("metadata").or({})
+  const ours = m.text_at("parent_session_id") == None && m.text_at("side_chat_of") == None
+  const title_now = meta.text_at("title").or("")
+  const new_title = title.filter(t => ours && t.trim() != "" && (title_now == "" || m.text_at("title_by") == Some("client") || m.text_at("agent_title") == Some(title_now)))
+  const description_now = meta.text_at("description").or("")
+  const new_description = description.filter(d => ours && d.trim() != "" && (description_now == "" || m.text_at("agent_description") == Some(description_now)))
+  if new_title == None && new_description == None { return { title: false, description: false } }
+  const none: Json = {}
+  const set = none.also("agent_title", new_title).also("title_by", new_title.map(_ => "agent")).also("agent_description", new_description)
+  const patch: Json = { session_id, touch: false, set }
+  ask("session::patch-meta", patch.also("title", new_title).also("description", new_description))
+  return { title: new_title != None, description: new_description != None }
+}

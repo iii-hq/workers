@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:net';
 import { connect, sleep } from '../../iii-design/limits/lib.mjs';
 export { connect, sleep };
 
@@ -21,7 +22,8 @@ export const calls = (...all) => ({ content: all.map(([id, function_id, args = {
 
 /// `replies[n]` is what the model says to its n-th request: a reply, or a function that gives one. A reply that `fails` ends with an error of that
 /// kind, and one that `hangs` stays open until that promise is over.
-export async function stack(port, replies) {
+export async function stack(_, replies) {
+  const port = await new Promise((done) => { const x = createServer().listen(0, '127.0.0.1', () => { const { port } = x.address(); x.close(() => done(port)); }); });
   const [engine, bins] = process.argv.slice(2);
   const dir = mkdtempSync(join(tmpdir(), 'harness-')), url = `ws://127.0.0.1:${port}`, procs = [];
   const start = (name, bin, args = ['--url', url]) => {
