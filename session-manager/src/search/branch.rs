@@ -97,6 +97,7 @@ fn by_name(found: Option<DocMatch>, tier: Tier, branch: &str) -> DocMatch {
         snippet: None,
         match_count: None,
         pull_request: None,
+        linked_item: None,
         branch: None,
     });
     DocMatch {

@@ -268,9 +268,10 @@ instance writes to its transcript.
 
 A query that is only a pull request, as `#12`, `owner/repo#12` or its GitHub
 link, finds first the chats that created it with `github::pr::create`, then
+the ones it is linked to, then
 the ones whose messages link it. Such a hit has `matched_in: "pull_request"`,
-the `pull_request` it matched (`{ repo, number, url, source }`, `source` being
-`created` or `mentioned`) and, when a message links it, a snippet of the
+the `pull_request` it matched (`{ repo, number, url, source, label? }`, `source` being
+`created`, `linked` or `mentioned`) and, when a message links it, a snippet of the
 newest one that does. A fork or a side chat did not create what its source did:
 it mentions it. Chats that write the pull request another way follow as
 ordinary hits: `owner/repo#12`, the address without `https://` or a link in the
@@ -278,6 +279,16 @@ title, and for the query `#12` also `#12`, `PR 12` and `pull request 12` of any
 repository. So does a chat whose pull request the person dismissed from the
 context pane, when its text names it. A bare `12` is a word like any other.
 With `origin`, only the words of the messages in scope count.
+
+Whatever the harness linked to a chat (`linked_items` in its metadata) finds it
+too, also when no message names it: a merge request, an issue, a ticket or a
+worker's own item. The query is its label (`#12`, `!12`), also with what holds
+it (`group/project!12`), its key (`SHOP-7`) or its address, also of a comment or
+a tab, in any case. A pull or merge request answers as above, with its `label`;
+anything else has `matched_in: "linked_item"` and the `linked_item`
+(`{ kind, key, label, url? }`). The words of such a query count as always, below
+these hits. A side chat's copy of the links and a sub-agent's don't count, and
+taking a pull request off the context pane leaves its link.
 
 A chat is also found by the branch its folder was on at its last turn, in any
 case, by the whole name or from the start of any word in it (`feat/login`,

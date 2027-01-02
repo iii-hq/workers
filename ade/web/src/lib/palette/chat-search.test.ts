@@ -93,6 +93,31 @@ describe('chatSearchEntries', () => {
     expect(opened).toEqual(['s_1'])
   })
 
+  it('shows a linked ticket, issue or merge request without a message', () => {
+    const line = (partial: Partial<SessionSearchHit>) =>
+      chatSearchEntries([hit(partial)], chats, () => {})[0].snippet?.text
+    const ticket = (key: string, label: string) =>
+      line({
+        matched_in: 'linked_item',
+        linked_item: { kind: 'issue', key, label },
+      })
+    expect(ticket('SHOP-7', 'Fix the till')).toBe('SHOP-7 · Fix the till')
+    expect(ticket('SHOP-7', 'SHOP-7')).toBe('SHOP-7')
+    expect(ticket('12', '#12')).toBe('#12')
+    expect(
+      line({
+        matched_in: 'pull_request',
+        pull_request: {
+          repo: 'group/shop',
+          number: 12,
+          label: '!12',
+          url: 'https://gitlab.com/group/shop/-/merge_requests/12',
+          source: 'linked',
+        },
+      }),
+    ).toBe('group/shop!12')
+  })
+
   it('names the pull request or the branch of a hit without a message', () => {
     const line = (partial: Partial<SessionSearchHit>) =>
       chatSearchEntries([hit(partial)], chats, () => {})[0].snippet

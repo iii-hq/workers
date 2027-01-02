@@ -22,9 +22,10 @@
 //! UTF-16 code units so a browser can slice the string directly.
 //!
 //! A query that is one pull request reference (`#12`, `owner/repo#12` or its
-//! link) finds the chats that pull request belongs to (see
-//! [`pull_request`]). Any other query also finds the chats whose branch it
-//! names (see [`branch`]).
+//! link) finds the chats that pull request belongs to, and one that names any
+//! other linked item (`!12`, `SHOP-7`, its address) the chats it is linked to
+//! (see [`pull_request`]). Any query but a pull request reference also finds
+//! the chats whose branch it names (see [`branch`]).
 //!
 //! An `origin` filter (see [`match_scoped`]) narrows a session to the
 //! messages a stamp covers: an assistant message by its own entry
@@ -46,7 +47,9 @@ mod pull_request;
 
 pub use branch::with_linked;
 use pull_request::{ChatPullRequests, Reference};
-pub use pull_request::{PullRequestHit, PullRequestSource, match_session, session_needs_texts};
+pub use pull_request::{
+    LinkedItemHit, PullRequestHit, PullRequestSource, match_session, session_needs_texts,
+};
 
 /// How strongly one query word matched one transcript word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -420,6 +423,8 @@ impl SearchDocBuilder {
 pub enum Tier {
     /// The query names a pull request this session created.
     PullRequestCreated,
+    /// The query names an item linked to this chat.
+    Linked,
     /// The query names a pull request this session only names.
     PullRequestMentioned,
     /// The query, of several words, is the name of this session's branch, or of
@@ -484,6 +489,8 @@ pub struct DocMatch {
     pub match_count: Option<u32>,
     /// The pull request the query names, when it is one of this session's.
     pub pull_request: Option<PullRequestHit>,
+    /// The linked item the query names, when it is no pull request.
+    pub linked_item: Option<LinkedItemHit>,
     /// This session's branch, or a linked pull request's, when that is what the
     /// query found.
     pub branch: Option<String>,
@@ -499,6 +506,8 @@ pub struct Query {
     /// The pull request the whole query names; `terms` and `phrase` are then
     /// its short form (`owner/repo#12` for a link).
     reference: Option<Reference>,
+    /// The linked item the whole query may name.
+    item: Option<pull_request::ItemQuery>,
 }
 
 /// The longest query accepted, in characters. A search box query is a few
@@ -533,6 +542,7 @@ impl Query {
         Ok(Some(Self {
             phrase: text.trim().to_lowercase(),
             terms,
+            item: pull_request::ItemQuery::parse(&typed),
             typed,
             reference,
         }))
@@ -625,6 +635,7 @@ fn match_messages<'a>(
             snippet: None,
             match_count: None,
             pull_request: None,
+            linked_item: None,
             branch: None,
         });
     }
@@ -696,6 +707,7 @@ fn match_messages<'a>(
         snippet,
         match_count: Some(match_count),
         pull_request: None,
+        linked_item: None,
         branch: None,
     })
 }

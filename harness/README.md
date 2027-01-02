@@ -1339,6 +1339,8 @@ links and unlinks only with a direct call: `harness::link` and `harness::unlink`
 are refused in a shell command, a pipe, a batch, a queue, a schedule and a
 code-runner script, where nothing fills the chat in. A sub-agent's links belong to
 the root of its tree and a side chat's to its conversation.
+`session::search` finds the conversation by its linked items, also when no
+message names them.
 
 **Which items.** The address is enough for a pull request or an issue of
 GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira and Linear, self-hosted ones
@@ -1468,7 +1470,7 @@ or issue can set this flag in its registration metadata.
 
 The harness links the new item to the chat with `source: "created"`, also
 when a sub-agent made the call. Return one address on a line of its own in
-`url`, `output` or the result text. A failed call, `unchanged: true`, or
+`url`, `web_url`, `output` or the result text. A failed call, `unchanged: true`, or
 addresses of different items link nothing. The provider is the first part of
 the function id: one of `github` can only link a GitHub item this way, and
 `linear::issue::create` one of Linear. It has to be an address the harness

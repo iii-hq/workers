@@ -3,6 +3,8 @@ use serde_json::json;
 use super::*;
 use crate::types::SessionEntry;
 
+mod linked;
+
 fn said(id: usize, role: &str, text: &str) -> SessionEntry {
     let mut message = json!({
         "role": role, "timestamp": id, "content": [{ "type": "text", "text": text }],

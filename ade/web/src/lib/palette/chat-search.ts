@@ -49,12 +49,20 @@ function isLowSurrogate(unit: number): boolean {
 
 /**
  * The line under a hit's title that says why it was found: the message, else
- * the pull request or the branch. A title hit marks its title instead.
+ * the linked item, pull request or branch. A title hit marks its title instead.
  */
 function reason(hit: SessionSearchHit): PaletteEntry['snippet'] {
   if (hit.snippet) return focusSnippet(hit.snippet.text, hit.snippet.ranges)
+  const item = hit.linked_item
+  if (item) {
+    const text =
+      item.label === item.key || item.label === `#${item.key}`
+        ? item.label
+        : `${item.key} · ${item.label}`
+    return { text, ranges: [] }
+  }
   const pr = hit.pull_request
-  const text = pr ? `${pr.repo}#${pr.number}` : hit.branch
+  const text = pr ? `${pr.repo}${pr.label ?? `#${pr.number}`}` : hit.branch
   return text ? { text, ranges: [] } : undefined
 }
 

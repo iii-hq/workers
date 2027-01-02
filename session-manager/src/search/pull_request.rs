@@ -1,17 +1,14 @@
-//! Finding a chat by its pull request.
+//! Finding a chat by a pull request, merge request, issue or ticket.
 //!
-//! A query that is one reference (`#12`, `owner/repo#12` or the link) and
-//! nothing else is matched against the pull requests of each chat, by exact
-//! number. Chats without it that write the reference out follow, as ordinary
-//! title and message hits. A bare number stays a word like any other.
-//!
-//! [`pull_requests_of`] is the only place that says which pull requests a
-//! chat has. Today they come from its transcript, by the rules of the
-//! harness's context pane (`harness::context-items`): the ones it created and
-//! the ones linked in what was said. One the person dismissed from the pane
-//! is not the chat's, and is found as ordinary words like any other text. The
-//! pane also counts links in other functions' results; a search leaves them
-//! out, since one list of pull requests names dozens.
+//! What was said in a chat names pull requests of GitHub alone; what is
+//! linked to it can be of any service. Only a query that is one reference and
+//! nothing else counts, and one that names nothing here (`UTF-8`) goes on as
+//! words and as a branch.
+
+mod linked;
+
+pub(super) use linked::ItemQuery;
+pub use linked::LinkedItemHit;
 
 use std::collections::BTreeMap;
 
@@ -46,18 +43,23 @@ struct PullRequest {
 pub enum PullRequestSource {
     /// The chat created it with `github::pr::create`.
     Created,
+    /// The pull or merge request is linked to the chat.
+    Linked,
     /// The chat only names it.
     Mentioned,
 }
 
-/// The GitHub pull request a query named, as one chat has it.
+/// The pull or merge request a query named, as one chat has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PullRequestHit {
-    /// `owner/name`, lower case.
+    /// Repository or project path, lower case.
     pub repo: String,
     pub number: u64,
     pub url: String,
     pub source: PullRequestSource,
+    /// Of a linked one: its number as people write it, `#12` or `!12`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// What a query that is only a pull request asks for.
@@ -267,96 +269,159 @@ impl ChatPullRequests {
     }
 }
 
-/// The pull requests of a chat, each with how the chat has it and its newest
-/// message with the link. Whoever records them on the session itself adds
-/// them here; the matching below stays as it is.
-fn pull_requests_of<'a>(
-    meta: &'a SessionMeta,
-    doc: &'a SearchDoc,
-) -> impl Iterator<Item = (&'a PullRequest, PullRequestSource, Option<usize>)> {
+/// A matching request with the newest message that links it, or an issue.
+enum Named {
+    PullRequest(PullRequestHit, Option<usize>),
+    Item(LinkedItemHit),
+}
+
+impl Named {
+    fn tier(&self) -> Tier {
+        match self {
+            Self::PullRequest(pr, _) => match pr.source {
+                PullRequestSource::Created => Tier::PullRequestCreated,
+                PullRequestSource::Linked => Tier::Linked,
+                PullRequestSource::Mentioned => Tier::PullRequestMentioned,
+            },
+            Self::Item(_) => Tier::Linked,
+        }
+    }
+
+    fn said(&self) -> Option<usize> {
+        match self {
+            Self::PullRequest(_, said) => *said,
+            Self::Item(_) => None,
+        }
+    }
+}
+
+/// What `query` names of this chat, and the only place that says which pull
+/// requests and items a chat has: what its transcript names, without what the
+/// person took off the context pane, and what is linked to it. A link counts
+/// all the same: somebody made it.
+fn pull_requests_of(
+    query: &Query,
+    meta: &SessionMeta,
+    doc: &SearchDoc,
+) -> impl Iterator<Item = Named> {
     let dismissed = meta
         .metadata
         .as_ref()
         .and_then(|metadata| metadata.get(DISMISSED_KEY))
         .and_then(|keys| keys.as_array());
-    doc.pull_requests
-        .0
-        .iter()
-        .filter(move |(pr, _)| {
-            !dismissed.is_some_and(|keys| {
-                let key = format!("{}#{}", pr.repo, pr.number);
-                keys.iter().any(|k| k.as_str() == Some(key.as_str()))
-            })
+    let hidden = move |pr: &PullRequest| {
+        dismissed.is_some_and(|keys| {
+            let key = format!("{}#{}", pr.repo, pr.number);
+            keys.iter().any(|k| k.as_str() == Some(key.as_str()))
         })
-        .map(move |(pr, naming)| {
-            // A fork (a side chat too) copies its source's entries with their
-            // times, all before it was made: those are the source's.
+    };
+    let transcript = query.reference.iter().flat_map(move |reference| {
+        doc.pull_requests.0.iter().filter_map(move |(pr, naming)| {
+            if !reference.names(pr) || hidden(pr) {
+                return None;
+            }
+            // A fork copies its source's entries with their original times.
             let own = |at: i64| meta.forked_from.is_none() || at >= meta.created_at;
             let source = if naming.created.is_some_and(own) {
                 PullRequestSource::Created
             } else {
                 PullRequestSource::Mentioned
             };
-            (pr, source, naming.said)
+            Some(Named::PullRequest(
+                PullRequestHit {
+                    repo: pr.repo.clone(),
+                    number: pr.number,
+                    url: format!("{GITHUB}{}/pull/{}", pr.repo, pr.number),
+                    source,
+                    label: None,
+                },
+                naming.said,
+            ))
         })
+    });
+    let links = query
+        .item
+        .iter()
+        .flat_map(move |item| linked::matching(item, meta));
+    transcript.chain(links.map(move |mut found| {
+        // The newest message that links it is still where the hit leads.
+        if let Named::PullRequest(hit, said) = &mut found
+            && hit.url.starts_with(GITHUB)
+        {
+            let pr = PullRequest {
+                repo: hit.repo.clone(),
+                number: hit.number,
+            };
+            if !hidden(&pr)
+                && let Some(naming) = doc.pull_requests.0.get(&pr)
+            {
+                *said = naming.said;
+            }
+        }
+        found
+    }))
 }
 
-/// The pull request of a chat that `reference` names. `#12` can name one of
-/// several repositories' pull requests: the one this chat created, else the
-/// one it linked last.
-fn named<'a>(
-    reference: &Reference,
-    meta: &'a SessionMeta,
-    doc: &'a SearchDoc,
-) -> Option<(&'a PullRequest, PullRequestSource, Option<usize>)> {
-    pull_requests_of(meta, doc)
-        .filter(|(pr, ..)| reference.names(pr))
-        .max_by_key(|(_, source, said)| (*source == PullRequestSource::Created, *said))
+/// The best reason of a chat: it created the pull request, then it is linked,
+/// then a message names it. Of several with the same one, the newest said.
+fn named(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Option<Named> {
+    if query.reference.is_none() && query.item.is_none() {
+        return None;
+    }
+    pull_requests_of(query, meta, doc)
+        .max_by_key(|found| (std::cmp::Reverse(found.tier()), found.said()))
 }
 
-/// Whether [`match_session`] reads the texts of `doc`: for a pull request only
-/// to show the message that links it, or to look where its number is written.
+/// Whether [`match_session`] reads the texts of `doc`.
 pub fn session_needs_texts(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> bool {
-    let Some(reference) = &query.reference else {
-        return needs_texts(query, &meta.title, doc);
-    };
-    match named(reference, meta, doc) {
-        Some((_, _, said)) => said.is_some(),
-        None => reference.may_be_in(&doc.vocabulary),
+    if let Some(found) = named(query, meta, doc) {
+        return found.said().is_some();
+    }
+    match &query.reference {
+        Some(reference) => reference.may_be_in(&doc.vocabulary),
+        None => needs_texts(query, &meta.title, doc),
     }
 }
 
-/// Match one session: by its pull requests when the query names one, else by
-/// its words and its branch.
+/// Match one session by the item named, then by the usual text and branch rules.
 pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Option<DocMatch> {
-    let Some(reference) = &query.reference else {
-        return match_words_or_branch(query, meta, doc);
+    let Some(found) = named(query, meta, doc) else {
+        return match &query.reference {
+            Some(reference) => match_written_out(reference, query, &meta.title, doc),
+            None => match_words_or_branch(query, meta, doc),
+        };
     };
-    let Some((pr, source, said)) = named(reference, meta, doc) else {
-        return match_written_out(reference, query, &meta.title, doc);
+    let tier = found.tier();
+    let (pr, said) = match found {
+        Named::PullRequest(pr, said) => (pr, said),
+        Named::Item(item) => {
+            return Some(DocMatch {
+                tier,
+                title_ranges: Vec::new(),
+                snippet: None,
+                match_count: None,
+                pull_request: None,
+                linked_item: Some(item),
+                branch: None,
+            });
+        }
     };
     let number = pr.number.to_string();
     let snippet = said.and_then(|index| {
         let message = &doc.messages[index];
         let texts = doc.unpack();
         let text = texts.get(message.text.clone())?;
-        let (_, anchor) = links_in(text).find(|(linked, _)| linked == pr)?;
+        let (_, anchor) = links_in(text)
+            .find(|(linked, _)| linked.repo == pr.repo && linked.number == pr.number)?;
         Some(message.snippet(text, anchor, |word| opens_with(word, &number)))
     });
     Some(DocMatch {
-        tier: match source {
-            PullRequestSource::Created => Tier::PullRequestCreated,
-            PullRequestSource::Mentioned => Tier::PullRequestMentioned,
-        },
+        tier,
         title_ranges: mark(&meta.title, |word| opens_with(word, &number)),
         snippet,
         match_count: None,
-        pull_request: Some(PullRequestHit {
-            repo: pr.repo.clone(),
-            number: pr.number,
-            url: format!("{GITHUB}{}/pull/{}", pr.repo, pr.number),
-            source,
-        }),
+        pull_request: Some(pr),
+        linked_item: None,
         branch: None,
     })
 }

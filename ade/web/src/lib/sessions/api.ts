@@ -279,7 +279,7 @@ export interface SessionSearchHit {
   session_id: string
   title: string
   updated_at: number
-  matched_in: 'title' | 'content' | 'pull_request' | 'branch'
+  matched_in: 'title' | 'content' | 'pull_request' | 'linked_item' | 'branch'
   title_ranges: TextRange[]
   /** The best-matching message, when the messages answered. */
   snippet?: {
@@ -300,7 +300,16 @@ export interface SessionSearchHit {
     repo: string
     number: number
     url: string
-    source: 'created' | 'mentioned'
+    source: 'created' | 'linked' | 'mentioned'
+    /** Of a linked one: `#12` or `!12`. */
+    label?: string
+  }
+  /** The issue, ticket or other item linked to the chat, when the query named it. */
+  linked_item?: {
+    kind: string
+    key: string
+    label: string
+    url?: string
   }
   /** The chat's branch, when the query found it by that. */
   branch?: string

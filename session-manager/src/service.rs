@@ -532,6 +532,8 @@ impl SessionService {
             };
             let matched_in = if found.pull_request.is_some() {
                 MatchedIn::PullRequest
+            } else if found.linked_item.is_some() {
+                MatchedIn::LinkedItem
             } else if found.branch.is_some() {
                 MatchedIn::Branch
             } else if found.snippet.is_some() {
@@ -553,6 +555,7 @@ impl SessionService {
                     matched_in,
                     title_ranges: found.title_ranges,
                     pull_request: found.pull_request,
+                    linked_item: found.linked_item,
                     branch: found.branch,
                     snippet: found.snippet,
                     parent_session_id,
@@ -4038,6 +4041,82 @@ mod tests {
         );
         assert_eq!(wire[1]["matched_in"], "content");
         assert!(wire[1].get("pull_request").is_none(), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn a_link_finds_the_conversation_once_before_its_mentions() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let url = "https://github.com/acme/shop/pull/12";
+        let mut metadata = json!({ "linked_items": [{
+            "id": "pull_request:github.com/acme/shop#12", "provider": "github",
+            "host": "github.com", "scope": "acme/shop", "kind": "pull_request",
+            "key": "12", "label": "#12", "url": url, "source": "manual"
+        }] });
+        let root = session_with(&service, "linked", metadata.clone(), &[]).await;
+        metadata["side_chat_of"] = json!(root);
+        session_with(&service, "copy", metadata.clone(), &[]).await;
+        metadata.as_object_mut().unwrap().remove("side_chat_of");
+        metadata["spawned_by"] = json!("agent");
+        metadata["root_session_id"] = json!(root);
+        session_with(&service, "child", metadata, &[]).await;
+        session_with(&service, "mentioned", json!({}), &[url]).await;
+        session_with(&service, "written", json!({}), &["PR 12"]).await;
+        let hits = search_in(&service, "#12", None, None).await;
+        assert_eq!(
+            found(&hits),
+            [
+                ("linked", MatchedIn::PullRequest),
+                ("mentioned", MatchedIn::PullRequest),
+                ("written", MatchedIn::Content),
+            ]
+        );
+        assert_eq!(json!(hits[0])["pull_request"]["source"], "linked");
+        assert!(hits[0].snippet.is_none());
+        assert!(
+            search_in(&service, "#12", None, Some(bank("a")))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn linked_tickets_rank_before_words_and_follow_the_archive_filter() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let url = "https://linear.app/tools/issue/SHOP-7";
+        let metadata = json!({ "linked_items": [{
+            "id": "issue:linear.app/tools#shop-7", "provider": "linear",
+            "host": "linear.app", "scope": "tools", "kind": "issue",
+            "key": "SHOP-7", "label": "Till", "url": url, "source": "agent"
+        }] });
+        let linked = session_with(&service, "linked", metadata, &[]).await;
+        service.archive(&linked, None).await.expect("archive");
+        session_with(&service, "SHOP-7", json!({}), &[]).await;
+        session_with(&service, "message", json!({}), &["shop-7"]).await;
+        let hits = search_in(&service, "Shop-7", None, None).await;
+        assert_eq!(
+            found(&hits),
+            [
+                ("linked", MatchedIn::LinkedItem),
+                ("SHOP-7", MatchedIn::Title),
+                ("message", MatchedIn::Content),
+            ]
+        );
+        let first = json!(hits[0]);
+        assert_eq!(
+            first["linked_item"],
+            json!({
+                "key": "SHOP-7", "label": "Till", "url": url, "kind": "issue"
+            })
+        );
+        assert!(first.get("pull_request").is_none());
+        let req =
+            serde_json::from_value(json!({ "query": "Shop-7", "archived": "exclude" })).unwrap();
+        let open = service.search(req).await.expect("search");
+        assert_eq!(found(&open.results), found(&hits[1..]));
     }
 
     /// Prevents: a chat that made a pull request found only as one that names
