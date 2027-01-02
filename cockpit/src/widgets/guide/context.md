@@ -8,7 +8,7 @@ Bring the one there is up to date before you make another. Eight are there at mo
 
 ## Keeping it up to date
 
-- `useData<T>()` in the file is the `data` that was pushed last, `undefined` until some was: draw that too. So write the
+- `const data = useData<T>()`: `data()` is what was pushed last, `undefined` until some was: draw that too. So write the
   widget once, to draw `data`, and then push: other numbers are no new version.
 - `cockpit::widgets::push { "widget_id", "data": … }` from you, each time that something changes. `data` is any JSON up to
   32 KiB, and is replaced whole. What you leave out stays, and `null` takes it away.

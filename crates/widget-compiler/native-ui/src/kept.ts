@@ -4,7 +4,7 @@
  * its own, the same in each place where it is drawn.
  */
 import { type Accessor, type IiiError, type JsonValue, type Setter, iii as sdk } from '@iii-dev/native-ui'
-import { createSignal } from 'solid-js'
+import { createSignal, untrack } from 'solid-js'
 
 const isList = Array.isArray
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -35,7 +35,7 @@ export function useKept<T>(name: string, initial: T, may?: (value: T) => boolean
   const [get, put] = createSignal(initial as JsonValue)
   let set = false
   const keep = (next?: unknown) => {
-    const before = get()
+    const before = untrack(get)
     // A function takes the last one, as with any signal.
     const value = put(next as JsonValue)
     set = true

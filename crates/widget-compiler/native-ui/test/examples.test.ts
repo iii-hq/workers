@@ -133,6 +133,9 @@ test('progress: nothing yet, then what the script of the work pushed', async () 
   const answers: Record<string, unknown> = { 'widget::data': null }
   await shown('progress', answers)
   expect(drawn()).toContain('The first round isn’t over yet')
+  // A round that took none is a round.
+  await host.emitObserved('widget::feed', { event: pushed({ p95: [0] }) } as never)
+  expect(drawn()).toContain('"0 ms"')
   await host.emitObserved('widget::feed', { event: pushed({ p95: [231, 208] }) } as never)
   expect(drawn()).toMatch(/208.*231/)
   expect(host.errors).toEqual([])

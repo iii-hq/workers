@@ -497,6 +497,7 @@ this one is in the conversation."
             _ = off.wait_for(|off| *off) => {
                 Err(refuse(codes::OFFLINE, "the widgets were turned off"))
             }
+            refusal = slot.removed() => Err(refusal),
         }
     }
 
@@ -514,11 +515,12 @@ this one is in the conversation."
             ends: false,
         };
         let mut piece = vec![0; PIECE];
+        let mut broke = None;
         loop {
             let size = match bytes.read(&mut piece).await {
                 Ok(size) => size,
                 Err(error) => {
-                    tracing::debug!(%error, "a call that pushed broke off");
+                    broke = Some(error);
                     break;
                 }
             };
@@ -542,7 +544,16 @@ this one is in the conversation."
             tokio::time::sleep(slot.pay(taking.line - line, size)).await;
         }
         self.save(slot, taking.nth).await?;
-        Ok(taking.counted)
+        match broke {
+            None => Ok(taking.counted),
+            Some(error) => Err(refuse(
+                codes::OFFLINE,
+                format!(
+                    "`stdin` broke off after line {}, and all before that counts: {error}",
+                    taking.line
+                ),
+            )),
+        }
     }
 
     /// The widgets are turned off: what is open ends, and what was pushed is on

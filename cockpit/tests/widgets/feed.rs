@@ -271,6 +271,25 @@ async fn a_widget_hears_what_is_pushed_to_it_and_to_no_other() {
     assert_eq!(drawn.passed_on().await.len(), 1);
 }
 
+/// Prevents: a widget that says it is running after its work was done, because the
+/// last that was pushed came while nobody could say of its conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_pushed_last_waits_until_its_conversation_is_known() {
+    let drawn = observed_by_the_app(DATA, json!({}), |_| {}).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    drawn.bench.fake.say(|said| said.talks = None);
+    push(&drawn.bench, &drawn.widget_id, "one").await;
+    // Each of them is told by itself.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    push(&drawn.bench, &drawn.widget_id, "last").await;
+    assert_eq!(drawn.passed_on().await, [Value::Null; 0]);
+    drawn.bench.fake.talk(false, false);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let heard = drawn.passed_on().await;
+    assert_eq!((heard.len(), &heard[0]["line"]), (1, &json!("last")));
+}
+
 /// On the Dashboard nobody has to have seen it: it is nothing that the page does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_on_the_dashboard_hears_what_is_pushed_until_it_is_taken_off() {

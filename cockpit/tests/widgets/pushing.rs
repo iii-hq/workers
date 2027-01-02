@@ -1,11 +1,13 @@
 //! What is pushed to a widget: what is kept of it, when, and who is told.
 
 use std::fs::Permissions;
-use std::io::Write;
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+use std::pin::Pin;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::support::app::call;
@@ -21,7 +23,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, ObserverOptions, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::sync::broadcast::Receiver;
 use tokio::time::Instant;
 
@@ -291,7 +293,6 @@ async fn a_call_that_stays_open_ends_with_the_widgets_and_with_its_own() {
         let code = match removed {
             true => {
                 bench.worker.remove(widget.id.clone()).await.unwrap();
-                writes.write_all(b"{\"line\":\"2\"}\n").await.unwrap();
                 codes::NOT_FOUND
             }
             false => {
@@ -304,6 +305,32 @@ async fn a_call_that_stays_open_ends_with_the_widgets_and_with_its_own() {
         let ended = ended.expect("the call goes on and on").unwrap();
         assert_eq!(ended.unwrap_err().code, code);
     }
+}
+
+/// Prevents: a stream that broke off and reads as a whole one.
+#[tokio::test]
+async fn a_stream_that_breaks_off_is_said_and_what_came_counts() {
+    struct Breaks;
+    impl AsyncRead for Breaks {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context,
+            _: &mut ReadBuf,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(ErrorKind::ConnectionReset.into()))
+        }
+    }
+    let bench = bench();
+    let (widget, slot) = widget(&bench).await;
+    let came = b"{\"line\":\"1\"}\n{\"line\":\"2\"}\n{\"line\":".chain(Breaks);
+    let refusal = bench.worker.push_lines(&slot, came).await.unwrap_err();
+    assert_eq!(refusal.code, codes::OFFLINE);
+    assert!(
+        refusal.message.contains("after line 2"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(on_disk(&bench, &widget.id)["told"]["line"], "2");
 }
 
 struct Whole {

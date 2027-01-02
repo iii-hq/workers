@@ -60,19 +60,29 @@ function begin(): Pushed<JsonValue> {
       setState(said.state)
       setAt(said.at_ms)
     })
-  const read = (): Promise<void> =>
-    iii.call<Said | null>(DATA).then(
+  // By the order here: the clock of the engine's machine may be set back. What was asked before
+  // the last that was taken is older than that.
+  let asked = 0
+  let taken = 0
+  const read = (): Promise<void> => {
+    const mine = ++asked
+    return iii.call<Said | null>(DATA).then(
       (said) => {
-        // An event that came meanwhile is newer.
-        if (said && said.at_ms >= (at() ?? 0)) take(said)
+        if (!said || mine < taken) return
+        taken = mine
+        take(said)
       },
       (error: CallError) => {
         if (error.code === 'too_often') setTimeout(read, LATER)
       },
     )
+  }
   read()
   // What was pushed before it was observed came as no event, and it may have been the last.
-  const observing = iii.on<Said>(DATA, {}, take)
+  const observing = iii.on<Said>(DATA, {}, (said) => {
+    taken = ++asked
+    take(said)
+  })
   observing.ready.then(read, () => {})
   whenBack(read)
   return Object.defineProperties(data, {

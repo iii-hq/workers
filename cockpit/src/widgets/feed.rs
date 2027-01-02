@@ -444,15 +444,21 @@ impl Feeds {
         mut theirs: Theirs,
         mut events: mpsc::Receiver<Value>,
     ) {
-        'events: while let Some(event) = events.recv().await {
+        'events: while let Some(mut event) = events.recv().await {
             let mut old = theirs.known.elapsed() >= KNOWN;
             while old || theirs.archived != self.archived.load(Ordering::SeqCst) {
                 let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
                 let others = self.worker.others().as_ref();
                 match not_put_away(others, &theirs.session_id, theirs.at, true).await {
                     Ok(()) => (theirs.known, theirs.archived, old) = (known, archived, false),
-                    // It may be back for the next one.
-                    Err(refused) if refused.code == codes::GATE_AWAY => continue 'events,
+                    Err(refused) if refused.code == codes::GATE_AWAY => {
+                        // It may be back for the next one. After what was pushed last
+                        // there is none.
+                        if theirs.function != DATA || events.is_closed() {
+                            continue 'events;
+                        }
+                        tokio::time::sleep(KNOWN).await;
+                    }
                     Err(refused) => {
                         observer.reject(refused.code, refused.why);
                         return;
@@ -464,6 +470,13 @@ impl Feeds {
             {
                 observer.reject(refused.code, refused.message);
                 return;
+            }
+            if theirs.function == DATA {
+                // Read after the queue is empty: what comes from here on is one more.
+                while events.try_recv().is_ok() {}
+                if let Some(last) = self.worker.pushed(&theirs.widget_id) {
+                    event = json!(last.whole());
+                }
             }
             let feeding = Feeding {
                 observer: observer.id().to_string(),

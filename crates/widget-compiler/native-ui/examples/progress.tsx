@@ -11,7 +11,7 @@ export default function Main() {
 
   // How many rounds there were, and when they ended or stopped, the app says by itself around this.
   return (
-    <Show when={last()} fallback={<Text tone="muted">The first round isn’t over yet</Text>}>
+    <Show when={last() !== undefined} fallback={<Text tone="muted">The first round isn’t over yet</Text>}>
       <Column gap={12}>
         <Column gap={2}>
           <Text role="display">{last()} ms</Text>

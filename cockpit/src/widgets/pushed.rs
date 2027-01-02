@@ -123,7 +123,8 @@ impl Pushed {
 
     /// Whether it is over, as it was said at this very moment.
     pub fn just_ended(&self, before: &Self) -> bool {
-        self.told.state_at_ms.is_some() && self.told.state_at_ms != before.told.state_at_ms
+        let end = |one: &Self| (one.told.state, one.told.state_at_ms);
+        self.told.state_at_ms.is_some() && end(self) != end(before)
     }
 
     /// With one more push, at `now`. Refused, all of it is as it was.
@@ -197,7 +198,7 @@ fn one_line(text: &str) -> Option<String> {
     let line = match fits {
         true => text,
         false => {
-            let mut left = LARGEST_LINE;
+            let mut left = LARGEST_LINE - "…".len();
             let all = text.graphemes(true).take(LONGEST_LINE - 1);
             let first = all.take_while(|one| {
                 let size = left.checked_sub(one.len());
@@ -382,6 +383,10 @@ mod tests {
         }
         let tall = "e".to_string() + &"\u{301}".repeat(LARGEST_LINE);
         assert_eq!(line(&format!("p95 {tall}")), Some(json!("p95 …")));
+        // With the three bytes of the dots.
+        let wide = "e".to_string() + &"\u{301}".repeat(31);
+        let cut = wide.repeat((LARGEST_LINE - 3) / wide.len()) + "…";
+        assert_eq!(line(&wide.repeat(100)), Some(json!(cut)));
     }
 
     #[test]
@@ -407,5 +412,9 @@ mod tests {
         let done = run.and(push(json!({ "state": "done" })), 5_000).unwrap();
         let more = done.and(push(json!({ "data": 1 })), 6_000).unwrap();
         assert!(done.just_ended(&run) && !more.just_ended(&done) && !run.just_ended(&done));
+        // Two ends in one ms are two.
+        let now = done.told.at_ms;
+        let failed = done.and(push(json!({ "state": "failed" })), now).unwrap();
+        assert!(failed.just_ended(&done));
     }
 }

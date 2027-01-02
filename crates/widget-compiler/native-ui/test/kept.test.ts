@@ -81,6 +81,17 @@ test('two parts of a widget that keep the same have the same, also after one was
   expect(host.storage.get('off')).toBe(35)
 })
 
+test('what sets it by the last one is not made again by what it set', async () => {
+  await shown()
+  await press('Tell')
+  expect(text('off')).toBe('16')
+  await press('25')
+  expect(text('off')).toBe('25')
+  await press('Tell')
+  expect(text('off')).toBe('26')
+  expect(host.errors).toEqual([])
+})
+
 test.each([
   ['a text where the number was', { off: '25' }, 'off', '15'],
   ['a list where the number was', { off: [25] }, 'off', '15'],

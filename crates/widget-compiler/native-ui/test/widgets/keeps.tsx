@@ -1,4 +1,4 @@
-import { Button, Column, createSignal, Show, Text, useKept } from '@iii-dev/native-ui'
+import { Button, Column, createEffect, createSignal, Show, Text, useKept } from '@iii-dev/native-ui'
 
 const LAMPS = ['desk', 'wall']
 
@@ -20,6 +20,9 @@ export default function Main() {
   const [any] = useKept<string | null>('any', null)
   const [empty] = useKept<number[]>('empty', [])
   const [open, setOpen] = createSignal(true)
+  const [told, tell] = createSignal(0)
+  // What sets it doesn't wait for it.
+  createEffect(() => told() && setOff((before) => before + 1))
   return (
     <Column>
       <Text>off: {off()}</Text>
@@ -32,6 +35,7 @@ export default function Main() {
         <Off />
       </Show>
       <Button text="25" onPress={() => setOff(25)} />
+      <Button text="Tell" onPress={() => tell(told() + 1)} />
       <Button text="Close" onPress={() => setOpen(!open())} />
     </Column>
   )

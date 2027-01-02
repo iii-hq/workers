@@ -76,13 +76,33 @@ test('what was pushed before it was opened is read, by one observer for all of i
 test('the last one counts, also when an older one is answered later', async () => {
   let answers: (said: unknown) => void = () => {}
   await shown(new Promise((resolve) => (answers = resolve)))
-  await pushed({ ...RUN, at_ms: 3_000, state: 'done' })
+  await pushed({ ...RUN, state: 'done' })
   answers(done(RUN))
   await host.settle()
   expect(lines()).toContain('state: done')
   // The clock of the engine's machine was set back: what is told now is still the newest.
-  await pushed({ ...RUN, at_ms: 2_000, state: 'failed' })
+  await pushed({ ...RUN, at_ms: 500, state: 'failed' })
   expect(lines()).toContain('state: failed')
+  // Also of what it reads.
+  answer = done({ ...RUN, at_ms: 100, state: 'done' })
+  await host.env({ visible: false })
+  await host.env({ visible: true })
+  expect(lines()).toContain('state: done')
+})
+
+test('of two reads the later one counts, whichever is answered first', async () => {
+  await shown(done(RUN))
+  const answers: ((said: unknown) => void)[] = []
+  for (let n = 0; n < 2; n++) {
+    answer = new Promise((resolve) => answers.push(resolve))
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+  }
+  answers[1](done({ ...RUN, state: 'done' }))
+  await host.settle()
+  answers[0](done(RUN))
+  await host.settle()
+  expect(lines()).toContain('state: done')
 })
 
 test('a row that is as it was stays, and one that changed is drawn again', async () => {

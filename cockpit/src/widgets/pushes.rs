@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
-use crate::widgets::error::{Res, codes, disk, refuse};
+use crate::widgets::error::{Refusal, Res, codes, disk, refuse};
 use crate::widgets::pushed::{Push, Pushed};
 use crate::widgets::shelf::{gone, now_ms, put};
 
@@ -44,6 +44,8 @@ pub struct Slot {
     session_id: String,
     file: PathBuf,
     now: Mutex<Now>,
+    /// The widget was removed.
+    gone: watch::Sender<bool>,
     /// Who holds it is at the disk. Locked before `now`.
     writing: Mutex<()>,
     news: broadcast::Sender<News>,
@@ -55,8 +57,6 @@ struct Now {
     /// Pushes joined, and how many of them the file has.
     count: u64,
     written: u64,
-    /// The widget was removed.
-    gone: bool,
     calls: VecDeque<Instant>,
     /// Until when the lines that came are paid for.
     paid: Option<Instant>,
@@ -69,6 +69,17 @@ struct Now {
 impl Slot {
     fn now(&self) -> MutexGuard<'_, Now> {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_gone(&self) -> bool {
+        *self.gone.borrow()
+    }
+
+    /// Returns when the widget is removed, with what there is to say then.
+    pub async fn removed(&self) -> Refusal {
+        // It has the sender, so there is no other end.
+        let _ = self.gone.subscribe().wait_for(|gone| *gone).await;
+        gone(&self.widget_id)
     }
 
     /// Nothing, until something was pushed.
@@ -112,7 +123,7 @@ impl Slot {
     /// Joins a push to what there is. Until [`Slot::save`] it is here alone.
     pub fn join(&self, push: Push) -> Res<Joined> {
         let mut now = self.now();
-        if now.gone {
+        if self.is_gone() {
             return Err(gone(&self.widget_id));
         }
         let at_ms = now_ms();
@@ -133,7 +144,7 @@ impl Slot {
         let _one = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let (pushed, count) = {
             let now = self.now();
-            if now.gone {
+            if self.is_gone() {
                 return Err(gone(&self.widget_id));
             }
             if now.written >= nth {
@@ -165,7 +176,7 @@ impl Slot {
                 let mut now = slot.now();
                 now.telling = false;
                 now.told = Some(Instant::now());
-                if now.gone {
+                if slot.is_gone() {
                     return;
                 }
                 now.pushed.clone()
@@ -261,6 +272,7 @@ impl Pushes {
             session_id: session_id.to_string(),
             file,
             now: Mutex::new(now),
+            gone: watch::Sender::new(false),
             writing: Mutex::default(),
             news: self.news.clone(),
         };
@@ -279,7 +291,7 @@ impl Pushes {
         };
         let _one = slot.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let removed = remove()?;
-        slot.now().gone = true;
+        slot.gone.send_replace(true);
         self.slots().remove(id);
         Ok(removed)
     }
