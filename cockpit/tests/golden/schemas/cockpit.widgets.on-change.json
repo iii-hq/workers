@@ -1,9 +1,13 @@
 {
-  "description": "One call each time a widget is written or removed. Observe it and filter on input.widget_id or input.session_id, then open the widget again. An app that draws widgets observes it for as long as it is connected, with args { draws, pages }. Private: only the cockpit worker calls it.",
+  "description": "One call each time a widget is written or removed. Observe it and filter on input.widget_id or input.session_id, then open the widget again; with `context: true` read the list again instead. An app that draws widgets observes it for as long as it is connected, with args { draws, pages, context }. Private: only the cockpit worker calls it.",
   "function_id": "cockpit::widgets::on-change",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "context": {
+        "description": "Only what the list says of it in the Context is another: what is drawn goes on.",
+        "type": "boolean"
+      },
       "removed": {
         "type": "boolean"
       },
@@ -31,6 +35,10 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "context": {
+        "description": "Only what the list says of it in the Context is another: what is drawn goes on.",
+        "type": "boolean"
+      },
       "removed": {
         "type": "boolean"
       },

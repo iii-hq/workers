@@ -1,0 +1,110 @@
+{
+  "description": "Internal: the person puts a widget in the Context of its conversation or takes it out, and has it whole or as one line there. What is left out stays, null takes a choice back. Eight at most are there: one more takes the place of the agent's oldest, and of the person's oldest when all are theirs.",
+  "function_id": "cockpit::widgets::context",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "open": {
+        "default": null,
+        "description": "Whether it is whole, or one line.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "shown": {
+        "default": null,
+        "description": "Whether it is there.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "widget_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "widget_id"
+    ],
+    "title": "ContextRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Chosen": {
+        "description": "What the person chose of a widget in the Context of its conversation.",
+        "properties": {
+          "open": {
+            "description": "Whether it is whole there, or one line.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "shown": {
+            "description": "They put it there, or took it out. Nothing that an agent does is over this.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Place": {
+        "description": "Where a widget may be drawn.",
+        "oneOf": [
+          {
+            "description": "In the conversation.",
+            "enum": [
+              "message"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "In the pane beside it.",
+            "enum": [
+              "context"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A cell of the Dashboard.",
+            "enum": [
+              "dashboard"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A page of its own.",
+            "enum": [
+              "page"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "As cockpit::widgets::list has it from now on.",
+    "properties": {
+      "context": {
+        "$ref": "#/definitions/Chosen"
+      },
+      "places": {
+        "items": {
+          "$ref": "#/definitions/Place"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "context",
+      "places"
+    ],
+    "title": "ContextResponse",
+    "type": "object"
+  }
+}

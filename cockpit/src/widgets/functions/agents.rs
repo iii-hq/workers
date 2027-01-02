@@ -14,7 +14,7 @@ use crate::widgets::error::{Res, bad, codes, refuse};
 use crate::widgets::guide;
 use crate::widgets::pushed::{Progress, Push, State, Told};
 use crate::widgets::shelf::{Chosen, Place, Trouble, Widget, now_ms};
-use crate::widgets::worker::{Can, Counted, Worker, Writing};
+use crate::widgets::worker::{Can, Commands, Counted, Worker, Writing};
 
 pub const WRITE: &str = "cockpit::widgets::write";
 pub const READ: &str = "cockpit::widgets::read";
@@ -89,8 +89,9 @@ stays.",
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
     /// Components, functions or types of the SDK, by name: `["Chart", "iii"]`.
-    /// `["components"]` lists them all, `["icons"]` the icons, and `["page"]`
-    /// is how a page is written.
+    /// `["components"]` lists them all, `["icons"]` the icons. `["page"]` is how a
+    /// page is written, and `["context"]` one that stays beside the conversation
+    /// and is kept up to date.
     #[serde(default)]
     pub of: Vec<String>,
     /// Your conversation, only if you run outside iii: what
@@ -143,7 +144,8 @@ pub struct WriteRequest {
     pub observes: Option<Vec<String>>,
     /// Where it was made to be drawn. Leave it out for the conversation.
     /// `["page"]`: a page beside it, for which `cockpit::widgets::guide` has
-    /// `{ of: ["page"] }`. Another only when the person asked for it.
+    /// `{ of: ["page"] }`. `["context"]`: in the Context of this conversation,
+    /// with `{ of: ["context"] }`. Another only when the person asked for it.
     #[serde(default)]
     pub places: Option<Vec<Place>>,
 }
@@ -161,6 +163,10 @@ pub struct WriteResponse {
     pub places: Vec<Place>,
     /// What the person is told that it can do.
     pub can: Vec<Can>,
+    /// Where the file uses `useData`: the commands that push to it from a script.
+    /// Say none of its ids in another way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<Commands>,
     /// It was written, and these deserve a look.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -190,6 +196,7 @@ async fn write(worker: Arc<Worker>, caller: Caller, req: WriteRequest) -> Res<Wr
         title: written.widget.title,
         places: written.widget.places,
         can: written.can,
+        push: written.push,
         warnings: written.warnings,
     })
 }

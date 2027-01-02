@@ -7,7 +7,7 @@
     "properties": {
       "of": {
         "default": [],
-        "description": "Components, functions or types of the SDK, by name: `[\"Chart\", \"iii\"]`. `[\"components\"]` lists them all, `[\"icons\"]` the icons, and `[\"page\"]` is how a page is written.",
+        "description": "Components, functions or types of the SDK, by name: `[\"Chart\", \"iii\"]`. `[\"components\"]` lists them all, `[\"icons\"]` the icons. `[\"page\"]` is how a page is written, and `[\"context\"]` one that stays beside the conversation and is kept up to date.",
         "items": {
           "type": "string"
         },

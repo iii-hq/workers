@@ -1,5 +1,6 @@
 //! An iii of the test's own, and this worker on it.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
@@ -15,6 +16,12 @@ use super::app::call;
 
 /// A process that ends with the test.
 pub struct Process(Child);
+
+impl Process {
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
 
 impl Drop for Process {
     fn drop(&mut self) {
@@ -46,8 +53,43 @@ pub async fn until<F: Future<Output = bool>>(what: &str, mut is: impl FnMut() ->
 
 pub struct Engine {
     pub url: String,
-    _process: Process,
+    process: Option<Process>,
     folder: TempDir,
+}
+
+impl Engine {
+    pub fn stop(&mut self) {
+        self.process = None;
+    }
+
+    /// On the same port, with what it kept.
+    pub async fn start(&mut self) {
+        let log = self.folder.path().join(LOG);
+        let log = File::options().create(true).append(true).open(log);
+        let log = log.unwrap();
+        let process = Command::new(binary())
+            .args(["--no-update-check", "--config"])
+            .arg(self.folder.path().join("config.yaml"))
+            .current_dir(self.folder.path())
+            .env("HOME", self.folder.path())
+            .env("III_TELEMETRY_ENABLED", "false")
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn();
+        self.process = Some(Process(process.unwrap()));
+        let probe = connect(&self.url, "test-probe");
+        until("the engine", async || {
+            call(&probe, "engine::functions::list", json!({}))
+                .await
+                .is_ok()
+        })
+        .await;
+        probe.shutdown_async().await;
+    }
+}
+
+fn binary() -> OsString {
+    std::env::var_os("III_ENGINE_BIN").unwrap_or_else(|| "iii".into())
 }
 
 impl Drop for Engine {
@@ -64,9 +106,7 @@ const LOG: &str = "engine.log";
 
 /// `None`: there is no engine to test with here. CI has one.
 pub async fn engine() -> Option<Engine> {
-    let binary = std::env::var_os("III_ENGINE_BIN");
-    let binary = binary.unwrap_or_else(|| "iii".into());
-    let runs = Command::new(&binary).arg("--version").output();
+    let runs = Command::new(binary()).arg("--version").output();
     if !runs.is_ok_and(|ran| ran.status.success()) {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -86,30 +126,12 @@ pub async fn engine() -> Option<Engine> {
         "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
     );
     std::fs::write(&config, workers).unwrap();
-    let log = File::create(folder.path().join(LOG)).unwrap();
-    let process = Command::new(&binary)
-        .args(["--no-update-check", "--config"])
-        .arg(&config)
-        .current_dir(folder.path())
-        .env("HOME", folder.path())
-        .env("III_TELEMETRY_ENABLED", "false")
-        .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .spawn();
-    let url = format!("ws://127.0.0.1:{port}");
-    let engine = Engine {
-        _process: Process(process.unwrap()),
+    let mut engine = Engine {
+        url: format!("ws://127.0.0.1:{port}"),
+        process: None,
         folder,
-        url,
     };
-    let probe = connect(&engine.url, "test-probe");
-    until("the engine", async || {
-        call(&probe, "engine::functions::list", json!({}))
-            .await
-            .is_ok()
-    })
-    .await;
-    probe.shutdown_async().await;
+    engine.start().await;
     Some(engine)
 }
 

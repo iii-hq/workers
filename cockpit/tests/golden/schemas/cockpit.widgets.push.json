@@ -1,0 +1,223 @@
+{
+  "description": "Gives a widget of this conversation what is new: `data` for its script, and what the app says of it itself. What is left out stays as it was, null takes it away. One state in one call, answered when it is kept. Without any of them it reads `stdin` until it ends, one state as JSON in each line. Starts no turn.",
+  "function_id": "cockpit::widgets::push",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "InputStream": {
+        "description": "A stream the function reads: the ref of the read end of an engine pipe ({channel_id, access_key, direction: \"read\"}). The SDK opens it on first read.",
+        "properties": {
+          "access_key": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "direction": {
+            "const": "read",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_key",
+          "channel_id",
+          "direction"
+        ],
+        "title": "InputStream",
+        "type": "object",
+        "x-iii-stream": "read"
+      },
+      "Progress": {
+        "additionalProperties": false,
+        "description": "How far something is.",
+        "properties": {
+          "all": {
+            "description": "How many there are: a whole number, from 1.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "done": {
+            "description": "How many are done: a whole number, from 0 to `all`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "all",
+          "done"
+        ],
+        "type": "object"
+      },
+      "State": {
+        "description": "What became of something that goes on and ends.",
+        "enum": [
+          "running",
+          "done",
+          "failed"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "data": {
+        "default": null,
+        "description": "Any JSON, up to 32 KiB, which the widget's script gets from `useData`. It takes the place of all of the last one."
+      },
+      "line": {
+        "default": null,
+        "description": "Plain text, up to 120 characters, for where the widget is one line.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "progress": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Progress"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "How far it is."
+      },
+      "session_id": {
+        "default": null,
+        "description": "The widget's conversation. From inside iii leave it out; a script says what cockpit::widgets::write answered.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "state": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/State"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Only of something that goes on and ends. It stays as it was said last."
+      },
+      "stdin": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/InputStream"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Read only when none of the five above is there: each line has one or more of them, as JSON."
+      },
+      "widget_id": {
+        "type": "string"
+      },
+      "within_s": {
+        "default": null,
+        "description": "While it runs: in how many seconds the next push comes, at the latest. From 10 to 3600, and 120 unless said. Past it the person reads that there is no news.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "widget_id"
+    ],
+    "title": "PushRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "anyOf": [
+      {
+        "description": "Of one state.",
+        "properties": {
+          "at_ms": {
+            "description": "When it was taken, by this worker's clock.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Counted"
+          }
+        ],
+        "description": "Of the lines of `stdin`, when they ended."
+      }
+    ],
+    "definitions": {
+      "Counted": {
+        "description": "What became of the lines of a call that stayed open.",
+        "properties": {
+          "first_refused": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FirstRefused"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refused": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "taken": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "refused",
+          "taken"
+        ],
+        "type": "object"
+      },
+      "FirstRefused": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "line": {
+            "description": "Which line it was, from 1.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "line",
+          "message"
+        ],
+        "type": "object"
+      }
+    },
+    "title": "PushResponse"
+  }
+}

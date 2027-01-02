@@ -1,6 +1,9 @@
 //! What is pushed to a widget: what is kept of it, when, and who is told.
 
+use std::fs::Permissions;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,6 +12,7 @@ use crate::support::app::call;
 use crate::support::engine::{Engine, Process, connect, engine, until, widgets};
 use crate::support::{Bench, TALK, bench, harness, source, writing};
 use cockpit::widgets::error::codes;
+use cockpit::widgets::guide;
 use cockpit::widgets::pushed::Push;
 use cockpit::widgets::pushes::{News, Slot};
 use cockpit::widgets::shelf::Widget;
@@ -564,4 +568,384 @@ async fn the_apps_hear_of_a_push_and_no_agent_does() {
         assert_eq!(one["pushed"].get("data"), None);
     }
     assert_eq!(*sent.lock().unwrap(), 0, "no message and no turn");
+}
+
+/// The two scripts of the guide, as an agent would put its ids in them, and in a
+/// folder of each one with the work they do: a round of `./bench`, which fails as
+/// soon as there is a file `fail`. `round`: how long one is, in seconds.
+struct Script<'a> {
+    whole: &'a Whole,
+    language: &'static str,
+    text: String,
+    round: &'static str,
+    folder: TempDir,
+}
+
+impl Script<'_> {
+    fn both(whole: &Whole) -> [Script<'_>; 2] {
+        let bench = "#!/bin/sh\nsleep $ROUND\n[ -e fail ] && exit 3\necho >>rounds\necho 412\n";
+        let counted = "#!/bin/sh\necho >>calls\nexec \"$III\" \"$@\"\n";
+        [("bash", guide::BASH), ("python3", guide::PYTHON)].map(|(language, text)| {
+            let folder = tempfile::tempdir().unwrap();
+            for (name, text) in [("bench", bench), ("iii", counted)] {
+                let file = folder.path().join(name);
+                std::fs::write(&file, text).unwrap();
+                std::fs::set_permissions(&file, Permissions::from_mode(0o755)).unwrap();
+            }
+            let text = text
+                .replace("w_…", &whole.id)
+                .replace("s_…", TALK)
+                .replace("(iii call", "(./iii call")
+                .replace("\"iii\", \"call\"", "\"./iii\", \"call\"");
+            assert!(text.contains(&whole.id) && text.contains(TALK) && !text.contains('…'));
+            assert!(text.contains("./iii"));
+            Script {
+                whole,
+                language,
+                text,
+                round: "0.1",
+                folder,
+            }
+        })
+    }
+
+    /// In a group of its own, to see what it leaves behind.
+    async fn start(&self) -> Running {
+        let _ = std::fs::remove_file(self.folder.path().join("rounds"));
+        // Nothing of the one before.
+        let none = json!({ "widget_id": self.whole.id, "session_id": TALK,
+            "state": null, "progress": null, "line": null, "data": null });
+        self.whole.push(none).await.unwrap();
+        let mut command = self.whole.command(self.language, &self.text);
+        command.current_dir(self.folder.path()).process_group(0);
+        command.stdin(Stdio::null()).stdout(Stdio::null());
+        command.env("ROUND", self.round);
+        Running(command.spawn().unwrap())
+    }
+
+    fn rounds(&self) -> usize {
+        self.count("rounds")
+    }
+
+    fn count(&self, what: &str) -> usize {
+        let lines = std::fs::read(self.folder.path().join(what));
+        lines.map_or(0, |lines| lines.len())
+    }
+
+    fn fail(&self) {
+        std::fs::write(self.folder.path().join("fail"), "").unwrap();
+    }
+
+    /// Waits until the widget has more than `done` rounds of this run.
+    async fn past(&self, done: u64) {
+        until("the rounds", async || {
+            let pushed = self.whole.read().await["pushed"].clone();
+            pushed["state"] == "running" && pushed["progress"]["done"].as_u64() > Some(done)
+        })
+        .await;
+    }
+}
+
+struct Running(std::process::Child);
+
+impl Running {
+    async fn over(&mut self) -> Option<i32> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status.code();
+            }
+            assert!(Instant::now() < deadline, "the script goes on and on");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn signal(&self, name: &str) {
+        let pid = self.0.id().to_string();
+        let sent = Command::new("kill").args(["-s", name, &pid]).status();
+        assert!(sent.unwrap().success());
+    }
+
+    /// What of it runs still, whoever began it.
+    fn left(&self) -> Vec<String> {
+        let group = self.0.id().to_string();
+        let all = Command::new("ps")
+            .args(["-eo", "pgid=,stat=,args="])
+            .output();
+        let all = String::from_utf8(all.unwrap().stdout).unwrap();
+        let its = all.lines().filter(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some(&group) && !words.next().unwrap_or_default().starts_with('Z')
+        });
+        its.map(str::to_string).collect()
+    }
+}
+
+/// Prevents: work that waits for its widget, or fails with it, and a widget that
+/// says `failed` of work that goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_go_on_when_the_worker_starts_again() {
+    let Some(mut whole) = on_an_engine().await else {
+        return;
+    };
+    for language in 0..2 {
+        let script = &mut Script::both(&whole)[language];
+        script.round = "0.2";
+        let mut running = script.start().await;
+        script.past(3).await;
+        let (folder, text) = (script.folder.path().to_path_buf(), script.language);
+        let rounds = || std::fs::read(folder.join("rounds")).unwrap().len();
+        drop(whole.widgets.take());
+        let before = rounds();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let meanwhile = rounds() - before;
+        assert!(
+            meanwhile > 5,
+            "{text}: {meanwhile} rounds without the worker"
+        );
+        whole.widgets = Some(widgets(&whole.engine.url, &whole.folder).await);
+        let mut states = Vec::new();
+        let code = loop {
+            states.push(whole.read().await["pushed"].clone());
+            if let Some(status) = running.0.try_wait().unwrap() {
+                break status.code();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!((code, rounds()), (Some(0), 40), "{text}");
+        assert!(states.iter().all(|one| one["state"] != "failed"), "{text}");
+        let went = states.iter().filter(|one| one["state"] == "running");
+        assert!(went.count() > 0, "{text}: nothing came before it was over");
+        let last = whole.read().await["pushed"].clone();
+        assert_eq!(last["state"], "done", "{text}");
+        assert_eq!(last["progress"], json!({ "done": 40, "all": 40 }), "{text}");
+        assert_eq!(last["data"]["p95"].as_array().unwrap().len(), 40, "{text}");
+        assert_eq!(running.left(), [""; 0], "{text}");
+    }
+}
+
+/// The engine goes in the middle of both scripts, and is back two seconds later,
+/// or never. `limit`: of a call, in ms, for the half a minute of the guide.
+async fn the_engine_goes(limit: &str, back: bool) {
+    let one = async |language: usize| {
+        let Some(mut whole) = on_an_engine().await else {
+            return;
+        };
+        let script = &mut Script::both(&whole)[language];
+        assert_eq!(script.text.matches("30000").count(), 1);
+        script.text = script.text.replace("30000", limit);
+        let mut running = script.start().await;
+        script.past(3).await;
+        let (folder, text) = (script.folder.path().to_path_buf(), script.language);
+        let rounds = || std::fs::read(folder.join("rounds")).unwrap().len();
+        whole.engine.stop();
+        let before = rounds();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(rounds() > before + 5, "{text}: the work waits for it");
+        if back {
+            whole.engine.start().await;
+        }
+        assert_eq!((running.over().await, rounds()), (Some(0), 40), "{text}");
+        if back {
+            let last = whole.read().await["pushed"].clone();
+            assert_eq!(last["state"], "done", "{text}");
+            assert_eq!(last["progress"], json!({ "done": 40, "all": 40 }), "{text}");
+        }
+        until("its end", async || running.left().is_empty()).await;
+    };
+    tokio::join!(one(0), one(1));
+}
+
+/// Prevents: a call that waits for an engine that isn't there any more, and a
+/// widget that hears nothing else of the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_go_on_when_the_engine_starts_again() {
+    the_engine_goes("3000", true).await;
+}
+
+/// Prevents: a widget that is running for ever, for its work ended while the call
+/// still waited for the engine of before.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_end_after_the_engine_started_again() {
+    the_engine_goes("12000", true).await;
+}
+
+/// Prevents: work that fails with the engine, and a process of it that stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_end_without_an_engine() {
+    the_engine_goes("12000", false).await;
+}
+
+/// Prevents: a process and a connection each second, for as long as the work goes
+/// on, where a call can't but end at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_call_ever_less_when_the_widget_went() {
+    let one = async |language: usize| {
+        let Some(whole) = on_an_engine().await else {
+            return;
+        };
+        let script = &mut Script::both(&whole)[language];
+        script.round = "0.35";
+        let (began, text) = (Instant::now(), script.language);
+        let mut running = script.start().await;
+        script.past(1).await;
+        let gone = json!({ "widget_id": whole.id, "session_id": TALK });
+        let gone = call(&whole.iii, "cockpit::widgets::remove", gone).await;
+        assert_eq!(gone.unwrap()["removed"], true);
+        until("the work", async || script.rounds() == 40).await;
+        // One that it had, and four after 1, 2, 4 and 8 s: the fifth after 16 more.
+        let (spent, calls) = (began.elapsed().as_secs(), script.count("calls"));
+        assert!(
+            spent >= 13 && calls > 2,
+            "{text}: {calls} calls in {spent} s"
+        );
+        assert!(calls <= 5, "{text}: {calls} calls in {spent} s");
+        // It is asleep as the work ends, which doesn't wait for it.
+        let over = Instant::now();
+        assert_eq!(running.over().await, Some(0), "{text}");
+        assert!(over.elapsed() < Duration::from_secs(8), "{text}: {over:?}");
+        until("its end", async || running.left().is_empty()).await;
+    };
+    tokio::join!(one(0), one(1));
+}
+
+/// Prevents: news that come later and later, though every call is well and ends
+/// at its limit alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_call_again_soon_after_one_that_lasted() {
+    let one = async |language: usize| {
+        let Some(whole) = on_an_engine().await else {
+            return;
+        };
+        let script = &mut Script::both(&whole)[language];
+        script.round = "0.5";
+        // A call lasts 2 s, and that is long.
+        let long = ["began < 20", "began > 20"][language];
+        for (of, to) in [("30000", "2000"), (long, &long.replace("20", "1"))] {
+            assert_eq!(script.text.matches(of).count(), 1, "{of}");
+            script.text = script.text.replace(of, to);
+        }
+        let mut running = script.start().await;
+        until("the work", async || script.rounds() == 40).await;
+        // Each 3 to 4 s. After 1, 2, 4 and 8 s there would be four in the 20.
+        let (calls, text) = (script.count("calls"), script.language);
+        assert!(calls >= 5, "{text}: {calls} calls");
+        assert_eq!(running.over().await, Some(0), "{text}");
+        let last = whole.read().await["pushed"].clone();
+        assert_eq!(
+            (&last["state"], &last["progress"]["done"]),
+            (&json!("done"), &json!(40))
+        );
+    };
+    tokio::join!(one(0), one(1));
+}
+
+/// Prevents: a widget that is running for ever, and one that calls done what
+/// wasn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scripts_of_the_guide_say_how_they_ended() {
+    let Some(whole) = on_an_engine().await else {
+        return;
+    };
+    for script in &Script::both(&whole) {
+        let text = script.language;
+        // It is stopped, as by the agent: it has the time to say so.
+        let mut running = script.start().await;
+/// Of a test that fails nothing goes on either: the script is a group of its own.
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.left().is_empty() {
+            let group = format!("-{}", self.0.id());
+            let _ = Command::new("kill")
+                .args(["-s", "KILL", "--", &group])
+                .status();
+        }
+        let _ = self.0.wait();
+    }
+}
+
+        script.past(1).await;
+        running.signal("TERM").await;
+        assert_eq!(running.over().await, Some(1), "{text}");
+        let stopped = whole.read().await["pushed"].clone();
+        assert_eq!(stopped["state"], "failed", "{text}");
+        assert_eq!(running.left(), [""; 0], "{text}");
+        // It is killed: nothing says anything any more, and nothing stays.
+        let mut running = script.start().await;
+        script.past(1).await;
+        running.signal("KILL").await;
+        assert_eq!(running.over().await, None, "{text}");
+        until("its end", async || running.left().is_empty()).await;
+        let killed = whole.read().await["pushed"].clone();
+        assert_eq!(killed["state"], "running", "{text}");
+        // The work fails: what it had, and that it failed.
+        let mut running = script.start().await;
+        script.past(1).await;
+        script.fail();
+        assert_eq!(running.over().await, Some(1), "{text}");
+        let failed = whole.read().await["pushed"].clone();
+        assert_eq!(failed["state"], "failed", "{text}");
+        assert_eq!(failed["progress"]["done"], script.rounds(), "{text}");
+        assert!(failed["line"].as_str().unwrap().contains("412"), "{failed}");
+    }
+}
+
+/// Prevents: work that is slower for its widget, and a worker that keeps what
+/// it can't read in time.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_writes_faster_than_it_is_read_waits_for_nothing() {
+    let Some(whole) = on_an_engine().await else {
+        return;
+    };
+    let script = &Script::both(&whole)[1];
+    let (widget, _) = script.text.split_once("\nsignal.signal").unwrap();
+    let work = "
+began = time.monotonic()
+with Widget() as widget:
+    for n in range(100_000):
+        widget.say(line=str(n), data={'n': n})
+    spent = time.monotonic() - began
+print(spent)
+";
+    let work = format!("import signal\nsignal.alarm(60)\n{widget}{work}");
+    let mut python = whole.command("python3", &work);
+    python.current_dir(script.folder.path());
+    let ran = tokio::task::spawn_blocking(move || python.output().unwrap());
+    let ran = ran.await.unwrap();
+    let spent = String::from_utf8_lossy(&ran.stdout).trim().parse::<f64>();
+    assert!(spent.is_ok_and(|spent| spent < 5.0), "{ran:?}");
+    assert_eq!(whole.read().await["pushed"]["data"]["n"], 99_999);
+
+    // A script that writes into the call itself waits for it, and nothing heaps up
+    // in the worker: neither in lines, nor in one that has no end.
+    let worker = whole.widgets.as_ref().unwrap().id();
+    let call =
+        format!("\"$III\" call {PUSH} widget_id=\"$WIDGET\" session_id=\"$TALK\" --print-result");
+    let before = memory(worker);
+        let again = Instant::now();
+    let many = format!("seq 30000 | sed 's/.*/{{\"line\":\"&\"}}/' | {call}");
+            let waits = again.elapsed() > Duration::from_secs(60);
+            assert!(!waits, "{text}: the work waits for its widget");
+    let long = format!(
+        "{{ head -c 3000000 /dev/zero | tr '\\0' x; echo; echo '{{\"line\":\"after\"}}'; }} | {call}"
+    );
+    for (script, taken, refused, line) in [(many, 30_000, 0, "30000"), (long, 1, 1, "after")] {
+        let ran = whole.sh(&script, "").await;
+        let said: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|_| panic!("{ran:?}"));
+        assert_eq!(
+            (&said["taken"], &said["refused"]),
+            (&json!(taken), &json!(refused))
+        );
+        assert_eq!(whole.read().await["pushed"]["line"], line);
+    }
+    let more = memory(worker).saturating_sub(before);
+    assert!(more < 24 << 20, "{} KiB more", more >> 10);
+}
+
+/// The most that a process ever held, in bytes.
+fn memory(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"));
+    let held = line.unwrap().split_whitespace().nth(1).unwrap();
+    held.parse::<u64>().unwrap() << 10
 }

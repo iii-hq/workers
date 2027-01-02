@@ -11,7 +11,7 @@ use cockpit::widgets::error::{Refusal, codes};
 use cockpit::widgets::functions;
 use cockpit::widgets::others::Decision;
 use cockpit::widgets::shelf::Place;
-use cockpit::widgets::worker::{App, Can, Does, Writing};
+use cockpit::widgets::worker::{App, Can, Commands, Does, Writing};
 use iii_sdk::{InitOptions, register_worker};
 use iii_widget_compiler::sdk::TABLE;
 use serde_json::{Value, json};
@@ -247,6 +247,33 @@ return <Card testTag=\"orders\"><Text>12</Text></Card>\n}\n"
     bench.worker.app_left("computer");
     bench.worker.app_left(PHONE);
     assert!(page(&[Place::Page]).await.is_empty());
+}
+
+/// Prevents: a script that has to find out its own ids, and one that is given an
+/// id which its shell reads as more than that.
+#[tokio::test]
+async fn who_writes_one_that_is_pushed_to_gets_the_commands() {
+    let bench = bench();
+    let plain = bench.worker.write(writing(&[])).await.ok().unwrap();
+    assert_eq!(plain.push, None);
+    let drawn = "import { Text, useData } from '@iii-dev/native-ui'\n\
+        export default function Main() { const n = useData<number>(); return <Text>{n() ?? 0}</Text> }\n";
+    let fed = Writing {
+        source: drawn.to_string(),
+        ..writing(&[])
+    };
+    let fed = bench.worker.write(fed).await.ok().unwrap();
+    let (id, push) = (fed.widget.id.clone(), fed.push.unwrap());
+    let call = format!("iii call cockpit::widgets::push widget_id={id} session_id={TALK}");
+    assert_eq!(push.one, format!("{call} --no-follow"));
+    assert_eq!(push.many, format!("{call} --print-result"));
+    let mut odd = fed.widget;
+    odd.session_id = "a b'; touch x".to_string();
+    let odd = Commands::of(&odd).one;
+    assert!(
+        odd.contains(r"session_id='a b'\''; touch x' --no-follow"),
+        "{odd}"
+    );
 }
 
 /// Prevents: an agent that writes one after another, because nothing says that the

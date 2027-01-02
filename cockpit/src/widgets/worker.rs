@@ -79,7 +79,38 @@ pub struct Writing {
 pub struct Written {
     pub widget: Widget,
     pub can: Vec<Can>,
+    /// Of one that draws what is pushed to it.
+    pub push: Option<Commands>,
     pub warnings: Vec<String>,
+}
+
+/// The ways to push to a widget from a shell, with both ids written out: a script
+/// doesn't know its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Commands {
+    /// One state: add --json '{…}'.
+    pub one: String,
+    /// As many as there are, in one call: one state as JSON in each line of its stdin.
+    pub many: String,
+}
+
+impl Commands {
+    pub fn of(widget: &Widget) -> Commands {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-.:/".contains(c);
+        let word = |id: &str| match id.chars().all(plain) {
+            true => id.to_string(),
+            false => format!("'{}'", id.replace('\'', r"'\''")),
+        };
+        let call = format!(
+            "iii call cockpit::widgets::push widget_id={} session_id={}",
+            word(&widget.id),
+            word(&widget.session_id)
+        );
+        Commands {
+            one: format!("{call} --no-follow"),
+            many: format!("{call} --print-result"),
+        }
+    }
 }
 
 /// What a function in the lists of a widget does there.
@@ -392,6 +423,7 @@ which takes no touch. Unless they asked for a page, write it again with `places:
             ..draft
         };
         warnings.extend(self.too_new(catalog).or_else(|| self.no_page(&draft)));
+        let fed = draft.source.contains("useData");
         let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
         let Wrote { widget, gone, out } = wrote;
         self.went(&gone);
@@ -407,6 +439,7 @@ which takes no touch. Unless they asked for a page, write it again with `places:
         warnings.extend(why.map(str::to_string));
         Ok(Written {
             can: self.can(&widget, At::Chat).await,
+            push: fed.then(|| Commands::of(&widget)),
             widget,
             warnings,
         })
