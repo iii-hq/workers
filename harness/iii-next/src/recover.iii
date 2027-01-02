@@ -77,7 +77,9 @@ fn resume(t: Talk) throws Lost {
   if t.cut { add_message(t.session_id, "e_${t.turn_id}_transient_resume_${nth}", { role: "user", content: said(GO_ON), timestamp: now() }, { turn_id: t.turn_id, step: t.step }) }
   const at = now() + pause
   wake_at({ session_id: t.session_id, turn_id: t.turn_id, step: t.step + 1, depth: t.depth, at })
-  now_as(t, n => Some({ ..step_after(n), failure: None, cut: false, resumes: n.resumes + 1, resumes_in_all: nth, wakes_at: Some(at) }))?
+  const after = now_as(t, n => Some({ ..step_after(n), failure: None, cut: false, resumes: n.resumes + 1, resumes_in_all: nth, wakes_at: Some(at) }))?
+  // A stop that came just before this saw no pause to end.
+  if after.stopped { go_on(after, None) }
 }
 /// The model answered again.
 fn tell_recovered(t: Talk) {
