@@ -61,8 +61,7 @@ fn name_kept(a: Json, meta: Json, at: Int): Patch throws NotDescribed {
   let set: Json = {}
   let patch: Json = {}
   if text != old {
-    const was: Json[] = if old.trim() == "" { [] } else { [{ text: old, by: m.text_at("description_by").or("user"), at_ms: m.int_at("description_at_ms").or(meta.int_at("updated_at").or(0)) }] }
-    set = { description_by: "agent", description_at_ms: at, description_history: was.concat(m.items_at("description_history")).take(HISTORY_KEPT) }
+    set = noted_by_agent(meta, at)
     patch = patch.and("description", text)
   }
   if open && title != None {
@@ -71,6 +70,13 @@ fn name_kept(a: Json, meta: Json, at: Int): Patch throws NotDescribed {
   }
   const none: Json = {}
   return { patch: (if patch == none { None } else { Some(patch.and("set", set)) }), title_ignored: a.text_at("title") != None && (!open || title == None) }
+}
+/// What is noted beside a new description: that an agent wrote it, when, and the ones before it.
+fn noted_by_agent(meta: Json, at: Int): Json {
+  const m = meta.get("metadata").or({})
+  const old = meta.text_at("description").or("")
+  const was: Json[] = if old.trim() == "" { [] } else { [{ text: old, by: m.text_at("description_by").or("user"), at_ms: m.int_at("description_at_ms").or(meta.int_at("updated_at").or(0)) }] }
+  return { description_by: "agent", description_at_ms: at, description_history: was.concat(m.items_at("description_history")).take(HISTORY_KEPT) }
 }
 fn one_line(s: String): String = s.words().join(" ")
 /// On one line, and not longer than `most` characters.

@@ -1,14 +1,15 @@
 // What is said goes into session-manager, each entry under an id that follows from what it is. So writing it again changes nothing.
 
-type Row = { entry_id: String, message: Json?, custom: Json?, .. }
+type Row = { entry_id: String, message: Json?, custom: Json?, origin: Json?, .. }
 
 fn reply_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_assistant"
 fn result_id(turn_id: String, call_id: String): String = "e_${turn_id}_${call_id.url_encode()}"
 
 /// The conversation in its order, from the place that `start` names. All of it when there is no such place.
-fn rows_from(session_id: String, start: Json): Row[] {
+fn rows_from(session_id: String, start: Json? = None): Row[] {
   let all: Row[] = []
-  let ask: Json = { session_id, limit: 500, include_custom: true, start_at: start }
+  const first: Json = { session_id, limit: 500, include_custom: true }
+  let ask = first.also("start_at", start)
   while true {
     const page: Json = ask("session::messages", ask)
     all = all.concat(page.items_at("messages").map(m => m.read<Row>()).compact())

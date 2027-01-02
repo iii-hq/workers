@@ -69,6 +69,9 @@ No provider key or network access is required.
 | INT-059 | `todo-deny-removes-tool` | direct | a send that denies `harness::todo` is not offered it, its policy line ends "Deny-listed on top: harness::todo.", and a forged call is refused with `details.error: "policy_denied"` and stores no list |
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
+| INT-082 | `autocompact-project` | direct | with the global setting off, a conversation in a folder of a project whose size is 20k joins the project and compacts at the end of the turn that billed 21k input tokens; the record, the start notice and the status name the project's rule |
+| INT-083 | `conversation-title` | direct | after the first turn of a conversation with a client's provisional title, one `router::complete` on the turn's model reads the first message and the reply, and its title and description are written with the harness's marks |
+| INT-084 | `exact-token-counts` | direct | the step after the first shows the provider's counts in the context snapshot: the billed input as the total, the system prompt and the functions as `router::count_tokens` counts them (each once), and the messages as the rest |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -89,7 +92,9 @@ compiler.
 Two builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
-does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
+does not run (INT-048's `tmux::accounts::list`), or with what follows from the
+call's payload (`stand_in_answering`, INT-084's `router::count_tokens`); the
+run's evidence has the calls. A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`).
 

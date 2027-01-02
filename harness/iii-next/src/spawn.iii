@@ -114,7 +114,7 @@ fn belongs(id: String, parent: String, in_turn: Bool): Bool throws SendError {
 fn marks(parent_id: String?, parent: Talk?, display: Display?): Json {
   const m: Json = {}
   const shown: Json? = display.map(d => { name: d.name.trim().take(48), icon: d.icon, color: d.color })
-  return m.also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("subagent_display", shown)
+  return m.also("project_id", parent_id.then(p => about_of(p)).then(m => m.text_at("metadata.project_id"))).also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("subagent_display", shown)
 }
 /// A child works within what its parent may do. It looks up the functions it is given, and does not lead others unless it was started for that.
 fn child_options(o: SpawnOptions, parent: Talk?): SendOptions {

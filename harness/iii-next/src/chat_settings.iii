@@ -20,6 +20,8 @@ fn refusal(code: String, message: String, more: Json): SettingError {
   return NotSet { refusal: more.over(j).text() }
 }
 
+/// The chat settings changed.
+export event on_chat_settings_changed as "chat-settings::on-changed"(settings: ChatSettings)
 /// Internal control-plane: read the chat settings.
 export fn chat_settings_get as "chat-settings::get"(): ChatSettings metadata { internal: true } = settings_now(stored(CHAT_ENTRY))
 /// Internal control-plane: change the chat settings that the patch names, and give them all.
@@ -55,7 +57,9 @@ export fn chat_settings_set as "chat-settings::set"(
     for _ in 0..100 { if autocompact_now() == kept_autocompact(own) && agents_describe() == own.bool_at("descriptions.agent_writes").or(true) { break } else { sleep(20) } }
   }
   if chat != clients { store(CHAT_ENTRY, chat) }
-  return { settings: settings_now(chat) }
+  const settings = settings_now(chat)
+  if own != mine || chat != clients { on_chat_settings_changed(settings) }
+  return { settings }
 }
 fn settings_now(chat: Json): ChatSettings = ChatSettings {
   descriptions: config.descriptions.or(DescriptionsConfig {}), autocompact: config.autocompact.or(AutocompactConfig {}),

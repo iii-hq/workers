@@ -603,6 +603,7 @@ mod tests {
             tree_statuses: Vec::new(),
             router_evidence: Value::Null,
             meta_updates: Vec::new(),
+            stand_in_calls: Vec::new(),
         }
     }
 

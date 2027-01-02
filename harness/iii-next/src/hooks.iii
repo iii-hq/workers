@@ -155,7 +155,7 @@ fn hooked_reply(t: Talk): Reply {
   }
   const reply = generate(t, r)
   reply.message ?> { Some(m) => { hear("post_generate", t, { generated: { message: m } }) }, None => {} }
-  const context = snapshot_of(t, window, r.fit, reply.message.then(m => m.get("usage")))
+  const context = exact(snapshot_of(t, window, r.fit, reply.message.then(m => m.get("usage"))), r.system_prompt, r.tools)
   show_context(context)
   note_model(context)
   return { ..reply, context, no_inline: gives_up_inline(r.fit) }

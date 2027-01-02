@@ -50,6 +50,10 @@ pub struct ScenarioFixture {
     /// session the run does not track — a side chat the Console opened and
     /// sent in (UI-007), whose completion reaches no observer of the run.
     pub await_generations: bool,
+    /// After every terminal turn arrived, await a `session::on-meta-updated`
+    /// of the run's session that contains this: work the harness does on the
+    /// conversation after its turn (its title), which seeds no turn.
+    pub await_meta_update: Option<serde_json::Value>,
     /// Session-trace-count override for the floor. `None` keeps the driver
     /// formula. Needed when probe actions trip CALL-mode reactions, which
     /// dispatch a function without seeding any session turn — no extra trace
@@ -74,12 +78,20 @@ pub struct ScenarioFixture {
 }
 
 /// A function of a worker the stack does not run (the tmux worker's
-/// `tmux::accounts::list`), registered by the probe: every call answers
-/// `response`.
+/// `tmux::accounts::list`), registered by the probe. The run's evidence has
+/// every call (`RunEvidence::stand_in_calls`).
 #[derive(Debug, Clone)]
 pub struct StandInFunction {
     pub function_id: String,
-    pub response: serde_json::Value,
+    pub answer: StandInAnswer,
+}
+
+#[derive(Debug, Clone)]
+pub enum StandInAnswer {
+    /// Every call answers this.
+    Fixed(serde_json::Value),
+    /// What a call answers follows from its payload.
+    Of(fn(&serde_json::Value) -> serde_json::Value),
 }
 
 /// A call made before the send (`harness::projects::create`), so the send's

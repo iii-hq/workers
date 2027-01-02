@@ -180,6 +180,22 @@ impl ScenarioRunner<'_> {
             }
         }
 
+        // What the harness does on the conversation after its turn (its title)
+        // completes nothing: the metadata update is its only milestone.
+        if let Some(expected) = &self.fixture.await_meta_update
+            && let Err(error) = services
+                .probe()
+                .wait_for_meta_update(expected, deadline)
+                .await
+        {
+            active.timed_out = true;
+            tracing::error!(
+                target: "harness_integration::scenario",
+                "await timed out waiting for the metadata update {expected}: {error:#}"
+            );
+            return Ok(());
+        }
+
         // A turn in an untracked session (a side chat the Console opened and
         // sent in) has no completion here: the router's count is its only
         // milestone. In the playground this holds the run open until the
