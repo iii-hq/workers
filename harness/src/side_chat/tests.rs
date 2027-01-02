@@ -577,6 +577,8 @@ impl Fake {
                 }
                 if request["function_id"] == RESTARTS {
                     _ = socket.close(None).await;
+                    // As an engine that stops: who is connected reads the end.
+                    _ = tokio::io::AsyncWriteExt::shutdown(socket.get_mut()).await;
                     let tcp = loop {
                         let (tcp, _) = listener.accept().await.unwrap();
                         // The SDK's traces have a connection of their own.
