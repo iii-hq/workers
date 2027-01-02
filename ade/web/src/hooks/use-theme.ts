@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { changeColorsAtOnce } from '@/lib/at-once'
 
 /** The theme a surface renders in: what `html[data-theme]` says. */
 export type Theme = 'light' | 'dark'
@@ -48,9 +49,11 @@ export function readThemePreference(): ThemePreference {
 export function applyDocumentTheme(theme: Theme): void {
   const root = document.documentElement
   const color = THEME_COLORS[theme]
-  root.dataset.theme = theme
-  root.style.colorScheme = theme
-  root.style.backgroundColor = color
+  changeColorsAtOnce(() => {
+    root.dataset.theme = theme
+    root.style.colorScheme = theme
+    root.style.backgroundColor = color
+  })
   document
     .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     ?.setAttribute('content', CHROME_COLORS[theme])
