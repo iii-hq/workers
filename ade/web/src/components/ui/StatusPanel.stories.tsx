@@ -5,6 +5,7 @@ import {
   TriangleAlert,
 } from '@iii-workers/icons'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { Button } from '@/components/shadcn/button'
 import { StatusPanel } from './StatusPanel'
 
 const meta = {
@@ -56,6 +57,22 @@ export const Alert: Story = {
     icon: <CircleAlert size={18} />,
     headline: 'Worker crashed',
     detail: 'browser exited with code 137 (out of memory).',
+  },
+}
+
+/** The colour is on the icon alone, with the choices underneath. */
+export const QuietWithChoices: Story = {
+  args: {
+    variant: 'alert',
+    quiet: true,
+    icon: <CircleAlert size={18} />,
+    headline: 'Setup needs you',
+    detail: 'Something stopped setup before a model connected.',
+    children: (
+      <Button size="sm" className="self-start">
+        Open setup
+      </Button>
+    ),
   },
 }
 

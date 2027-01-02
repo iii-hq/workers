@@ -30,6 +30,7 @@ import {
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   deleteSavedFolder,
@@ -598,10 +599,12 @@ export function DirectoryPicker({
       : emptyLabel
 
   const validationError = error ? (
-    <div className="mb-2 flex items-start gap-2 rounded-md bg-warn-muted px-3 py-2 font-inter text-base text-warn md:text-xs">
-      <AlertCircle className="size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
-    </div>
+    <StatusPanel
+      variant="warn"
+      icon={<AlertCircle size={18} />}
+      headline={error}
+      className="mb-2"
+    />
   ) : null
 
   if (locked && !embedded) {
@@ -776,12 +779,11 @@ export function DirectoryPicker({
                 Loading worktrees…
               </div>
             ) : wtError ? (
-              <div className="flex items-start gap-2 rounded-md bg-warn-muted px-3 py-3 font-inter text-base text-warn md:text-xs">
-                <AlertCircle className="size-4 shrink-0" aria-hidden />
-                <span className="min-w-0 [overflow-wrap:anywhere]">
-                  {wtError}
-                </span>
-              </div>
+              <StatusPanel
+                variant="warn"
+                icon={<AlertCircle size={18} />}
+                headline={wtError}
+              />
             ) : filteredWorktrees.length > 0 ? (
               filteredWorktrees.map((wt) => {
                 const tone = lifecycleTone(wt.lifecycle)

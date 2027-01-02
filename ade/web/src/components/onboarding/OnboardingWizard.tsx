@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
@@ -908,30 +909,35 @@ function FailedKitsNotice({
     <div
       role="status"
       aria-live="polite"
-      className="flex w-full flex-col gap-2 rounded-xl border border-alert/30 bg-alert-muted px-3.5 py-3 font-sans text-sm leading-5 text-ink shadow-floating"
+      className="flex w-full flex-col gap-2"
     >
       {kits.map((install) => (
-        <div key={install.kit} className="flex items-start gap-3">
-          <span className="min-w-0 flex-1 text-pretty">
-            The {install.kit} kit could not be installed
-            {install.message ? `: ${install.message}` : '.'}
-          </span>
-          <SharedButton
-            variant="ghost"
-            size="xs"
-            onClick={() => onRetry(install.kit)}
-          >
-            Try again
-          </SharedButton>
-          <IconButton
-            label={`Dismiss the ${install.kit} kit notice`}
-            tooltip="Dismiss"
-            size="xs"
-            onClick={() => onDismiss(install.kit)}
-          >
-            <X className="size-4" aria-hidden />
-          </IconButton>
-        </div>
+        <StatusPanel
+          key={install.kit}
+          variant="alert"
+          headline={`The ${install.kit} kit could not be installed`}
+          detail={install.message}
+          floating
+          action={
+            <>
+              <SharedButton
+                variant="ghost"
+                size="xs"
+                onClick={() => onRetry(install.kit)}
+              >
+                Try again
+              </SharedButton>
+              <IconButton
+                label={`Dismiss the ${install.kit} kit notice`}
+                tooltip="Dismiss"
+                size="xs"
+                onClick={() => onDismiss(install.kit)}
+              >
+                <X className="size-4" aria-hidden />
+              </IconButton>
+            </>
+          }
+        />
       ))}
     </div>
   )

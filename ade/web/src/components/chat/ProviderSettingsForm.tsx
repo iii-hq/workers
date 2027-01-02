@@ -291,6 +291,7 @@ export function ProviderSettingsForm({
               </label>
               {hasSystemPrompt ? (
                 <textarea
+                  aria-label="Custom system prompt"
                   value={stringValue(current.system_prompt)}
                   onChange={(event) =>
                     patch('system_prompt', event.currentTarget.value)

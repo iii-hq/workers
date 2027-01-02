@@ -9,6 +9,7 @@ import {
 import { Skeleton } from '@/components/shadcn/skeleton'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { getMemory, type MemoryItem } from '@/lib/memory'
 import { cn } from '@/lib/utils'
@@ -243,17 +244,16 @@ function MemoryChipBody({
   }
   if (load.state !== 'done') {
     return (
-      <div
+      <StatusPanel
         role="alert"
-        className="flex items-center justify-between gap-3 rounded-lg bg-alert-muted py-1.5 pr-1.5 pl-3"
-      >
-        <p className="font-sans text-xs text-alert">
-          Could not load the memories.
-        </p>
-        <Button variant="ghost" size="xs" onClick={retry}>
-          Retry
-        </Button>
-      </div>
+        variant="alert"
+        headline="Could not load the memories."
+        action={
+          <Button variant="ghost" size="xs" onClick={retry}>
+            Retry
+          </Button>
+        }
+      />
     )
   }
   if (load.memories.length === 0) {

@@ -14,6 +14,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { KeyHint } from '@/components/ui/KeyHint'
 import { MiddleTruncatePath } from '@/components/ui/MiddleTruncatePath'
 import { Pressable } from '@/components/ui/Pressable'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { tildePath } from '@/lib/backend/projects'
 import { getIiiClient } from '@/lib/iii-client'
 import { cn } from '@/lib/utils'
@@ -418,16 +419,13 @@ export function FolderBrowser({
       </div>
 
       {banner ? (
-        <div
+        <StatusPanel
           role="alert"
-          className={cn(
-            'mx-4 mb-3 flex shrink-0 items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive',
-            wide ? 'text-xs' : 'text-sm',
-          )}
-        >
-          <AlertCircle className="mt-px size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{banner}</span>
-        </div>
+          variant="alert"
+          icon={<AlertCircle size={18} />}
+          headline={banner}
+          className="mx-4 mb-3 shrink-0"
+        />
       ) : null}
 
       <div

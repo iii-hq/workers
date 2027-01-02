@@ -8,6 +8,7 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Pressable } from '@/components/ui/Pressable'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { getDefaultBackend } from '@/lib/backend'
 import {
   type ClaudeAccounts,
@@ -70,26 +71,15 @@ export function SuggestionCard({
   const signIn = !to.signedIn
   const isMostRoom = mostRoom(claude, s.from)?.id === to.id
   return (
-    <div
+    <StatusPanel
       role="status"
       data-suggestion={s.id}
-      className="flex flex-col gap-2 rounded-lg bg-warn-muted px-3 py-2.5"
+      variant="warn"
+      icon={<TriangleAlert size={18} />}
+      headline={suggestionTitle(data.account(s.from), s.from, s.reason)}
+      detail={suggestionBody(to, s.to, isMostRoom, s.following, true)}
     >
-      <div className="flex gap-2">
-        <TriangleAlert
-          aria-hidden
-          className="mt-px size-4 shrink-0 text-warn"
-        />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <p className="text-body font-semibold text-ink">
-            {suggestionTitle(data.account(s.from), s.from, s.reason)}
-          </p>
-          <p className="text-xs text-ink-faint">
-            {suggestionBody(to, s.to, isMostRoom, s.following, true)}
-          </p>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 pl-6">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
           data-suggestion-use={to.id}
@@ -112,7 +102,7 @@ export function SuggestionCard({
           {NOT_NOW}
         </Button>
       </div>
-    </div>
+    </StatusPanel>
   )
 }
 
