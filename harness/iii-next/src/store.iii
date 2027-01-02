@@ -1,8 +1,8 @@
-// What the harness keeps for itself. Its scopes are claimed from `state`: nobody else reads or writes them with `state::*`, and no event
+// What the harness keeps for itself. Only `harness_context` is for others to read and observe. The other scopes are claimed from `state`: nobody else reads or writes them with `state::*`, and no event
 // tells of them. An agent does not reach the accessors either, see `private_to`.
 
 const OURS = "harness"
-const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS]
+const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS, ALARMS, WATCHED, LOG, MODELS]
 
 fn claim_scopes() {
   call("state::claim-namespace", { functions_prefix: OURS, scopes: SCOPES }) with { timeout: 5000 } ?> {
@@ -14,11 +14,11 @@ fn claim_scopes() {
 /// The harness's own writes say the same when they are said twice. So while the engine or a worker comes back, they are said again.
 const COMING_BACK = 120000
 const BACK_SOON = ["engine_lost", "not_connected", "function_not_found", "TIMEOUT"]
-fn ask(id: String, input: Json, within: Int = 5000): Json {
+fn ask(id: String, input: Json, within: Int = 5000, trace: String? = None): Json {
   const since = uptime()
   let pause = 50
   while true {
-    call(id, input) with { timeout: within } ?> {
+    call(id, input) with { timeout: within, trace: trace.or("") } ?> {
       Ok(v) => { return v }
       Err(e) if BACK_SOON.contains(e.code) && uptime() - since < COMING_BACK => {
         // A `state` that is new, or that keeps nothing when it ends, does not know of the claim.

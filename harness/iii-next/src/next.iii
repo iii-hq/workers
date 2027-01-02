@@ -7,11 +7,15 @@ enum Do {
   /// This step has its reply: go on with the next.
   Advance
   Generate
+  /// The provider failed, and may not the next time.
+  Resume
   /// Calls that can run side by side.
   Run(Call[])
   /// A call is over: what came of it goes into the conversation.
   Note { call: Call, came: Came }
   Close { call: Call, how: How }
+  /// The reply is there, and the conversation has become too large.
+  Compact
   /// A call is held, and whoever settles it goes on.
   Wait
   End(Status)
@@ -34,11 +38,13 @@ fn next(t: Talk): Do {
     if c.stage == Began && !c.again { return Close { call: c, how: Interrupted } }
     return Run(ready)
   }
+  // A stop ends only the compaction: the reply was there before.
+  if t.compacting != None { return Compact }
   // What came before the stop is written down and gets no answer. What came after it gets a turn of its own.
   if t.stopped { return if t.inbox.any(a => !a.after_stop) { Take } else { End(Cancelled) } }
-  if t.failure != None { return End(Failed) }
+  if t.failure != None { return if can_resume(t) { Resume } else { End(Failed) } }
   if !t.inbox.is_empty() { return Take }
   // A question ends the turn. When another call was held meanwhile, the model hears first what came of it.
-  if t.answered || t.replied && t.asked != None && !t.calls.any(c => c.hold != None) { return End(Completed) }
+  if t.answered || t.replied && t.asked != None && !t.calls.any(c => c.hold != None) { return if is_due(t) { Compact } else { End(Completed) } }
   return if t.replied { Advance } else { Generate }
 }

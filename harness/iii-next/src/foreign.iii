@@ -116,7 +116,7 @@ fn withdraw_cards(session_id: String, turn_id: String, reason: String) {
 
 const DELIVERY = 10000
 /// Gives an answer to the worker of the other harness. Who answered does it, and after a crash the clock.
-fn deliver(session_id: String, question_id: String) execution { in_order } {
+fn hand_over(session_id: String, question_id: String) execution { in_order } {
   const a = load(session_id).then(t => t.cards.find(a => a.question_id == question_id && a.state == Answering)) ?> { Some(a) => a, None => { return } }
   const to = "${a.deliver_to.or("")}::harness::answer"
   const left = a.outcome == Some("dismissed")

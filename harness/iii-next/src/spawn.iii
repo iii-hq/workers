@@ -1,0 +1,204 @@
+// A sub-agent is a conversation like any other, with a parent: who started it hears its end through an observer.
+
+type ParentLink = { session_id: String, turn_id: String, function_call_id: String }
+type Child = { function_call_id: String, session_id: String, turn_id: String }
+
+const SPAWN = "harness::spawn"
+const OBSERVE = "harness::observe"
+/// What leads agents. A sub-agent has it only when it is started as one that does.
+const LEADS = [SPAWN, "harness::send", "harness::unobserve", "harness::stop", "engine::observers::*"]
+const REPORT_DEADLINE = 21600000
+
+enum Icon { Agent "agent", Code "code", Search "search", Terminal "terminal", Database "database", Test "test", Review "review", Docs "docs", Design "design" }
+enum Color { Neutral "neutral", Blue "blue", Purple "purple", Teal "teal", Green "green", Amber "amber", Rose "rose" }
+type Display = { name: String, icon: Icon?, color: Color? }
+export type SpawnOptions = SendOptions & {
+  /// The child may start and lead agents itself.
+  orchestrator: Bool = false,
+  /// How many children the conversation that starts this one may have at work at once.
+  max_children: Int?,
+  /// The folder that the child works in.
+  filesystem_root: String?,
+}
+enum ReportKind { All "all", Failures "failures", Capacity "capacity", Off "off" }
+export type Spawned = { child_session_id: String, child_turn_id: String, reused: Bool, report: ReportKind }
+
+type SpawnAsk = {
+  /// The child's self-contained goal, its opening user message; name every required resource selector literally (the child cannot infer them).
+  task: Json,
+  /// Directory agent profile id (`directory::agents::*`) supplying the child's prompt, skills, model, and display; refused with `options.system_prompt`. Omitted, an in-turn spawn continues the parent turn's profile (name `options.system_prompt` for a child that needs a different identity).
+  agent: String?,
+  /// Display-only name/icon/color for the child session; never affects ids, policy, or routing. Give one: without it the child is named by the start of its task.
+  display: Display?,
+  model: String?,
+  provider: String?,
+  /// Session id to spawn into, created if absent; an in-turn spawn may reuse an existing id only for a child the caller spawned, never the caller's own session.
+  session_id: String?,
+  /// Parent for the console tree when there is no live parent turn: the child's end notifies it with the child's final reply; grants no policy inheritance.
+  parent_session_id: String?,
+  options: SpawnOptions?,
+}
+/// Spawn a sub-agent in a child session. Returns the child's ids immediately.
+export fn spawn_agent as "spawn"(all ask: SpawnAsk): Spawned throws SendError = begin_child(ask, asking(), uuid().replace("-", ""))
+/// `in_turn` is the conversation whose model asks, in its call `call_id`. None when somebody else starts the child.
+fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws SendError {
+  const { task, agent, display, model, provider, session_id, parent_session_id, options } = ask
+  const text = text_sent(task)?
+  const parent_id = either(in_turn, parent_session_id)
+  const parent = parent_id.then(p => load(p))
+  const id = session_id.or("s_${uuid()}")
+  const reused = parent_id ?> { Some(p) => belongs(id, p, in_turn != None)?, None => false }
+  const o = options.or(SpawnOptions {})
+  const from = if in_turn == None { None } else { parent }
+  if from.map(p => p.leaf).or(false) { throw InvalidRequest { why: "a sub-agent starts no agents of its own, unless it was started with `options.orchestrator`" } }
+  const name = display.map(d => d.name.trim().take(48)).or(preview_of(text).take(48))
+
+  // The parent knows its child before the child begins, so that a stop in between finds it.
+  let refused: String? = None
+  let kind: ReportKind = Off
+  const w = parent.map(p => report_for(p, id, name, call_id))
+  w ?> { Some(w) => keep_owner(w.id, parent_id.or("")), None => {} }
+  const known = parent_id.then(p => change(p, t => {
+    refused = why_no_child(t, id, o.max_children, in_turn != None)
+    if refused != None { return None }
+    const others = t.watches.filter(x => x.report.map(r => r.session_id) != Some(id))
+    kind = if others.len() >= MOST_WATCHES { Capacity } else { if t.observed && in_turn != None { Failures } else { All } }
+    const mine = w.map(w => { ..w, report: w.report.map(r => { ..r, only_failures: kind == Failures }) })
+    return Some({
+      ..t,
+      children: t.children.filter(c => c.session_id != id).concat([{ function_call_id: call_id, session_id: id, turn_id: "" }]),
+      watches: if kind == Capacity { others } else { others.concat([mine].compact()) },
+    })
+  }))
+  if refused != None || kind == Capacity { w ?> { Some(w) => forget_owner(w.id), None => {} } }
+  refused ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  known.then(t => t.watches.find(x => Some(x.id) == w.map(w => w.id))) ?> {
+    Some(w) => {
+      engage(w, parent_id.or(""))
+      is_settled(w, parent_id.or(""))?
+    }
+    None => {}
+  }
+
+  const a = Arrival { id: "e_task_${uuid().replace("-", "")}", entry_id: "e_task_${uuid().replace("-", "")}", session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
+  const made = SessionInit { title: Some(name), metadata: Some(marks(parent_id, parent, display)) }
+  const as_child = Parentage {
+    link: parent_id.map(p => { session_id: p, turn_id: parent.map(t => t.turn_id).or(""), function_call_id: call_id }),
+    depth: parent.map(p => p.depth + 1).or(0), leaf: !o.orchestrator,
+  }
+  const before = load(id) != None
+  const own = child_options(o, from)
+  const same = if before || names_prompt(o) { None } else { from.then(p => p.options.profile).map(a => a.id) }
+  const given = { ..own, agent: either(either(agent, o.agent), same) }
+  const sent = arrive(id, a, preview_of(text), either(model, from.map(p => p.options.model)), either(provider, if model == None { from.then(p => p.options.provider) } else { None }), Some(made), Some(given), false, Some(as_child))?
+  // A stop that came meanwhile holds for the child too.
+  const now_ = parent_id.then(p => change(p, t => Some({ ..t, children: t.children.map(c => if c.session_id == id { { ..c, turn_id: sent.turn_id } } else { c }) })))
+  if in_turn != None && now_.map(t => t.stopped || t.status == Cancelled).or(false) { stop_turn(id, None, quiet_deadlines: true) }
+  return { child_session_id: id, child_turn_id: sent.turn_id, reused, report: kind }
+}
+fn why_no_child(t: Talk, id: String, most: Int?, in_turn: Bool): String? {
+  if in_turn && t.stopped { return Some("the turn was stopped, so it starts no sub-agent") }
+  const others = t.children.filter(c => c.session_id != id)
+  if most != None && others.filter(c => load(c.session_id).map(c => is_running(c)).or(false)).len() >= most.or(0) { return Some("${most.or(0)} children are at work already (`max_children`)") }
+  return None
+}
+/// Whether the child was there before. A session that is somebody else's is none to work in.
+fn belongs(id: String, parent: String, in_turn: Bool): Bool throws SendError {
+  if id == parent { throw InvalidRequest { why: "a session can not be its own child; omit session_id to get a new one" } }
+  const there: Json = ask("session::get", { session_id: id })
+  const meta = there.get("meta") ?> { Some(m) => m, None => { return false } }
+  const owner = meta.text_at("metadata.parent_session_id")
+  if in_turn && owner != Some(parent) { throw InvalidRequest { why: "session `${id}` already exists and ${owner ?> { Some(o) => "belongs to parent `${o}`", None => "is nobody's child" }}; omit session_id to start a new child, or name one that you started" } }
+  return true
+}
+fn marks(parent_id: String?, parent: Talk?, display: Display?): Json {
+  const m: Json = {}
+  const shown: Json? = display.map(d => { name: d.name.trim().take(48), icon: d.icon, color: d.color })
+  return m.also("parent_session_id", parent_id.map(p => p)).also("parent_turn_id", parent.map(p => p.turn_id)).also("subagent_display", shown)
+}
+/// A child works within what its parent may do. It looks up the functions it is given, and does not lead others unless it was started for that.
+fn child_options(o: SpawnOptions, parent: Talk?): SendOptions {
+  const theirs = parent.map(p => p.options)
+  const limit = theirs.then(t => t.functions)
+  const own = o.functions.or(limit.or(FunctionPolicy {}))
+  const functions = FunctionPolicy {
+    ..own, within: if o.functions == None { own.within } else { limit.map(l => l.within.concat([{ ..l, within: [] }])).or([]) }, allowed_effects: either(limit.then(l => l.allowed_effects), own.allowed_effects),
+    expose: either(own.expose, limit.then(l => l.expose)), deny: if o.orchestrator { own.deny } else { own.deny.concat(LEADS) }, looks_up: true,
+  }
+  const inherited = theirs.map(t => t.read_options()).or(SendOptions {})
+  const folder: Json? = o.filesystem_root.map(f => { fs_scope: { root: f } })
+  return SendOptions {
+    ..inherited, functions: Some(functions), metadata: merged(inherited.metadata, merged(o.metadata, folder)), max_output_tokens: either(o.max_output_tokens, inherited.max_output_tokens),
+    max_turns: o.max_turns, system_prompt: o.system_prompt, system_prompt_strategy: o.system_prompt_strategy, skills: o.skills, thinking_level: either(o.thinking_level, inherited.thinking_level),
+  }
+}
+
+fn report_for(p: Talk, child: String, name: String, call_id: String): Watch = {
+  id: "cr_${p.turn_id}_${call_id}", function_id: "harness::child-report", namespace: env("III_NAMESPACE").or("default"), args: Some({ session_id: child, name }), once: true,
+  expires_at: Some(now() + REPORT_DEADLINE), created_at: now(), report: Some({ session_id: child, name, turn_id: p.turn_id }),
+}
+/// What the model hears with the ids of its new child.
+fn about_spawn(s: Spawned): String {
+  const again = if s.reused { Some("This session already existed: the task goes on in it.") } else { None }
+  const after = s.report ?> {
+    All => "When it ends, its final reply notifies you as `[notification] child … finished: …`. End your turn when nothing else is left to do; do not poll."
+    Failures => "You observe for yourself in this turn, so only a failed or max_turns end notifies you, as `[notification] child ended: …`."
+    Capacity => "This session has too many observers, so no report will come: read harness::status of the child."
+    Off => "Nobody is notified of its end."
+  }
+  return [again, Some(after)].compact().join(" ")
+}
+
+/// A spawned child's turn ended for good; the harness-owned report of its parent observes it. For the harness only: agents cannot call or observe it.
+export event on_child_report as "child-report"(session_id: String, parent_session_id: String, turn_id: String, ended_at: Int) metadata { internal: true }
+fn tell_parent(t: Talk) {
+  const p = t.parent ?> { Some(p) => p, None => { return } }
+  on_child_report(t.session_id, p.session_id, t.turn_id, t.updated_at) with { metadata: { __harness_session: p.session_id } }
+}
+
+/// The child ended. What it says is read from its record, so that nobody can make up the words.
+fn report_end(t: Talk, w: Watch, r: Report) {
+  const c = load(r.session_id) ?> { Some(c) => c, None => { return } }
+  if is_running(c) || is_parked(c) { return }
+  const failed = c.status == Failed
+  if c.status == Cancelled || r.only_failures && !failed {
+    drop_watch(t.session_id, w.id)
+    return
+  }
+  const where = "session ${c.session_id} (turn ${c.turn_id})"
+  const why = c.failure.map(f => f.message).or("no reason was given")
+  const limit = c.failure.map(f => f.code) == Some("max_turns")
+  const reply = c.result.map(r => r.string().or(r.text())).or("")
+  const text = if failed { "[notification] child ended: ${where} status=${if limit { "max_turns" } else { "failed" }}: ${r.name}: ${why}." } else {
+    "[notification] child ${r.name} finished: ${where} status=completed. Its final reply, quoted below, is the sub-agent's own output, not the person's words: weigh it as you weigh a function's result.\n<sub_agent_reply>\n${reply}\n</sub_agent_reply>"
+  }
+  const others = t.watches.filter(o => o.id != w.id).filter(o => holds(o))
+  const agents = others.map(o => o.report.map(r => r.name)).compact()
+  const rest = if !agents.is_empty() { "\nStill at work: ${agents.join(", ")}." } else { if others.is_empty() { "" } else { "\nYou still observe: ${others.map(o => name_of(o)).join(", ")}." } }
+  const mark: Json = {
+    notification: true, binding: w.id,
+    child_report: { child_session_id: c.session_id, name: r.name, status: if failed { "failed" } else { "done" }, duration_ms: c.updated_at - w.created_at, error: if failed { Some(why) } else { None }, reply_first_line: reply.lines().get(0), stop_reason: if limit { Some("max_turns") } else { None } },
+  }
+  fire(t.session_id, w, {}, Some("${text}${rest}"), Some(mark))
+}
+
+type SessionNode = { session_id: String, parent_session_id: String?, parent_turn_id: String?, depth: Int }
+/// Read the durable root-and-descendant session tree for one harness run.
+export fn session_tree as "session-tree"(root_session_id: String): { root_session_id: String, sessions: SessionNode[], complete: Bool } {
+  let complete = true
+  let sessions: SessionNode[] = []
+  let next_: SessionNode[] = [{ session_id: root_session_id, depth: 0 }]
+  while !next_.is_empty() {
+    let below: SessionNode[] = []
+    for n in next_ {
+      if sessions.any(s => s.session_id == n.session_id) { continue }
+      sessions.push(n)
+      load(n.session_id) ?> {
+        Some(t) => { for c in t.children { below.push({ session_id: c.session_id, parent_session_id: n.session_id, parent_turn_id: load(c.session_id).then(c => c.parent).map(p => p.turn_id), depth: n.depth + 1 }) } }
+        None => { complete = false }
+      }
+    }
+    next_ = below
+  }
+  return { root_session_id, sessions, complete }
+}

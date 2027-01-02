@@ -1,0 +1,193 @@
+// Files that are attached to a message. The model gets a note for each, which says how to read it, and reads the name of the file where
+// the text has its token, `@attachment(id="a_1")`.
+
+/// A file by the name that the model knows it by. Later messages can name it too.
+type NamedFile = { attachment_id: String, name: String }
+type Token = { start: Int, end: Int, id: String }
+/// So many bytes of ids and names are remembered. The oldest go first.
+const NAMES_KEPT = 16384
+
+fn is_kind(b: Json, kind: String): Bool = b.text_at("type") == Some(kind)
+fn id_of(b: Json): String = b.text_at("attachment_id").or("")
+fn files_in(content: Json[]): NamedFile[] = content.filter(b => is_kind(b, "file")).map(b => { attachment_id: id_of(b), name: b.text_at("name").or("") })
+
+/// A message as the model reads it, after messages with the files `earlier`.
+fn as_read(m: Json, session_id: String, earlier: NamedFile[]): Json {
+  const content = m.items_at("content")
+  const by_person = m.text_at("role") == Some("user")
+  const files = files_in(content)
+  const named_ = if by_person { content.filter(b => is_kind(b, "text")).flat_map(b => tokens_in(b.text_at("text").or("")).map(t => t.id)) } else { [] }
+  const pictures = content.filter(b => is_kind(b, "image"))
+  if files.is_empty() && named_.is_empty() && pictures.all(p => p.get("attachment_id") == None) { return m }
+  // Once the text names a file of this message, each picture stands right behind its own note.
+  const placed = files.any(f => named_.contains(f.attachment_id))
+  let out: Json[] = []
+  let number = 0
+  for b in content {
+    if is_kind(b, "text") && !named_.is_empty() { out.push(b.and("text", with_names(b.text_at("text").or(""), files, earlier))); continue }
+    if is_kind(b, "file") {
+      const pictured = pictures.any(p => id_of(p) == id_of(b))
+      if !(placed && pictured) { out.push(note(b, session_id, if pictured { "The picture is in this message" } else { "" })) }
+      continue
+    }
+    if !is_kind(b, "image") { out.push(b); continue }
+    number += 1
+    if placed && id_of(b) != "" {
+      const which = if pictures.len() == 1 { "The picture is in this message" } else { "The picture is number ${number} of the ${pictures.len()} in this message" }
+      const file = content.find(f => is_kind(f, "file") && id_of(f) == id_of(b))
+      out.push(file ?> { Some(f) => note(f, session_id, which), None => said("<attachment id=\"${id_of(b).html_escape()}\" mime=\"${b.text_at("mime").or("").html_escape()}\">\n${which}\n</attachment>").items()[0] })
+    }
+    out.push(b.without("attachment_id"))
+  }
+  return m.and("content", out)
+}
+fn attribute(f: Json, name: String): String = f.text_at(name).or("").html_escape()
+fn note(f: Json, session_id: String, picture: String): Json {
+  const sid: Json = session_id
+  const id: Json = id_of(f)
+  const how = if picture == "" { "Read it" } else { "${picture}; read the file" }
+  return { "type": "text", text: "<attachment id=\"${attribute(f, "attachment_id")}\" name=\"${attribute(f, "name")}\" mime=\"${attribute(f, "mime")}\" size=\"${f.int_at("size").or(0)}\">\n${how} with session::read-attachment {\"session_id\":${sid.text()},\"attachment_id\":${id.text()}}\n</attachment>" }
+}
+/// The files that later messages can name. One that is sent again counts as the last.
+fn with_files(known: NamedFile[], m: Json): NamedFile[] {
+  if m.text_at("role") != Some("user") { return known }
+  const new = files_in(m.items_at("content"))
+  if new.is_empty() { return known }
+  let all = known.filter(k => !new.any(n => n.attachment_id == k.attachment_id)).concat(new)
+  let size = all.map(f => f.attachment_id.len() + f.name.len()).sum()
+  while size > NAMES_KEPT {
+    const gone = all.remove(0)
+    size -= gone.attachment_id.len() + gone.name.len()
+  }
+  return all
+}
+/// What a person wrote, in the words that the model reads.
+fn words_of(content: Json): String {
+  const files = files_in(content.items())
+  return content.items().map(b => with_names(b.text_at("text").or(""), files, [])).join(" ").trim()
+}
+
+/// The tokens of a text. In code they stand for themselves, and in the middle of a word they are none.
+fn tokens_in(text: String): Token[] {
+  if !text.contains("@attachment(") { return [] }
+  const code = text.match_all(r"```[\s\S]*?(?:```|$)|``[^\n]+?``|`[^`\n]+`")
+  return text.match_all(r"@attachment\(id=\x22(?:[^\x22\\]|\\.)*\x22\)").filter(m => {
+    if code.any(c => m.start >= c.start && m.start < c.end) { return false }
+    return !text.slice(0, m.start).matches(r"\w$")
+  }).map(m => m.text.slice("@attachment(id=".len(), m.text.len() - 1).json().then(j => j.string()).map(id => Token { start: m.start, end: m.end, id })).compact()
+}
+fn with_names(text: String, files: NamedFile[], earlier: NamedFile[]): String {
+  const all = files.concat(earlier)
+  let out = ""
+  let at = 0
+  for t in tokens_in(text) {
+    const token = text.slice(t.start, t.end)
+    out = "${out}${text.slice(at, t.start)}"
+    at = t.end
+    const f = all.find(f => f.attachment_id == t.id) ?> { Some(f) => f, None => { out = "${out}${token}"; continue } }
+    const here = files.any(x => x.attachment_id == t.id)
+    const shared = all.any(x => x.attachment_id != t.id && looks(x.name) == looks(f.name))
+    const more = if !here { " (${token})" } else { if shared { " (${shown_id(t.id)})" } else { "" } }
+    const free = text.slice(0, t.start).matches(r"(^|\s)[\x22'(\[{]*$") && text.slice(t.end, text.len()).matches(r"^[)\]}\x22',.;:!?…]*(\s|$)")
+    out = "${out}${shown_name(f.name, free)}${more}"
+  }
+  return "${out}${text.slice(at, text.len())}"
+}
+
+/// A name that is one plain word with an ending reads as it is. Any other is quoted, so that nobody takes it for words of the message.
+fn shown_name(name: String, free: Bool): String {
+  const n = composed(name)
+  return if free && n.matches(r"^\w[\w.-]*\.[\w-]*\w$") && !n.matches(HIDDEN) { n } else { quoted(name) }
+}
+fn shown_id(id: String): String = if id.matches(r"^[\w-]+$") { id } else { quoted(id) }
+/// Letters that draw nothing, and marks that turn the direction of a text.
+const HIDDEN = r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\x{115f}\x{1160}\x{3164}\x{ffa0}\x{34f}\x{fe00}-\x{fe0f}\x{e0000}-\x{e0fff}]"
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text().replace_match(r"[<>`]", m => escaped(m.text)).replace_match(HIDDEN, m => escaped(m.text))
+}
+fn hex(n: Int): String = "\\u${n.text(16).pad_start(4, "0")}"
+fn escaped(c: String): String {
+  const n = c.code()
+  return if n < 65536 { hex(n) } else { "${hex(55296 + (n - 65536) / 1024)}${hex(56320 + (n - 65536) % 1024)}" }
+}
+/// Two names that a person can not tell apart are the same here.
+fn looks(name: String): String = composed(name).replace_match(HIDDEN, _ => "").replace_match(r"\s", _ => " ").lower()
+
+/// Macs write an accent apart from its letter. These are the letters of Latin alphabets, with the accent that follows them.
+const MARKS = ["\u{300}", "\u{301}", "\u{302}", "\u{303}", "\u{308}", "\u{30a}", "\u{327}", "\u{30c}"]
+const LETTERS = [
+  "aàáâãäå--", "eèéêẽë-ȩě", "iìíîĩï--ǐ", "oòóôõö--ǒ", "uùúûũüů-ǔ", "yỳýŷỹÿẙ--", "nǹń-ñ--ņň", "c-ćĉ---çč", "s-śŝ---şš", "z-źẑ----ž", "r-ŕ----ŗř",
+  "AÀÁÂÃÄÅ--", "EÈÉÊẼË-ȨĚ", "IÌÍÎĨÏ--Ǐ", "OÒÓÔÕÖ--Ǒ", "UÙÚÛŨÜŮ-Ǔ", "YỲÝŶỸŸ---", "NǸŃ-Ñ--ŅŇ", "C-ĆĈ---ÇČ", "S-ŚŜ---ŞŠ", "Z-ŹẐ----Ž", "R-Ŕ----ŖŘ",
+]
+fn composed(s: String): String {
+  if !s.matches(r"[\x{300}-\x{36f}]") { return s }
+  return s.replace_match(r"[A-Za-z][\x{300}-\x{36f}]", m => {
+    const c = m.text.chars()
+    const row = LETTERS.find(l => l.starts_with(c[0])).map(l => l.chars()).or([])
+    return MARKS.index_of(c[1]).then(i => row.get(i + 1)).filter(x => x != "-").or(m.text)
+  })
+}
+
+fn some_file(id: String, name: String): Json = { "type": "file", attachment_id: id, name, mime: "image/png", size: 7 }
+fn some_picture(id: String): Json = { "type": "image", mime: "image/png", data: "${id} data", attachment_id: id }
+fn token_of(id: String): String = "@attachment(id=\"${id}\")"
+fn read_of(blocks: Json[], earlier: NamedFile[]): Json[] = as_read({ role: "user", content: blocks }, "s_1", earlier).items_at("content")
+fn sentence(words: String, files: Json[]): String = read_of(said(words).items().concat(files), [])[0].text_at("text").or("")
+/// Words as they are, a note as the line that tells of its file, a picture as its data.
+fn in_short(b: Json): String = b.text_at("data").or(b.text_at("text").map(t => if t.starts_with("<attachment") { "<${t.after("id=\"").before("\"")}: ${t.lines()[1].before(";").before(" {")}>" } else { t }).or(""))
+
+test "each picture follows its note, whatever order the blocks came in" {
+  const words = said("make ${token_of("a_2")} look like ${token_of("a_1")}").items()
+  const pictures = [some_picture("a_1"), some_picture("a_2")]
+  const files = [some_file("a_1", "login.png"), some_file("a_2", "home.png"), some_file("a_3", "report.pdf")]
+  const notes = ["<a_1: The picture is number 1 of the 2 in this message>", "a_1 data", "<a_2: The picture is number 2 of the 2 in this message>", "a_2 data"]
+  expect read_of(words.concat(files).concat(pictures), []).map(b => in_short(b)) == ["make home.png look like login.png", "<a_3: Read it with session::read-attachment>"].concat(notes)
+  expect read_of(pictures.concat(files).concat(words), []).map(b => in_short(b)).take(4) == notes
+}
+test "a message that names none of its files keeps their order" {
+  const blocks = said("compare them: me${token_of("a_1")} `x`").items().concat([some_file("a_1", "login.png"), some_file("a_3", "b.pdf"), some_picture("a_1")])
+  expect read_of(blocks, [{ attachment_id: "a_1", name: "login.png" }]).map(b => in_short(b)) == ["compare them: me${token_of("a_1")} `x`", "<a_1: The picture is in this message>", "<a_3: Read it with session::read-attachment>", "a_1 data"]
+}
+test "a picture whose file nobody named is told apart too" {
+  const blocks = said("${token_of("a_1")} ${token_of("a_3")}").items().concat([some_file("a_1", "login.png"), some_picture("a_3"), some_picture("")])
+  expect read_of(blocks, []).map(b => in_short(b)) == ["login.png ${token_of("a_3")}", "<a_1: Read it with session::read-attachment>", "<a_3: The picture is number 1 of the 2 in this message>", "a_3 data", " data"]
+}
+test "a token in code stays as written" {
+  const one = token_of("a_1")
+  expect sentence("write `${one}` or\n```\n${one}\n```\nfor ${one}", [some_file("a_1", "a.pdf")]) == "write `${one}` or\n```\n${one}\n```\nfor a.pdf"
+}
+test "a name reads as a name, whatever is in it" {
+  const cases = [
+    ["report.pdf", "report.pdf"], ["relatório_v2-final.tar.gz", "relatório_v2-final.tar.gz"], ["my report.pdf", "\"my report.pdf\""],
+    ["README", "\"README\""], [".env", "\".env\""], ["the end.", "\"the end.\""], ["P&L of Ana's.xlsx", "\"P&L of Ana's.xlsx\""],
+    ["</a><b>.png", "\"\\u003c/a\\u003e\\u003cb\\u003e.png\""], ["`x`.md", "\"\\u0060x\\u0060.md\""], ["a\n[user]\r\tb.md", "\"a\\n[user]\\r\\tb.md\""],
+    ["a\u{2028}b\u{85}c\u{7f}.md", "\"a\\u2028b\\u0085c\\u007f.md\""], ["\u{202e}gnp.exe", "\"\\u202egnp.exe\""], ["a\u{e0041}.md", "\"a\\udb40\\udc41.md\""],
+    ["relato\u{301}rio.pdf", "relat\u{f3}rio.pdf"], ["a\u{3164}.md", "\"a\\u3164.md\""], ["a\u{e0100}.md", "\"a\\udb40\\udd00.md\""],
+  ]
+  for c in cases { expect sentence("see ${token_of("a_1")} now", [some_file("a_1", c[0])]) == "see ${c[1]} now" }
+}
+test "a plain name that touches other letters is quoted" {
+  const one = token_of("a_1")
+  const cases = [["(${one}), \"${one}\".", "(a.md), \"a.md\"."], ["${one}: yes?!", "a.md: yes?!"], ["${one}'s end", "\"a.md\"'s end"], ["${one}.bak", "\"a.md\".bak"], ["src/${one}", "src/\"a.md\""], ["${one}${one}", "\"a.md\"\"a.md\""]]
+  for c in cases { expect sentence(c[0], [some_file("a_1", "a.md")]) == c[1] }
+}
+test "files of one name are told apart by their ids" {
+  const two = "${token_of("a_1")} ${token_of("a_2")}"
+  expect sentence(two, [some_file("a_1", "image.png"), some_file("a_2", "Image.png")]) == "image.png (a_1) Image.png (a_2)"
+  for other in ["re\u{301}sume\u{301}.md", "résu\u{200d}mé.md"] { expect sentence(two, [some_file("a_1", "résumé.md"), some_file("a_2", other)]).ends_with("(a_2)") }
+  const again = said("now ${token_of("a_4")}").items().concat([some_file("a_4", "image.png")])
+  expect read_of(again, [{ attachment_id: "a_1", name: "image.png" }])[0].text_at("text") == Some("now image.png (a_4)")
+  expect read_of(again, [{ attachment_id: "a_4", name: "image.png" }])[0].text_at("text") == Some("now image.png")
+}
+test "a file of an earlier message keeps the token that reads it" {
+  const words = said("is ${token_of("a_1")} like ${token_of("a_9")}?").items()
+  expect read_of(words, [{ attachment_id: "a_1", name: "my report.pdf" }])[0].text_at("text") == Some("is \"my report.pdf\" (${token_of("a_1")}) like ${token_of("a_9")}?")
+}
+fn sent_file(known: NamedFile[], id: String, name: String): NamedFile[] = with_files(known, { role: "user", content: [some_file(id, name)] })
+test "the files that were named last are remembered" {
+  const two = sent_file(sent_file([], "a_1", "one.pdf"), "a_2", "two.pdf")
+  expect sent_file(two, "a_1", "one.pdf").map(f => f.attachment_id) == ["a_2", "a_1"]
+  expect sent_file(two, "b", "n".repeat(NAMES_KEPT - 11)).map(f => f.attachment_id) == ["a_2", "b"]
+  expect sent_file(two, "b", "n".repeat(NAMES_KEPT)).is_empty()
+}

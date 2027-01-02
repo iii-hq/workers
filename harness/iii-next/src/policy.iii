@@ -1,7 +1,7 @@
 // Which functions a conversation may name. Nothing is allowed that no list names.
 
 /// These no agent ever calls, whatever the lists say: a person's answers, and what holds the agent to its limits.
-const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "approval::*"]
+const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "harness::autocompact::*", "harness::chat-settings::set", "approval::*"]
 const TODO = "harness::todo"
 
 fn fits(pattern: String, id: String): Bool {
@@ -16,10 +16,32 @@ fn fits(pattern: String, id: String): Bool {
   }
   return true
 }
-fn named(list: String[], id: String): Bool = list.any(p => fits(p, id))
-fn may_call(p: FunctionPolicy?, id: String): Bool = p ?> {
-  Some(p) => !named(PEOPLES, id) && !named(p.deny, id) && (named(reach(p), id) || id == TODO && !reach(p).is_empty())
+/// `<namespace>/<pattern>` holds in that namespace only, and a bare pattern in all of them.
+type Pattern = { namespace: String?, id: String }
+fn rule_of(pattern: String): Pattern = pattern.index_of("/") ?> { Some(i) => { namespace: Some(pattern.slice(0, i)), id: pattern.slice(i + 1, pattern.len()) }, None => { id: pattern } }
+fn named(list: String[], id: String, namespace: String? = None): Bool = list.map(p => rule_of(p)).any(r => (r.namespace == None || r.namespace == Some(namespace.or("default"))) && fits(r.id, id))
+/// A list with a pattern that nobody can hold anything to allows nothing: a denial that does not work would be worse.
+fn misspelt(list: String[]): String? = list.find(p => p.trim() == "" || ["[", "]", "{", "}", "?"].any(c => p.contains(c)) || p.starts_with("hub::") || p.starts_with("peer::") || p.contains("/") && is_bad(rule_of(p))).map(p => "`${p}` is no id, no pattern with `*`, and no `<namespace>/<pattern>`")
+fn is_bad(r: Pattern): Bool = r.namespace.map(n => n == "" || n.contains("*")).or(false) || r.id == "" || r.id.contains("/")
+
+/// With these a sub-agent looks up the functions that it is given.
+const LOOKS_UP = ["directory::search_functions", "engine::functions::info"]
+fn may_call(p: FunctionPolicy?, id: String, namespace: String? = None): Bool throws Never = p ?> {
+  Some(p) => !named(PEOPLES, id) && misspelt(reach(p).concat(p.deny).concat(p.ask_each)) == None && !named(p.deny, id, namespace) && (named(reach(p), id, namespace) && p.within.all(w => may_call(Some(w), id, namespace)) || !reach(p).is_empty() && (id == TODO || p.looks_up && LOOKS_UP.contains(id)))
   None => false
+}
+fn covers(wide: String, narrow: String): Bool {
+  const w = rule_of(wide)
+  const n = rule_of(narrow)
+  // The stars of the narrow one are letters here, which only a star of the wide one takes.
+  return (w.namespace == None || w.namespace == n.namespace) && fits(w.id, n.id)
+}
+/// The patterns that one list has and the other covers. Two that only overlap leave nothing.
+fn in_both(a: String[], b: String[]): String[] = a.filter(x => b.any(y => covers(y, x))).concat(b.filter(y => a.any(x => covers(x, y)))).unique()
+/// A policy within the most that an agent profile allows. It never gives more than it did.
+fn narrowed(p: FunctionPolicy, most: Ceiling): FunctionPolicy {
+  const held = most.allow ?> { Some(a) => { ..p, allow: in_both(p.allow, a), ask: p.ask.map(x => in_both(x, a)) }, None => p }
+  return { ..held, deny: p.deny.concat(most.deny).unique() }
 }
 /// What may run by itself and what the person is asked about.
 fn reach(p: FunctionPolicy): String[] = p.allow.concat(p.ask.or([]))
@@ -37,4 +59,14 @@ test "nothing is allowed by itself, and a denial wins" {
   expect !may_call(None, "a::b") && !may_call(Some(FunctionPolicy {}), TODO)
   expect may_call(Some(FunctionPolicy { allow: ["a::*"] }), "a::b") && !may_call(Some(FunctionPolicy { allow: ["*"], deny: ["a::*"] }), "a::b")
   expect !may_call(Some(FunctionPolicy { allow: ["*"] }), "harness::ask::answer")
+}
+test "a rule can hold in one namespace" {
+  const p: FunctionPolicy = { allow: ["a::*", "laptop/b::*"], deny: ["laptop/a::x"] }
+  expect may_call(Some(p), "a::x") && !may_call(Some(p), "a::x", Some("laptop")) && !may_call(Some(p), "b::y") && may_call(Some(p), "b::y", Some("laptop"))
+  expect !may_call(Some({ allow: ["*"], deny: ["/a::x"] }), "b::y") && !may_call(Some({ allow: ["*"], deny: ["a::{x,y}"] }), "b::y")
+}
+test "a profile only takes away" {
+  const most: Ceiling = { allow: Some(["shell::*", "a::b"]), deny: ["a::c"] }
+  expect narrowed({ allow: ["*"] }, most).allow == ["shell::*", "a::b"] && narrowed({ allow: ["shell::exec", "b::*"] }, most).allow == ["shell::exec"]
+  expect narrowed({}, most).allow.is_empty() && narrowed({ allow: ["*"], deny: ["d::*"] }, { deny: ["a::c"] }) == FunctionPolicy { allow: ["*"], deny: ["d::*", "a::c"] }
 }

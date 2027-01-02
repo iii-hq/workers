@@ -88,7 +88,7 @@ export fn ask_person as "ask"(
 
 /// The harness answers `harness::ask` itself: the card is the answer, and the turn ends on it.
 fn keep_ask(c: Call, t: Talk): Came {
-  if t.depth > 0 { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
+  if t.depth > 0 || t.options.output.then(o => o.text_at("type")) == Some("json") { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
   const r = c.arguments.read<AskRequest>() ?> { Some(r) => r, None => { return unasked("invalid harness::ask arguments: ${c.arguments.misread<AskRequest>().or("not what it takes")}") } }
   fault_of(r, 2, 4) ?> { Some(why) => { return unasked(why) }, None => {} }
   const at = now()
@@ -281,7 +281,7 @@ fn settle_card(session_id: String, question_id: String, how: (Ask) => Settling):
   })
   done ?> {
     Some(a) => {
-      if a.state == Answering { show_answering(a); deliver(session_id, question_id); return filed(session_id, question_id).or(a) }
+      if a.state == Answering { show_answering(a); hand_over(session_id, question_id); return filed(session_id, question_id).or(a) }
       file_cards(session_id)
       return a
     }
@@ -300,11 +300,11 @@ fn over_already(a: Ask): String = if a.state == Replied || a.state == Answering 
 fn with_words(t: Talk, key: String, text: String): Talk {
   const id = "e_idem_${key.url_encode()}"
   const a = Arrival { id, entry_id: id, session_id: t.session_id, message: { role: "user", content: said(text), timestamp: now() }, queued_at: now() }
-  return joined(t, a, t.options, text.take(200))
+  return came_in(t, { ..a, after_stop: t.stopped }, t.options, text.take(200))
 }
 
-fn answer_text(a: Ask, given: Answer[]): String = given.map(g => "${g.header}: ${words_of(g)}").join("\n")
-fn words_of(g: Answer): String {
+fn answer_text(a: Ask, given: Answer[]): String = given.map(g => "${g.header}: ${words_in(g)}").join("\n")
+fn words_in(g: Answer): String {
   if g.skipped == Some(true) { return "(skipped)" }
   return [g.choice.map(c => [c]).or([]), g.choices.or([]), g.other.map(o => [o.trim()]).or([])].flat_map(x => x).join(", ")
 }
@@ -356,7 +356,7 @@ fn look_at_clock() execution { in_order } {
     const question_id = v.text_at("question_id").or("")
     const what = v.text_at("what").or("")
     what ?> {
-      "deliver" => deliver(session_id, question_id)
+      "deliver" => hand_over(session_id, question_id)
       "relay" => no_update(session_id, question_id, now())
       _ => expire_card(session_id, question_id)
     }

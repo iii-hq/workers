@@ -64,7 +64,7 @@ fn hear(point: String, t: Talk, more: Json, after: String? = None): Heard execut
   const all = hooks_at(point)
   const from = after.then(a => all.indexed().find(h => h.value.target == a)).map(h => h.index + 1).or(0)
   for h in all.skip(from) {
-    if h.args.inject_prompt != None || !is_for(h, heard.input) { continue }
+    if h.args.inject_prompt != None || !is_heard_by(h, heard.input) { continue }
     const closed = h.args.on_error.or(if point.starts_with("pre_") || point == "post_turn" { FailClosed } else { FailOpen }) == FailClosed
     const said: Json = call("harness::hook::on-${point.replace("_", "-")}", wanted(h, heard.input)) with { through: h.id, timeout: h.args.timeout_ms.or(HOOK_TIMEOUT) } ?> {
       Ok(v) => v
@@ -86,7 +86,7 @@ fn hear(point: String, t: Talk, more: Json, after: String? = None): Heard execut
   }
   return heard
 }
-fn is_for(h: Hook, input: Json): Bool {
+fn is_heard_by(h: Hook, input: Json): Bool {
   const of_call = input.get("call")
   const in_session = h.args.sessions.map(s => named(s, input.text_at("session_id").or(""))).or(true)
   const ids = h.args.functions.or([])
@@ -114,15 +114,11 @@ fn changed_by(point: String, input: Json, m: Json): Json = point ?> {
 const ENVELOPE = ["point", "session_id", "turn_id", "step", "depth", "metadata", "own_namespace", "agent_id"]
 /// What a hook is sent: all, the fields that it asked for, or a payload of its own with the result in it.
 fn wanted(h: Hook, input: Json): Json {
-  h.args.payload ?> { Some(p) => { return put_at(p, h.args.result_into.or("/value").split("/").skip(1), input.get("result").or({})) }, None => {} }
+  h.args.payload ?> { Some(p) => { return put_at(p, h.args.result_into.or("/value"), input.get("result").or({})) }, None => {} }
   const paths = h.args.input ?> { Some(p) => ENVELOPE.concat(p), None => { return input } }
   let out: Json = {}
   for p in paths { out = with_part(out, input, p.split(".")) }
   return out
-}
-fn put_at(into: Json, path: String[], v: Json): Json = path.get(0) ?> {
-  None => v
-  Some(k) => into.and(k, put_at(into.get(k).or({}), path.skip(1), v))
 }
 /// `a.b` takes one field along, and `a[].b` that field of each in a list.
 fn with_part(out: Json, from: Json, path: String[]): Json {
@@ -138,7 +134,7 @@ fn with_part(out: Json, from: Json, path: String[]): Json {
 /// What hooks add to the prompt of this conversation without being asked each time.
 fn added_prompt(t: Talk): String {
   const input: Json = { point: "pre_generate", session_id: t.session_id, turn_id: t.turn_id, step: t.step, depth: t.depth }
-  return hooks_at("pre_generate").filter(h => is_for(h, input.also("metadata", t.options.metadata))).map(h => h.args.inject_prompt).compact().map(p => "\n\n${p}").join("")
+  return hooks_at("pre_generate").filter(h => is_heard_by(h, input.also("metadata", t.options.metadata))).map(h => h.args.inject_prompt).compact().map(p => "\n\n${p}").join("")
 }
 
 // The points of the model step and of the end.
@@ -150,7 +146,8 @@ engine::on-functions-changed ~> () => { Changes.set("", Changes.get("").or(0) + 
 
 /// One reply of the model, with what the hooks add to the question and with those who watch the answer.
 fn hooked_reply(t: Talk): Reply {
-  let r = request_of(t, rows_of(t.session_id))
+  let r = request_of(t, with_list(t, window_before(t)))
+  const window = note_inline(t, r)
   if hooks_at("pre_generate").any(h => h.args.inject_prompt == None) {
     const heard = hear("pre_generate", t, { generate: { system_prompt: r.system_prompt, messages: r.messages, model: r.model, provider: r.provider, functions_generation: Changes.get("").or(0), tools: r.tools, expose: t.options.functions.map(p => p.expose).or("agent_call") } })
     heard.denied ?> { Some(why) => { return { calls: [], text: "", failure: Some({ code: "hook_denied", message: why }) } }, None => {} }
@@ -158,7 +155,10 @@ fn hooked_reply(t: Talk): Reply {
   }
   const reply = generate(t, r)
   reply.message ?> { Some(m) => { hear("post_generate", t, { generated: { message: m } }) }, None => {} }
-  return reply
+  const context = snapshot_of(t, window, r.fit, reply.message.then(m => m.get("usage")))
+  show_context(context)
+  note_model(context)
+  return { ..reply, context, no_inline: gives_up_inline(r.fit) }
 }
 const MOST_SENT_BACK = 3
 /// A hook that denies the end of a turn sends the model back to work. None when the turn may end.
@@ -169,7 +169,7 @@ fn sent_back(t: Talk, s: Status): Talk? throws Lost {
   if t.sent_back >= MOST_SENT_BACK { return Some(now_as(t, n => Some({ ..n, failure: Some({ code: "hook_denied", message: why }) }))?) }
   const text = heard.prompt.or("The result was not accepted: ${why}\nCorrect it and answer again.")
   add_custom(t.session_id, "e_${t.turn_id}_${t.step}_sent_back", "model_notice", { kind: "sent_back", text, at: now() })
-  return Some(now_as(t, n => Some({ ..n, answered: false, sent_back: n.sent_back + 1 }))?)
+  return Some(now_as(t, n => Some({ ..n, answered: false, settled: false, sent_back: n.sent_back + 1 }))?)
 }
 
 export type HookObserver = { target: String, priority: Int, on_error: OnError, functions: String[]?, sessions: String[]?, static_prompt: Bool }

@@ -105,7 +105,7 @@ fn note_card(session_id: String, question_id: String) execution { in_order } {
   }
 }
 fn relay_failed(a: Ask): Bool = a.state == Replied && a.relay.map(r => r.state == RelayFailed).or(false)
-const MARKS = ["outside_project", "others_content", "network", "folder_trust", "fresh_clone"]
+const RISKY = ["outside_project", "others_content", "network", "folder_trust", "fresh_clone"]
 type Shown = { kind: ItemKind, summary: String, risk: Risk }
 /// What an item says of a card.
 fn shown_as(a: Ask): Shown {
@@ -113,7 +113,7 @@ fn shown_as(a: Ask): Shown {
   a.permission ?> {
     Some(p) => {
       const marks = p.items_at("risk.marks").map(m => m.string() ?> { Some(s) => s, None => m.text_at("id").or("") })
-      return { kind: PermissionItem, summary: p.text_at("plain").or("Permission"), risk: if p.text_at("risk.level") == Some("normal") && !marks.any(m => MARKS.contains(m)) { Normal } else { High } }
+      return { kind: PermissionItem, summary: p.text_at("plain").or("Permission"), risk: if p.text_at("risk.level") == Some("normal") && !marks.any(m => RISKY.contains(m)) { Normal } else { High } }
     }
     None => {}
   }

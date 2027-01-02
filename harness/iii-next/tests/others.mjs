@@ -6,7 +6,7 @@ const option = (label) => ({ label });
 const permission = (level = 'normal', marks = []) => ({ v: 2, kind: 'shell', plain: 'Run ls', choices: [{ id: 'allow_once', label: 'Allow once' }, { id: 'deny', label: 'Deny' }], risk: { level, marks } });
 const asks = (more = {}) => ({ questions: [{ header: 'Permission', question: 'Run ls?', options: [option('Allow once'), option('Deny')], free_text: false }], ...more });
 const needs = (s, d = {}) => s.ask('harness::needs-you::list', d);
-const list = async (s, session_id) => (await s.ask('harness::ask::list', { session_id })).entries;
+const list = async (s, session_id) => { const r = await s.t.call('harness::ask::list', { session_id }); assert(r.result, JSON.stringify(r.error)); return r.result.entries; };
 const answer = (s, c, choice, more = {}) => s.t.call('harness::ask::answer', { session_id: c.session_id, question_id: c.question_id, answers: [{ header: 'Permission', choice }], by: { channel: 'chat', user: 'phone' }, ...more });
 const observe = async (s, id, source, target) => { s.t.raw({ type: 'observe', id, source: { function_id: source, args: {} }, target: { function_id: target } }); await sleep(300); };
 
@@ -15,7 +15,7 @@ async function foreign(begin, takes = async () => ({ delivered: true })) {
   const s = await begin([async () => { await sleep(45000); return text('late'); }]), got = [], told = [];
   const w = await connect('w', s.url); await w.register({ name: 'provider-fake' });
   await w.fn('fake::harness::answer', async (d) => { got.push(d); return takes(d, w); });
-  await s.t.fn('test::told', async (d) => { told.push(d); return {}; });
+  await s.t.fn('test::told', async (d) => { told.push(d.input); return {}; });
   await observe(s, 'needs', 'harness::on-needs-you', 'test::told'); await observe(s, 'relay', 'harness::on-ask-relay', 'test::told');
   const { session_id, turn_id } = await s.send({ message: 'Go.' }); await until('the model is asked', () => s.asked.length);
   await s.t.call('session::set-harness', { session_id, harness: 'fake' });
@@ -42,7 +42,7 @@ run({
     assert((await needs(s)).items[0].kind === 'relay_failed', 'the person hears that it did not arrive');
     assert((await relay('q1', 'failed', { attach: 'a\nb' })).error, 'one line only'); await relay('q1', 'applied');
     const end = await until('the list is empty', async () => { const n = await needs(s); return !n.items.length && n; });
-    await until('all is told', () => told.filter((t) => t.op).length === 4 && told.filter((t) => t.relay).length === 3);
+    await until('all is told', () => told.filter((t) => t.op).length === 5 && told.filter((t) => t.relay).length === 3);
     assert(told.every((t) => !t.op || t.revision <= end.revision), JSON.stringify(told));
     return told.map((t) => t.op ?? t.relay.state).join(' ');
   },
@@ -61,22 +61,25 @@ run({
     const agent = await w.call('harness::ask::open', { session_id, turn_id, question_id: 'agent', request: asks() }, { baggage: 'iii.session.id=' + session_id }); assert(agent.error, 'an agent opens none');
     take = 'slow'; await open('crash', asks()); const n = got.length; answer(s, { session_id, question_id: 'crash' }, 'Deny').catch(() => 0); await until('it is on its way', () => got.length > n);
     s.old.kill('SIGKILL'); await sleep(200); s.harness(2); take = true;
-    const after = await until('it arrives', async () => (await list(s, session_id))?.find((a) => a.question_id === 'crash' && a.state === 'answered'), 50000);
+    const after = await until('it arrives', async () => ((await s.ask('harness::ask::list', { session_id }))?.entries ?? []).find((a) => a.question_id === 'crash' && a.state === 'answered'), 50000);
     assert(after.outcome === 'answered' && got.length === n + 2, JSON.stringify([after, got.length - n]));
     return 'arrived after a crash';
   },
   // What the approval gate holds is in the list as long as it holds it, and no longer than the gate is there.
   async gate(begin) {
-    const s = await begin([calls(['q', 'agent_call', { function: 'harness::ask', payload: { questions: [{ header: 'Colour', question: 'Which colour? For the door.', options: [option('Red'), option('Blue')] }] } }])]);
-    const g = await connect('g', s.url); await g.register({ name: 'approval-gate' }); let held = [{ session_id: 'x', turn_id: 't', function_call_id: 'c', function_id: 'shop::order', pending_at: 5 }, { session_id: 'x', turn_id: 't', function_call_id: 'd', function_id: 'shell::exec', pending_at: 6, kind: 'filesystem_access', access_request: { requested_root: '/data' } }, { session_id: 'x', function_call_id: 'e', function_id: 'a::b', approved: true }];
-    await g.fn('approval::list-pending', async () => ({ pending: held })); await g.fn('approval::on-pending-created', async () => ({})); await g.fn('approval::on-pending-resolved', async () => ({}));
-    await sleep(1000); await g.call('approval::on-pending-created', { session_id: 'x' });
-    const two = await until('two calls are held', async () => { const n = await needs(s); return n.items.length === 2 && n; });
-    assert(two.items[0].summary === 'Call shop::order' && two.items[1].summary === 'Allow access to /data' && two.items.every((i) => i.risk === 'high' && i.kind === 'approval'), JSON.stringify(two));
-    const { session_id } = await s.send({ message: 'Go.', options: { functions: { allow: ['harness::ask'] } } }); await s.end(session_id);
-    const q = (await needs(s, { root_session_id: session_id })).items; assert(q.length === 1 && q[0].kind === 'question' && q[0].summary === 'Which colour?', JSON.stringify(q));
-    held = []; await g.call('approval::on-pending-resolved', { session_id: 'x' }); await until('only the question waits', async () => (await needs(s)).items.length === 1);
-    s.old.kill('SIGKILL'); await sleep(200); s.harness(2); const after = await until('the next harness', () => needs(s)); assert(after.items.length === 1 && after.revision > two.revision, JSON.stringify(after));
-    return after.items[0].summary;
+    const held = (id) => calls([id, 'agent_call', { function: 'test::a', payload: {} }]);
+    const s = await begin([held('c1'), text('one'), calls(['q', 'agent_call', { function: 'harness::ask', payload: { questions: [{ header: 'Colour', question: 'Which colour? For the door.', options: [option('Red'), option('Blue')] }] } }]), held('c2')]), ran = [];
+    await s.t.fn('test::a', async () => { ran.push(1); return text('a ran'); }); const gate = await s.gate();
+    const functions = { allow: ['test::*', 'harness::ask'] }, one = await s.send({ message: 'Go.', options: { functions } });
+    const first = await until('the call is held', async () => { const n = await needs(s); return n.items.length === 1 && n; }), [item] = first.items;
+    assert(item.kind === 'approval' && item.summary === 'Call test::a' && item.risk === 'high' && !item.quick && item.ref.function_call_id === 'c1', JSON.stringify(item));
+    const yes = await s.t.call('approval::resolve', { session_id: one.session_id, function_call_id: 'c1', decision: 'allow', namespace: 'default' }); assert(yes.result?.resolved, JSON.stringify(yes));
+    await s.end(one.session_id); assert(ran.length === 1, 'it ran'); await until('nothing waits', async () => !(await needs(s)).items.length);
+    const two = await s.send({ message: 'Go.', options: { functions } }); await s.end(two.session_id); await s.send({ message: 'Go.', options: { functions } });
+    const both = await until('a question and a call wait', async () => { const n = await needs(s); return n.items.length === 2 && n; });
+    const q = (await needs(s, { root_session_id: two.session_id })).items; assert(q.length === 1 && q[0].kind === 'question' && q[0].summary === 'Which colour?', JSON.stringify(q));
+    gate.kill('SIGKILL'); s.old.kill('SIGKILL'); await sleep(200); s.harness(2);
+    const after = await until('the next harness', async () => { const n = await needs(s); return n?.items.length === 1 && n; }); assert(after.items[0].kind === 'question' && after.revision > both.revision, JSON.stringify(after));
+    return both.items.map((i) => i.summary).join(', ');
   },
 }, 49550);

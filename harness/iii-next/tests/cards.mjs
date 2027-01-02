@@ -138,7 +138,7 @@ run({
     assert(s.asked[0].system_prompt.includes('Be brief.') && s.asked[0].messages.at(-1).content[0].text === 'hint' && !heard[0].generate.messages, 'what the hooks added is there');
     assert(JSON.stringify(s.asked[1].messages).includes('say good'), 'the model hears why');
     await s.send({ session_id, message: 'More.', options: { metadata: { no: true } } }); const no = await until('the veto', async () => { const x = await s.ask('harness::status', { session_id }); return x.status === 'failed' && x; });
-    assert(s.asked.length === 2 && no.reason === 'no money', JSON.stringify(no));
-    return no.reason;
+    assert(s.asked.length === 2 && no.result_error === 'no money', JSON.stringify(no));
+    return no.result_error;
   },
 }, 49450);

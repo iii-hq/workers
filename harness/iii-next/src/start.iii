@@ -3,6 +3,8 @@ fn start() throws StartError {
   claim_scopes()
   define_queue()?
   watch_gate()
+  observe_again()
+  spawn ring_forgotten()
   Ready.set("", now())
   on_ready("ready", now())
 }

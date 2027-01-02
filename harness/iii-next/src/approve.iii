@@ -39,7 +39,7 @@ fn after_call(c: Call, t: Talk, came: Came): Came {
 // The limits that ask.
 
 enum Says { Yes, No, Asks, AsksEach }
-fn asks(p: FunctionPolicy?): Bool = p.map(p => p.ask != None || !p.ask_each.is_empty()).or(false)
+fn asks(p: FunctionPolicy?): Bool throws Never = p.map(p => p.ask != None || !p.ask_each.is_empty() || p.within.any(w => asks(Some(w)))).or(false)
 /// The limits of a conversation stay: a policy that asks gives way only to another that does, and a numbered one not to an older one.
 fn policy_after(old: FunctionPolicy?, new: FunctionPolicy?): FunctionPolicy? {
   if new == None || asks(old) && !asks(new) { return old }
@@ -83,14 +83,14 @@ fn typed(command: String): Call[] {
   const calls_it = ["call", "trigger", "t"].any(v => words.contains(v))
   return [part(UNREAD, {})].concat(words.filter(w => w.contains("::") && (calls_it || !is_accessor(w))).map(w => part(w, {})))
 }
-fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says {
+/// The strictest word counts: that of its own limits, or of the conversations that started it.
+fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says throws Never {
   const id = c.function_id
   if id == UNREAD { return AsksEach }
-  if named(PEOPLES, id) || named(p.deny, id) || private_to(c) != None { return No }
-  if !named(reach(p), id) { return No }
-  if named(p.ask_each, id) { return AsksEach }
-  if named(p.allow, id) || always.contains({ function_id: id, namespace: c.namespace }) { return Yes }
-  return Asks
+  if private_to(c) != None || !may_call(Some(p), id, c.namespace) { return No }
+  const own = if named(p.ask_each, id, c.namespace) { AsksEach } else if !named(p.ask.or([]), id, c.namespace) || named(p.allow, id, c.namespace) || always.contains({ function_id: id, namespace: c.namespace }) { Yes } else { Asks }
+  const all = p.within.map(w => word_on(w, c, always)).concat([own])
+  return [No, AsksEach, Asks].find(w => all.contains(w)).or(Yes)
 }
 
 // The card of a call.

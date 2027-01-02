@@ -1,0 +1,120 @@
+// What a person sets once for all conversations. Two entries of the configuration hold it: the harness's own, and one for the clients.
+
+const CHAT_ENTRY = "harness-chat"
+export type DefaultModel = {
+  /// The catalogue key `"<provider>::<id>"`. Not checked against the catalogue: a model can be offline.
+  model: String,
+  /// The thinking level it starts with; None for the model's default.
+  thinking_level: String?,
+}
+export type ClaudeCodeConfig = {
+  /// Claude Code runs without asking in the conversations of every project that inherits it.
+  skip_permissions: Bool = false,
+  ..
+}
+export type ChatSettings = { descriptions: DescriptionsConfig, autocompact: AutocompactConfig, default_model: DefaultModel??, titles: String = "harness", claude_code: ClaudeCodeConfig }
+/// A refusal that a client can show: `code`, `message`, and what it is about.
+enum SettingError { NotSet "invocation_failed" { refusal: String } says "${refusal}" }
+fn refusal(code: String, message: String, more: Json): SettingError {
+  const j: Json = { code, message }
+  return NotSet { refusal: more.over(j).text() }
+}
+
+/// Internal control-plane: read the chat settings.
+export fn chat_settings_get as "chat-settings::get"(): ChatSettings metadata { internal: true } = settings_now(stored(CHAT_ENTRY))
+/// Internal control-plane: change the chat settings that the patch names, and give them all.
+export fn chat_settings_set as "chat-settings::set"(
+  /// The settings to change; keys not named keep their value.
+  patch: Json,
+): { settings: ChatSettings } throws SettingError metadata { internal: true } {
+  using alone = turn("chat settings") then alone.give()
+  const names = ["descriptions", "autocompact", "default_model", "claude_code"]
+  const unknown = patch.read<Map<String, Json>>().or(map()).keys().find(k => !names.contains(k))
+  unknown ?> { Some(k) => throw refusal("bad_request", "unknown chat setting `${k}`; this harness has: ${names.join(", ")}", {}), None => {} }
+  const mine = stored("harness")
+  let own = mine
+  patch.get("descriptions") ?> { Some(d) => { own = own.and("descriptions", d.over(own.get("descriptions").or({}))) }, None => {} }
+  patch.get("autocompact") ?> {
+    Some(a) => {
+      const next = checked_autocompact(a, own.get("autocompact").or({}))?
+      // The default is not stored, so an older harness can read the rest.
+      own = if next == kept_autocompact(no_fields()) { own.without("autocompact") } else { own.and("autocompact", next) }
+    }
+    None => {}
+  }
+  const clients = stored(CHAT_ENTRY)
+  let chat = clients
+  patch.get("default_model") ?> {
+    Some(m) => { chat = if m.is_object() { chat.and("default_model", checked_model(m)?) } else { chat.without("default_model") } }
+    None => {}
+  }
+  patch.get("claude_code") ?> { Some(c) => { chat = chat.and("claude_code", c.over(chat.get("claude_code").or({}))) }, None => {} }
+  if own != mine {
+    store("harness", own)
+    // The settings come back to this process as an event. Whoever reads them next finds the new ones.
+    for _ in 0..100 { if autocompact_now() == kept_autocompact(own) && agents_describe() == own.bool_at("descriptions.agent_writes").or(true) { break } else { sleep(20) } }
+  }
+  if chat != clients { store(CHAT_ENTRY, chat) }
+  return { settings: settings_now(chat) }
+}
+fn settings_now(chat: Json): ChatSettings = ChatSettings {
+  descriptions: config.descriptions.or(DescriptionsConfig {}), autocompact: config.autocompact.or(AutocompactConfig {}),
+  default_model: Some(chat.get("default_model").then(m => m.read<DefaultModel>())), claude_code: chat.get("claude_code").then(c => c.read<ClaudeCodeConfig>()).or(ClaudeCodeConfig {}),
+}
+fn stored(id: String): Json = call("configuration::get", { id }) ?> {
+  Ok(c) => c.get("value").filter(v => v.is_object()).or({})
+  Err(e) if e.code.lower() == "not_found" => no_fields()
+  Err(e) => throw e
+}
+fn store(id: String, value: Json) {
+  call("configuration::set", { id, value }) ?> {
+    Ok(_) => {}
+    Err(e) if e.code == "NOT_REGISTERED" => {
+      call("configuration::register", { id, name: "Chat", description: "What the chat clients share.", schema: { "type": "object", additionalProperties: true }, initial_value: value })
+    }
+    Err(e) => throw e
+  }
+}
+fn kept_autocompact(own: Json): AutocompactConfig = own.get("autocompact").then(a => a.read<AutocompactConfig>()).or(AutocompactConfig {})
+
+fn no_setting(a: Json): SettingError = refusal("bad_setting", "Choose a size in tokens, or off.", { field: "autocompact", autocompact: a })
+/// The setting after a change of some of its fields. A field that is null goes.
+fn checked_autocompact(change: Json, old: Json): AutocompactConfig throws SettingError {
+  const fields = change.read<Map<String, Json>>() ?> { Some(f) => f, None => { throw no_setting(change) } }
+  let a = old
+  for k in fields.keys() {
+    if !["mode", "tokens", "instructions"].contains(k) { throw refusal("bad_setting", "Unknown auto-compact setting `${k}`.", { field: "autocompact.${k}" }) }
+    a = fields.get(k) ?> { None | Some(Null) => a.without(k), Some(v) => a.and(k, v) }
+  }
+  const mode: AutocompactMode = a.get("mode") ?> { None => Off, Some(Text("off")) => Off, Some(Text("tokens")) => Tokens, _ => { throw no_setting(a) } }
+  const tokens = a.get("tokens") ?> {
+    None if mode == Tokens => throw no_setting(a)
+    None => None
+    Some(t) => t.int().filter(n => in_range(n)) ?> { Some(n) => Some(n), None => { throw refusal("bad_tokens", "Between 20k and 2M tokens", { field: "autocompact.tokens", tokens: t, min: LEAST, max: MOST }) } }
+  }
+  const instructions = a.get("instructions") ?> {
+    None => None
+    Some(Text(s)) => {
+      if s.char_count() > 1000 { throw refusal("bad_instructions", "Up to 1,000 characters", { field: "autocompact.instructions", chars: s.char_count(), max: 1000 }) }
+      Some(s.trim()).filter(s => s != "")
+    }
+    _ => { throw refusal("bad_instructions", "Write what the summary keeps as text.", { field: "autocompact.instructions" }) }
+  }
+  return AutocompactConfig { mode, tokens, instructions }
+}
+fn checked_model(m: Json): DefaultModel throws SettingError = m.read<DefaultModel>().filter(m => m.model.matches(r"^.+::.+$")) ?> {
+  Some(d) => d
+  None => throw refusal("bad_default_model", "Choose a model as \"<provider>::<id>\".", { field: "default_model" })
+}
+
+test "a change keeps what it does not name" {
+  const kept = checked_autocompact({ mode: "off" }, { mode: "tokens", tokens: 50000, instructions: " the ids " })?
+  expect kept == AutocompactConfig { mode: Off, tokens: 50000, instructions: "the ids" }
+  expect checked_autocompact({ instructions: "" }, { tokens: 50000 })? == AutocompactConfig { tokens: 50000 }
+}
+test "a size that nobody can mean is refused" {
+  expect checked_autocompact({ mode: "tokens" }, {}) throws NotSet
+  expect checked_autocompact({ tokens: 100 }, {}) throws NotSet
+  expect checked_autocompact({ size: 1 }, {}) throws NotSet
+  expect checked_autocompact({ instructions: "a".repeat(1001) }, {}) throws NotSet
+}
