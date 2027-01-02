@@ -266,14 +266,17 @@ async fn an_unfinished_merge_is_left_alone() {
 
 #[tokio::test]
 async fn missing_or_damaged_indexes_are_left_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("work");
-    repository(&root, &[("a", "one")]);
-    let index = root.join(".git/index");
-    fs::remove_file(&index).unwrap();
-    compare(&root, false).await;
-    fs::write(&index, "not an index").unwrap();
-    compare(&root, false).await;
+    for damaged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        repository(&root, &[("a", "one")]);
+        let index = root.join(".git/index");
+        fs::remove_file(&index).unwrap();
+        if damaged {
+            fs::write(&index, "not an index").unwrap();
+        }
+        compare(&root, false).await;
+    }
 }
 
 #[tokio::test]
