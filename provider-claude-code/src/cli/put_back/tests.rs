@@ -545,15 +545,14 @@ impl Rig {
         rig
     }
 
-    /// "first" was sent, and a dialog comes over `message` as it is typed, which
-    /// `stands` in the prompt. It goes after `open_ms`, and the prompt stays away
-    /// for longer than the worker waits: nothing was sent once it is back.
-    async fn comes_over(&mut self, message: &str, stands: &str, open_ms: u64) {
+    /// "first" was sent, and a dialog comes over `message` as it is typed. It goes
+    /// after `open_ms`, and the prompt is drawn `seconds` later.
+    async fn covered(&mut self, message: &str, open_ms: u64, seconds: &str) {
         self.send("first").await;
         self.w.end_turn("c1", "completed", json!({}), false).await;
         let pane = self.w.pane("c1").unwrap();
         std::fs::write(self.root.join("hides"), "").unwrap();
-        std::fs::write(self.root.join("late"), "9").unwrap();
+        std::fs::write(self.root.join("late"), seconds).unwrap();
         self.ask();
         std::fs::rename(self.root.join("dialog"), self.root.join("next")).unwrap();
         self.until("no empty prompt", |_| {
@@ -568,6 +567,13 @@ impl Rig {
         self.answered();
         self.until("still asked", |_| !pane.screen().contains("tab to amend"))
             .await;
+    }
+
+    /// [`Self::covered`] by a prompt that stays away for longer than the worker
+    /// waits: `message` `stands` in it, and nothing was sent once it is back.
+    async fn comes_over(&mut self, message: &str, stands: &str, open_ms: u64) {
+        self.covered(message, open_ms, "9").await;
+        let pane = self.w.pane("c1").unwrap();
         self.until("not drawn", |_| pane.draft().is_some()).await;
         // The turn ends by itself, and the Chat says that it did not go.
         self.stopped().await;
@@ -1154,6 +1160,27 @@ async fn a_prompt_that_stays_away_gets_no_message() {
     .await;
     rig.send("second").await;
     assert_eq!(rig.sent(), ["first", "second"]);
+}
+
+// Prevents: the next message typed behind one that stands in such a prompt
+// without its Enter; or a chat that then takes nothing any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_more_is_kept_behind_a_message_in_a_prompt_that_cannot_be_read() {
+    let mut rig = Rig::new();
+    rig.covered("second", 500, "60").await;
+    rig.stopped().await;
+    rig.start("third").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    assert_eq!(rig.failed(), [json!([true, crate::cli::turns::NO_PROMPT])]);
+    rig.start("fourth").await;
+    rig.until("not typed", |rig| {
+        rig.w
+            .with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped))
+            == Some(true)
+    })
+    .await;
+    assert_eq!(rig.failed().len(), 1);
 }
 
 // Prevents: a chat that takes nothing any more, where the prompt can't be read.

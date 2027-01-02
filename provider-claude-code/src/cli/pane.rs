@@ -7,7 +7,7 @@
 //! stretch), the client prints "Session <id> has exited." and leaves.
 
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,11 @@ pub const COLS: u16 = 200;
 /// A busy computer needs more than a second. Nobody types into one that stays
 /// away: what stands there can't be read.
 const UNDRAWN: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 });
+
+/// Nobody knows what stands in the prompt ([`Pane::unseen`]).
+const UNREAD: u8 = 1;
+/// The same, and a message of the Chat's was typed there without its Enter.
+const TYPED: u8 = 2;
 
 /// What became of the Enter of a text typed into the prompt.
 #[derive(Debug, PartialEq)]
@@ -63,8 +68,9 @@ pub struct Pane {
     /// ([`Self::keeps_words`]): the conversation's (`Sess::kept`).
     kept: Arc<AtomicBool>,
     /// The prompt was not drawn again after a dialog: what stands there is for
-    /// the next look that can read it ([`Self::keeps_words`]).
-    unseen: AtomicBool,
+    /// the next look that can read it ([`Self::keeps_words`]). 0 once it was
+    /// read, [`UNREAD`] or [`TYPED`].
+    unseen: AtomicU8,
 }
 
 impl Pane {
@@ -145,7 +151,7 @@ impl Pane {
             typing: tokio::sync::Mutex::new(()),
             pasted: Mutex::new(None),
             kept,
-            unseen: AtomicBool::new(false),
+            unseen: AtomicU8::new(0),
         }))
     }
 
@@ -269,12 +275,13 @@ impl Pane {
         }
         if waited && draft.is_none() {
             // Nobody can say whether it stands there alone, or went already: no
-            // Enter, and no key that erases. The next one is not typed behind it.
+            // Enter, and no key that erases. The next one is not typed behind it;
+            // the one after that is, should the prompt never be read again.
             if stopped() {
                 self.leave(text);
                 return Ok(Entered::Stopped);
             }
-            self.unseen.store(true, Ordering::SeqCst);
+            self.unseen.store(TYPED, Ordering::SeqCst);
             return Ok(Entered::Theirs);
         }
         if stopped() {
@@ -365,29 +372,40 @@ impl Pane {
     /// Whether the person's words stand in the prompt and the next message is
     /// not typed behind them: it `waited` for a dialog, or they kept one before
     /// it, whose failure may be what starts it. A prompt that is still not drawn
-    /// after that wait may hold them: this message is kept as well, and the next
-    /// ones once words show there. One that can't be read at all keeps no other.
-    /// What a stopped message left there is erased, which may still be drawn.
+    /// after that wait may hold them: this message is kept as well, one more
+    /// where one of ours stands there already, and the next ones once words
+    /// show. No others, or a prompt that can't be read at all would lock the
+    /// chat. What a stopped message left there is erased, which may still be
+    /// drawn.
     pub(crate) fn keeps_words(&self, waited: bool) -> Result<bool> {
+        if let Some(keeps) = self.sees_words(waited)? {
+            return Ok(keeps);
+        }
+        if waited {
+            self.unseen.fetch_max(UNREAD, Ordering::SeqCst);
+            return Ok(true);
+        }
+        let order = Ordering::SeqCst;
+        let typed = self.unseen.compare_exchange(TYPED, UNREAD, order, order);
+        Ok(typed.is_ok() || self.kept.load(order))
+    }
+
+    /// [`Self::keeps_words`], as far as the prompt can be read now: None where it
+    /// is not drawn. No message asks here, so none is counted.
+    pub(crate) fn sees_words(&self, waited: bool) -> Result<Option<bool>> {
         if self.erase_left()? {
-            return Ok(false);
+            return Ok(Some(false));
         }
-        match self.draft() {
-            Some(draft) => {
-                let unseen = self.unseen.swap(false, Ordering::SeqCst);
-                if draft.is_empty() {
-                    self.kept.store(false, Ordering::SeqCst);
-                } else if waited || unseen {
-                    self.kept.store(true, Ordering::SeqCst);
-                }
-            }
-            None if waited => {
-                self.unseen.store(true, Ordering::SeqCst);
-                return Ok(true);
-            }
-            None => {}
+        let Some(draft) = self.draft() else {
+            return Ok(None);
+        };
+        let unseen = self.unseen.swap(0, Ordering::SeqCst) > 0;
+        if draft.is_empty() {
+            self.kept.store(false, Ordering::SeqCst);
+        } else if waited || unseen {
+            self.kept.store(true, Ordering::SeqCst);
         }
-        Ok(self.kept.load(Ordering::SeqCst))
+        Ok(Some(self.kept.load(Ordering::SeqCst)))
     }
 
     /// Presses Backspace as often as `keys` says, if it does. What is pasted
@@ -409,7 +427,7 @@ impl Pane {
             Some(keys) => {
                 // They erase all that stands there.
                 self.kept.store(false, Ordering::SeqCst);
-                self.unseen.store(false, Ordering::SeqCst);
+                self.unseen.store(0, Ordering::SeqCst);
                 self.write(&vec![0x7f; keys]).map(|()| true)
             }
             None => Ok(false),

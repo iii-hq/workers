@@ -1189,7 +1189,7 @@ impl Worker {
             // worker that starts again would keep the next one, or send them.
             let kept = || self.with(id, |s| s.kept.load(Ordering::SeqCst)) == Some(true);
             let was = kept();
-            let _ = pane.keeps_words(false);
+            let _ = pane.sees_words(false);
             if was != kept() {
                 self.save_state();
             }
