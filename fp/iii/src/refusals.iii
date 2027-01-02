@@ -1,7 +1,6 @@
 // What a step of a pipe and a call of a batch may not be. They run with this worker's authority, so what the agent's policy denies
 // (`iii-permissions.yaml` at the root) is refused here too: a pipe that somebody lets through always would be a way around it.
 
-
 /// The reads of the sessions worker. All other `session::*` are writes or raw.
 const SESSION_READS = [
   "session::get", "session::list", "session::messages", "session::messages-range", "session::messages-tail",

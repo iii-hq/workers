@@ -232,7 +232,6 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
     Err(InvalidHeader { name }) => { return Some(broke(a, Permanent, "the header ${name} holds a character that no header can hold")) }
     Err(e) => { return Some(broke(a, Transient, "${a.provider} fetch failed: ${e.message}")) }
   }
-  using w = asked then w.stop()
   goes_on(run, asked)
   for p in asked.events() {
     if is_stopped(run) { return None }
@@ -244,7 +243,8 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         [Start { partial: said(a) }]
       } else {
         refused = Some(status)
-        limit = limit_in_headers(status, headers)
+        // A service in between has an account of its own there, whose limit is not the one of who asks.
+        limit = if d.claude != None { limit_in_headers(status, headers) } else { None }
         a.native_stop = Some("${status} ${reason}".trim())
         []
       }
@@ -282,10 +282,10 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         return Some(f)
       }
       // Nobody reads it any more, and nobody wants the tokens that are being paid for.
-      if !c.out.send(f) { return None }
+      if !c.out.send(f) { asked.stop(); return None }
     }
     const late = d.first_word_ms.filter(ms => a.parts.is_empty() && uptime() - started >= ms)
-    late ?> { Some(ms) => { return Some(broke(a, Transient, "${a.provider} model ${a.model} did not start generating within ${ms}ms. The request may be queued upstream. Try again or choose another model.")) }, None => {} }
+    late ?> { Some(ms) => { asked.stop(); return Some(broke(a, Transient, "${a.provider} model ${a.model} did not start generating within ${ms}ms. The request may be queued upstream. Try again or choose another model.")) }, None => {} }
   }
   return None
 }

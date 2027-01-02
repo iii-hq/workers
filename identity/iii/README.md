@@ -28,6 +28,6 @@ Its end-to-end tests start the program by its path, so they run on this one too:
 
 ```sh
 cargo test --locked --no-run                          # in identity/, builds the tests and the Rust program
-cp iii/tests/as_rust.sh target/debug/identity         # in its place: this worker; needs III_WORKERS
+cp iii/tests/as_rust.sh target/debug/identity         # in its place: this worker; needs WORKERS
 III_E2E_REQUIRE=1 cargo test --locked --test e2e      # with the III_*_BIN variables that tests/e2e.rs names
 ```

@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:a61864843517501176e7205c0cf639aaf7cd44830576ad31ae82c91d83ef2a2e",
     "src/budget.iii": "sha256:06d84815cc916ea9a33d3b7f014de93e39d42cd0983b878cfdbef19f45135ff1",
-    "src/chat.iii": "sha256:63e7c89bd7dd221652f596a9a8e0e2f4bba0614f77d1b25c111da9846721d0ca",
+    "src/chat.iii": "sha256:4b12b259cb4ac01f09e18dfb026f4e147737a95b930c10114deafe2e11c69c49",
     "src/codex.iii": "sha256:302134df609cafa7d764f3414afda186ce2253afa921dbea276727e939795f74",
     "src/counting.iii": "sha256:fe074ade80de1c95ee7cebe97c5af6cbfe8b823526fea6de2b811e724cf0ca46",
     "src/discovery.iii": "sha256:cc73f6ea309cca100020216389afa75c6ff64b395a3e8914e3178c49c0c7960c",
