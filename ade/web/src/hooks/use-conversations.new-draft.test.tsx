@@ -392,6 +392,25 @@ describe('unsent chats', () => {
     expect(api.getDraftText(id)).toBe('send me')
   })
 
+  // Prevents: a command that was carried out offered again as an unsent chat.
+  it('lets the words of a first send go that turned out to be a command', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, '/standup Friday'))
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, '')
+    })
+    // A reload now still finds them.
+    expect(record(id)?.text).toBe('/standup Friday')
+    await act(async () => {
+      api.endFirstSend?.(id)
+      api.setDraftText(id, api.getDraftText(id) ?? '')
+      api.setDraftAttachments(id, api.getDraftAttachments(id) ?? [])
+    })
+    expect(record(id)).toBeNull()
+  })
+
   it('lets a chat go when its only file cannot be read back for the send', async () => {
     await boot()
     const { id } = newChat()

@@ -259,6 +259,18 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
   }
 }
 
+type CatalogReader = (response: unknown) => void
+const catalogReaders = new Set<CatalogReader>()
+
+/** Hands every catalogue read here on, so that what else comes from the
+ *  engine's functions follows them without a read and a watch of its own. */
+export function onCatalog(read: CatalogReader): () => void {
+  catalogReaders.add(read)
+  return () => {
+    catalogReaders.delete(read)
+  }
+}
+
 /** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
 export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   if (frozen) return current
@@ -269,7 +281,10 @@ export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
       'engine::functions::list',
       CATALOG_REQUEST,
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    if (seq === readSeq && !frozen) {
+      set(capabilitiesFromCatalog(response))
+      for (const read of catalogReaders) read(response)
+    }
   } catch {
     // keep the last known answer
   }

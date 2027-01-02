@@ -35,6 +35,21 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
+  another agent it has the agent's own commands and your skills; before, it had only the first. The
+  exact name comes first, then names that start with what you typed, a word inside a name, a part of
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Enter takes a command whose name has what you typed; a close spelling only once you move
+  to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
+  skills and `/model`. It opens with what it already knows, says when nothing
+  matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
+  row. Enter right behind the last letter takes the whole word, here and in the `@` and `#` menus, and
+  never a row that the word is past by now; on a busy computer some of it stayed in the message.
+  A skill that an agent has just written is in the open menu at once. A skill in a draft from
+  before a reload is attached again instead of going out as bare words.
+  Each skill says where it comes from: this project, you, a worker or a kit (needs an
+  iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
+  files attached keeps them and says why it did not run.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
@@ -156,6 +171,15 @@
   that finds chats by them.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
+  while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
+  `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one
+  can't run, the menu shows it greyed with the reason; typed anyway, it says the reason and your
+  words stay in the composer. `/side` works in a chat that iii runs itself, and in one of another
+  agent whose harness allows side chats, such as Claude Code's; an agent that has a `/side` or
+  `/btw` of its own keeps it. `/model` takes the place of an agent's own, such
+  as Claude Code's, which the console doesn't follow; an agent that chooses its model itself keeps its
+  own.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -196,6 +220,11 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by
@@ -311,6 +340,10 @@
 - **A chat picked in the palette opens in the workspace the palette switches to**, and so does "New
   chat". A chat page there went back to the chat it had shown last. "New chat" also stays while a
   chat picked before is still being read.
+- **The composer's `@` menu finds names with spaces.** It closed at the first space, so `@Fix login`
+  could not find a chat, a ticket or a file by its whole name. It now stays open as long as a found
+  name contains what was typed; in ordinary prose it closes and Enter sends, as before. A time in a name,
+  as in `@Standup 10:30`, doesn't close it.
 - A message with only a picture or a file is sent without an empty text block, which made
   Anthropic refuse every later turn of the conversation.
 - **No "1 more" that hides a single chat.** Under a project a fourth chat stood behind a line as tall as

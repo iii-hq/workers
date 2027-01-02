@@ -52,7 +52,7 @@ export interface ScopedQuery {
   query: string
 }
 
-const SCOPED_RE = /^([a-z][a-z0-9-]{0,39}):(?!:)([\s\S]*)$/
+export const SCOPED_RE = /^([a-z][a-z0-9-]{0,39}):(?!:)([\s\S]*)$/
 
 /**
  * `kanban:fix login` → the kanban provider and `fix login`, when a provider
@@ -117,6 +117,8 @@ export interface GlobalMenuInput {
   catalogRemaining: number
   catalogKey: (candidate: MentionCandidate) => string
   results: ReadonlyMap<string, ProviderResults>
+  /** Which names the typed text can still mean (see `at-trigger`). */
+  fits?: (name: string) => boolean
 }
 
 export function buildGlobalMenu({
@@ -126,9 +128,11 @@ export function buildGlobalMenu({
   catalogRemaining,
   catalogKey,
   results,
+  fits = () => true,
 }: GlobalMenuInput): MentionMenuEntry[] {
   const entries: MentionMenuEntry[] = []
   for (const provider of matchingProviders(query, providers)) {
+    if (!fits(provider.name) && !fits(provider.label)) continue
     entries.push({
       key: `provider:${provider.name}`,
       section: SOURCES,
@@ -139,13 +143,16 @@ export function buildGlobalMenu({
   // otherwise push them out of the menu's view.
   if (query.trim().length >= PROVIDER_MIN_QUERY) {
     for (const provider of providers) {
-      const items = results.get(provider.name)?.items ?? []
+      const items = (results.get(provider.name)?.items ?? []).filter((item) =>
+        fits(item.label),
+      )
       if (items.length === 0) continue
       for (const item of items.slice(0, GLOBAL_PROVIDER_ROWS)) {
         entries.push(entityEntry(provider, item))
       }
-      // The search asks for one row more than it shows, to know.
-      if (items.length > GLOBAL_PROVIDER_ROWS) {
+      // The search asks for one row more than it shows, to know. The text
+      // of a scoped search can't hold brackets.
+      if (items.length > GLOBAL_PROVIDER_ROWS && !/[()]/.test(query)) {
         entries.push({
           key: `provider-more:${provider.name}`,
           section: providerSection(provider),

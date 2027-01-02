@@ -210,10 +210,25 @@ const draftSends = new Map<string, string>()
  * decision to send, such as an example prompt in the setup wizard. Keyed by
  * chat, unlike an insert, so it reaches that chat's composer and no other;
  * `text` is the draft the decision was made for, so a draft the user has
- * edited since is theirs again and stays unsent.
+ * edited since is theirs again and stays unsent. `message`: the words were
+ * decided to be one, so no command is looked for in them.
  */
-export function sendDraftWhenReady(conversationId: string, text: string): void {
+export function sendDraftWhenReady(
+  conversationId: string,
+  text: string,
+  { message = false }: { message?: boolean } = {},
+): void {
   draftSends.set(conversationId, text)
+  if (message) draftMessages.add(conversationId)
+  else draftMessages.delete(conversationId)
+}
+
+const draftMessages = new Set<string>()
+
+/** Whether the send asked for this chat is a message whatever it says. Asked
+ *  before it is claimed. */
+export function draftSendIsMessage(conversationId: string): boolean {
+  return draftMessages.has(conversationId)
 }
 
 /** Whether a send is still on its way for this chat. */
@@ -225,6 +240,7 @@ export function hasDraftSend(conversationId: string): boolean {
 export function claimDraftSend(conversationId: string): string | undefined {
   const text = draftSends.get(conversationId)
   draftSends.delete(conversationId)
+  draftMessages.delete(conversationId)
   return text
 }
 

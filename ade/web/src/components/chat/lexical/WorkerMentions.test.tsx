@@ -4,6 +4,7 @@ import {
   $createParagraphNode,
   $createTextNode,
   $getRoot,
+  $getSelection,
   type LexicalEditor,
 } from 'lexical'
 import { act } from 'react'
@@ -135,17 +136,33 @@ async function renderComposer(text: string) {
   return { editor, editable, onSubmit }
 }
 
-async function press(editable: HTMLElement, key: 'Tab' | 'Enter') {
+/** Key by key, as a person types. */
+async function type(editor: LexicalEditor, text: string) {
+  for (const char of text) {
+    await act(async () => {
+      editor.update(() => $getSelection()?.insertText(char), {
+        discrete: true,
+      })
+    })
+  }
+}
+
+type Key = 'Tab' | 'Enter' | 'Escape'
+
+function strike(editable: HTMLElement, key: Key) {
   const event = new KeyboardEvent('keydown', {
     key,
     code: key,
-    keyCode: key === 'Tab' ? 9 : 13,
+    keyCode: { Tab: 9, Enter: 13, Escape: 27 }[key],
     bubbles: true,
     cancelable: true,
   })
-  await act(async () => {
-    editable.dispatchEvent(event)
-  })
+  editable.dispatchEvent(event)
+  return event
+}
+
+async function press(editable: HTMLElement, key: Key) {
+  const event = await act(async () => strike(editable, key))
   await wait(250)
   return event
 }
@@ -198,6 +215,103 @@ describe('worker mentions in the composer', () => {
     await press(editable, 'Enter')
     expect(onSubmit).not.toHaveBeenCalled()
     expect(markdown(editor)).toBe('@kanban:nothing')
+  })
+
+  it('finds an item by its whole name and replaces all of it', async () => {
+    const { editor, editable, onSubmit } = await renderComposer('see @fix')
+    await type(editor, ' login re')
+    await wait(250)
+    expect(menuText()).toContain('Fix login redirect')
+    await press(editable, 'Enter')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toBe(`see @kanban(id="${TICKET}") `)
+  })
+
+  // Prevents: "see @" stays in front of the item when Enter comes right behind
+  // the last letter, before the menu was told of it.
+  it('replaces all of a name with spaces when Enter comes at once', async () => {
+    const { editor, editable } = await renderComposer('see @fix')
+    await type(editor, ' log')
+    await wait(250)
+    await act(async () => {
+      const more = () => $getSelection()?.insertText('in')
+      editor.update(more, { discrete: true })
+      strike(editable, 'Enter')
+    })
+    await wait(250)
+    expect(markdown(editor)).toBe(`see @kanban(id="${TICKET}") `)
+  })
+
+  it('sends a sentence that only starts like a name', async () => {
+    const { editor, editable, onSubmit } = await renderComposer('@fix')
+    await type(editor, ' the tests')
+    expect(menuText()).toBe('')
+    await press(editable, 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(markdown(editor)).toBe('@fix the tests')
+  })
+
+  it('ends the search at the space when nobody has that name', async () => {
+    runtime.search.mockImplementation(async () => [])
+    const { editor, editable, onSubmit } = await renderComposer('@anna')
+    await type(editor, ' can you look')
+    await wait(250)
+    expect(runtime.search.mock.calls.map(([, { query }]) => query)).toEqual([
+      'anna',
+    ])
+    await press(editable, 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers nothing when the answer comes back empty after the last key', async () => {
+    let answer!: (found: never[]) => void
+    runtime.search.mockImplementation(
+      () => new Promise<never[]>((resolve) => (answer = resolve)),
+    )
+    const { editor, editable, onSubmit } = await renderComposer('@zoltan')
+    await type(editor, ' can you look')
+    await act(async () => answer([]))
+    await wait(250)
+    expect(menuText()).toBe('')
+    await press(editable, 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(markdown(editor)).toBe('@zoltan can you look')
+  })
+
+  it.each([
+    [' login', true],
+    [' the tests', false],
+  ])('holds a slow answer against "@fix%s"', async (rest, fits) => {
+    const items = [{ id: TICKET, label: 'Fix login redirect' }]
+    let answer!: (found: typeof items) => void
+    runtime.search.mockImplementation(
+      (_provider: MentionProvider, { query }: { query: string }) =>
+        query === 'fix'
+          ? new Promise<typeof items>((resolve) => {
+              answer = resolve
+            })
+          : Promise.resolve(items),
+    )
+    const { editor, editable, onSubmit } = await renderComposer('@fix')
+    await type(editor, rest)
+    expect(menuText()).toBe('')
+    await act(async () => answer(items))
+    await wait(250)
+    expect(menuText().includes('Fix login redirect')).toBe(fits)
+    await press(editable, 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(fits ? 0 : 1)
+  })
+
+  it('stays closed past a space after Escape', async () => {
+    const { editor, editable, onSubmit } = await renderComposer('@fix')
+    await type(editor, ' ')
+    expect(menuText()).toContain('Fix login redirect')
+    await press(editable, 'Escape')
+    await type(editor, 'login')
+    await wait(250)
+    expect(menuText()).toBe('')
+    await press(editable, 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('turns a pasted token into the pill', async () => {
