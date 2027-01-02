@@ -215,9 +215,19 @@ pub async fn handle(
 
     // Single invocation chokepoint: subscription control calls are intercepted
     // (trusted session injected); everything else invokes the target.
+    let running = crate::background::running::start(
+        deps,
+        &req.session_id,
+        &req.call.id,
+        &req.call.function_id,
+        None,
+        &arguments,
+        record.as_ref(),
+    )
+    .await;
     let raw = crate::functions::observe::invoke(
         deps,
-        &engine,
+        &engine.for_exec(running.as_ref()),
         &policy,
         &req.call.function_id,
         None,
@@ -229,6 +239,7 @@ pub async fn handle(
         }),
     )
     .await;
+    drop(running);
     let data = if let Some(rec) = &record {
         match deps
             .hooks

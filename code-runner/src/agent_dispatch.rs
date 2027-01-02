@@ -360,6 +360,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::harness::sessions",
             "::background::list",
             "::background::read",
+            "::background::running",
+            "::background::on-disconnect",
             "::background::stop",
             "::background::on-changed",
             "::harness::options::get",
@@ -669,4 +671,37 @@ fn send_refusal(harness: &str) -> String {
         "`{SEND_ID}` is not available through code-runner for this conversation: an agent \
          cannot send to a conversation that runs in another harness ({harness})"
     )
+}
+
+/// A guest has no harness session or transcript call to stamp.
+pub(crate) fn guest_payload(id: &str, mut payload: Value) -> Value {
+    if (id == "shell::exec" || id.ends_with("::shell::exec"))
+        && let Some(args) = payload.as_object_mut()
+    {
+        for field in [
+            "__harness_session",
+            "__harness_call",
+            "__harness_run",
+            "session_id",
+            "call_id",
+            "function_call_id",
+        ] {
+            args.remove(field);
+        }
+    }
+    payload
+}
+
+#[cfg(test)]
+mod live_output_tests {
+    use super::*;
+
+    #[test]
+    fn guests_cannot_stamp_a_command() {
+        let args = json!({"command":"pwd","__harness_session":"s","__harness_call":"c","__harness_run":"r","call_id":"c","function_call_id":"c","session_id":"s"});
+        for id in ["shell::exec", "desk::shell::exec"] {
+            assert_eq!(guest_payload(id, args.clone()), json!({"command":"pwd"}));
+        }
+        assert_eq!(guest_payload("shell::exec_bg", args.clone()), args);
+    }
 }

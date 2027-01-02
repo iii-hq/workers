@@ -130,9 +130,11 @@ pub const STEER_SUFFIX: &str = "::harness::steer";
 /// conversation's background shells and monitors (chat-harnesses H26): the
 /// person's tray calls them; agents may not (they would read and stop another
 /// agent's processes).
-pub const BACKGROUND_SUFFIXES: [&str; 4] = [
+pub const BACKGROUND_SUFFIXES: [&str; 6] = [
     "::background::list",
     "::background::read",
+    "::background::running",
+    "::background::on-disconnect",
     "::background::stop",
     "::background::on-changed",
 ];

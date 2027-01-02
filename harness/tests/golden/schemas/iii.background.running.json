@@ -1,0 +1,79 @@
+{
+  "function_id": "iii::background::running",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "after": {
+        "default": null,
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "call_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "call_id",
+      "session_id"
+    ],
+    "title": "RunningRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Lines": {
+        "properties": {
+          "next": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "now_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "started_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Empty when nothing new was written.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "next",
+          "now_ms",
+          "started_at_ms",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "output": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Lines"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Absent when the row should wait."
+      }
+    },
+    "title": "RunningAnswer",
+    "type": "object"
+  }
+}

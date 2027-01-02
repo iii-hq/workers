@@ -105,6 +105,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::background::ReadRequest, crate::background::ReadAnswer>(
             crate::background::READ_ID,
         ),
+        spec::<crate::background::RunningRequest, crate::background::RunningAnswer>(
+            crate::background::RUNNING_ID,
+        ),
         spec::<crate::background::StopRequest, crate::background::StopAnswer>(
             crate::background::STOP_ID,
         ),

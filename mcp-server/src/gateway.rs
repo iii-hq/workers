@@ -307,10 +307,26 @@ async fn iii_get_agent<B: Bus>(ctx: &Ctx<'_, B>, args: &Value) -> Value {
     }
 }
 
+fn live_output(id: &str) -> bool {
+    [
+        "iii::background::running",
+        "shell::background::running",
+        "shell::background::on-disconnect",
+    ]
+    .iter()
+    .any(|suffix| {
+        id.strip_suffix(*suffix)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("::"))
+    })
+}
+
 async fn iii_call<B: Bus>(ctx: &Ctx<'_, B>, args: &Value) -> Value {
     let Some(function_id) = str_arg(args, "function_id") else {
         return error("function_id is required");
     };
+    if live_output(function_id) {
+        return error("Live command output is only available in the chat page.");
+    }
     if function_id.starts_with(INTERNAL_PREFIX) {
         return error(format!(
             "`{function_id}`: `{INTERNAL_PREFIX}` functions are this bridge's internals and cannot be called through it"
@@ -424,6 +440,12 @@ async fn observe<B: Bus + Observe>(
     args: &Value,
     delivery: Delivery,
 ) -> Value {
+    if ["function_id", "target_function_id"]
+        .iter()
+        .any(|key| str_arg(args, key).is_some_and(live_output))
+    {
+        return error("Live command output cannot be observed or targeted.");
+    }
     let internal = |id: Option<&str>| id.is_some_and(|f| f.trim().starts_with(INTERNAL_PREFIX));
     if internal(str_arg(args, "function_id")) || internal(str_arg(args, "target_function_id")) {
         return error(format!(
@@ -1177,6 +1199,36 @@ mod tests {
         )
         .await;
         assert_eq!(text, r#"{"result":[0,0,0,0]}"#);
+    }
+
+    #[tokio::test]
+    async fn live_output_cannot_be_called_or_observed() {
+        let e = Engine::new(FakeBus::new());
+        let s = sessions();
+        let sid = s.create().unwrap();
+        for id in [
+            "iii::background::running",
+            "shell::background::running",
+            "desk::shell::background::running",
+        ] {
+            for (name, args) in [
+                ("iii_call", json!({"function_id":id})),
+                (
+                    "iii_observe",
+                    json!({"function_id":id,"capture":["output"]}),
+                ),
+                ("iii_observations_sse", json!({"function_id":id})),
+                (
+                    "iii_observe",
+                    json!({"function_id":"a::b","target_function_id":id}),
+                ),
+            ] {
+                let (err, v) = tool(&e, &s, Some(&sid), name, args).await;
+                assert!(err && v.as_str().unwrap().contains("Live command output"));
+            }
+        }
+        assert!(e.bus.calls().is_empty());
+        assert!(e.observed.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

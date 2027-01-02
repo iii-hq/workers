@@ -528,6 +528,7 @@ iii-cloud::watch  asks
 iii::background::list  asks
 iii::background::on-changed  asks
 iii::background::read  asks
+iii::background::running  never
 iii::background::stop  asks
 memory-consolidate::alias-undo  asks
 memory-consolidate::run  each time
@@ -824,6 +825,8 @@ session::upload-chunk  never
 session::upload-finish  never
 session::upload-start  never
 session::upload-status  asks
+shell::background::on-disconnect  never
+shell::background::running  never
 slack::assistant::set-status  each time
 slack::assistant::set-suggested-prompts  each time
 slack::assistant::set-title  each time

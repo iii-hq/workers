@@ -6753,6 +6753,8 @@ mod tests {
         }
         for (id, tail) in [
             ("shell::exec", "would see another function"),
+            ("iii::background::running", "would see another function"),
+            ("shell::background::running", "would see another function"),
             (
                 "fp::pipe",
                 "fp::pipe returns receipts, not the value: chain function nodes instead",

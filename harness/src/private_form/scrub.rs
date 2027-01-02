@@ -92,7 +92,13 @@ impl Known {
 impl Inner {
     pub(super) fn know(&mut self, known: Known) {
         self.known = known;
+        if matches!(known, Known::Some | Known::None { .. }) {
+            self.saw_secrets = true;
+        }
         let none = matches!(known, Known::None { .. } | Known::Never { .. });
+        if !none {
+            self.output_generation += 1;
+        }
         MAY_HOLD.store(!none, Ordering::Relaxed);
     }
 

@@ -114,6 +114,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::needs-you::list",
             "iii::background::list",
             "iii::background::read",
+            "iii::background::running",
             "iii::background::stop",
             "harness::link-card",
             "harness::link",

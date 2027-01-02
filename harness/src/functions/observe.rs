@@ -539,6 +539,7 @@ pub(crate) async fn invoke_for(
             | crate::functions::link_card::ID
             | crate::linked_items::LINK_ID
             | crate::linked_items::UNLINK_ID
+            | "shell::exec"
             | crate::linked_items::LINKS_ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
@@ -939,6 +940,17 @@ fn with_caller_session_id(
             "the arguments must be a JSON object".into(),
         ));
     };
+    if function_id == "shell::exec" {
+        for key in [
+            crate::clients::engine::SESSION_STAMP,
+            "__harness_call",
+            "__harness_run",
+            "call_id",
+            "function_call_id",
+        ] {
+            args.remove(key);
+        }
+    }
     args.insert("session_id".into(), json!(session_id));
     let args = Value::Object(args);
     Ok(if function_id == crate::linked_items::LINK_ID {
@@ -3719,10 +3731,13 @@ pub(crate) mod tests {
         // And this one's own, with the shell's behind them (chat-activity D8).
         crate::background::LIST_ID,
         crate::background::READ_ID,
+        crate::background::RUNNING_ID,
         crate::background::STOP_ID,
         crate::background::ON_CHANGED_ID,
         "shell::background::list",
         "shell::background::read",
+        "shell::background::running",
+        "shell::background::on-disconnect",
         "shell::background::stop",
         "shell::background::on-changed",
         crate::functions::stop::KILL_SESSION_JOBS,
@@ -4004,6 +4019,9 @@ pub(crate) mod tests {
             "acp-x::background::list",
             "acp-x::background::stop",
             "iii::background::on-changed",
+            "iii::background::running",
+            "shell::background::running",
+            "shell::background::on-disconnect",
             "shell::background::list",
             "shell::background::on-changed",
             "harness::background::on-job-changed",

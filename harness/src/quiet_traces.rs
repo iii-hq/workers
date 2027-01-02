@@ -31,7 +31,8 @@ use crate::error::HarnessError;
 /// The handler spans (iii-sdk names them `execute <function>`) that keep
 /// neither payloads nor error texts: a request that does not parse is quoted
 /// in its error.
-const QUIET_SPANS: [&str; 7] = [
+const QUIET_SPANS: [&str; 8] = [
+    "execute iii::background::running",
     "execute harness::chat-key::",
     // An event as its source told it, before it is known whose it is.
     "execute harness::outside::on-event",
@@ -86,7 +87,11 @@ pub(crate) fn register<Req, Resp, F, Fut>(
         id,
         registration
             .description(description)
-            .metadata(serde_json::json!({ "internal": true }))
+            .metadata(if id == crate::background::RUNNING_ID {
+                serde_json::json!({"internal":true,"trace_hidden":true})
+            } else {
+                serde_json::json!({"internal":true})
+            })
             .observable(false),
     );
 }

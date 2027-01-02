@@ -120,6 +120,9 @@ struct Inner {
     /// The conversations a person filled a form in; `None` until it was read.
     filled: Option<BTreeSet<String>>,
     known: Known,
+    output_generation: u64,
+    saw_secrets: bool,
+    watching_since: Option<tokio::time::Instant>,
     /// Until when nobody waits for `secrets`, which did not answer.
     silent_until: Option<std::time::Instant>,
     /// By the conversation a person is in, and who reads there: the answers
@@ -132,6 +135,20 @@ struct Inner {
 }
 
 impl Forms {
+    pub(crate) fn output_generation(&self) -> Option<u64> {
+        let active = self.watches.get().is_some_and(Kept::active);
+        let never = self.never_here();
+        self.with(|inner| {
+            let absent = never
+                && !inner.saw_secrets
+                && inner
+                    .watching_since
+                    .is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(60));
+            (absent || (active && matches!(inner.known, Known::None { .. })))
+                .then_some(inner.output_generation)
+        })
+    }
+
     fn with<T>(&self, change: impl FnOnce(&mut Inner) -> T) -> T {
         change(&mut self.inner.lock().unwrap_or_else(|p| p.into_inner()))
     }
@@ -763,6 +780,8 @@ async fn run(deps: Arc<Deps>) {
 ///
 /// The event is a nudge: what became of the form is read from `secrets`.
 pub async fn at_start(deps: &Arc<Deps>) {
+    deps.private_forms
+        .with(|inner| inner.watching_since = Some(tokio::time::Instant::now()));
     let target = deps.clone();
     deps.iii.register_function(
         ON_FORM_ID,
@@ -810,7 +829,14 @@ pub async fn at_start(deps: &Arc<Deps>) {
         );
         let (forms, rounds) = (forms.clone(), rounds.clone());
         // The listener lives as long as the observer.
-        let _ = handle.on_state_change(move |_, reason| {
+        let _ = handle.on_state_change(move |state, reason| {
+            forms.with(|inner| {
+                if *state == iii_sdk::ObserverState::Active {
+                    inner.saw_secrets = true;
+                } else {
+                    inner.output_generation += 1;
+                }
+            });
             if reason.is_none_or(|reason| reason.code != OWNER_UNAVAILABLE) {
                 forms.came();
                 rounds.notify_one();
@@ -849,6 +875,32 @@ async fn watch_the_connection(deps: Arc<Deps>) {
 pub fn register(deps: &Arc<Deps>) {
     tokio::spawn(run(deps.clone()));
     tokio::spawn(away::watch(deps.clone()));
+}
+
+/// Ask only whether a value exists. The form observer invalidates this answer
+/// on a change, including a loss of the connection.
+pub(crate) async fn command_output(deps: &Deps) -> Option<u64> {
+    let forms = &deps.private_forms;
+    if forms.never_here() {
+        return forms.output_generation();
+    }
+    if !forms.watches.get().is_some_and(Kept::active) {
+        return None;
+    }
+    let before = forms.with(|inner| inner.output_generation);
+    let asked = call_within(deps, SCRUB_ID, json!({"value":null}), THERE_IN_MS);
+    let answer = crate::trace_tags::run_hidden("private values", asked).await;
+    forms.with(|inner| {
+        if before != inner.output_generation {
+            return None;
+        }
+        if !answer.is_ok_and(|a| a["any"] == false) {
+            inner.output_generation += 1;
+            return None;
+        }
+        Some(before)
+    })?;
+    forms.output_generation().filter(|now| *now == before)
 }
 
 #[cfg(test)]

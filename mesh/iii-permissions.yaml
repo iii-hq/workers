@@ -21,5 +21,6 @@ rules:
   - '!shell::config-status'
   - '!shell::kill-session-jobs'
   - '!shell::background::*'
+  - '!iii::background::*'
   - '!harness::background::*'
   - '!shell::on-config-change'

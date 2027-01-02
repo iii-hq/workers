@@ -238,16 +238,31 @@ pub fn observe_hook(iii: &IIIClient) -> ObserverHandle {
 /// `approval::filesystem-access-watch` at worker startup — beside
 /// [`observe_hook`], pending in the same way while the harness is absent.
 pub fn observe_filesystem_access_watch_hook(iii: &IIIClient) -> ObserverHandle {
-    observe_hook_point(
-        iii,
-        hook_source(
-            HOOK_ON_POST_CALL_FN,
-            FILESYSTEM_ACCESS_WATCH_FUNCTIONS,
-            FILESYSTEM_ACCESS_WATCH_TIMEOUT_MS,
-            FILESYSTEM_ACCESS_WATCH_ON_ERROR,
-        ),
-        crate::functions::FILESYSTEM_ACCESS_WATCH_ID,
-    )
+    let target = crate::functions::FILESYSTEM_ACCESS_WATCH_ID;
+    let handle = observe_hook_point(iii, filesystem_watch_source(true), target);
+    let watch = handle.clone();
+    let iii = iii.clone();
+    tokio::spawn(async move {
+        // Older harnesses reject unknown hook arguments.
+        if let Err(error) = watch.ready().await
+            && matches!(error.code(), Some("INVALID_ARGS" | "CONFIG_ERROR"))
+        {
+            observe_hook_point(&iii, filesystem_watch_source(false), target);
+        }
+    });
+    handle
+}
+
+fn filesystem_watch_source(declare: bool) -> Source {
+    let mut args = json!({
+        "functions": FILESYSTEM_ACCESS_WATCH_FUNCTIONS,
+        "timeout_ms": FILESYSTEM_ACCESS_WATCH_TIMEOUT_MS,
+        "on_error": FILESYSTEM_ACCESS_WATCH_ON_ERROR,
+    });
+    if declare {
+        args["changes_result"] = json!(false);
+    }
+    Source::function(HOOK_ON_POST_CALL_FN).args(args)
 }
 
 /// The harness hook function with this observer's args: the called function
@@ -472,12 +487,16 @@ mod tests {
             }))
         );
         assert_eq!(
-            hook_source(
-                HOOK_ON_POST_CALL_FN,
-                FILESYSTEM_ACCESS_WATCH_FUNCTIONS,
-                FILESYSTEM_ACCESS_WATCH_TIMEOUT_MS,
-                FILESYSTEM_ACCESS_WATCH_ON_ERROR
-            ),
+            filesystem_watch_source(true),
+            Source::function("harness::hook::on-post-call").args(serde_json::json!({
+                "functions": ["shell::*", "coder::*"],
+                "timeout_ms": 5_000,
+                "on_error": "fail_open",
+                "changes_result": false,
+            }))
+        );
+        assert_eq!(
+            filesystem_watch_source(false),
             Source::function("harness::hook::on-post-call").args(serde_json::json!({
                 "functions": ["shell::*", "coder::*"],
                 "timeout_ms": 5_000,

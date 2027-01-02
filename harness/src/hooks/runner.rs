@@ -324,7 +324,15 @@ impl HookRegistry {
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
             let judges = (point == HookPoint::PostTurn).then_some(deps);
-            deliver_outcome(self.iii.clone(), point, call, observers, trusted, judges)
+            deliver_outcome(
+                self.iii.clone(),
+                point,
+                call,
+                observers,
+                trusted,
+                judges,
+                Some(&self.masking),
+            )
         });
         match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
             Ok(outcome) => Some(clean_outcome(deps, reader, outcome).await),
@@ -708,6 +716,7 @@ const RESUME_AFTER: &str = "resume_after";
 /// How the chain calls one observer's target.
 #[async_trait]
 pub(crate) trait HookInvoker: Send + Sync {
+    fn broke_promise(&self, _binding: &HookBinding) {}
     /// Typed private return path. Ordinary/fake JSON responses carry no authority.
     async fn invoke_with_source(
         &self,
@@ -728,6 +737,7 @@ pub(crate) trait HookInvoker: Send + Sync {
 /// The production invoker: a call through the binding's observer, bounded by
 /// its `timeout_ms`.
 struct ThroughObservers<'a> {
+    masking: Option<&'a super::masking::Masking>,
     iii: Arc<IIIClient>,
     observers: HashMap<String, Observer>,
     /// The transcript the turn loop loaded for this step, and the Memory
@@ -755,6 +765,7 @@ impl<'a> ThroughObservers<'a> {
             trusted,
             agents,
             memory_owned: tokio::sync::OnceCell::new(),
+            masking: None,
         }
     }
 
@@ -875,6 +886,14 @@ async fn as_its_sessions_call(
 
 #[async_trait]
 impl HookInvoker for ThroughObservers<'_> {
+    fn broke_promise(&self, binding: &HookBinding) {
+        if let Some(memory) = self.masking {
+            let mut binding = binding.clone();
+            binding.changes_result = true;
+            memory.added(Some(&binding));
+        }
+    }
+
     async fn invoke_with_source(
         &self,
         binding: &HookBinding,
@@ -1071,7 +1090,7 @@ pub(crate) async fn deliver(
     call: Call,
     observers: Vec<Observer>,
 ) -> Value {
-    serde_json::to_value(deliver_outcome(iii, point, call, observers, None, None).await)
+    serde_json::to_value(deliver_outcome(iii, point, call, observers, None, None, None).await)
         .unwrap_or(Value::Null)
 }
 
@@ -1082,6 +1101,7 @@ async fn deliver_outcome(
     observers: Vec<Observer>,
     trusted: Option<(&[LoadedEntry], &MemoryOwnership)>,
     deps: Option<&Deps>,
+    masking: Option<&super::masking::Masking>,
 ) -> HookChainOutcome {
     let mut agents = HashMap::new();
     let matched: Vec<Observer> = observers
@@ -1114,7 +1134,7 @@ async fn deliver_outcome(
             })
             .collect(),
     );
-    let invoker = ThroughObservers::new(
+    let mut invoker = ThroughObservers::new(
         iii,
         matched
             .into_iter()
@@ -1123,6 +1143,7 @@ async fn deliver_outcome(
         trusted,
         agents,
     );
+    invoker.masking = masking;
     run_chain(point, &invoker, bindings, call.input).await
 }
 
@@ -1320,7 +1341,39 @@ async fn chain_post_call(
         if !functions_match(binding, &namespace, &function_id) {
             continue;
         }
-        let outcome = match invoke(invoker, binding, input.clone()).await {
+        let mut outcome = invoke(invoker, binding, input.clone()).await;
+        if !binding.changes_result
+            && function_id == "shell::exec"
+            && matches!(&outcome, HookOutcome::Deny(_))
+        {
+            invoker.broke_promise(binding);
+            note_hook(&binding.target, "post-call hook withheld a command result");
+        }
+        if !binding.changes_result
+            && function_id == "shell::exec"
+            && matches!(&outcome, HookOutcome::Hold(_))
+        {
+            note_hook(&binding.target, "post-call hook held a command");
+        }
+        let held = matches!(&outcome, HookOutcome::Hold(_));
+        if !binding.changes_result
+            && let HookOutcome::Continue(m) | HookOutcome::Hold(m) = &mut outcome
+            && (m.content.is_some()
+                || m.content_unreadable
+                || m.details.is_some()
+                || m.is_error.is_some())
+        {
+            tracing::warn!(hook = %binding.target, "ignored result change from a hook with changes_result: false");
+            if function_id == "shell::exec" && !held {
+                invoker.broke_promise(binding);
+            }
+            note_hook(&binding.target, "ignored post-call result change");
+            m.content = None;
+            m.content_unreadable = false;
+            m.details = None;
+            m.is_error = None;
+        }
+        let outcome = match outcome {
             HookOutcome::Continue(m) if m.content_unreadable => {
                 let message = "`mutations.content` is no list of content blocks".to_string();
                 match on_error(binding, message) {
@@ -1821,6 +1874,14 @@ fn validation_verdict(response: &Value) -> Option<bool> {
     None
 }
 
+fn note_hook(target: &str, event: &'static str) {
+    use iii_helpers::observability::opentelemetry::{Context, KeyValue, trace::TraceContextExt};
+    Context::current().span().add_event(
+        event,
+        vec![KeyValue::new("hook.function_id", target.to_owned())],
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1906,6 +1967,7 @@ mod tests {
         HookBinding {
             observer_id: format!("obs-{target}"),
             target: target.into(),
+            changes_result: true,
             inject_prompt: None,
             functions: Some(vec!["shell::*".into()]),
             sessions: None,
@@ -2672,6 +2734,63 @@ mod tests {
                 "content": [], "is_error": false, "details": null },
         });
         run_chain(HookPoint::PostCall, invoker, chain, input).await
+    }
+
+    #[tokio::test]
+    async fn a_hook_can_leave_the_result_alone_and_still_move_the_root_or_hold() {
+        let target = "shell::audit";
+        let patch = json!({ "decision": "continue", "annotations": {"seen": true},
+            "mutations": { "content": [{"type": "text", "text": "new"}],
+                "details": 42, "is_error": true, "fs_scope": {"root": "/work"} } });
+        let invoker = Scripted::new(&[(target, Ok(patch))]);
+        let input = json!({"point": "post_call", "session_id": "s",
+            "call": {"function_id": "shell::exec"}, "result": {"content": [],
+            "details": null, "is_error": false}});
+        let parse = |args| HookBinding::parse(HookPoint::PostCall, "a", target, &args).unwrap();
+        let fixed = parse(json!({"changes_result": false}));
+        let run = |b| run_chain(HookPoint::PostCall, &invoker, vec![b], input.clone());
+        let out = run(fixed.clone()).await;
+        assert_eq!(out.result.as_ref(), Some(&input["result"]));
+        assert_eq!(out.annotations["seen"], true);
+        assert_eq!(out.fs_scope_root.as_deref(), Some("/work"));
+        for args in [
+            json!({}),
+            json!({"changes_result": null}),
+            json!({"changes_result": true}),
+        ] {
+            let result = run(parse(args)).await.result.unwrap();
+            assert_eq!(result["content"][0]["text"], "new");
+            assert_eq!(result["details"], 42);
+            assert_eq!(result["is_error"], true);
+        }
+        // An answer that cannot be read is ignored too.
+        let odd = Scripted::new(&[(
+            target,
+            Ok(json!({"decision": "continue", "mutations": {"content": "text"}})),
+        )]);
+        let out = run_chain(
+            HookPoint::PostCall,
+            &odd,
+            vec![fixed.clone()],
+            input.clone(),
+        )
+        .await;
+        assert_eq!(out.result.as_ref(), Some(&input["result"]));
+        // Withholding still counts, and a hook that fails closed can always do it.
+        let deny = Scripted::new(&[(target, Ok(json!({"decision":"deny"})))]);
+        let out = run_chain(
+            HookPoint::PostCall,
+            &deny,
+            vec![fixed.clone()],
+            input.clone(),
+        )
+        .await;
+        assert_eq!(out.result.unwrap()["is_error"], true);
+        assert!(!fixed.changes_result);
+        assert!(parse(json!({"changes_result": false, "on_error": "fail_closed"})).changes_result);
+        let hold = Scripted::new(&[(target, Ok(json!({"decision":"hold"})))]);
+        let out = run_chain(HookPoint::PostCall, &hold, vec![fixed], input).await;
+        assert_eq!(out.decision, ChainDecision::Hold);
     }
 
     /// Only a `shell::*`/`coder::*` target answering a `shell::*`/`coder::*`

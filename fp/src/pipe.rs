@@ -1182,9 +1182,24 @@ fn inject(payload: Value, pointer: &str, value: Value) -> Result<Value, String> 
 /// the remote worker applies its own filesystem boundary.
 pub(crate) fn bus_step_args(
     function_id: &str,
-    args: Value,
+    mut args: Value,
     fs_scope: Option<&Value>,
 ) -> Result<Value, String> {
+    // Steps run on this worker's bus without a transcript call of their own.
+    if (function_id == "shell::exec" || function_id.ends_with("::shell::exec"))
+        && let Some(fields) = args.as_object_mut()
+    {
+        for key in [
+            "__harness_session",
+            "__harness_call",
+            "__harness_run",
+            "session_id",
+            "call_id",
+            "function_call_id",
+        ] {
+            fields.remove(key);
+        }
+    }
     if remote_scoped_step(function_id) {
         let Value::Object(mut map) = args else {
             return Ok(args);
@@ -1634,6 +1649,9 @@ pub(crate) mod tests {
             ("shell::config-status", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
             ("shell::background::list", "control-plane"),
+            ("shell::background::running", "control-plane"),
+            ("shell::background::on-disconnect", "control-plane"),
+            ("iii::background::running", "bus-internal"),
             ("shell::background::stop", "control-plane"),
             ("iii::background::list", "bus-internal"),
             ("shell::workspace::roots", "control-plane"),
@@ -2641,6 +2659,12 @@ pub(crate) mod tests {
 
     #[test]
     fn bus_step_args_stamps_last_and_overwrites_forgeries() {
+        for id in ["shell::exec", "desk::shell::exec"] {
+            let args = json!({"command":"pwd","__harness_session":"s","__harness_call":"c","__harness_run":"r","call_id":"c","function_call_id":"c","session_id":"s"});
+            let mut sent = bus_step_args(id, args, Some(&scope())).unwrap();
+            sent.as_object_mut().unwrap().remove("fs_scope");
+            assert_eq!(sent, json!({"command":"pwd"}));
+        }
         let trusted = scope();
 
         // scoped step gets the trusted scope
