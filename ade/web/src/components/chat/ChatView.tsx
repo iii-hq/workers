@@ -4549,7 +4549,6 @@ export function ChatView({
       modeSettled,
       keepText,
       beginFirstSend,
-      conversation.draft,
       onUsed,
     ],
   )
