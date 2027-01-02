@@ -12,7 +12,7 @@ import {
   STORAGE_PAGE_ID,
   storageLinkFolder,
 } from '@/lib/storage-link'
-import { registerExtPage } from '@/lib/ui-slots'
+import { registerExtPage, setWorkerPagesOff } from '@/lib/ui-slots'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 
@@ -49,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   removePage?.()
   removePage = null
+  setWorkerPagesOff(false)
   resetPanelContextForTests()
   vi.restoreAllMocks()
 })
@@ -234,7 +235,13 @@ describe('openStorageLink', () => {
     await expect(
       openStorageLink({ bucket: 'acme', key: 'q4/' }),
     ).rejects.toThrow(
-      'acme/q4/ is a folder, and the Storage page is not available.',
+      'acme/q4/ is a folder, and the Storage page is not available. Enable or reconnect the storage worker',
+    )
+    setWorkerPagesOff(true)
+    await expect(
+      openStorageLink({ bucket: 'acme', key: 'q4/' }),
+    ).rejects.toThrow(
+      'the Storage page is not available. Worker pages are off on this engine.',
     )
     expect(open).not.toHaveBeenCalled()
     expect(call).not.toHaveBeenCalled()

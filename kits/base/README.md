@@ -9,7 +9,7 @@ starts with, and **`iii-backend`**, a skill for building backends on iii. It ins
 
 | Skill | What the agent does with it |
 |---|---|
-| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `secrets`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code in one worker (a worker of its own only for what other projects can reuse), live updates through observable functions and `iii-browser-sdk`, and Rust where performance and memory matter. A design guide: it runs nothing and points to the official docs and each worker's registry page. |
+| [`iii-backend`](skills/claude-code/iii-backend/SKILL.md) | Designs and builds a lean backend on iii: the registry's workers (`database`, `storage`, `state`, `http`, `queue`, `cron`, `secrets`, `rbac-proxy`…) instead of drivers, ORMs and SDKs, the project's code as one worker per domain, each in the language of that domain's ready library, live updates through observable functions and `iii-browser-sdk`, and Rust where no library decides. A design guide: it runs nothing and points to the official docs and each worker's registry page. |
 
 ## How it installs
 

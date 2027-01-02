@@ -121,8 +121,18 @@ disturbing each other:
 ## Observable functions
 
 Each event is a call of a private function whose handler returns the event:
-only this worker calls them, anyone may observe them. Calls are
+only this worker calls them. Anyone may observe them, except that an agent's
+observer (`harness::observe`) of `ios-simulator::on-frame-event` is refused
+(`NOT_FOR_AGENTS`): an agent looks with `ios-simulator::screenshot`. Calls are
 fire-and-forget, and nothing is built for a function nobody observes.
+
+`ios-simulator::type`, `key`, `touch`, `gesture` and `frame` take no observers
+(`NOT_OBSERVABLE`): they carry what a person types and touches, and the picture
+of their screen. No call of this worker leaves its input or its answer in the
+traces: a span says which function ran, how long it took and how it failed,
+without the error text for these five. An error does not repeat what was typed,
+and the log never holds the websocket library's own lines, which are whole
+messages, whatever `RUST_LOG` asks for.
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|

@@ -238,6 +238,18 @@ fn adopt_refusal(answer: &Value) -> Option<String> {
     )
 }
 
+/// What an adopt call that failed tells the person.
+fn adopt_failed(harness: &str, error: &Error) -> anyhow::Error {
+    if matches!(error, Error::Remote { code, .. } if code == "function_not_found") {
+        return anyhow!(
+            "No running worker has {harness}::harness::adopt, so the session cannot be \
+             continued. Check that the worker of {harness} is running and up to date, then try \
+             again. The session was not changed."
+        );
+    }
+    anyhow!("Could not ask {harness} to continue the session: {error}")
+}
+
 /// Removes a session an import or an attach could not finish; the error says why it failed.
 async fn discard(iii: &IIIClient, session_id: &str, error: anyhow::Error) -> anyhow::Error {
     match rpc(iii, "session::delete", json!({"session_id": session_id})).await {
@@ -297,17 +309,40 @@ async fn adopt_or_discard(
             let refusal = adopt_refusal(&answer).map(anyhow::Error::msg);
             (answer, refusal)
         }
-        Err(error) => (
-            Value::Null,
-            Some(anyhow!(
-                "Could not ask {harness} to continue the session: {error}"
-            )),
-        ),
+        Err(error) => (Value::Null, Some(adopt_failed(harness, &error))),
     };
     if let Some(error) = refusal {
         return Err(discard(iii, session_id, error).await);
     }
     Ok(answer)
+}
+
+/// Creates the chat and answers its id.
+async fn create_session(iii: &IIIClient, payload: Value) -> Result<String> {
+    let created = rpc(iii, "session::create", payload).await?;
+    created["session_id"]
+        .as_str()
+        .map(str::to_owned)
+        .context("Created session ID is missing")
+}
+
+/// Whether the harness a history continues in draws the earlier messages itself, as it draws its
+/// own chats: Claude Code's reads the same transcript.
+fn draws_history(source: Source, harness: &str) -> bool {
+    source == Source::ClaudeCode && harness == Source::ClaudeCode.as_str()
+}
+
+/// What an import says of the messages adopt wrote: those with words, and the results of calls. The
+/// messages that only call something are not in its answer.
+fn adopted_result(session_id: String, answer: &Value) -> ImportResult {
+    let count = |key: &str| answer[key].as_u64().unwrap_or(0) as usize;
+    let (messages, commands) = (count("messages"), count("commands"));
+    ImportResult {
+        session_id,
+        imported_messages: messages + commands,
+        total_messages: messages,
+        imported_commands: commands,
+    }
 }
 
 async fn import_transcript(
@@ -318,6 +353,24 @@ async fn import_transcript(
     let source = &transcript.conversation;
     // Refused before anything is created.
     let folder = continue_folder(source, continue_in)?;
+    let continued = continue_in.zip(folder);
+    let imported_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+    // The chat runs in the folder the agent resumes its session from (`launch_cwd`), not the history's `cwd`.
+    let payload = create_payload(
+        &source.title,
+        source.source.as_str(),
+        &source.id,
+        source.cwd.as_deref(),
+        continued,
+        imported_at,
+    );
+    if let Some((harness, folder)) =
+        continued.filter(|(harness, _)| draws_history(source.source, harness))
+    {
+        let session_id = create_session(iii, payload).await?;
+        let answer = adopt_or_discard(iii, harness, &session_id, &source.id, folder, true).await?;
+        return Ok(adopted_result(session_id, &answer));
+    }
     let messages: Vec<_> = transcript
         .messages
         .iter()
@@ -386,25 +439,7 @@ async fn import_transcript(
         .iter()
         .filter(|message| message.role == "function_result")
         .count();
-    let imported_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
-    let created = rpc(
-        iii,
-        "session::create",
-        // The chat runs in the folder the agent resumes its session from (`launch_cwd`), not the history's `cwd`.
-        create_payload(
-            &source.title,
-            source.source.as_str(),
-            &source.id,
-            source.cwd.as_deref(),
-            continue_in.zip(folder),
-            imported_at,
-        ),
-    )
-    .await?;
-    let session_id = created["session_id"]
-        .as_str()
-        .context("Created session ID is missing")?
-        .to_owned();
+    let session_id = create_session(iii, payload).await?;
     // The store writes a batch message by message under one RPC timeout, and a history with its
     // commands can run to thousands of rows: append in order, each batch chained to the last.
     let appended: Result<()> = async {
@@ -425,7 +460,7 @@ async fn import_transcript(
     if let Err(error) = appended {
         return Err(discard(iii, &session_id, error).await);
     }
-    if let Some((harness, folder)) = continue_in.zip(folder) {
+    if let Some((harness, folder)) = continued {
         // Its messages come from the file, not from the agent.
         adopt_or_discard(iii, harness, &session_id, &source.id, folder, false).await?;
     }
@@ -478,8 +513,11 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
         imported_at,
     );
     // The web renames a chat from its first message only while it holds none of the person's: the session's own title must be marked here.
+    // A made-up one is only provisional: the harness names the chat.
     if req.own_title {
         payload["metadata"]["title_manual"] = json!(true);
+    } else {
+        payload["metadata"]["title_by"] = json!("client");
     }
     Ok(payload)
 }
@@ -490,11 +528,7 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
 async fn attach(iii: &IIIClient, req: AttachRequest) -> Result<AttachResult> {
     let imported_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let payload = attach_payload(&req, imported_at)?;
-    let created = rpc(iii, "session::create", payload).await?;
-    let session_id = created["session_id"]
-        .as_str()
-        .context("Created session ID is missing")?
-        .to_owned();
+    let session_id = create_session(iii, payload).await?;
     let answer = adopt_or_discard(
         iii,
         &req.harness,
@@ -641,6 +675,29 @@ mod tests {
         );
     }
 
+    // Prevents: a Claude Code history that continues in Claude Code with its messages twice, or
+    // drawn otherwise than a chat that began there.
+    #[test]
+    fn claude_code_draws_the_history_it_continues() {
+        assert!(draws_history(Source::ClaudeCode, "claude-code"));
+        assert!(!draws_history(Source::ClaudeCode, "acp-opencode"));
+        assert!(!draws_history(Source::Codex, "acp-codex"));
+        let answer = json!({"status":"adopted","history":"loaded","messages":3,"commands":2});
+        let result = adopted_result("s1".into(), &answer);
+        assert_eq!(
+            (
+                result.imported_messages,
+                result.total_messages,
+                result.imported_commands
+            ),
+            (5, 3, 2)
+        );
+        assert_eq!(
+            adopted_result("s1".into(), &json!({"status":"adopted"})).total_messages,
+            0
+        );
+    }
+
     #[test]
     fn a_plain_import_needs_no_folder() {
         for source in [
@@ -768,6 +825,7 @@ mod tests {
         let payload = attach_payload(&request, 7).unwrap();
         assert_eq!(payload["title"], "app · Dec 11");
         assert_eq!(payload["metadata"].get("title_manual"), None);
+        assert_eq!(payload["metadata"]["title_by"], "client");
     }
 
     #[test]
@@ -788,6 +846,28 @@ mod tests {
         assert_eq!(
             attach_payload(&attach_request(&title), 7).unwrap()["title"],
             "é".repeat(300)
+        );
+    }
+
+    // Prevents: "Function not found" as all that says why a session cannot be continued.
+    #[test]
+    fn a_missing_adopt_says_what_to_check() {
+        let failed = |code: &str| {
+            let error = Error::Remote {
+                code: code.into(),
+                message: "it broke".into(),
+                stacktrace: None,
+            };
+            adopt_failed("claude-code", &error).to_string()
+        };
+        assert_eq!(
+            failed("function_not_found"),
+            "No running worker has claude-code::harness::adopt, so the session cannot be \
+             continued. Check that the worker of claude-code is running and up to date, then try \
+             again. The session was not changed."
+        );
+        assert!(
+            failed("TIMEOUT").starts_with("Could not ask claude-code to continue the session: ")
         );
     }
 
@@ -906,6 +986,17 @@ mod tests {
                 Ok::<_, Error>(answer.lock().unwrap().clone())
             }),
         );
+        let claude_answer = Arc::new(Mutex::new(json!({"status":"adopted"})));
+        let claude_requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (answer, requests) = (claude_answer.clone(), claude_requests.clone());
+        iii.register_function(
+            "claude-code::harness::adopt",
+            RegisterFunction::new(move |mut request: Value| {
+                request.as_object_mut().unwrap().remove("_caller_worker_id");
+                requests.lock().unwrap().push(request);
+                Ok::<_, Error>(answer.lock().unwrap().clone())
+            }),
+        );
         iii.wait_until_registered(Duration::from_secs(5))
             .await
             .unwrap();
@@ -1007,6 +1098,28 @@ mod tests {
             })]
         );
 
+        // Claude Code writes the history of a session it takes over.
+        *claude_answer.lock().unwrap() =
+            json!({"status":"adopted","history":"loaded","messages":4,"commands":1});
+        let drawn = import_transcript(&iii, claude(), Some("claude-code"))
+            .await
+            .unwrap();
+        assert_eq!((drawn.total_messages, drawn.imported_commands), (4, 1));
+        assert!(
+            sessions.lock().unwrap()[&drawn.session_id]
+                .get("messages")
+                .is_none()
+        );
+        assert_eq!(
+            claude_requests.lock().unwrap().as_slice(),
+            [json!({
+                "session_id": drawn.session_id,
+                "agent_session_id": "external-session",
+                "cwd": "/work/app",
+                "history": true,
+            })]
+        );
+
         // A refusal removes the new session and fails with the agent's sentence.
         *adopt_answer.lock().unwrap() = json!({
             "status":"refused", "reason":"in_use",
@@ -1025,7 +1138,7 @@ mod tests {
             .unwrap()
             .to_owned();
         assert_eq!(deleted.lock().unwrap().last(), Some(&refused));
-        assert_eq!(sessions.lock().unwrap().len(), 4);
+        assert_eq!(sessions.lock().unwrap().len(), 5);
 
         // An attach creates a chat on the agent, in the session's folder, and binds it.
         *adopt_answer.lock().unwrap() = json!({
@@ -1076,7 +1189,7 @@ mod tests {
                 "history": true,
             }))
         );
-        assert_eq!(sessions.lock().unwrap().len(), 5);
+        assert_eq!(sessions.lock().unwrap().len(), 6);
 
         // A made-up title gives way to the session's first message.
         let made_up = || AttachRequest {
@@ -1122,7 +1235,7 @@ mod tests {
             .to_owned();
         assert_ne!(refused, attached.session_id);
         assert_eq!(deleted.lock().unwrap().last(), Some(&refused));
-        assert_eq!(sessions.lock().unwrap().len(), 7);
+        assert_eq!(sessions.lock().unwrap().len(), 8);
 
         // A harness with no worker behind it leaves no chat either.
         let error = attach(&iii, attach_to("acp-nothing"))
@@ -1132,9 +1245,9 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .starts_with("Could not ask acp-nothing to continue the session:")
+                .starts_with("No running worker has acp-nothing::harness::adopt")
         );
-        assert_eq!(sessions.lock().unwrap().len(), 7);
+        assert_eq!(sessions.lock().unwrap().len(), 8);
         iii.shutdown_async().await;
     }
 }

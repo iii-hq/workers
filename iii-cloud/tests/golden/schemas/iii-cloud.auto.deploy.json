@@ -1,11 +1,19 @@
 {
-  "description": "Deploy your hand-off's newest ready check to its environment, after `check {run: true}` said ready. An environment that is not production takes it when the hand-off is automatic or the person let you go as far as `prepare`. Production takes it only when the brief's `reach` is `production`: it opens the pull request when there is none, waits for its checks and merges it with the person's gh (a branch with a merge queue is the person's: ASK_THE_PERSON); `why` (one plain sentence) and `expected_serving` (the deployment you saw serving) are required then. Refuses with NOT_AUTOMATIC, NOT_AUTHORIZED, PRODUCTION_IS_THE_PERSONS, NOT_READY, MOVED_ON, PR_CHECKS or ASK_THE_PERSON. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.",
+  "description": "Deploy a ready check, after `check {run: true}` said ready. With `check_id`: any agent may, where the person lets agents deploy (`agents_deploy` in the status and in the brief) and never in production; else it refuses with AGENTS_NOT_ALLOWED. With `handoff_id`: your hand-off's newest ready check, to its environment. An environment that is not production takes it when the hand-off is automatic or the person let you go as far as `prepare`. Production takes it only when the brief's `reach` is `production`: it opens the pull request when there is none, waits for its checks and merges it with the person's gh (a branch with a merge queue is the person's: ASK_THE_PERSON); `why` (one plain sentence) and `expected_serving` (the deployment you saw serving) are required then. Refuses with NOT_AUTOMATIC, NOT_AUTHORIZED, PRODUCTION_IS_THE_PERSONS, NOT_READY, MOVED_ON, PR_CHECKS or ASK_THE_PERSON. Answers like `iii-cloud::deploy`; follow it with `iii-cloud::watch`.",
   "function_id": "iii-cloud::auto::deploy",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "description": "`iii-cloud::auto::deploy` input.",
     "properties": {
+      "check_id": {
+        "default": null,
+        "description": "The ready check to deploy, where the person lets agents deploy (`Status.agents_deploy`). This or `handoff_id`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "expected_serving": {
         "default": null,
         "description": "The deployment you saw serving (its id, or `none`). Required in production.",
@@ -15,7 +23,12 @@
         ]
       },
       "handoff_id": {
-        "type": "string"
+        "default": null,
+        "description": "Your hand-off, when it lets you deploy: its newest ready check is deployed. This or `check_id`.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "why": {
         "default": null,
@@ -26,9 +39,6 @@
         ]
       }
     },
-    "required": [
-      "handoff_id"
-    ],
     "title": "AutoDeployRequest",
     "type": "object"
   },
@@ -39,13 +49,13 @@
         "description": "Who made a deployment, when it was an agent.",
         "properties": {
           "agent": {
-            "description": "The hand-off's id.",
-            "type": "string"
+            "description": "The hand-off's id. Null: it had none, and the person lets agents deploy there.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "agent"
-        ],
         "type": "object"
       },
       "DeployCommit": {
@@ -270,7 +280,7 @@
             "type": "null"
           }
         ],
-        "description": "An agent made it, in this hand-off. Absent: a person did."
+        "description": "An agent made it. Absent: a person did."
       },
       "check_id": {
         "default": null,

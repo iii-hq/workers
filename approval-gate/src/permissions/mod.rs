@@ -11,6 +11,7 @@ pub use compile::{
 pub use types::{Action, ConstraintSpec, Decision, RuleSpec};
 
 use compile::CompileError;
+use iii_renamed_functions::other_name;
 use serde_json::Value;
 use tracing::warn;
 
@@ -23,21 +24,38 @@ pub fn rule_applies_in_mode(rule: &compile::CompiledRule, mode: PermissionMode) 
     }
 }
 
-/// Globs from allow rules explicitly scoped to auto mode — seeds per-session
-/// `always_allow` on first mutation.
-pub fn auto_allow_seed_from_specs(specs: &[RuleSpec]) -> Vec<String> {
+/// Globs from allow rules explicitly scoped to auto mode that have no `args`:
+/// they seed per-session `always_allow`. When `limited`, those with `args`
+/// instead, which are checked on every call; one without `modes` applies in
+/// auto mode as well, so it is among them.
+pub fn auto_allow_patterns(specs: &[RuleSpec], limited: bool) -> Vec<String> {
     specs
         .iter()
         .filter_map(|spec| match spec {
             RuleSpec::Structured {
                 function,
                 action: Action::Allow,
-                modes: Some(modes),
+                modes,
+                args,
                 ..
-            } if modes.contains(&PermissionMode::Auto) => Some(function.clone()),
+            } if args.is_empty() != limited
+                && modes
+                    .as_ref()
+                    .map_or(limited, |modes| modes.contains(&PermissionMode::Auto)) =>
+            {
+                Some(function.clone())
+            }
             _ => None,
         })
         .collect()
+}
+
+/// How a call to `function_id` in `namespace` was written before machines were
+/// namespaces, under each name that the function has.
+fn old_mesh_spellings(namespace: &str, function_id: &str) -> Vec<String> {
+    let other = other_name(function_id);
+    let names = [Some(function_id), other.as_deref()].into_iter().flatten();
+    names.map(|name| format!("{namespace}::{name}")).collect()
 }
 
 /// Splits a rule pattern into its engine namespace and id parts:
@@ -86,7 +104,9 @@ impl Permissions {
     }
 
     /// Like [`Self::check`] for a call in `namespace`. A bare rule matches
-    /// every namespace; a `<namespace>/` rule matches only its own.
+    /// every namespace; a `<namespace>/` rule matches only its own. A function
+    /// with two names is refused under either if the rules refuse one of them;
+    /// an allow holds only for the name it says.
     pub fn check_in(
         &self,
         namespace: Option<&str>,
@@ -94,6 +114,7 @@ impl Permissions {
         args: &Value,
         mode: PermissionMode,
     ) -> Decision {
+        let mut other = other_name(function_id);
         for rule in &self.rules {
             if !rule_applies_in_mode(rule, mode) {
                 continue;
@@ -104,11 +125,21 @@ impl Permissions {
                 // Fails closed for a call without namespace: a qualified deny matches, a qualified allow does not.
                 (Some(_), None) => rule.action == Action::Deny,
             };
-            if !in_namespace || !match_function_id(rule, function_id) {
+            let by_its_name = match_function_id(rule, function_id);
+            let names_it = by_its_name
+                || other
+                    .as_deref()
+                    .is_some_and(|id| match_function_id(rule, id));
+            if !in_namespace || !names_it {
                 continue;
             }
             let (outcome, matched) = match_constraints(args, &rule.constraints);
             if matches!(outcome, ConstraintMatch::Mismatch) {
+                continue;
+            }
+            if !by_its_name && rule.action == Action::Allow {
+                // These rules don't refuse the other name: no later deny of it counts.
+                other = None;
                 continue;
             }
             return match rule.action {
@@ -127,8 +158,8 @@ impl Permissions {
     /// Whether a rule that could apply to a call of `function_id` in `mode`
     /// constrains its arguments: then what the rules decide depends on the
     /// arguments, and a probe's arguments cannot stand for the call's.
-    /// The old mesh spelling of a call in another namespace counts too, as
-    /// [`Self::check_call`] counts its denies.
+    /// The function's other name and the old mesh spelling of a call in another
+    /// namespace count too, as [`Self::check_call`] counts them.
     pub fn turns_on_arguments(
         &self,
         namespace: Option<&str>,
@@ -136,21 +167,23 @@ impl Permissions {
         function_id: &str,
         mode: PermissionMode,
     ) -> bool {
-        let old_spelling = namespace
+        let other = other_name(function_id);
+        let old_spellings = namespace
             .filter(|ns| Some(*ns) != implicit)
-            .map(|ns| format!("{ns}::{function_id}"));
+            .map_or_else(Vec::new, |ns| old_mesh_spellings(ns, function_id));
         self.rules.iter().any(|rule| {
             !rule.constraints.is_empty()
                 && rule_applies_in_mode(rule, mode)
                 && (match (rule.namespace.as_deref(), namespace) {
                     (None, _) | (Some(_), None) => true,
                     (Some(rule_ns), Some(ns)) => rule_ns == ns,
-                } && match_function_id(rule, function_id)
+                } && (match_function_id(rule, function_id)
+                    || other
+                        .as_deref()
+                        .is_some_and(|id| match_function_id(rule, id)))
                     || rule.action == Action::Deny
                         && rule.namespace.is_none()
-                        && old_spelling
-                            .as_deref()
-                            .is_some_and(|old| match_function_id(rule, old)))
+                        && old_spellings.iter().any(|old| match_function_id(rule, old)))
         })
     }
 
@@ -171,12 +204,12 @@ impl Permissions {
         // the head of an id is over-denied (`!shell::*` denies every call in a namespace called
         // `shell`); delete with the prefix strips, one release after the mesh release (follow-up ticket).
         if let Some(ns) = namespace.filter(|ns| Some(*ns) != implicit) {
-            let old_spelling = format!("{ns}::{function_id}");
+            let old_spellings = old_mesh_spellings(ns, function_id);
             for rule in &self.rules {
                 if rule.action != Action::Deny
                     || rule.namespace.is_some()
                     || !rule_applies_in_mode(rule, mode)
-                    || !match_function_id(rule, &old_spelling)
+                    || !old_spellings.iter().any(|old| match_function_id(rule, old))
                 {
                     continue;
                 }
@@ -749,6 +782,77 @@ mod tests {
             ),
             Decision::NeedsApproval
         ));
+    }
+
+    /// `home::apply` is `cockpit::dashboard::apply` now, and answers under both.
+    #[test]
+    fn a_deny_holds_under_both_names_of_a_function_and_an_allow_under_its_own() {
+        let decided = |list: Value, id: &str, args: Value| {
+            let rules = Permissions::compile(&parse_rules_from_config(&list)).unwrap();
+            rules.check_call(None, None, id, &args, PermissionMode::Manual)
+        };
+        let denied =
+            |list: Value, id: &str| matches!(decided(list, id, json!({})), Decision::Deny { .. });
+        let (now, before) = ("cockpit::dashboard::apply", "home::apply");
+        for id in [now, before] {
+            for rule in [
+                "!home::apply",
+                "!home::*",
+                "!cockpit::dashboard::*",
+                "!cockpit::*",
+            ] {
+                assert!(denied(json!([rule]), id), "{rule} {id}");
+            }
+            // The first rule that speaks of the call decides, as for any other.
+            assert!(denied(json!(["!home::apply", "cockpit::*", "home::*"]), id));
+        }
+        assert!(!denied(json!(["cockpit::*", "!home::apply"]), now));
+        for (rule, id) in [(before, now), (now, before), ("home::*", now)] {
+            let held = decided(json!([rule]), id, json!({}));
+            assert_eq!(held, Decision::NeedsApproval, "{rule} {id}");
+        }
+        // A deny that an allow shadows refuses nothing, under either name.
+        let shadowed = json!(["home::apply", "!home::*"]);
+        assert_eq!(
+            decided(shadowed.clone(), now, json!({})),
+            Decision::NeedsApproval
+        );
+        assert!(denied(shadowed, "cockpit::dashboard::undo"));
+        // With its conditions.
+        let some = json!([{ "function": before, "action": "deny", "args": { "view": { "equals": "Today" } } }]);
+        let today = decided(some.clone(), now, json!({ "view": "Today" }));
+        assert!(matches!(today, Decision::Deny { .. }));
+        let other = decided(some.clone(), now, json!({ "view": "Sale" }));
+        assert_eq!(other, Decision::NeedsApproval);
+        let some = Permissions::compile(&parse_rules_from_config(&some)).unwrap();
+        assert!(some.turns_on_arguments(None, None, now, PermissionMode::Manual));
+        // In another namespace, in either spelling.
+        for rule in ["!laptop/home::apply", "!laptop::home::apply"] {
+            let rules = Permissions::compile(&[RuleSpec::Shorthand(rule.into())]).unwrap();
+            let there = |ns| {
+                rules.check_call(
+                    Some(ns),
+                    Some("proj"),
+                    now,
+                    &json!({}),
+                    PermissionMode::Manual,
+                )
+            };
+            assert!(matches!(there("laptop"), Decision::Deny { .. }), "{rule}");
+            assert_eq!(there("desk"), Decision::NeedsApproval, "{rule}");
+        }
+    }
+
+    #[test]
+    fn never_and_always_ask_hold_under_both_names_of_a_function() {
+        let list = patterns(&["home::apply", "home::context::*"]).unwrap();
+        let hit = |id: &str| list.matching(None, None, id);
+        assert_eq!(hit("cockpit::dashboard::apply"), Some("home::apply".into()));
+        assert_eq!(
+            hit("cockpit::context::set"),
+            Some("home::context::*".into())
+        );
+        assert_eq!(hit("cockpit::dashboard::look"), None);
     }
 
     fn patterns(list: &[&str]) -> Result<PatternList, String> {

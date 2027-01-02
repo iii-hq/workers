@@ -4,11 +4,12 @@ import { parseMarkdown } from '@iii-dev/native-ui-web/markdown'
 import { describe, expect, it } from 'vitest'
 import { llmsFullTxt, llmsTxt } from '@/lib/agents'
 import { anchorOf } from '@/lib/anchor'
-import { catalog, GROUPS, SUMMARY, slugOf, WEB_CATALOG, WEB_MISSING, webDraws } from '@/lib/catalog'
+import { catalog, GROUPS, SINCE, SUMMARY, slugOf, WEB_CATALOG, WEB_MISSING, webDraws } from '@/lib/catalog'
 import { COMPONENT_PAGES, NAV_PAGES, PAGES, pageBody, pageByMdSlug, pageBySlug, pageMarkdown } from '@/lib/docs'
 import { examples, examplesOf } from '@/lib/examples'
 import { SITE_URL } from '@/lib/site'
 import { THUMB_CLOCK, thumbOf, thumbTypes } from '@/lib/thumbs'
+import { SINCE as SDK_SINCE } from '../../native-ui/src/generated/catalog'
 
 /** Every heading's anchor in a page's Markdown. */
 function anchors(md: string): Set<string> {
@@ -50,6 +51,12 @@ describe('pages', () => {
 })
 
 describe('catalogue', () => {
+  it('says of each piece the version that the SDK says', () => {
+    const sdk: Readonly<Record<string, number>> = SDK_SINCE
+    const other = Object.entries(SINCE).filter(([key, since]) => sdk[key] !== undefined && sdk[key] !== since)
+    expect(other).toEqual([])
+  })
+
   const types = (n: NodeView): string[] => [n.type, ...Object.values(n.slots ?? {}).flatMap((l) => l.flatMap(types))]
 
   it('has a thumbnail for every catalogue type, and nothing else', () => {
@@ -81,12 +88,17 @@ describe('catalogue', () => {
         .sort(),
     )
     for (const e of examples) {
-      const undrawn = WEB_MISSING.filter((name) => e.source.includes(`<${name}`))
+      // What it imports: chat.tsx has a Message of its own.
+      const imports = e.source.match(/import \{([^}]*)\} from '@iii-dev\/native-ui'/)?.[1].split(/[\s,]+/) ?? []
+      const undrawn = WEB_MISSING.filter((name) => imports.includes(name))
       if (e.live) expect(undrawn, e.id).toEqual([])
       if (e.component && !webDraws(e.component)) expect(e.live, e.id).toBe(false)
     }
     expect(examples.filter((e) => e.live && e.catalog > 4).map((e) => e.component ?? e.id)).toEqual(
-      expect.arrayContaining(['HtmlView', 'Button', 'Scroll', 'Canvas', 'Compare', 'Blocks', 'Pin', 'api-files']),
+      expect.arrayContaining([
+        ...['HtmlView', 'Button', 'Scroll', 'Canvas', 'Compare', 'Blocks', 'Pin', 'api-files'],
+        ...['Ring', 'Road', 'Tiles', 'Spine', 'Timeline', 'HeatGrid', 'Chart', 'Meter', 'Lanes'],
+      ]),
     )
   })
 

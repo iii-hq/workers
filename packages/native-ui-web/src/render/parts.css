@@ -1,0 +1,955 @@
+/*
+ * Catalogue 8: things made of parts (Ring, Road, Tiles, Spine, the Blocks that speak their language), a Timeline's
+ * lanes, HeatGrid and Sentence. --nui-ground is the colour of what a node stands on: what a hue is mixed over;
+ * --nui-track is what is to do.
+ */
+
+.nui-root {
+  --nui-ground: var(--nui-canvas);
+  --nui-track: var(--nui-elevated);
+}
+.nui-root .nui-card,
+.nui-root .nui-stat,
+.nui-root .nui-widget {
+  --nui-ground: var(--nui-card);
+}
+.nui-root .nui-sheet,
+.nui-root .nui-dialog {
+  --nui-ground: var(--nui-popover);
+}
+.nui-root .nui-list-row[data-selected] {
+  --nui-ground: var(--nui-nav-active);
+}
+
+/* What is being done: 1.6 thick, 4.4 from one to the next, up to the right, still. */
+.nui-root .nui-lines {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: repeating-linear-gradient(135deg, currentColor 0 1.6px, transparent 1.6px 4.4px);
+}
+
+.nui-root .nui-due {
+  position: absolute;
+  top: 50%;
+  box-sizing: border-box;
+  border: 2px solid var(--nui-text);
+  border-radius: 1.5px;
+  background: var(--nui-ground);
+  transform: rotate(45deg);
+}
+.nui-root .nui-lands {
+  position: absolute;
+  top: 50%;
+  border-radius: 50%;
+}
+.nui-root .nui-live {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-radius: 50%;
+  background: var(--nui-text);
+}
+
+.nui-root .nui-faces {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.nui-root .nui-who {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  border-radius: 50%;
+  background: var(--nui-ground);
+  box-shadow: 0 0 0 2px var(--nui-ground);
+}
+.nui-root .nui-who-more {
+  margin-inline-start: 4px;
+  color: var(--nui-muted);
+  letter-spacing: 0;
+}
+
+.nui-root .nui-readout {
+  z-index: 5;
+}
+
+/* The way a day still to come is drawn: dashes in the colour it has. */
+.nui-root .nui-dashes {
+  background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px);
+}
+
+/* ── Ring ────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-ring {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.nui-root .nui-stretch > .nui-ring:not([style*="flex"]) {
+  align-self: flex-start;
+}
+.nui-root .nui-ring[data-select] {
+  cursor: pointer;
+}
+.nui-root .nui-ring:focus-visible {
+  outline: none;
+}
+.nui-root .nui-ring-dial {
+  position: relative;
+  flex: none;
+}
+.nui-root .nui-ring-dial > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+}
+.nui-root .nui-ring-track {
+  fill: none;
+  stroke: var(--nui-elevated);
+}
+.nui-root .nui-ring-none {
+  fill: none;
+  stroke: var(--nui-faint);
+  stroke-width: 1.5px;
+  stroke-dasharray: 2 5;
+}
+.nui-root .nui-ring-arc,
+.nui-root .nui-ring-chip {
+  transition: opacity 220ms;
+}
+.nui-root .nui-ring-focus {
+  fill: none;
+  stroke: var(--nui-input-edge);
+  stroke-width: 2px;
+}
+.nui-root .nui-ring:not(:focus-visible) .nui-ring-focus {
+  display: none;
+}
+.nui-root .nui-ring-chip text {
+  font-family: var(--nui-font-sans);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.nui-root .nui-ring-middle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.nui-root .nui-ring-text {
+  color: var(--nui-text);
+  font-family: var(--nui-font-sans);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.nui-root .nui-ring-unit {
+  margin-inline-start: 1px;
+  color: var(--nui-muted);
+  font-size: 0.5em;
+}
+.nui-root .nui-ring-detail {
+  color: var(--nui-muted);
+}
+
+/* ── Road ────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-road {
+  position: relative;
+  flex-shrink: 0;
+  align-self: stretch;
+  min-width: 0;
+  /* Time runs to the right in every language. */
+  direction: ltr;
+}
+.nui-root .nui-road-word {
+  position: absolute;
+  overflow: hidden;
+  color: var(--nui-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-road-word[data-word="now"] {
+  color: var(--nui-text);
+}
+.nui-root .nui-road-strip {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 12px;
+}
+.nui-root .nui-road-line {
+  position: absolute;
+  top: 5px;
+  height: 2px;
+  border-radius: 1px;
+}
+.nui-root .nui-road-now {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--nui-text);
+}
+
+/* ── Blocks that are the parts of one thing ──────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-parts {
+  position: relative;
+  align-self: stretch;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.nui-root .nui-row > .nui-parts {
+  align-self: auto;
+}
+.nui-root .nui-parts[data-select] {
+  cursor: pointer;
+}
+.nui-root .nui-parts:focus-visible {
+  outline: none;
+}
+.nui-root .nui-part {
+  position: absolute;
+  transition: background-color 300ms ease-out;
+}
+.nui-root .nui-part[data-inked] {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.nui-root .nui-part[data-inked][data-state="todo"] {
+  border: 1.5px solid var(--nui-faint);
+}
+/* What waits for the person, and what is picked: a line of its own that takes no room. */
+.nui-root [data-line="ask"],
+.nui-root [data-line="selected"] {
+  z-index: 1;
+  outline: 2px solid var(--nui-attention);
+  outline-offset: 1.5px;
+}
+.nui-root [data-line][data-short] {
+  outline-width: 1.5px;
+  outline-offset: 1px;
+}
+.nui-root [data-line="selected"] {
+  outline-color: var(--nui-text);
+}
+.nui-root .nui-parts:focus-visible [data-focus] {
+  z-index: 2;
+  box-shadow:
+    0 0 0 4px var(--nui-ground),
+    0 0 0 6px var(--nui-input-edge);
+}
+.nui-root .nui-parts-more {
+  position: absolute;
+  transform: translateY(-50%);
+  color: var(--nui-muted);
+}
+
+/* ── Spine ───────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-spine {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.nui-root .nui-spine-row {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.nui-root .nui-spine-rail {
+  position: absolute;
+  width: 2px;
+  background: var(--nui-hairline);
+}
+.nui-root .nui-spine-words {
+  position: absolute;
+  inset-inline-start: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--nui-text);
+  text-align: end;
+}
+.nui-root .nui-spine-words > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-spine-words > .nui-spine-detail {
+  color: var(--nui-muted);
+}
+.nui-root .nui-spine-mark {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.nui-root .nui-spine-done {
+  position: absolute;
+  display: flex;
+  margin: -10px;
+  border-radius: 50%;
+  background: var(--nui-ground);
+}
+.nui-root .nui-spine-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.nui-root .nui-spine-now {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.nui-root .nui-spine-line {
+  position: absolute;
+  top: calc(50% - 1px);
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--nui-text);
+}
+.nui-root .nui-spine-chip {
+  position: relative;
+  flex: none;
+  max-width: 60%;
+  height: 26px;
+  overflow: hidden;
+  padding: 0 12px;
+  border-radius: 13px;
+  background: var(--nui-text);
+  color: var(--nui-ground);
+  line-height: 26px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-spine-now > .nui-spine-child {
+  position: relative;
+  flex: 0 1 auto;
+}
+/* A line of text stands over the line of now as a chip does. */
+.nui-root .nui-spine-now > .nui-spine-child:has(> .nui-text) {
+  padding-inline-start: 8px;
+  background: var(--nui-ground);
+}
+
+/* ── Tiles ───────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-tiles {
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+}
+.nui-root .nui-tiles[data-own] {
+  flex-shrink: 0;
+}
+.nui-root .nui-tiles[data-scrolls] {
+  overflow-y: auto;
+}
+.nui-root .nui-tiles-in {
+  position: relative;
+  reading-flow: source-order;
+}
+.nui-root .nui-tile {
+  position: absolute;
+  animation: nui-tile-in 220ms ease-out;
+}
+.nui-root .nui-tile-in {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* Given more than its own height, a tile is laid out in all of it. */
+.nui-root .nui-tile-in > [data-nui-id] {
+  flex: 1 0 auto;
+}
+/* By itself, for a moment: what has a weight inside it is as tall as what it holds. */
+.nui-root .nui-tile-in[data-free] :is(.nui-column, .nui-card, .nui-spine-child) > * {
+  /* biome-ignore lint/complexity/noImportantStyles: over the element's own style */
+  flex-basis: auto !important;
+}
+.nui-root .nui-tiles-in[data-moves] > .nui-tile {
+  overflow: hidden;
+  transition:
+    left 300ms ease-in-out,
+    right 300ms ease-in-out,
+    top 300ms ease-in-out,
+    width 300ms ease-in-out,
+    height 300ms ease-in-out;
+}
+
+@keyframes nui-tile-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nui-root .nui-glides {
+    transition:
+      left 300ms ease-out,
+      width 300ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nui-root .nui-tile,
+  .nui-root .nui-part,
+  .nui-root .nui-ring-arc,
+  .nui-root .nui-ring-chip {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* ── Timeline ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  min-width: 0;
+  direction: ltr;
+}
+.nui-root .nui-timeline:focus-visible {
+  outline: none;
+}
+.nui-root .nui-tl-axis {
+  position: relative;
+  flex: none;
+}
+.nui-root .nui-tl-axis > span {
+  position: absolute;
+  white-space: nowrap;
+}
+.nui-root .nui-tl-month {
+  top: 0;
+  color: var(--nui-text);
+}
+.nui-root .nui-tl-tick {
+  bottom: 6px;
+  color: var(--nui-muted);
+}
+.nui-root .nui-tl-chip {
+  bottom: 4px;
+  box-sizing: border-box;
+  height: 20px;
+  overflow: hidden;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--nui-text);
+  color: var(--nui-ground);
+  font-weight: var(--font-weight-medium);
+  line-height: 20px;
+  text-align: center;
+  text-overflow: ellipsis;
+}
+.nui-root .nui-tl-stem {
+  bottom: 0;
+  width: 2px;
+  height: 5px;
+  background: var(--nui-text);
+}
+.nui-root .nui-tl-lanes {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-x: clip;
+  overflow-y: auto;
+}
+.nui-root .nui-tl-lanes[data-cut] {
+  overflow-y: hidden;
+}
+.nui-root .nui-tl-more {
+  padding: 6px 8px 0;
+  color: var(--nui-muted);
+}
+
+.nui-root .nui-tl-lane {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+}
+.nui-root .nui-tl-lane[data-select] {
+  cursor: pointer;
+}
+.nui-root .nui-tl-lane[data-selected] {
+  --nui-ground: var(--nui-nav-active);
+  --nui-track: var(--nui-track-picked);
+  background: var(--nui-nav-active);
+}
+.nui-root .nui-tl-lane:not([data-last])::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: var(--nui-hairline);
+}
+.nui-root .nui-timeline:focus-visible .nui-tl-lane[data-focus]::before {
+  content: "";
+  position: absolute;
+  z-index: 9;
+  inset: 1px;
+  border: 2px solid var(--nui-input-edge);
+  border-radius: 4px;
+}
+.nui-root .nui-tl-in {
+  position: relative;
+  flex: none;
+}
+.nui-root .nui-tl-strip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.nui-root .nui-tl-back {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+}
+.nui-root .nui-tl-back > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.nui-root .nui-tl-light {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.nui-root .nui-tl-hair {
+  width: 1px;
+  background: var(--nui-hairline);
+}
+/* What lies over what: the dotted lines, the capsules and the blocks, their words, now, the faces, the days, the notes. */
+.nui-root .nui-tl-links {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.nui-root .nui-tl-links path {
+  fill: none;
+  stroke: var(--nui-attention);
+  stroke-width: 1.5px;
+  stroke-dasharray: 2 4;
+}
+.nui-root .nui-tl-cut {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  left: 0;
+  /* What waits for the person has its line around it, over and under. */
+  clip-path: inset(-6px 0);
+  pointer-events: none;
+}
+.nui-root .nui-tl-mark,
+.nui-root .nui-tl-band {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+  border-radius: 2px;
+}
+.nui-root .nui-tl-band {
+  border-radius: 0;
+  background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 4px);
+}
+.nui-root .nui-tl-capsule {
+  position: absolute;
+  overflow: hidden;
+}
+.nui-root .nui-tl-part {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+.nui-root .nui-tl-clear {
+  position: absolute;
+  border-radius: 4px;
+}
+.nui-root .nui-tl-way,
+.nui-root .nui-tl-open {
+  position: absolute;
+}
+.nui-root .nui-tl-open {
+  z-index: 2;
+  background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 7px);
+}
+.nui-root .nui-tl-ghost {
+  position: absolute;
+  overflow: visible;
+}
+.nui-root .nui-tl-ghost path {
+  fill: none;
+  stroke: var(--nui-attention);
+  stroke-width: 1.5px;
+  stroke-dasharray: 4 3;
+}
+.nui-root .nui-tl-clip {
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+.nui-root .nui-tl-text {
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  color: var(--nui-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-tl-now {
+  position: absolute;
+  z-index: 4;
+  bottom: 0;
+  width: 2px;
+  background: var(--nui-text);
+  pointer-events: none;
+}
+.nui-root .nui-tl-faces {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+}
+.nui-root .nui-tl-one {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.nui-root .nui-tl-day {
+  position: absolute;
+  z-index: 6;
+  width: 0;
+  height: 0;
+}
+.nui-root .nui-tl-said,
+.nui-root .nui-tl-note {
+  position: absolute;
+  z-index: 7;
+  background: var(--nui-ground);
+  white-space: nowrap;
+}
+.nui-root .nui-tl-said {
+  letter-spacing: 0.06em;
+}
+.nui-root .nui-tl-note {
+  padding: 0 4px;
+  color: var(--nui-muted);
+}
+.nui-root .nui-tl-focus {
+  position: absolute;
+  z-index: 8;
+  border: 2px solid var(--nui-input-edge);
+  border-radius: 6px;
+}
+.nui-root .nui-timeline:not(:focus-visible) .nui-tl-focus {
+  display: none;
+}
+
+.nui-root .nui-tl-words {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  padding: 0 8px;
+}
+.nui-root .nui-tl-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.nui-root .nui-tl-line > span {
+  flex: none;
+}
+.nui-root .nui-tl-pin {
+  display: flex;
+  margin-inline-end: 12px;
+}
+.nui-root .nui-tl-line > .nui-tl-name,
+.nui-root .nui-tl-line > .nui-tl-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--nui-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-tl-line > .nui-tl-beside {
+  flex: 0 1 auto;
+  max-width: 50%;
+  min-width: 0;
+  overflow: hidden;
+  padding-inline-start: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-tl-end {
+  padding-inline-start: 8px;
+  color: var(--nui-text);
+  font-variant-numeric: tabular-nums;
+}
+.nui-root .nui-tl-lead {
+  margin-inline-end: 8px;
+  color: var(--nui-muted);
+  white-space: nowrap;
+}
+.nui-root .nui-tl-icon {
+  display: flex;
+  margin-inline-end: 6px;
+}
+.nui-root .nui-tl-asks {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: 8px;
+  color: var(--nui-attention);
+}
+.nui-root .nui-tl-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  margin-top: 6px;
+}
+.nui-root .nui-tl-bar > span {
+  position: relative;
+  min-width: 2px;
+  border-radius: 2px;
+}
+
+/* ── HeatGrid ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-heat {
+  position: relative;
+  align-self: stretch;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.nui-root .nui-heat[data-select] {
+  cursor: pointer;
+}
+.nui-root .nui-heat:focus-visible {
+  outline: none;
+}
+.nui-root .nui-heat-window {
+  position: absolute;
+  top: 0;
+  right: 0;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.nui-root .nui-heat-small > .nui-heat-window {
+  overflow: visible;
+}
+.nui-root .nui-heat-cells {
+  position: relative;
+}
+.nui-root .nui-heat-head {
+  position: absolute;
+  top: 0;
+  color: var(--nui-muted);
+  white-space: nowrap;
+}
+.nui-root .nui-heat-name {
+  position: absolute;
+  inset-inline-start: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  color: var(--nui-text);
+}
+.nui-root .nui-heat-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nui-root .nui-heat-name > .nui-heat-detail {
+  color: var(--nui-muted);
+}
+.nui-root .nui-heat-cell {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.nui-root .nui-heat-cell > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.nui-root .nui-heat-cell rect {
+  fill: none;
+  stroke: var(--nui-faint);
+  stroke-dasharray: 3 2;
+}
+.nui-root .nui-heat-cell[data-selected] {
+  outline: 2px solid var(--nui-text);
+  outline-offset: -2px;
+}
+.nui-root .nui-heat-small .nui-heat-cell[data-selected] {
+  z-index: 1;
+  outline-offset: 0;
+}
+.nui-root .nui-heat:focus-visible .nui-heat-cell[data-focus] {
+  z-index: 2;
+  outline: 2px solid var(--nui-input-edge);
+  outline-offset: 2px;
+}
+.nui-root .nui-heat-dots {
+  display: flex;
+  gap: 5px;
+}
+.nui-root .nui-heat-dots[data-two] {
+  display: grid;
+  grid-template-columns: 6px 6px;
+  gap: 4px;
+}
+.nui-root .nui-heat-plus {
+  width: 6px;
+  height: 6px;
+  background:
+    linear-gradient(var(--nui-muted) 0 0) center / 6px 1.5px no-repeat,
+    linear-gradient(var(--nui-muted) 0 0) center / 1.5px 6px no-repeat;
+}
+.nui-root .nui-heat-more {
+  position: absolute;
+  top: 100%;
+  padding-top: 6px;
+  color: var(--nui-muted);
+}
+
+/* ── Sentence ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-sentence {
+  min-width: 0;
+  color: var(--nui-muted);
+}
+.nui-root .nui-sentence-ink {
+  color: var(--nui-text);
+}
+.nui-root .nui-sentence-slot {
+  display: inline;
+  color: var(--nui-text);
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  text-decoration: underline 2px color-mix(in srgb, var(--nui-muted) 60%, transparent);
+  text-underline-offset: 5px;
+  text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+.nui-root .nui-sentence-slot[data-active] {
+  text-decoration-color: var(--nui-text);
+}
+.nui-root .nui-sentence-slot:focus-visible,
+.nui-root .nui-sentence-step:focus-visible {
+  border-radius: 6px;
+  outline: 2px solid var(--nui-input-edge);
+  outline-offset: 2px;
+}
+.nui-root .nui-sentence-step {
+  display: inline-flex;
+  align-items: center;
+  background: var(--nui-elevated);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.nui-root .nui-sentence-sign {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nui-text);
+  cursor: pointer;
+}
+.nui-root .nui-sentence-sign:disabled {
+  color: var(--nui-faint);
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ── Lanes: what stands before a title, and a lane that is folded ────────────────────────────────────────── */
+
+.nui-root .nui-lane-mark {
+  display: flex;
+  flex: none;
+}
+.nui-root .nui-lane-block {
+  position: relative;
+  width: 12px;
+  height: 12px;
+}
+.nui-root .nui-lane-tab .nui-lane-mark {
+  margin-inline-end: 2px;
+}
+.nui-root .nui-lane-columns[data-folds] {
+  gap: 12px;
+}
+.nui-root .nui-lane-columns[data-folds] > .nui-lane-column {
+  border: 0;
+  transition: width 220ms ease-in-out;
+}
+.nui-root .nui-lane-body[hidden] {
+  display: none;
+}
+/* All of its height takes the tap; the card at its top is as tall as what it says needs. */
+.nui-root .nui-lane-folded {
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-start;
+  width: 48px;
+  min-height: 0;
+  cursor: pointer;
+}
+.nui-root .nui-lane-strip {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 48px;
+  height: 100%;
+  max-height: 300px;
+  overflow: hidden;
+  padding: 12px 0;
+  border: 1px solid var(--nui-hairline);
+  border-radius: var(--nui-radius-lg);
+  background: var(--nui-card);
+}
+.nui-root .nui-lane-folded:hover .nui-lane-strip {
+  background: var(--nui-nav-active);
+}
+.nui-root .nui-lane-down {
+  min-height: 0;
+  overflow: hidden;
+  color: var(--nui-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+}

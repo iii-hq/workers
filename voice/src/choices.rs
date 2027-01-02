@@ -151,6 +151,8 @@ pub struct Facts {
     pub chats: Option<HashSet<String>>,
     /// The chat model that would tidy a dictation.
     pub tidies: Option<Tidier>,
+    /// A model may be chosen to tidy, and nobody can say which: none is asked.
+    pub tidier_unsaid: bool,
     /// The one chosen to summarize a message before it is read.
     pub summarizes: Option<Tidier>,
     /// The countries that providers of reading know, by provider.
@@ -355,7 +357,7 @@ pub struct Cleanup {
 /// The provider of the model that tidies a dictation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TidiedBy {
-    /// What `agreed` of voice::dictation::stop takes.
+    /// What `agreed` of voice::dictation::stop and voice::cleanup takes.
     pub id: String,
     pub name: String,
     /// It runs on the engine's own machine: the text does not leave, and there
@@ -1515,6 +1517,9 @@ fn cleanup(cfg: &WorkerConfig, facts: &Facts) -> Cleanup {
         on,
         says: match (who, on) {
             (_, false) => "The text stays as it was heard.".to_string(),
+            (None, true) if facts.tidier_unsaid => {
+                "The text stays as it was heard: llm-router can't say now which model you chose for texts.".into()
+            }
             (None, true) => "The text is then tidied by a chat model, once you have one.".into(),
             (Some(Tidier { id, model, .. }), true) if id.is_empty() => {
                 format!("The text then goes to {model}, a chat model that tidies it.")
@@ -2951,6 +2956,9 @@ mod tests {
         let cfg = WorkerConfig::default();
         let says = |cfg: &WorkerConfig, facts: &Facts| cleanup(cfg, facts).says;
         assert!(says(&cfg, &facts).contains("once you have one"));
+        facts.tidier_unsaid = true;
+        assert!(says(&cfg, &facts).starts_with("The text stays as it was heard: llm-router"));
+        facts.tidier_unsaid = false;
         let acme = Tidier {
             id: "acme".into(),
             name: "Acme".into(),

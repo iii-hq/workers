@@ -42,8 +42,9 @@ stable version.
 ## iii-permissions.yaml
 
 Repo-root [`iii-permissions.yaml`](../../iii-permissions.yaml) defines default
-agent-callable surfaces. Harness loads it via `permissions_path` and hot-reloads
-on save.
+agent-callable surfaces. No worker loads it when it runs: the policy in force is
+the `approval-gate` configuration entry, which a person changes in the console.
+Tests of `fp` keep the calls it refuses as steps in line with the denies here.
 
 ### Rule syntax
 
@@ -66,7 +67,8 @@ rules:
 | Sensitive reads | Leave unmatched → approval-gated |
 
 Precedent: `session-manager` block — deny all writes and `session::store::*`;
-reads stay at default approval.
+reads stay at default approval. The harness refuses these writes to its agents
+whatever the policy says, all but `session::archive` and `session::unarchive`.
 
 For the configuration worker, `configuration::list` and
 `configuration::schema` are read-only and allowed. `configuration::get` is a
@@ -78,6 +80,15 @@ repository default denies it. Agents cannot call
 `configuration::register`. Direct Console configuration pages and
 worker-to-worker configuration calls use privileged paths; this agent policy
 does not change them.
+
+A function that gets a new name and goes on under the old one has a line in
+[`crates/renamed-functions`](../../crates/renamed-functions/src/lib.rs): a rule
+that a person wrote to refuse it, or to be asked first, then holds under both
+names. An allow does not carry over, so the new name needs its own rule here,
+before a deny of the old name that is not meant for it.
+`approval-gate` and `harness` read the table. `workflow` does not: it reads the
+caller's policy for a function node alone, whose functions are all of `fp`, and
+needs the table on the day one of those is renamed.
 
 Update [`iii-permissions.yaml`](../../iii-permissions.yaml) when adding a worker
 whose functions agents should or should not call without approval.

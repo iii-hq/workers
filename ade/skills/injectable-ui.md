@@ -1,6 +1,6 @@
 ---
 name: console-injectable-ui
-description: The authoring and delivery contract for worker UI injected into the running iii console — project layout, setup(host) and every slot, the runtime wire contract, Rust and Node registration, the shared build driver and its lint, scoped CSS, the shared hooks/format/icon packages, the dev loop, debugging, testing layers and the definition of done. Use when adding or changing a worker's console UI. Visual rules and every number live in ade/design-system; responsive UX and configuration forms live in ade/design-console-ui.
+description: The authoring and delivery contract for worker UI injected into the running iii console — project layout, setup(host) and every slot, the runtime wire contract, Rust and Node registration, the shared build driver and its lint, scoped CSS, the shared hooks/format/icon packages, the dev loop, debugging, testing layers and the definition of done. Use when adding or changing a worker's console UI, or when somebody asks for a page for a worker without saying where it opens; the iii app (phones, tablets, computers) doesn't show these pages. Visual rules and every number live in ade/design-system; responsive UX and configuration forms live in ade/design-console-ui.
 ---
 
 # Injectable console UI
@@ -10,6 +10,45 @@ stylesheets into every console tab **at runtime** — no console rebuild, no
 iframe, hot reload. This skill is the delivery contract. Looks, tokens and
 every number: `ade/design-system` (link to `ade/design-system` › Numbers,
 never restate one). Behavior across widths and forms: `ade/design-console-ui`.
+
+## Where the person opens it
+
+This page opens in the ADE only. The iii app, on phones, tablets and
+computers, doesn't show it: there a worker's screen is its **native screen**,
+which the ADE doesn't draw. A change to a page that exists needs no question.
+For a new one, settle it before you write anything. What the person said comes
+first: "in the ADE" or "in the console" is this skill, and "in the iii app",
+"on my phone" or "native" is the native screen. When they didn't say, look at
+where they write from, with your own session's id:
+`session::get { "session_id": "<your session id>" }`, `meta.metadata.surface`.
+
+| `surface` | The person is in | Do |
+|---|---|---|
+| `console` | The ADE | Ask |
+| `android`, `apple`, `desktop` | The iii app | Make the native screen, without asking, and say where it opens |
+| Anything else, or none | Unknown | Ask |
+
+Ask once, with `harness::ask`, before any file. Say in the question that the
+native screen opens in the iii app and not in the ADE, and give the two: **a
+page in the ADE**, or **a native screen in the iii app**.
+
+When you make the native screen without asking, your first message, before any
+file, says that it opens in the iii app and not in the ADE. The mark can be old: a
+conversation started in the app and continued here still has the app's, and that
+line is what lets the person stop you in time.
+
+For the native screen, leave this skill and read `native-ui`, or
+`iii-native-ui` in Claude Code. Both come with the kit `iii/app-skills`: when
+`directory::skills::list { "search": "native-ui" }` doesn't find them, say so
+and offer to install it. It also adds the `ui-simulator` worker to the project.
+On the person's yes, call
+`directory::download-kit { "kit": "iii/app-skills", "apply": true }`. An answer
+of `planned` installed nothing: the plan has something for the person to review
+under Agents & Skills › Kits, and you go on once they applied it.
+
+A worker can have both, so neither takes the other's place. When you hand the
+work to a sub-agent, write the answer in its task. If you are the sub-agent and
+the task doesn't say, you can't ask: report the question instead of choosing.
 
 ## How it works
 
@@ -150,7 +189,7 @@ consoles: feature-detect them.
 | `host.observerRenderers?` | Layered observer presentation; see below. |
 | `host.configForms` | The deliberate form for one configuration entry in global Settings. There is no schema-generated fallback: every configurable worker registers one. The host owns dirty tracking, validation, save, reset and the SaveBar; honor `focusField`. `{ layout: 'full' }` only for a workbench that owns its scrolling. Form anatomy and primitives: `ade/design-console-ui` › Configuration forms. |
 | `host.providerConfigForms?` | Replace the form body for one exact `llm-router` provider id inside the model picker; provider-owned OAuth, device flow or companion login. Never solicit a plaintext API key. Props: `ProviderConfigFormProps`. |
-| `host.chat?` | `registerSessionChip`, `registerTurnSummary?`, `registerContextSection?`, `registerMessageBlockRenderer?`, `registerComposerAction?`, `registerComposerControl?`, `registerTranscriptRenderer?`, `compose?`, `openDraft?`, `selectConversation?`, `openConversation?`, `composerModel?`, `requestWorkingDirectoryChange?`, `requestThinkingLevelChange?`. Feature-detect each method. `registerComposerControl` puts a compact per-session setting beside the model picker; it gets the session's `metadata` and a `setMetadata(patch)` the console persists through its own writer (never call `session::set-meta` yourself), and the value applies from the next turn like the model (the judge's provider picker). With `placement: 'project'` the control sits in the working-directory strip after the folder instead, only where that strip shows, for what belongs to the folder (the ide's worktree switcher); with `placement: 'agent'` it sits right after the agent picker, for what belongs to the chat's agent profile (iii-directory's run settings gear), and in the footer where the chat has no agent picker; every control also gets the session's `workingDir`, and moves it with `requestWorkingDirectoryChange`. Every control also gets `agentProfile` (`{ id, name?, icon?, color? }`, the chat's selected Directory agent, a draft's included), absent when none. `setMetadata` merges top-level keys only, so a nested value is written whole. A control's optional `label` names it when the composer folds its pickers into a list; a control without one fills its row alone, and takes no row when it renders `null`. `registerContextSection({ id, title, order?, render })` adds a section to the chat's Context side panel: the console draws the header (title, worker unless it reads the same as the title, count, live mark, fold, drag handle) and keeps the user's order; the panel's own sections rank 100 to 900 in this default order: Subagents, Pull requests, Links, Attachments, Images, Tracking, Project, Tickets, Observers (a worker section without `order` lands at 1000); `render` gets `{ sessionId, workingDir?, active, open?, isStreaming, setSummary }`, reads only while `active`, skips detail reads while folded (`open === false`; absent on older consoles means open), and reports `setSummary({ count, brief, tone, live, empty })`, where `live` (`2 running`) shows with a pulsing dot folded or not and `empty: true` leaves the section out. `registerMessageBlockRenderer({ tag, render })` draws a block the worker writes into a user message: a `<tag name="value" …>` line, the body and a `</tag>` line, standing as their own paragraph (`tag` matches `^[a-z][a-z0-9_-]*$`); the console cuts every such block out of the bubble and renders each below it, in order, with `{ tag, attributes, body, sessionId? }`, and keeps the copy of the whole message. A tag nobody registered, or one inside code, stays text; the last registration of a tag wins. Treat `body` as data (the workflow worker's `<workflow_input>` is untrusted upstream output). `selectConversation` jumps the sidebar to a session; `openConversation` opens or reuses a pane pinned to it: a workspace tab already showing the session is activated, otherwise a pane opens beside the chat, and a host without workspace panes selects the session instead (`(chat.openConversation ?? chat.selectConversation)?.(id)`). |
+| `host.chat?` | `registerSessionChip`, `registerTurnSummary?`, `registerContextSection?`, `registerMessageBlockRenderer?`, `registerComposerAction?`, `registerComposerControl?`, `registerTranscriptRenderer?`, `compose?`, `openDraft?`, `selectConversation?`, `openConversation?`, `composerModel?`, `requestWorkingDirectoryChange?`, `requestThinkingLevelChange?`. Feature-detect each method. `registerComposerControl` puts a compact per-session setting beside the model picker; it gets the session's `metadata` and a `setMetadata(patch)` the console persists through its own writer (never call `session::set-meta` yourself), and the value applies from the next turn like the model (the judge's provider picker). With `placement: 'project'` the control sits in the working-directory strip after the folder instead, only where that strip shows, for what belongs to the folder (the ide's worktree switcher); with `placement: 'agent'` it sits right after the agent picker, for what belongs to the chat's agent profile (iii-directory's run settings gear), and in the footer where the chat has no agent picker; every control also gets the session's `workingDir`, and moves it with `requestWorkingDirectoryChange`. Every control also gets `agentProfile` (`{ id, name?, icon?, color? }`, the chat's selected Directory agent, a draft's included), absent when none. `setMetadata` merges top-level keys only, so a nested value is written whole. A control's optional `label` names it when the composer folds its pickers into a list; a control without one fills its row alone, and takes no row when it renders `null`. `registerContextSection({ id, title, order?, render })` adds a section to the chat's Context side panel: the console draws the header (title, worker unless it reads the same as the title, count, live mark, fold, drag handle) and keeps the user's order; the panel's own sections rank 100 to 900 in this default order: Subagents, Pull requests and issues, Links, Attachments, Images, Tracking, Project, Tickets, Observers (a worker section without `order` lands at 1000); `render` gets `{ sessionId, workingDir?, active, open?, isStreaming, setSummary }`, reads only while `active`, skips detail reads while folded (`open === false`; absent on older consoles means open), and reports `setSummary({ count, brief, tone, live, empty })`, where `live` (`2 running`) shows with a pulsing dot folded or not and `empty: true` leaves the section out. `registerMessageBlockRenderer({ tag, render })` draws a block the worker writes into a user message: a `<tag name="value" …>` line, the body and a `</tag>` line, standing as their own paragraph (`tag` matches `^[a-z][a-z0-9_-]*$`); the console cuts every such block out of the bubble and renders each below it, in order, with `{ tag, attributes, body, sessionId? }`, and keeps the copy of the whole message. A tag nobody registered, or one inside code, stays text; the last registration of a tag wins. Treat `body` as data (the workflow worker's `<workflow_input>` is untrusted upstream output). `selectConversation` jumps the sidebar to a session; `openConversation` opens or reuses a pane pinned to it: a workspace tab already showing the session is activated, otherwise a pane opens beside the chat, and a host without workspace panes selects the session instead (`(chat.openConversation ?? chat.selectConversation)?.(id)`). |
 | `host.panels?` | `open({ pageId, context })` places or reuses a registered page beside chat and delivers `panelContext`. Pass opaque ids; fetch bodies from the worker. |
 | `host.mentions?` | `registerRenderer({ provider, Preview })` draws the hover preview of the worker's own `@<provider>(id="…")` chat mentions from the mention view (`view.data`); `Preview` gets `{ provider, view, open }`. The provider itself is declared by the worker's backend, not here (`ade/mentions`). A renderer that throws falls back to the generic card. |
 | `host.overlays?` | `register({ id, render })` — a floating layer over the workspace (the browser's live preview, the learn-iii tour). `render` receives `{ conversationId }`, the active chat. A worker command registered with `host.commands` is listed whether or not its page exists, so an overlay-only worker keeps its palette row. Fall back to the page when absent. |
@@ -239,7 +278,7 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Two subpaths **bundle** (React-free code the console itself uses):
+Three subpaths **bundle** (React-free code):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
@@ -249,6 +288,9 @@ Two subpaths **bundle** (React-free code the console itself uses):
   `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
+  shows that chat, waits for it to open and hands the text over to be sent;
+  `false` when it did not open.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 

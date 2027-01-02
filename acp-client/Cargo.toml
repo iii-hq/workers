@@ -2,7 +2,7 @@
 
 [package]
 name = "acp-client"
-version = "0.3.4"
+version = "0.4.5"
 edition = "2024"
 publish = false
 
@@ -29,8 +29,12 @@ iii-config-client = { path = "../crates/config-client" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
-# The `@attachment(id="…")` token a person's message may carry.
-mention-contract = { path = "../crates/mention-contract" }
+# Saves a stored attachment to a file, in pieces.
+iii-attachment-download = { path = "../crates/attachment-download" }
+# How a prompt names the files a message mentions.
+iii-attachment-names = { path = "../crates/attachment-names" }
+# Which functions take the caller's own conversation, for the agent's shell.
+iii-caller-session = { path = "../crates/caller-session" }
 # Pictures and attached files travel as base64.
 base64 = "0.22"
 process-wrap = { version = "10", features = ["tokio1"] }
@@ -41,6 +45,8 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Codex's `config.toml`: the folders the person trusts. As Codex, it takes TOML 1.1.
+toml = "0.9.11"
 schemars = "0.8"
 anyhow = "1"
 tracing = "0.1"

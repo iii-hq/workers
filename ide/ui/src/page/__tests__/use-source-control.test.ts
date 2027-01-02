@@ -93,7 +93,7 @@ describe('the commit panel', () => {
     await settle()
     repo.runs = []
     panel.result.reload()
-    expect(refresh).toHaveBeenLastCalledWith()
+    expect(refresh).toHaveBeenLastCalledWith({ now: true })
     expect(panel.result.refreshing).toBe(true)
     panel.rerender({ git: second, epoch: 5 })
     await settle()
@@ -128,6 +128,64 @@ describe('the commit panel', () => {
     panel.unmount()
   })
 
+  it('follows an agent that changes files faster than they are read', async () => {
+    const { repo, host } = repository('## main\0 M a.ts\0', 'M\0a.ts\0')
+    // Each read of the diff waits for the test.
+    const ends: Array<() => void> = []
+    const call = host.iii.call as unknown as (fn: string, payload: { args: string[] }) => Promise<unknown>
+    const slow = {
+      iii: {
+        call: async (fn: string, payload: { args: string[] }) => {
+          const answer = await call(fn, payload)
+          if (payload.args.includes('diff')) await new Promise<void>((resolve) => ends.push(resolve))
+          return answer
+        },
+      },
+    } as unknown as Host
+    const status = async (paths: string[]) => {
+      repo.status = `## main\0${paths.map((path) => ` M ${path}\0`).join('')}`
+      repo.diff = paths.map((path) => `M\0${path}\0`).join('')
+      return gitChanges(host, '/repo')
+    }
+    const refresh = async () => null
+    const panel = mount(
+      ({ git, root }: { git: GitState | null; root: string }) =>
+        useSourceControl(slow, root, 0, true, () => {}, { git, refresh }),
+      { git: await status(['a.ts']), root: '/repo' },
+    )
+    const shown = () => panel.result.changes.map((entry) => entry.path)
+    await settle()
+    for (const paths of [
+      ['a.ts', 'b.ts'],
+      ['a.ts', 'b.ts', 'c.ts'],
+    ]) {
+      panel.rerender({ git: await status(paths), root: '/repo' })
+      await settle()
+    }
+    // One at a time, and the first counts although two changes overtook it.
+    expect(ends).toHaveLength(1)
+    ends[0]()
+    await settle()
+    expect(panel.result.phase).toBe('ready')
+    expect(shown()).toContain('a.ts')
+    expect(ends).toHaveLength(2)
+    ends[1]()
+    await settle()
+    expect(shown()).toEqual(['a.ts', 'b.ts', 'c.ts'])
+    expect(ends).toHaveLength(2)
+
+    // One of the folder before never shows in the next one.
+    const last = await status(['a.ts'])
+    panel.rerender({ git: last, root: '/repo' })
+    await settle()
+    panel.rerender({ git: null, root: '/other' })
+    const kept = panel.result.changes
+    ends[2]()
+    await settle()
+    expect(panel.result.changes).toBe(kept)
+    panel.unmount()
+  })
+
   it('keeps every identity when a refresh moved nothing, and forgets ticks of paths gone', async () => {
     const { repo, host } = repository('## main\0 M a.ts\0?? b.ts\0', 'M\0a.ts\0')
     const first = await gitChanges(host, '/repo')
@@ -158,6 +216,32 @@ describe('the commit panel', () => {
     panel.unmount()
   })
 
+  it('leaves a file in conflict unticked until it is said to be resolved', async () => {
+    const { repo, host } = repository('## main\0M  a.ts\0UU z.ts\0', 'M\0a.ts\0M\0z.ts\0')
+    const first = await gitChanges(host, '/repo')
+    const panel = mount(
+      ({ git }: { git: GitState | null }) =>
+        useSourceControl(host, '/repo', 0, true, () => {}, { git, refresh: async () => null }),
+      { git: first },
+    )
+    await settle()
+    const included = () => panel.result.included.map((entry) => entry.path)
+    // The conflict is listed first, and only the other change is ticked.
+    expect(panel.result.changes.map((entry) => entry.path)).toEqual(['z.ts', 'a.ts'])
+    expect(included()).toEqual(['a.ts'])
+    panel.result.setIncluded([panel.result.changes[0]], true)
+    expect(included()).toEqual(['z.ts', 'a.ts'])
+    panel.result.setIncluded([panel.result.changes[0]], false)
+    expect(included()).toEqual(['a.ts'])
+
+    // Settled with git add: a change like any other, which keeps its tick.
+    repo.status = '## main\0M  a.ts\0M  z.ts\0'
+    panel.rerender({ git: await gitChanges(host, '/repo', first) })
+    await settle()
+    expect(included()).toEqual(['a.ts'])
+    panel.unmount()
+  })
+
   // The panel on a repository with a rename and an unversioned file, read.
   async function ready() {
     const { repo, host } = repository('## main\0R  b.ts\0a.ts\0?? n.md\0', 'R100\0a.ts\0b.ts\0')
@@ -175,7 +259,7 @@ describe('the commit panel', () => {
   it('adds unversioned files to git with git add -A', async () => {
     const { repo, panel, onChanged } = await ready()
     expect(await panel.result.add(panel.result.unversioned)).toBe(true)
-    expect(repo.args).toEqual([['add', '-A', '--', 'n.md']])
+    expect(repo.args).toEqual([['add', '-A', '--', ':(literal)n.md']])
     expect(panel.result.note).toEqual({ text: 'added 1 file to git', failed: false })
     expect(onChanged).toHaveBeenCalledTimes(1)
     panel.unmount()

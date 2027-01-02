@@ -159,6 +159,18 @@ pub enum NotSent {
     Failed(Box<Problem>),
 }
 
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnEnd {
+    Whole,
+    Failed,
+    /// Another turn goes on with what it began.
+    GoesOn,
+    /// On something that waits for the person: the turn after their tap goes
+    /// on with it, whatever this one said before.
+    Asks,
+}
+
 /// How a link ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkEnd {
@@ -233,19 +245,21 @@ struct Asked {
     /// Sentences for the next piece.
     piece: String,
     answered: bool,
+    /// The turn that has it now said something.
+    said: bool,
     /// The messages of its turn that began.
     messages: Vec<String>,
     progress_at: f64,
-    /// Its turn ended, with an error or not.
-    ended: Option<bool>,
-    /// And another goes on with it.
-    goes_on: bool,
+    /// Its turn ended.
+    ended: Option<TurnEnd>,
 }
 
 impl Asked {
-    /// Nobody knows yet which turn has it.
+    /// Nobody knows yet which turn has it, or goes on with it after a tap: the
+    /// one that asked for it is still to be read, and the next may be over by
+    /// then.
     fn unanswered(&self) -> bool {
-        self.turn.is_none() && self.waits.is_none()
+        self.turn.is_none() && self.waits.is_none() || self.ended == Some(TurnEnd::Asks)
     }
 }
 
@@ -306,7 +320,7 @@ pub struct Machine {
     /// answered.
     strays: Vec<Message>,
     /// Turns that ended before their send was answered.
-    early_ends: HashMap<String, (bool, bool)>,
+    early_ends: HashMap<String, TurnEnd>,
     /// The turn that began last.
     began: Option<String>,
     /// The message that the voice tells the answer of.
@@ -782,10 +796,10 @@ impl Machine {
             held: Vec::new(),
             piece: String::new(),
             answered: false,
+            said: false,
             messages: Vec::new(),
             progress_at: self.now,
             ended: None,
-            goes_on: false,
         });
         self.send(words.collect());
     }
@@ -939,8 +953,8 @@ impl Machine {
         self.asked[at].turn = Some(turn.clone());
         self.asked[at].waits = None;
         self.messages(ours);
-        if let Some((failed, goes_on)) = self.early_ends.remove(&turn) {
-            self.turn_ended(&turn, failed, goes_on);
+        if let Some(end) = self.early_ends.remove(&turn) {
+            self.turn_ended(&turn, end);
         }
     }
 
@@ -1024,7 +1038,7 @@ impl Machine {
             }
             asked.piece.push_str(&sentence.text);
             // The first as soon as it is there: somebody waits.
-            if !asked.answered || asked.piece.chars().count() >= PIECE_CHARS {
+            if !asked.said || asked.piece.chars().count() >= PIECE_CHARS {
                 self.piece(at);
             }
         }
@@ -1053,17 +1067,17 @@ impl Machine {
         let piece = std::mem::take(&mut self.asked[at].piece);
         if !piece.is_empty() {
             self.asked[at].answered = true;
+            self.asked[at].said = true;
             self.answers = Some(self.entry(self.asked[at].number));
             self.tell_for(at, How::Answer, piece);
         }
     }
 
-    /// `goes_on`: another turn goes on with what this one began.
-    pub fn turn_ended(&mut self, turn: &str, failed: bool, goes_on: bool) {
+    pub fn turn_ended(&mut self, turn: &str, end: TurnEnd) {
         if !self.asked.iter().any(|a| a.turn.as_deref() == Some(turn)) {
             if self.asked.iter().any(Asked::unanswered) {
-                self.early_ends.insert(turn.to_string(), (failed, goes_on));
-            } else if !failed {
+                self.early_ends.insert(turn.to_string(), end);
+            } else if end != TurnEnd::Failed {
                 // Typed on the screen meanwhile.
                 self.effects.push(Effect::Fetch(turn.to_string()));
             }
@@ -1071,8 +1085,7 @@ impl Machine {
         }
         for asked in &mut self.asked {
             if asked.turn.as_deref() == Some(turn) {
-                asked.ended = Some(failed);
-                asked.goes_on = goes_on;
+                asked.ended = Some(end);
             }
         }
         // An event of it may still be on its way, or lost.
@@ -1107,10 +1120,15 @@ impl Machine {
     /// A look-up that ended leaves the list.
     fn answered(&mut self, at: usize) {
         let asked = &self.asked[at];
-        let failed = asked.ended == Some(true);
-        if asked.goes_on && !asked.answered && !failed {
+        let goes_on = match asked.ended {
+            Some(TurnEnd::GoesOn) => !asked.said,
+            Some(TurnEnd::Asks) => true,
+            _ => false,
+        };
+        if goes_on {
             return self.goes_on_with(at);
         }
+        let failed = asked.ended == Some(TurnEnd::Failed);
         // A message that joined the turn may have got the answer to both.
         let turn = asked.turn.as_ref();
         let joined = |it: &Asked| turn.is_some() && it.turn.as_ref() == turn && it.answered;
@@ -1133,12 +1151,13 @@ impl Machine {
     }
 
     /// The turn that took a message ended before it read it, or waits for work
-    /// of its own: the next one has the answer. It may have begun already.
+    /// of its own or for the person: the next one has the answer. It may have
+    /// begun already.
     fn goes_on_with(&mut self, at: usize) {
         let asked = &mut self.asked[at];
         let ended = asked.turn.take();
         asked.ended = None;
-        asked.goes_on = false;
+        asked.said = false;
         asked.waits = Some(Waits::NextTurn(self.now));
         if let Some(next) = self.began.clone().filter(|_| self.began != ended) {
             self.has_turn(at, next);
@@ -1313,6 +1332,14 @@ impl Machine {
                     );
                 }
                 _ => {}
+            }
+        }
+        if !self.waiting.is_empty() {
+            // The next turn begins with the tap, and has its time from there.
+            for asked in &mut self.asked {
+                if let Some(Waits::NextTurn(since)) = &mut asked.waits {
+                    *since = self.now;
+                }
             }
         }
         let late = |asked: &Asked| matches!(asked.waits, Some(Waits::NextTurn(since)) if self.now - since >= NEXT_TURN_SECS);

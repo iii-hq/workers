@@ -37,16 +37,23 @@ use crate::types::model::{AgentFunction, Model, ProviderDefaults, ThinkingLevel}
 /// becomes, in place, its `<attachment>` text block naming
 /// `session::read-attachment` for `session_id`, and `{"type":"image"}` blocks
 /// lose their `attachment_id` link (the inline bytes stay), recursing into
-/// `function_result` blocks. What a person sent also loses its blank text.
-/// The `Value` twin of
+/// `function_result` blocks. What a person sent also loses its blank text,
+/// and gets the names of its files for their tokens. The `Value` twin of
 /// [`crate::types::message::AgentMessage::strip_file_blocks`]: both produce
 /// the same blocks, file for file.
 pub(crate) fn strip_file_blocks(messages: &mut [Value], session_id: Option<&str>) {
     for message in messages.iter_mut() {
-        let sent = matches!(message["role"].as_str(), Some("user" | "custom"));
+        let from_user = message["role"] == "user";
+        let sent = from_user || message["role"] == "custom";
         if let Some(content) = message.get_mut("content") {
             if sent {
                 drop_blank_text(content);
+            }
+            if from_user
+                && let Some(placed) =
+                    crate::types::attachment_names::place_wire(content, session_id)
+            {
+                *content = placed;
             }
             let mut twins = std::collections::HashSet::new();
             collect_image_twins(content, &mut twins);
@@ -441,6 +448,52 @@ fn settle_outcome(
     (failed, message, error)
 }
 
+/// How reading an answer's stream ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamEnd {
+    /// The writer closed it.
+    Closed,
+    /// A read failed: what was read may not be all of it.
+    Failed(String),
+    /// The harness stopped reading: a cancel, or no last frame in time.
+    Stopped,
+}
+
+impl std::fmt::Display for StreamEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Closed => f.write_str("closed by the router"),
+            Self::Failed(error) => write!(f, "read failed: {error}"),
+            Self::Stopped => f.write_str("the harness stopped reading"),
+        }
+    }
+}
+
+/// Forwards the text frames of an answer's stream to `tx` until it ends, and
+/// tells how it ended. Returning drops `tx`, which ends the consumer.
+async fn pump_frames(
+    mut frames: impl futures_util::Stream<Item = Result<ChannelItem, iii_sdk::errors::Error>> + Unpin,
+    tx: mpsc::UnboundedSender<String>,
+    cancel: &Notify,
+) -> StreamEnd {
+    use futures_util::StreamExt;
+    loop {
+        tokio::select! {
+            frame = frames.next() => match frame {
+                Some(Ok(ChannelItem::Text(text))) => {
+                    if tx.send(text).is_err() {
+                        return StreamEnd::Stopped;
+                    }
+                }
+                Some(Ok(ChannelItem::Binary(_))) => {}
+                Some(Err(error)) => return StreamEnd::Failed(error.to_string()),
+                None => return StreamEnd::Closed,
+            },
+            _ = cancel.notified() => return StreamEnd::Stopped,
+        }
+    }
+}
+
 fn fallback_chat_message(kind: Option<ErrorKind>) -> &'static str {
     match kind {
         Some(ErrorKind::AuthExpired) => "The provider needs to be configured again.",
@@ -594,26 +647,13 @@ impl RouterClient {
         let cancel = Arc::new(Notify::new());
         let cancel_pump = cancel.clone();
         let pump = tokio::spawn(async move {
-            use futures_util::StreamExt;
-            let mut frames = input.frames();
-            loop {
-                tokio::select! {
-                    frame = frames.next() => match frame {
-                        Some(Ok(ChannelItem::Text(text))) => {
-                            if tx.send(text).is_err() {
-                                break;
-                            }
-                        }
-                        Some(Ok(ChannelItem::Binary(_))) => {}
-                        _ => break,
-                    },
-                    _ = cancel_pump.notified() => {
-                        input.cancel().await;
-                        break;
-                    }
-                }
+            let end = pump_frames(input.frames(), tx, &cancel_pump).await;
+            if end == StreamEnd::Stopped {
+                input.cancel().await;
             }
+            end
         });
+        let channel_id = writer_ref["channel_id"].as_str().map(str::to_string);
 
         let request_id = params.request_id.clone();
         // Last line of defense: the model never receives a raw `file`
@@ -702,6 +742,7 @@ impl RouterClient {
         let mut final_message: Option<AssistantMessage> = None;
         let mut terminal_error: Option<String> = None;
         let mut streamed = false;
+        let mut frames_read = 0_u64;
         // Incremental tool-call arguments per call id. Block snapshots keep a
         // replay-safe placeholder until FunctioncallEnd; llm-router adds a
         // bounded identity preview so even an open `function`/`description`
@@ -811,6 +852,7 @@ impl RouterClient {
                 }
             };
             let Some(frame) = frame else { break };
+            frames_read += 1;
             let Ok(event) = serde_json::from_str::<AssistantMessageEvent>(&frame) else {
                 continue;
             };
@@ -878,13 +920,33 @@ impl RouterClient {
         // Stream drained; stop the pump and collect the call ack.
         // notify_one: latched — safe even if the pump task hasn't polled yet.
         cancel.notify_one();
-        let _ = pump.await;
+        let stream_end = pump
+            .await
+            .unwrap_or_else(|e| StreamEnd::Failed(format!("the reading task ended: {e}")));
         let response = match response {
             Some(r) => r,
             None => chat_call
                 .await
                 .map_err(|e| HarnessError::Internal(format!("router::chat task: {e}")))?,
         };
+        // Every relayed answer has a last frame, a stopped one too: without it, it got
+        // lost on the way here.
+        let router_ok = response
+            .as_ref()
+            .is_ok_and(|v| v.get("ok").and_then(Value::as_bool).unwrap_or(true));
+        if final_message.is_none() && (router_ok || matches!(stream_end, StreamEnd::Failed(_))) {
+            tracing::warn!(
+                request_id,
+                session_id = %params.session_id,
+                turn_id = %params.turn_id,
+                step = params.step,
+                channel_id = channel_id.as_deref(),
+                router_ok,
+                %stream_end,
+                frames_read,
+                "an answer's stream ended before its last frame"
+            );
+        }
 
         let (failed, message, error) = settle_outcome(
             final_message,
@@ -1065,6 +1127,21 @@ impl RouterClient {
             })
             .await
             .map_err(|error| format!("{function_id}: {error}"))
+    }
+
+    /// Whether the provider's last look for its models worked, which takes a sign-in
+    /// that does too. False when nobody can say.
+    pub async fn discovery_worked(&self, provider: &str) -> bool {
+        let listed = self
+            .catalog_call("router::provider::list", json!({}))
+            .await
+            .unwrap_or_default();
+        let rows = listed["providers"].as_array().into_iter().flatten();
+        let mut own = rows.filter(|row| row["id"] == provider);
+        own.any(|row| {
+            let outcome = &row["discovery"]["outcome"];
+            outcome == "success" || outcome == "empty"
+        })
     }
 
     /// One provider's declared starting point (`None` when the router is
@@ -1564,7 +1641,7 @@ mod attachment_strip_tests {
     #[test]
     fn typed_strip_on_agent_message_matches_the_wire_strip() {
         let mut typed = user_with_attachment();
-        typed.strip_file_blocks(Some("s_1"));
+        typed.strip_file_blocks(Some("s_1"), &Default::default());
         let mut wire = vec![serde_json::to_value(user_with_attachment()).unwrap()];
         strip_file_blocks(&mut wire, Some("s_1"));
         assert_eq!(serde_json::to_value(&typed).unwrap(), wire[0]);
@@ -1573,6 +1650,43 @@ mod attachment_strip_tests {
         let mut again = wire.clone();
         strip_file_blocks(&mut again, Some("s_1"));
         assert_eq!(again, wire);
+    }
+
+    #[test]
+    fn the_router_names_the_files_in_the_words_as_the_window_does() {
+        let content = json!([
+            { "type": "text", "text": "@attachment(id=\"a_9c1d\") as in @attachment(id=\"a_3f2e\") or @attachment(id=\"a_0\")" },
+            { "type": "file", "attachment_id": "a_9c1d", "name": "my photo.png", "mime": "image/png", "size": 8 },
+            serde_json::to_value(file_block()).unwrap(),
+            { "type": "image", "mime": "image/png", "data": "AAAA" },
+            { "type": "image", "mime": "image/png", "data": "BBBB", "attachment_id": "a_9c1d" }
+        ]);
+        let message = json!({ "role": "user", "content": content, "timestamp": 1 });
+        let mut wire = vec![message.clone()];
+        strip_file_blocks(&mut wire, Some("s_1"));
+        let sent = &wire[0]["content"];
+        assert_eq!(
+            sent[0]["text"],
+            "\"my photo.png\" as in report.pdf or @attachment(id=\"a_0\")"
+        );
+        assert!(
+            sent[3]["text"]
+                .as_str()
+                .unwrap()
+                .contains("name=\"my photo.png\"")
+        );
+        assert_eq!(sent[4]["data"], "BBBB");
+        let mut typed: AgentMessage = serde_json::from_value(message).unwrap();
+        typed.strip_file_blocks(Some("s_1"), &Default::default());
+        assert_eq!(serde_json::to_value(&typed).unwrap(), wire[0]);
+        let mut again = wire.clone();
+        strip_file_blocks(&mut again, Some("s_1"));
+        assert_eq!(again, wire);
+        // Only what a person sent: a reply keeps the token it wrote.
+        let reply = json!({ "role": "assistant", "content": [content[0]] });
+        let mut kept = vec![reply.clone()];
+        strip_file_blocks(&mut kept, Some("s_1"));
+        assert_eq!(kept, [reply]);
     }
 
     #[test]
@@ -1596,7 +1710,7 @@ mod attachment_strip_tests {
         strip_file_blocks(&mut wire, Some("s_1"));
         assert_eq!(wire[0], expected);
         let mut typed = stored;
-        typed.strip_file_blocks(Some("s_1"));
+        typed.strip_file_blocks(Some("s_1"), &Default::default());
         assert_eq!(serde_json::to_value(&typed).unwrap(), expected);
 
         // A message of nothing but blank text keeps it, and an assistant's
@@ -1615,6 +1729,43 @@ mod error_contract_tests {
     use super::*;
     use iii_sdk::errors::Error;
     use serde_json::json;
+
+    /// What `pump_frames` handed on of `frames`, and how it says they ended.
+    async fn pumped(frames: Vec<Result<ChannelItem, Error>>) -> (Vec<String>, StreamEnd) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let frames = futures_util::stream::iter(frames);
+        let end = pump_frames(frames, tx, &Notify::new()).await;
+        let mut read = Vec::new();
+        while let Some(text) = rx.recv().await {
+            read.push(text);
+        }
+        (read, end)
+    }
+
+    #[tokio::test]
+    async fn a_broken_stream_is_not_taken_for_a_finished_one() {
+        let text = |text: &str| Ok(ChannelItem::Text(text.to_string()));
+        let broken = Error::StreamAborted {
+            reason: "connection lost: reset".into(),
+        };
+        let (read, end) = pumped(vec![text("a"), text("b"), Err(broken)]).await;
+        assert_eq!(read, ["a", "b"], "what came before the failure is kept");
+        let why = "stream aborted: connection lost: reset";
+        assert_eq!(end, StreamEnd::Failed(why.into()));
+
+        let (read, end) = pumped(vec![text("a")]).await;
+        assert_eq!(read, ["a"]);
+        assert_eq!(end, StreamEnd::Closed);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_stream_ends_as_stopped() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cancel = Notify::new();
+        cancel.notify_one();
+        let end = pump_frames(futures_util::stream::pending(), tx, &cancel).await;
+        assert_eq!(end, StreamEnd::Stopped);
+    }
 
     #[test]
     fn response_error_preserves_the_extended_router_contract() {

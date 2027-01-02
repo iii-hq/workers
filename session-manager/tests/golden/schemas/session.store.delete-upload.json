@@ -1,0 +1,33 @@
+{
+  "function_id": "session::store::delete-upload",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "upload_id"
+    ],
+    "title": "UploadIdRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "deleted": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "deleted"
+    ],
+    "title": "DeletedResponse",
+    "type": "object"
+  }
+}

@@ -27,7 +27,7 @@ use crate::chat::abort::make_abort;
 use crate::chat::chat::{ChatFnInput, ChatPipeline};
 use crate::chat::complete::make_complete;
 use crate::chat::inflight::InflightMap;
-use crate::config::entry::{EntryWriteLock, read_entry_value, register_entry};
+use crate::config::entry::{EntryWriteLock, read_entry_at_boot, register_entry};
 use crate::config::on_changed::make_on_config_changed;
 use crate::config::schema::provider_entry_schema;
 use crate::config::state::{ConfigCell, new_config_cell, snapshot};
@@ -43,6 +43,12 @@ use crate::secrets::{SecretCache, bus_fetch, spawn_unavailable_retry};
 use crate::surface;
 use crate::types::errors::invalid_request_from_serde;
 use crate::types::router::{ConfigChangedEvent, FunctionsChangedEvent, RouterAck};
+use crate::writing::draft::DraftRequest;
+use crate::writing::goal_check::GoalCheckRequest;
+use crate::writing::kinds::Registry as Kinds;
+use crate::writing::router::InProcess;
+use crate::writing::title::TitleRequest;
+use crate::writing::{make_draft, make_goal_check, make_kinds, make_places, make_title};
 
 /// Quiet period before queued provider follow-ups (discovery after a
 /// configuration change, a credential refresh after a secret change) fire.
@@ -83,7 +89,7 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         provider_schemas.insert(rec.declaration.id.clone(), schema);
     }
     register_entry(&iii, &provider_schemas).await?;
-    let config = new_config_cell(read_entry_value(&iii).await?);
+    let config = new_config_cell(read_entry_at_boot(&iii, &provider_schemas).await?);
 
     // Provider follow-ups share one debounce, and `secret://` / `env://` references
     // resolve through the `secrets` worker into an in-memory cache whose
@@ -141,6 +147,43 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         surface::ABORT_ID,
         RegisterFunction::new_async(make_abort(inflight.clone()))
             .description(surface::ABORT_DESC)
+            .metadata(internal_meta()),
+    );
+    let (writer, kinds) = (
+        Arc::new(InProcess::new(pipeline.clone())),
+        Arc::new(Kinds::default()),
+    );
+    iii.register_function(
+        surface::TITLE_ID,
+        RegisterFunction::new_async(make_title(writer.clone(), config.clone()))
+            .request_format(json!(surface::schema_of::<TitleRequest>()))
+            .description(surface::TITLE_DESC)
+            .metadata(json!({ "title": "Write a title for a text" })),
+    );
+    iii.register_function(
+        surface::DRAFT_ID,
+        RegisterFunction::new_async(make_draft(writer.clone(), kinds.clone(), config.clone()))
+            .request_format(json!(surface::schema_of::<DraftRequest>()))
+            .description(surface::DRAFT_DESC)
+            .metadata(json!({ "title": "Write a draft of a text" })),
+    );
+    iii.register_function(
+        surface::GOAL_CHECK_ID,
+        RegisterFunction::new_async(make_goal_check(writer.clone(), config.clone()))
+            .request_format(json!(surface::schema_of::<GoalCheckRequest>()))
+            .description(surface::GOAL_CHECK_DESC)
+            .metadata(json!({ "title": "Check whether a goal is met" })),
+    );
+    iii.register_function(
+        surface::KINDS_ID,
+        RegisterFunction::new_async(make_kinds(writer, kinds, config.clone()))
+            .description(surface::KINDS_DESC)
+            .metadata(json!({ "title": "List the kinds of text" })),
+    );
+    iii.register_function(
+        surface::PLACES_ID,
+        RegisterFunction::new_async(make_places(config.clone()))
+            .description(surface::PLACES_DESC)
             .metadata(internal_meta()),
     );
     iii.register_function(

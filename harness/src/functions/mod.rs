@@ -16,12 +16,14 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
+pub mod outside;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
@@ -46,6 +48,8 @@ use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::linked_items;
+use crate::titles::regenerate;
 
 pub const SEND_ID: &str = "harness::send";
 pub const SEND_DESC: &str = "Entry point: ensure the session, persist the incoming message, and kick off a turn; returns \
@@ -55,7 +59,7 @@ pub const COMPACT_ID: &str = "harness::compact";
 pub const COMPACT_DESC: &str = "Compact a session's conversation now and wait for the outcome: summarise its older \
      history with the session's (or the named) model, keep the recent tail verbatim, and tell \
      every client watching the session. `/compact` through harness::send starts the same \
-     compaction without waiting.";
+     compaction without waiting. Only a person does either: agents are refused.";
 
 pub const SPAWN_ID: &str = "harness::spawn";
 pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an observer target) and return \
@@ -146,8 +150,6 @@ pub const FILESYSTEM_REVOKE_DESC: &str =
 pub const FILESYSTEM_INFO_ID: &str = "harness::filesystem::info";
 pub const FILESYSTEM_INFO_DESC: &str =
     "Internal control-plane: the default working-directory root new sessions are scoped to.";
-
-pub use crate::description::SET_DESCRIPTION_ID;
 
 /// Register one typed handler under `id`, mapping `HarnessError` into the bus
 /// error shape (`code: message`).
@@ -296,6 +298,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
         deps,
@@ -331,14 +334,6 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(iii, deps, ASK_ID, ASK_DESC, |_d, r| async move {
         crate::ask::direct_handle(r).await
     });
-    // Same pattern: the turn loop answers it with the turn's own session.
-    register(
-        iii,
-        deps,
-        crate::description::SET_DESCRIPTION_ID,
-        crate::description::TOOL_DESC,
-        |_d, r| async move { crate::description::direct_handle(r).await },
-    );
     // Same pattern: the turn loop answers it with the turn's own record.
     register(
         iii,
@@ -402,12 +397,80 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         crate::needs_you::LIST_DESC,
         |d, r| async move { crate::needs_you::list(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::background::LIST_ID,
+        crate::background::LIST_DESC,
+        |d, r| async move { crate::background::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::READ_ID,
+        crate::background::READ_DESC,
+        |d, r| async move { crate::background::read(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::background::STOP_ID,
+        crate::background::STOP_DESC,
+        |d, r| async move { crate::background::stop(&d, r).await },
+    );
     register(
         iii,
         deps,
         link_card::ID,
         "Link the calling session tree's root to a kanban card without replacing other session metadata.",
         |d, r| async move { link_card::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINK_ID,
+        linked_items::LINK_DESC,
+        |d, r| async move { linked_items::link(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::UNLINK_ID,
+        linked_items::UNLINK_DESC,
+        |d, r| async move { linked_items::unlink(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINKS_ID,
+        linked_items::LINKS_DESC,
+        |d, r| async move { linked_items::links(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        linked_items::LINKED_CHATS_ID,
+        linked_items::LINKED_CHATS_DESC,
+        |d, r| async move { linked_items::linked_chats(&d, r).await },
+    );
+    // An agent outside iii calls them with `iii call`, which then says whose
+    // chat it is by itself (crates/caller-session).
+    let callers = || Some(serde_json::json!({ "caller_session_field": "session_id" }));
+    register_meta(
+        iii,
+        deps,
+        crate::tell::TELL_ID,
+        crate::tell::TELL_DESC,
+        callers(),
+        |d, r| async move { crate::tell::handle(&d, r).await },
+    );
+    register_meta(
+        iii,
+        deps,
+        crate::tell::peers::PEERS_ID,
+        crate::tell::peers::PEERS_DESC,
+        callers(),
+        |d, r| async move { crate::tell::peers::handle(&d, r).await },
     );
     // Catalog-visible so the model finds the observe controls; the turn loop
     // intercepts the calls, and these handlers answer direct calls, which
@@ -458,7 +521,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { function_resolve::handle(&d, r).await },
     );
     register_internal(iii, deps, STOP_ID, STOP_DESC, |d, r| async move {
-        stop::handle(&d, r).await
+        stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
         status::handle(&d, r).await
@@ -704,6 +767,44 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // Calls made for a conversation outside its turns. Who calls is read in the
+    // handler, from the invocation the engine stamped.
+    register_internal(
+        iii,
+        deps,
+        outside::CALL_ID,
+        outside::CALL_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::call(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::JUDGE_ID,
+        outside::JUDGE_DESC,
+        |d, r| async move { outside::judge(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ASKED_ID,
+        outside::ASKED_DESC,
+        |d, r| async move { outside::asked(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        outside::ANSWER_ID,
+        outside::ANSWER_DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            outside::answer(&d, r, caller).await
+        },
+    );
+    outside::feed::register(deps);
+
     // A conversation's limits (chat-harnesses Part 9).
     {
         use crate::limits::check;
@@ -794,13 +895,42 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     }
 
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
-    // control-plane like the rest (D37). Agents are denied `harness::retry`.
+    // control-plane like the rest (D37). Agents are denied `harness::retry`,
+    // and `harness::usage-limits::*`, what a chat does at its usage limit.
     register_internal(
         iii,
         deps,
         crate::accounts::RETRY_ID,
         crate::accounts::RETRY_DESC,
         |d, r| async move { crate::accounts::retry(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::LIST_ID,
+        crate::limit_wait::LIST_DESC,
+        |d, r| async move { crate::limit_wait::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CHECK_ID,
+        crate::limit_wait::CHECK_DESC,
+        |d, r| async move { crate::limit_wait::check(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CARRY_ON_ID,
+        crate::limit_wait::CARRY_ON_DESC,
+        |d, r| async move { crate::limit_wait::carry_on(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::DONT_WAIT_ID,
+        crate::limit_wait::DONT_WAIT_DESC,
+        |d, r| async move { crate::limit_wait::dont_wait(&d, r).await },
     );
     register_internal(
         iii,
@@ -886,6 +1016,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        hooks_list::ID,
+        hooks_list::DESC,
+        |d, r| async move { hooks_list::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::REPORT_ID,
         ext_turn::REPORT_DESC,
         |d, r| async move { ext_turn::report(&d, r).await },
@@ -907,6 +1044,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        regenerate::ID,
+        regenerate::DESC,
+        |d, r| async move { regenerate::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
         crate::handoff::RENDER_ID,
         crate::handoff::RENDER_DESC,
         |d, r| async move { crate::handoff::render(&d, r).await },
@@ -921,6 +1065,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
     // harness-hub W1: the accounts of every agent harness.
     crate::accounts_facade::register(iii, deps);
+    crate::context_widgets::register_event(iii, deps);
+    crate::context_widgets::register(iii, deps);
     // Internal llm-router change observer — registered, kept off the catalog.
     register_internal(
         iii,
@@ -971,6 +1117,15 @@ mod tests {
     /// What `register_all` registers, by id: `true` when the function is on
     /// the default catalog (neither `metadata.internal` nor private).
     async fn registered_visibility() -> std::collections::BTreeMap<String, bool> {
+        registered().await.0
+    }
+
+    /// The same, and the functions that take the caller's conversation in
+    /// their `session_id`.
+    async fn registered() -> (
+        std::collections::BTreeMap<String, bool>,
+        std::collections::BTreeSet<String>,
+    ) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
 
@@ -1020,9 +1175,14 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            crate::background::ON_CHANGED_ID,
         ];
+        let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if frame["metadata"]["caller_session_field"] == "session_id" {
+                callers.insert(id.clone());
+            }
             let internal = frame["metadata"]["internal"] == serde_json::json!(true);
             let private = frame["private"] == serde_json::json!(true);
             seen.insert(id, !internal && !private);
@@ -1043,18 +1203,27 @@ mod tests {
         }
         iii.shutdown();
         server.abort();
-        seen
+        (seen, callers)
+    }
+
+    // An agent outside iii writes to another chat without saying its own
+    // (crates/caller-session): without the field in their metadata, each of
+    // its calls comes back with "session_id is missing".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_writing_to_another_chat_takes_the_callers_own() {
+        let (_, callers) = registered().await;
+        let writing = [crate::tell::peers::PEERS_ID, crate::tell::TELL_ID];
+        assert_eq!(callers.iter().collect::<Vec<_>>(), writing);
     }
 
     /// D54: `harness::projects::list` is internal again, like every harness
     /// control-plane function (agents still call it by id). The default
     /// catalog of `register_all` is the one of origin/main (which added
     /// `harness::ask::list`, `harness::ask::withdraw` and
-    /// `harness::link-card`) plus `harness::set-description`,
-    /// `harness::agent::extend` and `harness::todo`, which the model must
-    /// find. The sidechat functions of phase 2 are control-plane too (D37),
-    /// and so are phase 4's `harness::retry` and
-    /// `harness::metrics::account-split`.
+    /// `harness::link-card`) plus `harness::agent::extend`, `harness::todo` and
+    /// the links of a chat (`harness::link` and its kin), which the model must
+    /// find. The sidechat functions of phase 2 are control-plane too (D37), and
+    /// so are phase 4's `harness::retry` and `harness::metrics::account-split`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_model_facing_functions_are_on_the_default_catalog() {
         let seen = registered_visibility().await;
@@ -1069,6 +1238,8 @@ mod tests {
             "harness::folders::upsert",
             "harness::folders::delete",
             "harness::context-items",
+            "harness::context-widgets",
+            "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
             "harness::projects::on-changed",
@@ -1078,6 +1249,11 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::dont-wait",
+            "harness::usage-limits::on-changed",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::harnesses::list",
@@ -1085,11 +1261,17 @@ mod tests {
             "harness::harnesses::commands",
             "harness::harnesses::on-router-changed",
             "harness::harnesses::on-models-changed",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
+            "harness::regenerate-title",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "iii::background::list",
+            "iii::background::read",
+            "iii::background::stop",
+            "iii::background::on-changed",
             "harness::handoff::render",
             "harness::switch",
             "harness::accounts::sign_in::start",
@@ -1106,6 +1288,9 @@ mod tests {
             "harness::accounts::resolve",
             "harness::accounts::on-changed",
             "harness::accounts::on-tmux-changed",
+            crate::chat_key::REGISTER_ID,
+            crate::chat_key::REVOKE_ID,
+            crate::chat_key::CHECK_ID,
         ] {
             assert_eq!(
                 seen.get(id),
@@ -1128,16 +1313,21 @@ mod tests {
                 "harness::ask",
                 "harness::ask::list",
                 "harness::ask::withdraw",
+                "harness::link",
                 "harness::link-card",
+                "harness::linked-chats",
+                "harness::links",
                 "harness::metrics",
                 "harness::observe",
                 "harness::observers::dispose",
                 "harness::observers::list",
+                "harness::peers",
                 "harness::session-tree",
-                "harness::set-description",
                 "harness::spawn",
                 "harness::status",
+                "harness::tell",
                 "harness::todo",
+                "harness::unlink",
                 "harness::unobserve",
             ]
         );

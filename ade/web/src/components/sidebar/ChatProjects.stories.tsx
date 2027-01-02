@@ -62,9 +62,6 @@ const WEBHOOKS = chat({
   title: 'Webhook retries',
   projectId: ACME.id,
   workingDir: '/home/me/work/acme/web',
-  description: 'Backoff with jitter for failed deliveries, then a PR',
-  descriptionBy: 'agent',
-  descriptionAtMs: NOW - 2 * MIN,
   updatedAt: NOW - 2 * MIN,
 })
 
@@ -84,8 +81,6 @@ const CONVERSATIONS: Conversation[] = [
     title: 'Checkout copy pass',
     projectId: ACME.id,
     workingDir: '/home/me/work/acme/web',
-    description: 'Shorter error messages on the payment form',
-    descriptionBy: 'user',
     updatedAt: NOW - 3 * HOUR,
   }),
   chat({
@@ -146,7 +141,6 @@ function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
           onEditProject={fn()}
           onSaveDetails={async () => {}}
           onMoveToProject={async () => {}}
-          agentSwitch
           onSelect={setActiveId}
           onRename={fn()}
           onRemove={fn()}
@@ -164,7 +158,7 @@ const meta = {
 export default meta
 type Story = StoryObj
 
-/** The list grouped by project: 3 newest, "1 more", an empty project, No project last. */
+/** The list grouped by project: all four of one, an empty project, No project last. */
 export const ListByProject: Story = {
   render: () => <Sidebar width={300} />,
 }

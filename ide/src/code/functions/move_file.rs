@@ -114,7 +114,7 @@ pub async fn handle(
     let fs_scope = req.fs_scope.as_ref();
     for spec in &req.files {
         for path in [&spec.from, &spec.to] {
-            if let Err(e) = resolver.require_writable_scope(fs_scope, path)
+            if let Err(e) = resolver.require_changeable_scope(fs_scope, path, true)
                 && is_jail_scope_error(&e)
             {
                 return Err(err_to_string(e));
@@ -145,7 +145,11 @@ fn move_one(
     spec: MoveFileSpec,
 ) -> MoveFileResult {
     // Resolve source.
-    let abs_from = match resolver.require_writable_scope(fs_scope, &spec.from) {
+    let from = resolver.require_changeable_scope(fs_scope, &spec.from, true);
+    let abs_from = match from.and_then(|abs| match resolver.holds_denied(&abs) {
+        true => Err(CoderError::not_found_or_denied(&spec.from)),
+        false => Ok(abs),
+    }) {
         Ok(p) => p,
         Err(e) => {
             return MoveFileResult {
@@ -159,7 +163,7 @@ fn move_one(
     };
 
     // Resolve destination (may not exist yet — resolution via fallback is fine).
-    let abs_to = match resolver.require_writable_scope(fs_scope, &spec.to) {
+    let abs_to = match resolver.require_changeable_scope(fs_scope, &spec.to, true) {
         Ok(p) => p,
         Err(e) => {
             return MoveFileResult {
@@ -193,15 +197,20 @@ fn move_one(
     let wire_from = abs_from.display().to_string();
     let wire_to = abs_to.display().to_string();
 
-    match try_move_one(
-        resolver,
-        &abs_from,
-        &abs_to,
-        &spec.from,
-        &spec.to,
-        spec.overwrite,
-        spec.parents,
-    ) {
+    let moved = resolver
+        .check_entry(fs_scope, &abs_to, || std::fs::read(&abs_from))
+        .and_then(|()| {
+            try_move_one(
+                resolver,
+                &abs_from,
+                &abs_to,
+                &spec.from,
+                &spec.to,
+                spec.overwrite,
+                spec.parents,
+            )
+        });
+    match moved {
         Ok(()) => MoveFileResult {
             from: wire_from,
             to: wire_to,
@@ -414,6 +423,51 @@ mod tests {
         });
         let resolver = Arc::new(PathResolver::new(&cfg).unwrap());
         (tmp0, tmp1, resolver)
+    }
+
+    #[tokio::test]
+    async fn own_files_are_not_moved_in_out_or_with_their_folder() {
+        use crate::filesystem_access::fixture;
+        let dir = fixture::project();
+        let cfg = Arc::new(crate::code::config::CoderConfig {
+            base_paths: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        });
+        let resolver = PathResolver::new(&cfg).unwrap().in_project(dir.path());
+        let resolver = Arc::new(resolver);
+        let entry = fixture::entry("default-harness-chat");
+        std::fs::write(dir.path().join("notes/b.yaml"), entry).unwrap();
+        std::fs::create_dir(dir.path().join("empty")).unwrap();
+        let run = async |from: &str, to: &str| {
+            let args = serde_json::json!({
+                "files": [{ "from": from, "to": to, "overwrite": true }],
+                "fs_scope": fixture::agent(dir.path(), &[], crate::fs::FsBoundary::Workspace),
+            });
+            let out = handle(resolver.clone(), serde_json::from_value(args).unwrap()).await;
+            out.map(|mut out| out.results.remove(0).error.map(|error| error.code))
+        };
+        let before = fixture::everything(dir.path());
+        for (from, to) in [
+            ("config/default-harness.yaml", "notes/out.yaml"),
+            ("data/harness-projects.json", "notes/out.json"),
+            ("notes/a.md", "data/harness-projects.json"),
+            ("notes/a.md", "config/default-approval-gate.yaml"),
+            ("config", "notes/config"),
+            ("data", "notes/data"),
+            ("empty", "data"),
+        ] {
+            let refused = run(from, to).await.expect_err(from);
+            assert!(refused.contains("\"code\":\"C220\""), "{refused}");
+        }
+        for to in ["config/any.yaml", "config/default-database.yaml"] {
+            assert_eq!(run("notes/b.yaml", to).await.unwrap().unwrap(), "C220");
+        }
+        assert_eq!(fixture::everything(dir.path()), before);
+        // Another worker's settings move as before.
+        let moved = run("config/default-database.yaml", "notes/database.yaml").await;
+        assert_eq!(moved, Ok(None));
+        let back = run("notes/database.yaml", "config/database.yaml").await;
+        assert_eq!(back, Ok(None));
     }
 
     // ------------------------------------------------------------------

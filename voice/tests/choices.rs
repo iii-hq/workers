@@ -23,7 +23,8 @@ use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
 use voice::functions::{
-    self, AppState, catalog, choices, dictation, setup, speak, speech_summarize, transcribe, voices,
+    self, AppState, catalog, choices, cleanup, dictation, setup, speak, speech_summarize,
+    transcribe, voices,
 };
 use voice::problem::{Problem, Service, Side, WayOut};
 use voice::session::{Output, Sessions};
@@ -2244,6 +2245,57 @@ async fn the_service_that_failed_is_the_one_that_is_named() {
     }
 }
 
+/// llm-router hands on what a provider says as it is, and a provider may write
+/// the router's own sentence around what the person said.
+#[tokio::test]
+async fn a_name_that_no_provider_has_is_not_repeated() {
+    let said = "router/no_speech_provider: provider \"what I said\" has no such surface";
+    let another = "router/no_speech_provider: provider \"acme\" has no such surface";
+    let acme = json!({ "providers": [{ "id": "acme", "display_name": "Acme" }] });
+    let named = json!({ "model": "elevenlabs::one" });
+    for (router, service) in [
+        (json!({}), None),
+        // Who was asked is in the settings.
+        (named, Some(Service::of("elevenlabs"))),
+    ] {
+        let world = World::new(json!({
+            "stt": { "backend": "router", "router": router },
+            "tts": { "backend": "router", "router": router },
+        }))
+        .await;
+        world.bus.answer("router::provider::list", acme.clone());
+        world
+            .bus
+            .answer("engine::functions::list", json!({ "functions": [] }));
+        let fails = async |why: &str| {
+            world.bus.fail("router::speak", why);
+            world.bus.fail("router::transcribe", why);
+            let [speak, transcribe, _] = with_yes(&world, None).await;
+            [speak.unwrap(), transcribe.unwrap()]
+        };
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+            assert_eq!(problem.service, service);
+        }
+        // One that only the router knows is named as before.
+        for problem in fails(another).await {
+            assert_eq!(problem.service.unwrap().name, "Acme");
+        }
+        // Nor when the list of the providers cannot be read.
+        world.bus.fail("router::provider::list", "router/busy: no");
+        for problem in fails(said).await {
+            assert!(!problem.to_string().contains("what I said"), "{problem}");
+        }
+        // Then the engine knows it too.
+        let functions = json!({ "functions": [{ "function_id": "provider::acme::voices" },
+            { "function_id": "provider::acme::speak" }] });
+        world.bus.answer("engine::functions::list", functions);
+        for problem in fails(another).await {
+            assert_eq!(problem.service, Some(Service::of("acme")));
+        }
+    }
+}
+
 /// A sentence that is tidied has a limit, and the end of its dictation waits
 /// for it.
 #[tokio::test]
@@ -2300,6 +2352,185 @@ async fn a_worker_that_does_not_answer_is_first_one_to_wait_for() {
         let ways_out = [WayOut::Again, WayOut::Install, WayOut::Choose];
         assert_eq!(problem.ways_out, ways_out);
     }
+}
+
+/// A text an app brings, and one that a careful editor makes of it.
+const BROUGHT: &str = "um the order goes out today at nine";
+const TIDIED: &str = "The order goes out today at nine.";
+
+/// What `who` gets for a text of its own.
+async fn cleans(world: &World, who: Option<&str>, request: Value) -> Value {
+    let request = serde_json::from_value(request).unwrap();
+    let answer = called_by(who, cleanup::handle(&world.state, request)).await;
+    serde_json::to_value(answer.unwrap()).unwrap()
+}
+
+/// A chat provider on the router, on this machine or not.
+fn chat_provider(world: &World, locality: &str) {
+    world.bus.answer(
+        "router::provider::list",
+        json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
+            "available": true, "default_model": "small-1", "locality": locality }] }),
+    );
+}
+
+/// Its model answers `text`, whatever it is asked.
+fn chat_model_says(world: &World, text: &str) {
+    world.bus.answer(
+        "router::complete",
+        json!({ "message": { "stop_reason": "end", "provider": "demoai", "model": "small-1",
+                             "content": [{ "type": "text", "text": text }] } }),
+    );
+}
+
+#[tokio::test]
+async fn a_text_an_app_brings_is_cleaned_up_as_a_dictation_is() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    chat_model_says(&world, TIDIED);
+    let wrote = cleans(
+        &world,
+        None,
+        json!({ "text": BROUGHT, "hints": ["Inventory-Sync"] }),
+    )
+    .await;
+    assert_eq!(
+        wrote,
+        json!({ "text": TIDIED, "raw_text": BROUGHT, "cleanup_model": "demoai::small-1" })
+    );
+    let asked = world.bus.asked("router::complete").pop().unwrap();
+    assert_eq!(asked["messages"][0]["content"][0]["text"], BROUGHT);
+    let prompt = asked["system_prompt"].as_str().unwrap();
+    assert!(prompt.ends_with("\n- Inventory-Sync"), "{prompt}");
+    // Nothing to change: there is no other text to go back to.
+    let wrote = cleans(&world, None, json!({ "text": TIDIED })).await;
+    assert_eq!(
+        wrote,
+        json!({ "text": TIDIED, "cleanup_model": "demoai::small-1" })
+    );
+}
+
+#[tokio::test]
+async fn a_text_that_is_not_to_be_cleaned_goes_to_nobody() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    chat_model_says(&world, TIDIED);
+    // `cleanup: true` does not bring a model something to go by.
+    for (text, cleanup) in [
+        (BROUGHT, json!(false)),
+        ("um delete it", json!(true)),
+        ("um delete it", Value::Null),
+        ("", json!(true)),
+        ("  \n", json!(true)),
+    ] {
+        let wrote = cleans(&world, None, json!({ "text": text, "cleanup": cleanup })).await;
+        assert_eq!(wrote, json!({ "text": text }), "{cleanup}");
+    }
+    world
+        .wrote(json!({ "stt": { "cleanup": { "enabled": false } } }))
+        .await;
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
+    assert_eq!(wrote, json!({ "text": BROUGHT }));
+    assert_eq!(world.bus.given("order goes out"), Vec::<String>::new());
+    // The settings are for who says nothing.
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT, "cleanup": true })).await;
+    assert_eq!(wrote["text"], TIDIED);
+}
+
+#[tokio::test]
+async fn a_text_comes_back_as_it_was_when_nothing_good_comes_of_it() {
+    let world = World::new(json!({ "stt": { "cleanup": { "enabled": false } } })).await;
+    let stays = async |text: &str, why: &str| {
+        let wrote = cleans(&world, None, json!({ "text": text, "cleanup": true })).await;
+        assert_eq!(wrote["text"], text, "{why}");
+        let error = wrote["cleanup_error"].as_str().unwrap();
+        assert!(error.contains(why), "{error}");
+        assert!(!error.contains("order"), "it repeats the text: {error}");
+        assert_eq!(wrote.as_object().unwrap().len(), 2, "{wrote}");
+    };
+    let sent = || world.bus.asked("router::complete").len();
+    world
+        .bus
+        .answer("router::provider::list", json!({ "providers": [] }));
+    stays(BROUGHT, "no llm-router provider").await;
+    chat_provider(&world, "remote");
+    stays(BROUGHT, "llm-router is not running").await;
+    world.bus.fail("router::complete", BROUGHT);
+    stays(BROUGHT, "router::complete: invocation_failed").await;
+    // It answers the text, or says another day.
+    for reply in [
+        "Sure, where should it go?",
+        "The order goes out tomorrow at nine.",
+    ] {
+        chat_model_says(&world, reply);
+        stays(BROUGHT, "does not look like a clean-up").await;
+    }
+    chat_model_says(&world, TIDIED);
+    let before = sent();
+    // 5951 characters, and 5999: that rewrite could be cut.
+    let (fits, long) = ("ab ".repeat(1_984), "abc ".repeat(1_500));
+    stays(&fits, "does not look like a clean-up").await;
+    assert_eq!(sent(), before + 1);
+    stays(&long, "too long").await;
+    assert_eq!(sent(), before + 1, "it went to the model");
+    let wrote = cleans(&world, None, json!({ "text": long })).await;
+    assert_eq!(
+        wrote,
+        json!({ "text": long }),
+        "nobody asked for a clean-up"
+    );
+    // The model has the text and takes longer than a clean-up may.
+    let hasty = json!({ "stt": { "cleanup": { "enabled": false, "timeout_ms": 1_000 } } });
+    world.wrote(hasty).await;
+    let slow = Duration::from_secs(20);
+    world.bus.slows("router::complete", slow);
+    let began = std::time::Instant::now();
+    stays(BROUGHT, "timed out").await;
+    assert_eq!(sent(), before + 2);
+    assert!(began.elapsed() < slow, "it waited for the model");
+}
+
+#[tokio::test]
+async fn a_text_goes_to_who_the_person_said_yes_to_and_from_a_step_to_no_service() {
+    let world = World::new(json!({})).await;
+    chat_model_says(&world, TIDIED);
+    chat_provider(&world, "remote");
+    let sent = || world.bus.asked("router::complete").len();
+    for agreed in [json!([]), json!(["anthropic"])] {
+        let request = json!({ "text": BROUGHT, "agreed": agreed, "cleanup": true });
+        let wrote = cleans(&world, None, request).await;
+        assert_eq!(wrote["text"], BROUGHT);
+        let problem = &wrote["cleanup_problem"];
+        assert_eq!(problem["code"], "not_agreed");
+        assert_eq!(
+            problem["service"],
+            json!({ "id": "demoai", "name": "Demo AI" })
+        );
+        assert_eq!(problem["ways_out"], json!(["agree"]));
+        assert_eq!(wrote["cleanup_error"], problem["message"]);
+    }
+    // The yes to a pipe is none to a service, whatever the step says.
+    let yes = json!({ "text": BROUGHT, "agreed": ["demoai"], "cleanup": true });
+    for request in [yes.clone(), json!({ "text": BROUGHT })] {
+        let wrote = cleans(&world, Some("fp"), request).await;
+        assert_eq!(wrote["text"], BROUGHT);
+        assert_eq!(wrote["cleanup_problem"]["code"], "stays_on_engine");
+        assert_eq!(wrote["cleanup_problem"]["ways_out"], Value::Null);
+    }
+    assert_eq!(world.bus.given("order goes out"), Vec::<String>::new());
+    assert_eq!(cleans(&world, None, yes).await["text"], TIDIED);
+    assert_eq!(sent(), 1);
+    // Nothing leaves the engine: no yes to ask for, and a step may.
+    chat_provider(&world, "local");
+    for (who, request) in [
+        (None, json!({ "text": BROUGHT, "agreed": [] })),
+        (Some("fp"), json!({ "text": BROUGHT })),
+    ] {
+        assert_eq!(cleans(&world, who, request).await["text"], TIDIED);
+        let asked = world.bus.asked("router::complete").pop().unwrap();
+        assert_eq!(asked["local_only"], true);
+    }
+    assert_eq!(sent(), 3);
 }
 
 #[tokio::test]
@@ -2794,8 +3025,9 @@ async fn a_model_that_takes_long_does_not_hold_the_message() {
             (&json!(REPORT), &json!("timed_out"))
         );
         let took = began.elapsed();
+        // A second, and a timer may be a hair early.
         assert!(
-            took >= Duration::from_secs(1) && took < Duration::from_secs(4),
+            took >= Duration::from_millis(950) && took < Duration::from_secs(4),
             "{slow}: {took:?}"
         );
         // The question that nobody waits for is taken back, and no other.
@@ -2910,6 +3142,40 @@ async fn a_variable_does_not_slip_by_while_the_settings_change() {
         .await
         .unwrap();
     assert_eq!(cfg.tts.summary.instructions, "One sentence.");
+}
+
+/// The settings change twice, and the answer to the first read comes last.
+#[tokio::test]
+async fn a_slow_old_read_does_not_replace_newer_settings() {
+    const GET: &str = "configuration::get";
+    let world = World::new(json!({ "max_sessions": 1 })).await;
+    let reload = || {
+        let (iii, cfg) = (world.state.iii.clone(), world.state.cfg.clone());
+        tokio::spawn(async move { voice::configuration::reload(&iii, &cfg).await.unwrap() })
+    };
+    world.bus.slows(GET, Duration::from_millis(300));
+    let older = reload();
+    soon("the first read", || !world.bus.asked(GET).is_empty()).await;
+    // Its answer is on the way, with the settings of now.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    world.bus.slows(GET, Duration::ZERO);
+    world.wrote(json!({ "max_sessions": 2 })).await;
+    let newer = reload();
+    assert_eq!(older.await.unwrap().max_sessions, 1);
+    assert_eq!(newer.await.unwrap().max_sessions, 2);
+    assert_eq!(world.state.cfg.read().await.max_sessions, 2);
+}
+
+#[tokio::test]
+async fn a_save_that_takes_longer_than_a_read_may_is_not_sent_again() {
+    const SET: &str = "configuration::set";
+    let world = World::new(json!({})).await;
+    world.bus.slows(SET, Duration::from_secs(6));
+    let settings = json!({ "max_sessions": 2 });
+    voice::configuration::store(&world.state.iii, settings)
+        .await
+        .unwrap();
+    assert_eq!(world.bus.asked(SET).len(), 1);
 }
 
 /// A thread of the engine's calls has 2 MiB, and a debug build carries a future

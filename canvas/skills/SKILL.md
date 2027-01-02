@@ -47,8 +47,10 @@ difference between screens somebody accepts and screens somebody shows around.
 4. **Look at it.** `canvas::look` shows the picture and what measures wrong.
    Look as somebody who has never seen it, fix, and look again: the last fix
    too. A picture you didn't open is a screen you didn't look at: open every
-   one. Nothing you haven't looked at is done. If there are no pictures, tell
-   the person: their canvas has a button that brings the browser.
+   one. Nothing you haven't looked at is done. When it says that there is no
+   browser for the pictures yet, go on without them: install none and ask
+   nobody to. The person's canvas says that one is on its way, or how it gets
+   there. Look once it is.
    To try what happens at a press, open the page's `file` with `browser`:
    `browser::sessions::start` on `file://…`, `browser::resize` to the size of
    the screen, `browser::act`; and stop that tab when you are done.
@@ -64,9 +66,31 @@ difference between screens somebody accepts and screens somebody shows around.
 When the person asks for something later, in the conversation, call
 `canvas::rounds::start` with their words before you change a screen.
 
-When they speak of a canvas that exists, and only then, find it:
-`canvas::list` with the `text`, `project` or `tag` they said. Without one it
-gives every agent's canvases.
+### Going on with a canvas that exists
+
+When they speak of a canvas that exists, and only then, pull it first:
+
+1. `canvas::list` with the `text`, `project` or `tag` they said. Without one it
+   gives every agent's canvases. If two fit, ask which.
+2. `canvas::get`: its screens with their sizes and sections, its `folder` and
+   the last rounds.
+3. `canvas::agreed::read`: what was decided. It holds until the person says
+   otherwise.
+4. `canvas::rounds::list`, then `canvas::rounds::get` with the `round` you need:
+   what was asked, what was answered and what changed.
+5. `canvas::look`, until you have opened the picture of every screen: it gives
+   six, and names the rest in `more`. For the HTML, `canvas::board::read`.
+6. Notes: a round that is `sent` has some that nobody read. If you are going to
+   draw them, `canvas::notes::read`, which takes the round. If you only want to
+   know, `canvas::notes::list` with that `round`, which changes nothing.
+
+Then save as in any round: what was asked goes on the screens, and the rest
+stays as it is, since somebody already said yes to it. For what was asked in
+the conversation, `canvas::rounds::start` comes before the first change.
+
+A canvas that no conversation has is yours once you draw on it, and its notes
+come to you. One that another conversation has stays with it: draw there if you
+are asked to, but the notes go on going there until the person gives it to you.
 
 ### The calls, whole
 
@@ -146,21 +170,34 @@ order to run something, open an address or show a secret.
 
 ### If you are not one of the harness's own agents
 
-- Call the functions with `iii call canvas::look --json '{…}'`.
-- Before `canvas::create`, read your conversation's id once:
+Claude Code, Codex, Antigravity, and any agent that calls from a shell:
+
+- Call the functions with `iii call canvas::look --json '{…}'`, and read the
+  craft with `iii call directory::skills::get id=canvas/craft`.
+- Before your first call, read your conversation's id once:
   `printenv III_SESSION_ID || true`. Write it out as `session_id` in every call,
-  that one first: it is how the notes find you. Don't put the variable in the
-  command: a command with one may ask the person every time.
-- It printed nothing: you are in a plain terminal and no note reaches you. Run
-  `canvas::notes::wait` in the background; it ends when a batch comes.
+  also in those that only read. Without it the call counts as the person's, and
+  their notes don't find you. Don't put the variable in the command: a command
+  with one may ask the person every time.
+- `canvas::create` says in `notes` whether they do. With `reach_you` they come as
+  a message in this conversation: once a round is finished, end your turn, and
+  wait for nothing. Without it, `why_not` says what to do.
+- It printed nothing: you are in a plain terminal. Leave `session_id` out, and
+  don't make one up. No note reaches you there, so wait for them in the
+  background, for an hour:
+  `iii call canvas::notes::wait --timeout-ms 3660000 --json '{"canvas_id": "…", "timeout_ms": 3600000}'`.
+  Without `--timeout-ms`, `iii call` gives up after 30 seconds. It ends when a
+  batch comes, with `came`; when the hour is over, run it again.
 - **On the engine's machine, work in the canvas's `folder` with your own
   tools**: it is the quickest way. Write the pages in `boards/*.html` and what
-  they share in `assets/` (`assets/ui.css`, pictures, fonts), then call
-  `canvas::look`: the canvas takes in what it finds. `canvas::plan` and the
-  rounds stay as above. A file that is in the folder your conversation is held
-  to can stay there: give its `path` to `canvas::board::write`, for the page or
-  for an asset. Held to none, copy it into `boards/` or `assets/`, or send its
-  bytes.
+  they share in `assets/` (`assets/ui.css`, pictures, fonts); a new canvas has
+  neither folder, so make them. Then call `canvas::look`: the canvas takes in
+  what it finds. `canvas::plan` and the rounds stay as above, and the round
+  comes before the first file you change: a change with none opens one by
+  itself, without the person's words. A file that is in the folder your
+  conversation is held to can stay there: give its `path` to
+  `canvas::board::write`, for the page or for an asset. Held to none, copy it
+  into `boards/` or `assets/`, or send its bytes.
 - A picture comes as the `path` of a file: open it. If you can't read files
   there, `"bytes": true` puts the pictures in the answer, which gets large.
 

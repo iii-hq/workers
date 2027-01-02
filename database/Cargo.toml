@@ -2,7 +2,7 @@
 
 [package]
 name = "database"
-version = "0.6.13"
+version = "0.6.16"
 edition = "2024"
 publish = false
 
@@ -18,7 +18,10 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
+# What a function that takes a private value says of itself.
+iii-private-values = { path = "../crates/private-values" }
 iii-console-ui = { path = "../crates/console-ui" }
+iii-native-ui = { path = "../crates/native-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -38,6 +41,9 @@ bytes = "1"
 # Postgres
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 deadpool-postgres = "0.14"
+# The pool under `deadpool-postgres`, for a manager of our own (`pg_session`).
+# Keep it at the version that `deadpool-postgres` takes.
+deadpool = { version = "0.13", default-features = false, features = ["managed", "rt_tokio_1"] }
 postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-postgres-rustls = "0.13"
 # `db-tokio-postgres` registers FromSql/ToSql for NUMERIC. postgres-types
@@ -79,6 +85,7 @@ mention-contract = { path = "../crates/mention-contract" }
 
 [dev-dependencies]
 tempfile = "3"
+tokio-tungstenite = "0.28"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 

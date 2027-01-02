@@ -1,11 +1,11 @@
 //! `session::patch-meta` — merge title/description/metadata keys on the server.
 //!
-//! `session::set-meta` replaces the whole metadata map, so two writers that
-//! each read, change one key and write back lose one another's change. A patch
-//! names only the keys it changes: each key in `set` is replaced whole, each
-//! key in `unset` is removed, and every other key stays as stored. The merge
-//! runs under the session's write lock, so concurrent patches of different
-//! keys all land.
+//! `session::set-meta` replaces the whole metadata map (all but the keys of
+//! `crate::stored_keys`), so two writers that each read, change one key and
+//! write back lose one another's change. A patch names only the keys it
+//! changes: each key in `set` is replaced whole, each key in `unset` is
+//! removed, and every other key stays as stored. The merge runs under the
+//! session's write lock, so concurrent patches of different keys all land.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,10 @@ pub struct PatchMetaRequest {
     /// moved into a project) and must not re-order lists sorted by it; the
     /// write and its `session::on-meta-updated` happen all the same.
     pub touch: Option<bool>,
+    /// Write only while the session still has this title. When it has
+    /// another, nothing is written and `meta` is the session as it is: for a
+    /// title made from an earlier one, which must not undo a rename.
+    pub expected_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

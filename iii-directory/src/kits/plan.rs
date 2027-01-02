@@ -765,34 +765,51 @@ fn collision_for(
     (LocalState::Absent, None, None)
 }
 
+/// Does this file hold something a person wrote here: their own file, or a
+/// kit's or worker's copy they edited? Only they can say whether it goes.
+fn holds_own_words(c: &Collision) -> bool {
+    c.owner == SourceKind::Local || c.modified == Some(true)
+}
+
+/// Would this file's default replace what a person wrote? No plan made here
+/// says so; one saved by an earlier version may.
+pub(super) fn replaces_own_words(file: &PlanFile) -> bool {
+    file.default == Some(Decision::Overwrite)
+        && file.collision.as_ref().is_some_and(holds_own_words)
+}
+
 /// Warning for a collision, worded by owner — the local case is the strongest.
 fn collision_issue(path: &str, c: &Collision) -> Issue {
+    let version = c
+        .version
+        .as_deref()
+        .map(|v| format!(" {v}"))
+        .unwrap_or_default();
+    let edited = holds_own_words(c);
     let (code, message) = match c.owner {
         SourceKind::Worker => (
             "agent_overwrite",
             format!(
-                "{path} came from worker {}{} and will be replaced{}.",
+                "{path} came from worker {}{version} and {}.",
                 c.worker.as_deref().unwrap_or("?"),
-                c.version
-                    .as_deref()
-                    .map(|v| format!(" {v}"))
-                    .unwrap_or_default(),
-                if c.modified == Some(true) {
-                    " (it was edited in this project)"
+                if edited {
+                    "was edited in this project; replacing it loses those edits"
                 } else {
-                    ""
+                    "will be replaced"
                 }
             ),
         ),
         SourceKind::Kit => (
             "agent_overwrite_kit",
             format!(
-                "{path} belongs to kit {}{}; replacing it moves the file to this kit.",
+                "{path} belongs to kit {}{version}{}; replacing it {}moves the file to this kit.",
                 c.kit.as_deref().unwrap_or("?"),
-                c.version
-                    .as_deref()
-                    .map(|v| format!(" {v}"))
-                    .unwrap_or_default()
+                if edited {
+                    " and was edited in this project"
+                } else {
+                    ""
+                },
+                if edited { "loses those edits and " } else { "" },
             ),
         ),
         SourceKind::Local if path.starts_with("agents/") => (
@@ -842,6 +859,11 @@ fn collision_note(c: &Collision) -> String {
 }
 
 /// The plan entry for a file the kit adds (install, or new in an update).
+///
+/// A path that holds something a person wrote ([`holds_own_words`]) has no
+/// default: replacing it is theirs to say. Everything else in the way (an
+/// unedited copy of another kit's or a worker's file, a profile the new file
+/// only shadows) is replaced by default: nothing of theirs is lost.
 fn added_file(
     view: &LocalView<'_>,
     kit: &str,
@@ -866,6 +888,7 @@ fn added_file(
         ),
         None => (vec![Decision::Overwrite], None),
     };
+    let default = (!collision.as_ref().is_some_and(holds_own_words)).then_some(Decision::Overwrite);
     PlanFile {
         path: path.to_string(),
         source: source.to_string(),
@@ -881,7 +904,7 @@ fn added_file(
         collision,
         merge: None,
         conflicts: None,
-        default: Some(Decision::Overwrite),
+        default,
         options,
         skipped: false,
         note,
@@ -1658,6 +1681,7 @@ fn plan_workers(
         let range_from = previous.and_then(|p| p.get(&w.name)).cloned();
         let installed = declared.and_then(|d| d.resolved.clone());
         let action = match declared {
+            _ if w.no_build_for.is_some() => WorkerAction::None,
             None => WorkerAction::Add,
             Some(d) if d.path => WorkerAction::None,
             Some(d) => {
@@ -1717,6 +1741,42 @@ fn plan_workers(
         }
     }
     out
+}
+
+/// The kit's workers this computer can't run: it installs without them. Not said of one the project already has at a
+/// version the kit takes (or from a path), nor again on an update: `previous` is what the kit installed before asked for,
+/// and any warning makes a plan wait for a person.
+fn warn_workers_without_a_build(
+    view: &LocalView<'_>,
+    detail: &KitDetail,
+    previous: Option<&BTreeMap<String, String>>,
+    warnings: &mut Vec<Issue>,
+) {
+    for w in &detail.workers {
+        let Some(host) = &w.no_build_for else {
+            continue;
+        };
+        let left = match view.declared.get(&w.name) {
+            None if previous.is_some_and(|p| p.contains_key(&w.name)) => continue,
+            None => "the kit installs without it, and what needs it doesn't work here".to_string(),
+            Some(d) if d.path => continue,
+            Some(d) => match d.resolved.as_deref() {
+                Some(v) if satisfies(&w.range, v) == Some(false) => {
+                    format!("it stays on {v}, and the kit asks for {}", w.range)
+                }
+                _ => continue,
+            },
+        };
+        warnings.push(Issue {
+            code: "worker_no_build".into(),
+            path: None,
+            message: format!(
+                "{} {} has no build for this computer ({host}): {left}.",
+                w.name,
+                w.resolved.as_deref().unwrap_or(&w.range),
+            ),
+        });
+    }
 }
 
 fn warn_shared_worker_downgrades(
@@ -2081,6 +2141,7 @@ async fn build_install_plan_once(
     sort_files(&mut plan_files);
     let workers = plan_workers(view, &kit, detail, None);
     warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
+    warn_workers_without_a_build(view, detail, None, &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));
@@ -2646,6 +2707,7 @@ async fn build_update_plan_once(
 
     let workers = plan_workers(view, &kit, detail, Some(&locked.workers));
     warn_shared_worker_downgrades(view.lock, &workers, &mut warnings);
+    warn_workers_without_a_build(view, detail, Some(&locked.workers), &mut warnings);
     let mut blocking = Vec::new();
     if let Some(d) = &detail.deprecation {
         blocking.push(deprecation_blocking(&kit, d));
@@ -3032,6 +3094,13 @@ mod tests {
         assert_eq!(claude, None);
         assert_eq!(agents, Some(h.path().join(".agents/skills")));
         assert_eq!(readers, vec!["Codex", "OpenCode"]);
+
+        // Antigravity keeps its folder inside Gemini CLI's.
+        let (h, cfg) = home(&[".gemini/antigravity-cli"]);
+        let (claude, agents, readers) = agent_folders(&cfg, Some(h.path()));
+        assert_eq!(claude, None);
+        assert_eq!(agents, Some(h.path().join(".agents/skills")));
+        assert_eq!(readers, vec!["Gemini CLI", "Antigravity"]);
 
         // `~/.agents` alone: someone uses the convention, nobody to name.
         let (h, cfg) = home(&[".agents"]);

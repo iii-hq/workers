@@ -59,8 +59,9 @@ import { roleClass } from './content'
 import { common, hueColor, Icon, InWidgetContext, ItemContext, subscribed, useFire, useHost } from './core'
 import { Failure, type Size, useBox, useFile } from './files'
 import { Children, type NodeComponent, type NodeProps } from './node'
-import { LabelOnly, SealedPage } from './page'
-import { Hatch, PinDisc, type PinMark } from './pieces'
+import { LabelOnly, SealedPage, showsPages } from './page'
+import { Hatch } from './parts'
+import { PinDisc, type PinMark } from './pieces'
 
 interface Board extends Rect {
   id: string
@@ -157,7 +158,8 @@ function Surface({ p, parent }: NodeProps): ReactNode {
   const bars = (node.slots.get(0)?.length ?? 0) > 0
   const barHeight = bars && chosen.length ? barSize[1] : 0
 
-  const wantsPage = objectOf<Playing>(p.raw('playing'))
+  const asked = objectOf<Playing>(p.raw('playing'))
+  const wantsPage = asked && showsPages(host, 'Canvas') ? asked : null
   const board = isFile(wantsPage?.src ?? null) ? boards.find((b) => b.id === wantsPage?.board) : undefined
   const playing = board && board.state !== 'planned' ? board : null
   const live = useFile(playing ? (wantsPage?.src ?? null) : null, 'page', textOf)

@@ -10,8 +10,8 @@
 
 use crate::types::{AgentMessage, Role};
 
-/// One conversation turn: starts at a user message, ends right before
-/// the next one (exclusive).
+/// One conversation turn: starts at a user message that is no notice, ends
+/// right before the next one (exclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
     pub start: usize,
@@ -28,11 +28,13 @@ pub struct Selection {
 }
 
 /// Partition into turns; messages before the first user message belong
-/// to no turn (they are always head material).
-pub fn turns(messages: &[AgentMessage]) -> Vec<Turn> {
+/// to no turn (they are always head material). `notices` are the user
+/// messages that nobody sent: what the caller tells the model on its own,
+/// which goes on with the turn it is in.
+pub fn turns(messages: &[AgentMessage], notices: &[usize]) -> Vec<Turn> {
     let mut result: Vec<Turn> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
-        if m.role() == Role::User {
+        if m.role() == Role::User && !notices.contains(&i) {
             result.push(Turn {
                 start: i,
                 end: messages.len(),
@@ -86,11 +88,41 @@ fn split_turn(messages: &[AgentMessage], prefix: &[u64], turn: Turn, budget: u64
 /// `sizes[i]` must be the estimated tokens of `messages[i]` — callers
 /// hold this memo anyway, and passing it keeps selection free of any
 /// per-candidate re-estimation.
+///
+/// No turn begins at one of the `notices` ([`turns`]), so the tail keeps the
+/// question a notice came after. `budget` holds as ever: a last turn over it
+/// is cut to the part that fits, or stays whole when no part does (a forced
+/// compaction's budget is 0). A tail over `ceiling`, the most the caller can
+/// keep, is selected again as if the notices began turns.
 pub fn select(
     messages: &[AgentMessage],
     sizes: &[u64],
     budget: u64,
     tail_turns: usize,
+    notices: &[usize],
+    ceiling: u64,
+) -> Selection {
+    let sent = turns(messages, notices);
+    if !notices.is_empty() && !sent.is_empty() {
+        let selection = select_among(messages, sizes, budget, tail_turns, &sent);
+        let tail: u64 = sizes[selection.tail_start_index.unwrap_or(sizes.len())..]
+            .iter()
+            .sum();
+        let whole = |turn: &Turn| Some(turn.start) == selection.tail_start_index;
+        if tail <= ceiling && (tail <= budget || sent.iter().any(whole)) {
+            return selection;
+        }
+    }
+    let all = turns(messages, &[]);
+    select_among(messages, sizes, budget, tail_turns, &all)
+}
+
+fn select_among(
+    messages: &[AgentMessage],
+    sizes: &[u64],
+    budget: u64,
+    tail_turns: usize,
+    all: &[Turn],
 ) -> Selection {
     debug_assert_eq!(messages.len(), sizes.len());
     let whole_head = Selection {
@@ -101,7 +133,6 @@ pub fn select(
         return whole_head;
     }
     let prefix = prefix_sums(sizes);
-    let all = turns(messages);
     if all.is_empty() {
         // No user message: a window a prior compaction opened mid-turn, at an
         // assistant boundary. Treat it as one turn so a verbatim tail still
@@ -231,7 +262,7 @@ mod tests {
             .iter()
             .map(|m| HeuristicEstimator.message(m))
             .collect();
-        select(messages, &sizes, budget, tail_turns)
+        select(messages, &sizes, budget, tail_turns, &[], 0)
     }
 
     fn user(text: &str, ts: i64) -> AgentMessage {
@@ -275,7 +306,7 @@ mod tests {
             user("b", 3),
             assistant("r", 4),
         ];
-        let t = turns(&messages);
+        let t = turns(&messages, &[]);
         assert_eq!(
             t,
             vec![Turn { start: 0, end: 2 }, Turn { start: 2, end: 4 }]
@@ -473,6 +504,97 @@ mod tests {
         assert_eq!(sel.tail_start_index, Some(0));
     }
 
+    /// A forced compaction: one turn, no budget. `u`: a message someone sent,
+    /// `n`: a notice, `a`: a reply, `c`: a call, `r`: its result.
+    fn forced(log: &str, chars: usize, ceiling: u64) -> (Vec<AgentMessage>, Option<usize>) {
+        let messages: Vec<AgentMessage> = log
+            .chars()
+            .zip(1..)
+            .map(|(kind, at)| match kind {
+                'u' | 'n' => user("said", at),
+                'a' => assistant("reply", at),
+                'c' => assistant_call("c1", at),
+                _ => result("c1", chars, at),
+            })
+            .collect();
+        let notices: Vec<usize> = log.match_indices('n').map(|(at, _)| at).collect();
+        let selection = select(&messages, &sizes_of(&messages), 0, 1, &notices, ceiling);
+        assert_eq!(selection.head_len, selection.tail_start_index.unwrap());
+        (messages, selection.tail_start_index)
+    }
+
+    #[test]
+    fn the_tail_keeps_the_question_its_notices_came_after() {
+        for (log, start) in [
+            ("uauna", 2),
+            ("uaunnna", 2),
+            ("uaunacrna", 2),
+            // The one before the question goes with the exchange it closed.
+            ("uanua", 3),
+            ("uaua", 2),
+            ("uauan", 2),
+            // Sent while the agent worked: the last thing someone said.
+            ("uauncruna", 6),
+        ] {
+            assert_eq!(forced(log, 10, 1_000).1, Some(start), "{log}");
+        }
+    }
+
+    #[test]
+    fn notices_do_not_use_up_the_turns_to_keep() {
+        let messages = [
+            user("q1", 1),
+            assistant("a1", 2),
+            user("q2", 3),
+            user("notice", 4),
+            user("notice", 5),
+            assistant("a2", 6),
+            user("q3", 7),
+            user("notice", 8),
+            assistant("a3", 9),
+        ];
+        let sizes = sizes_of(&messages);
+        let start = |notices: &[usize]| {
+            select(&messages, &sizes, 1_000, 2, notices, 1_000).tail_start_index
+        };
+        assert_eq!(start(&[3, 4, 7]), Some(2));
+        assert_eq!(start(&[]), Some(6), "what an older caller gets");
+    }
+
+    #[test]
+    fn a_last_turn_too_large_to_keep_is_cut_at_its_notices() {
+        for log in ["uauncrncr", "uncrncr", "ncrncr"] {
+            let (messages, start) = forced(log, 4_000, 1_500);
+            assert_eq!(start, log.rfind('n'), "{log}");
+            let sizes = sizes_of(&messages);
+            assert_eq!(
+                start,
+                select(&messages, &sizes, 0, 1, &[], 0).tail_start_index,
+                "{log}"
+            );
+        }
+        // It fits what the caller can keep.
+        assert_eq!(forced("uauncrncr", 4_000, 3_000).1, Some(2));
+    }
+
+    #[test]
+    fn a_part_of_the_last_turn_that_fits_the_budget_is_kept_as_before() {
+        let messages = [
+            user("q1", 1),
+            assistant("a1", 2),
+            user("q2", 3),
+            user("notice", 4),
+            assistant_call("c1", 5),
+            result("c1", 4_000, 6),
+            assistant("done", 7),
+        ];
+        let sizes = sizes_of(&messages);
+        for notices in [&[3][..], &[]] {
+            let selection = select(&messages, &sizes, 100, 2, notices, 50_000);
+            assert_eq!(selection.tail_start_index, Some(6));
+        }
+    }
+
     fn sizes_of(messages: &[AgentMessage]) -> Vec<u64> {
         messages
             .iter()
@@ -494,7 +616,7 @@ mod tests {
             result("c3", 4_000, 9),
         ];
         let sizes = sizes_of(&messages);
-        let kept_whole = select(&messages, &sizes, 0, 2);
+        let kept_whole = select(&messages, &sizes, 0, 2, &[], 0);
         assert_eq!(kept_whole.tail_start_index, Some(2));
 
         let one_pair = sizes[7] + sizes[8];

@@ -8,9 +8,10 @@
 //! `router::complete` so any configured chat provider serves it.
 //!
 //! The pass is best-effort. It runs once, on the whole transcript, when a
-//! dictation stops; a slow or failing model hands the raw text back, never
-//! an empty composer. So does a reply with a difference that
-//! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
+//! dictation stops, or on a text an app brings (`voice::cleanup`). A slow or
+//! failing model hands the raw text back, never an empty composer. So does a
+//! reply with a difference that [`crate::rewrite`] cannot explain, and one
+//! that was cut by its limit.
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -29,7 +30,7 @@ use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
 use crate::problem::{Problem, Service};
-use crate::rewrite::accept;
+use crate::rewrite::{MOST_WORDS, accept, compared_words};
 use crate::router::{self, RouterProvider};
 use crate::steps::Steps;
 
@@ -69,6 +70,13 @@ One thing is not a list. Things named in passing in a sentence that says somethi
 In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text."#;
 
 const PROVIDER_LIST_TIMEOUT_MS: u64 = 5_000;
+/// The most tokens a reply may take.
+const MOST_OUTPUT_TOKENS: u64 = 4_096;
+/// Tokens for what a rewrite adds, however short the text.
+const SPARE_TOKENS: u64 = 128;
+/// Characters of the longest text whose rewrite gets all the room it asks for
+/// ([`max_output_tokens`]). A longer one may be cut, and is refused then.
+pub const MAX_CHARS: usize = ((MOST_OUTPUT_TOKENS - SPARE_TOKENS) * 3 / 2) as usize;
 /// Names and terms one dictation may bring.
 pub const MAX_HINTS: usize = 40;
 /// Longest name or term, in characters; a longer one is a sentence.
@@ -241,11 +249,12 @@ impl Leave {
     }
 
     /// The model that may tidy, and nobody else in its place.
-    async fn model(&self, iii: &IIIClient, pinned: &str) -> Result<Asked, String> {
+    async fn model(&self, iii: &IIIClient, chosen: &Pinned) -> Result<Asked, String> {
+        let pinned = chosen.model.as_str();
         let as_it_was = async || {
             Ok(Asked {
                 model: resolve_model(iii, pinned).await?,
-                provider: None,
+                provider: chosen.provider.clone(),
                 local_only: false,
             })
         };
@@ -522,7 +531,7 @@ pub struct Polished {
     pub model: String,
 }
 
-/// Clean `raw` up with the configured model, within `cfg.stt.cleanup.timeout_ms`.
+/// Clean `raw` up with the [`chosen`] model, within `cfg.stt.cleanup.timeout_ms`.
 /// `hints` are names and terms the speaker may have said ([`hints`]); `leave`
 /// says who may get the text.
 pub async fn polish(
@@ -538,7 +547,10 @@ pub async fn polish(
     }
     let budget = Duration::from_millis(cfg.stt.cleanup.timeout_ms);
     let started = std::time::Instant::now();
-    let asked = leave.model(iii, &cfg.stt.cleanup.model).await?;
+    let pinned = tokio::time::timeout(budget, chosen(iii, cfg))
+        .await
+        .map_err(|_| "clean-up timed out resolving a model".to_string())??;
+    let asked = leave.model(iii, &pinned).await?;
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
@@ -600,7 +612,19 @@ fn with_hints(prompt: String, hints: &[String]) -> String {
 /// but bounded so a runaway reply cannot stall the stop.
 pub fn max_output_tokens(raw: &str) -> u64 {
     let chars = raw.chars().count() as u64;
-    (chars * 2 / 3 + 128).clamp(256, 4_096)
+    (chars * 2 / 3 + SPARE_TOKENS).clamp(256, MOST_OUTPUT_TOKENS)
+}
+
+/// Why `raw` is not sent, when it is so long that its rewrite could be cut
+/// ([`MAX_CHARS`]) or would not be compared with it ([`MOST_WORDS`]).
+pub fn too_long(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    (raw.chars().count() > MAX_CHARS || compared_words(raw).len() > MOST_WORDS).then(|| {
+        format!(
+            "the text is too long to clean up in one go: at most {MAX_CHARS} characters and \
+             {MOST_WORDS} words. Send it in parts"
+        )
+    })
 }
 
 /// The text blocks of a reply joined, tolerating plain-string content.
@@ -637,6 +661,70 @@ pub fn extract_text(reply: &str) -> String {
         }
     }
     text.to_string()
+}
+
+/// Where llm-router says which model the person chose for all texts.
+const KINDS: &str = "router::kinds";
+/// It answers within 3 s, also when the engine doesn't name it the functions.
+const KINDS_TIMEOUT_MS: u64 = 4_000;
+pub(crate) const UNSAID: &str = "a model may be chosen for all texts, and llm-router can't say which now; the \
+                                 text goes to no other one. Update llm-router, or choose a model for the \
+                                 clean-up itself";
+
+/// A model somebody chose; empty when nobody did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pinned {
+    pub model: String,
+    /// Its provider where that is known, for the router to ask no other one.
+    provider: Option<String>,
+}
+
+/// The model that was chosen to tidy: Voice's own setting, else the one chosen
+/// for all texts in llm-router's; empty when neither is. The one that writes
+/// there without a choice does not count: nobody chose it to get dictations.
+/// An error when one may be chosen and nobody can tell which: the text goes to
+/// no other in its place.
+pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
+    let own = cfg.stt.cleanup.model.trim();
+    if !own.is_empty() {
+        // `::` may be a part of a model's own name here: the router looks.
+        return Ok(Pinned {
+            model: own.to_string(),
+            provider: None,
+        });
+    }
+    let asked = iii
+        .call(CallRequest {
+            function_id: KINDS.into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(KINDS_TIMEOUT_MS),
+        })
+        .await;
+    match asked {
+        Ok(reply) => {
+            let model = reply["chosen_model"].as_str().unwrap_or_default().trim();
+            match reply["model_chosen"].as_bool() {
+                // Always `provider::model`.
+                _ if !model.is_empty() => Ok(Pinned {
+                    model: model.to_string(),
+                    provider: model.split_once("::").map(|(id, _)| id.to_string()),
+                }),
+                // It says one was chosen but won't name it: the text goes to no
+                // other one.
+                Some(true) => Err(UNSAID.into()),
+                // Nobody chose one, or a router too old to carry `model_chosen`
+                // (it answers without the field, as main does before #2995): the
+                // clean-up stays on Voice's own, no error.
+                _ => Ok(Pinned::default()),
+            }
+        }
+        // A router that doesn't offer `router::kinds`: no model is chosen for all
+        // texts to follow, so the clean-up stays on Voice's own.
+        Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
+        // Late, or its settings can't be read: one may be chosen.
+        Err(_) => Err(UNSAID.into()),
+    }
 }
 
 /// The configured model, else the default model of the first provider that
@@ -856,6 +944,28 @@ mod tests {
         assert_eq!(max_output_tokens("hi"), 256);
         assert_eq!(max_output_tokens(&"a".repeat(600)), 528);
         assert_eq!(max_output_tokens(&"a".repeat(100_000)), 4_096);
+    }
+
+    #[test]
+    fn a_text_is_too_long_where_its_rewrite_has_no_more_room() {
+        // The numbers are in the request's description and in the README.
+        assert_eq!((MAX_CHARS, MOST_WORDS), (5_952, 3_000));
+        assert_eq!(max_output_tokens(&"a".repeat(MAX_CHARS)), 4_096);
+        assert_eq!(max_output_tokens(&"a".repeat(MAX_CHARS - 3)), 4_094);
+        assert_eq!(too_long(&format!("  {}\n", "é".repeat(MAX_CHARS))), None);
+        let error = too_long(&"é".repeat(MAX_CHARS + 1)).unwrap();
+        assert!(error.contains("5952") && !error.contains('é'), "{error}");
+        // A script without spaces: each character is compared as a word.
+        assert_eq!(too_long(&"字".repeat(MOST_WORDS)), None);
+        assert!(too_long(&"字".repeat(MOST_WORDS + 1)).is_some());
+        // Counted as they are compared: "5%" is "5 percent" there, so this many
+        // would be sent and then always refused.
+        let signs = "5% ".repeat(MOST_WORDS / 2 + 1);
+        assert!(signs.len() < MAX_CHARS && crate::rewrite::words(&signs).len() < MOST_WORDS);
+        assert!(too_long(&signs).is_some());
+        let fits = "5% ".repeat(MOST_WORDS / 2);
+        assert_eq!(too_long(&fits), None);
+        assert!(accept(&fits, &fits, &[]).is_some());
     }
 
     #[test]

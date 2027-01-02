@@ -11,7 +11,12 @@
 
 import { getPageCommands, subscribePageCommands } from '@/lib/page-commands'
 import { requestPanelOpen } from '@/lib/panel-context'
-import { getExtPage, whenExtPage } from '@/lib/ui-slots'
+import {
+  getExtPage,
+  getWorkerPagesOff,
+  WORKER_PAGES_OFF,
+  whenExtPage,
+} from '@/lib/ui-slots'
 import { addWorkersWithProgress, type StepProgress } from './api'
 import { TOUR_PAGE, TOUR_WORKER } from './catalog'
 
@@ -60,6 +65,12 @@ export async function prepareTour(
   onProgress: (progress: TourProgress) => void = () => undefined,
 ): Promise<void> {
   if (tourCommand() || getExtPage(TOUR_PAGE)) return
+  // Adding the worker would change the project, and its page still not load.
+  if (getWorkerPagesOff()) {
+    throw new Error(
+      `${WORKER_PAGES_OFF.title}. ${WORKER_PAGES_OFF.description}`,
+    )
+  }
   onProgress({ adding: TOUR_WORKER })
   await addWorkersWithProgress([TOUR_WORKER], (progress: StepProgress) =>
     onProgress({ adding: TOUR_WORKER, note: progress.note }),

@@ -60,6 +60,9 @@ INTEGRATION_WORKERS = {
     "iii-directory",
     "state",
     "ade",
+    # The Cron page's calls through the gate: ade/web/e2e/cron-schedule-calls.spec.ts.
+    "cron",
+    "approval-gate",
 }
 INTEGRATION_DOC_GLOBS = (
     "README.md",
@@ -144,6 +147,10 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    # The rules ide brings for its texts, as the router's weekly run has them.
+    "llm-router/tests/writing_prompts/kinds/ide.json": ("ide",),
+    # What the harness bars for agents, code-runner bars for scripts.
+    "harness/tests/golden/agents-never-call.txt": ("code-runner",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
@@ -153,8 +160,18 @@ SHARED_TEST_SUPPORT = {
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # identity's end-to-end tests run a member's secrets worker and the proxy in front of a team.
+    # chat-client's run those, identity and chat-server.
+    "rbac-proxy/": ("identity", "chat-client"),
+    "secrets/": ("identity", "chat-client"),
+    "identity/Cargo.toml": ("chat-client",),
+    "identity/src/": ("chat-client",),
+    "chat-server/Cargo.toml": ("chat-client",),
+    "chat-server/src/": ("chat-client",),
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
+    # Its built-in `iii` is the harness's own prompt, word for word, and a test holds the two together.
+    "harness/prompts/default.txt": ("iii-directory",),
     "fp/src/": ("workflow",),
 }
 
@@ -182,15 +199,17 @@ BUNDLED_PACKAGES = (
 # The native-ui job (ci.yml) runs the @iii-dev/native-ui SDK's suite and every
 # <worker>/native-ui app's suite. It runs when the SDK, an app, the crate that
 # serves the bundles, the root pnpm workspace or this CI changes, and when the
-# home worker does: the job holds its table of widgets against the apps, and
-# refuses a gap in a change of home only (another worker's gets a warning).
+# cockpit worker does: the job holds its table of widgets against the apps, and
+# refuses a gap in a change of cockpit only (another worker's gets a warning).
+# crates/widget-compiler has the SDK of the widgets that agents write.
 NATIVE_UI_PREFIXES = (
     "packages/native-ui/",
     "crates/native-ui/",
-    "home/src/",
-    "home/tests/declared.mjs",
-    "home/tests/say.mjs",
-    "home/tests/fixtures/say.json",
+    "crates/widget-compiler/native-ui/",
+    "cockpit/src/dashboard/",
+    "cockpit/tests/dashboard/declared.mjs",
+    "cockpit/tests/dashboard/say.mjs",
+    "cockpit/tests/dashboard/fixtures/say.json",
 )
 NATIVE_UI_APP_DIR = "native-ui"
 NATIVE_UI_INFRA_PATHS = {
@@ -213,8 +232,17 @@ TRACES_UI_PATHS = {"biome.json"}
 # builds every example with the SDK's buildNativeUi): biome, typecheck, tests
 # and the site's build. It runs when either package, the SDK they build on,
 # the root biome config they extend, the root pnpm workspace or this CI
-# changes. A worker's own native app (<worker>/native-ui) doesn't reach them.
-NATIVE_UI_DOCS_PREFIXES = ("packages/native-ui-web/", "packages/native-ui-docs/", "packages/native-ui/")
+# changes. The site's workers page runs the native apps of a few workers over
+# the made-up data of their tests (packages/native-ui-docs/showcase/workers has
+# a file for each), so those reach it too; the other workers' don't.
+NATIVE_UI_DOCS_WORKERS = ("cron", "github", "kanban", "memory", "queue", "sentinel", "state", "system")
+NATIVE_UI_DOCS_PREFIXES = (
+    "packages/native-ui-web/",
+    "packages/native-ui-docs/",
+    "packages/native-ui/",
+    "kanban/tests/fixtures/",
+    *(f"{worker}/native-ui/" for worker in NATIVE_UI_DOCS_WORKERS),
+)
 NATIVE_UI_DOCS_PATHS = {"biome.json"}
 
 # The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and
@@ -229,10 +257,15 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "crates/attachment-names/fixtures/",
     "judge/assets/marks/",
 )
 # The agents that need a logo (logo-conformance.test.tsx).
-ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
+ADE_WEB_PATHS = {
+    "acp-client/src/builtin.rs",
+    # The names files are stored under: stored-name.test.ts reads them too.
+    "session-manager/tests/stored-names.json",
+}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -304,11 +337,11 @@ def suite_changed(
     )
 
 
-def publishable_workers(repo_root: pathlib.Path) -> dict[str, _lib.WorkerSpec]:
+def tested_workers(repo_root: pathlib.Path) -> dict[str, _lib.WorkerSpec]:
     return {
         worker_id: spec
         for worker_id, spec in _lib.read_worker_catalog(repo_root / ".deploy" / "workers.yaml").items()
-        if spec.publish and spec.path.parent == repo_root
+        if (spec.publish or worker_id in _lib.UNRELEASED_WORKERS) and spec.path.parent == repo_root
     }
 
 
@@ -489,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     repo_root = pathlib.Path(".").resolve()
-    worker_specs = publishable_workers(repo_root)
+    worker_specs = tested_workers(repo_root)
     workers = set(worker_specs)
     files = changed_files(args.base, args.head)
     catalog_changed: set[str] = set()

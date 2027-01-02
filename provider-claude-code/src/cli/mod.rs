@@ -6,6 +6,7 @@
 //! (`accounts.rs`), signed in as it (`folder.rs`).
 
 pub mod accounts;
+pub mod adopt;
 pub mod ask;
 pub mod attachments;
 pub mod background;
@@ -22,6 +23,7 @@ pub mod edit;
 pub mod ended;
 pub mod folder;
 pub mod held;
+pub mod history;
 pub mod hooks;
 pub mod in_use;
 pub mod inbox;
@@ -38,15 +40,20 @@ pub mod peer;
 pub mod permission;
 pub mod permit;
 pub mod proxy;
+pub mod put_back;
 pub mod rules;
 pub mod sess;
 pub mod settings;
+pub mod shell;
 pub mod skip;
 pub mod steer;
 pub mod stream;
 pub mod subagents;
 pub mod surface;
 pub mod switch;
+pub mod tell;
+pub mod terminals;
 pub mod turns;
 pub mod util;
+pub mod window;
 pub mod worker;

@@ -51,7 +51,7 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
   // Each page learns it: the next one may come with the keyboard open.
   createEffect(pageTall)
   return (
-    <OnScreen.Provider value={usePlace()}>
+    <OnScreen.Provider value={usePlace(props.params.alone === true)}>
       <View params={props.params} />
     </OnScreen.Provider>
   )
@@ -434,6 +434,8 @@ function NoPicturesNow(props: { why: NoPictures }) {
   return (
     <StatusPanel
       testTag="no-pictures"
+      // Not before it is known whether one is on its way: nobody is offered what is coming.
+      visible={!missing() || pictures() !== null}
       variant={coming() ? 'info' : 'warn'}
       icon="image"
       padding={[10, 16]}

@@ -284,6 +284,28 @@ describe('previewRows', () => {
     })
   })
 
+  it.each([
+    ['Bash', { command: 'API_KEY=hunter2 make' }, 'API_KEY=••• make'],
+    ['agent::execute', { command: 'mysql -phunter2 a' }, 'mysql -p••• a'],
+    ['agent::execute', { title: 'API_KEY=hunter2 make' }, 'API_KEY=••• make'],
+    [
+      'WebFetch',
+      { url: 'https://x.dev/?token=hunter2' },
+      'https://x.dev/?token=•••',
+    ],
+    ['deploy', { how: 'deploy --token hunter2' }, 'deploy --token •••'],
+    ['sign_in', { password: 'hunter2' }, '•••'],
+  ])(
+    'leaves a credential out of the row of a call: %s %j',
+    (id, args, detail) => {
+      const calls = [{ id: 'c1', function_id: id, arguments: args }]
+      const rows = previewRows([
+        { id: 'a1', role: 'assistant', text: '', timestamp: 1, calls },
+      ])
+      expect(rows).toEqual([expect.objectContaining({ kind: 'call', detail })])
+    },
+  )
+
   it('counts text turns and commands separately', () => {
     expect(previewCounts(transcript)).toEqual({ messages: 3, commands: 2 })
   })
@@ -798,7 +820,12 @@ describe('footer', () => {
         canImport
         progress={{ done: 0, total: 0, title: '' }}
         summary={null}
-        continueIn={{ name: 'Claude Code', checked, onChange: noop }}
+        continueIn={{
+          name: 'Claude Code',
+          openElsewhere: 'Type /bg there first.',
+          checked,
+          onChange: noop,
+        }}
         {...handlers}
       />,
     )
@@ -913,11 +940,24 @@ describe('mergePages', () => {
 
   it('keeps a conversation once when a history that is being written shifts onto the next page', () => {
     const merged = mergePages(
-      { ...page(['a', 'b'], '2'), skipped: 1 },
-      { ...page(['b', 'c'], null), skipped: 2 },
+      {
+        ...page(['a', 'b'], '2'),
+        skipped: 1,
+        skipped_histories: [{ id: 'x', reason: 'No messages' }],
+      },
+      {
+        ...page(['b', 'c'], null),
+        skipped: 2,
+        // `x` shifted onto this page, as `b` did.
+        skipped_histories: [
+          { id: 'x', reason: 'No messages' },
+          { id: 'y', reason: 'No messages' },
+        ],
+      },
     )
     expect(merged.conversations.map((c) => c.id)).toEqual(['a', 'b', 'c'])
     expect(merged.next_cursor).toBeNull()
-    expect(merged.skipped).toBe(3)
+    expect(merged.skipped).toBe(2)
+    expect(merged.skipped_histories?.map((h) => h.id)).toEqual(['x', 'y'])
   })
 })

@@ -342,8 +342,8 @@ pub struct SkillsConfig {
     pub claude_skills_folder: Option<String>,
 
     /// Where kits install the same skills for the other coding agents on
-    /// this machine (Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi, …):
-    /// the folder of the `~/.agents/skills` convention, recorded in
+    /// this machine (Codex, OpenCode, Gemini CLI, Antigravity, GitHub Copilot
+    /// CLI, pi, …): the folder of the `~/.agents/skills` convention, recorded in
     /// `kits.lock` as `agents-skills/<name>/…`. The default is used only when
     /// one of them (or `~/.agents`) is on the machine; any other folder is
     /// always used. `null` or `""` disables the target. Supports the same
@@ -386,11 +386,12 @@ pub struct SkillsConfig {
     pub filter_unregistered: bool,
 
     /// When `true` (default), the worker runs a boot-time reconcile to
-    /// auto-download skills for `compose::status` workers that are missing
-    /// from the global skills folder, and runs it again whenever a worker
-    /// connects (it observes `engine::on-workers-changed`). In a project
-    /// Compose runs it also installs the base kit (`iii/base`) by itself,
-    /// once, unless the project removed it.
+    /// auto-download skills for `compose::status` workers installed from the
+    /// registry (not `path://` ones) that are missing from the global skills
+    /// folder, and runs it again whenever a worker connects (it observes
+    /// `engine::on-workers-changed`). In a project Compose runs it also
+    /// installs the base kit (`iii/base`) by itself, once, unless the project
+    /// removed it.
     #[serde(default = "default_auto_download")]
     pub auto_download: bool,
 

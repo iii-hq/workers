@@ -33,8 +33,8 @@ pub const START_ID: &str = "voice::talk::start";
 pub const START_DESC: &str = "Start a real-time talk in a side chat that consults another \
                               program's conversation (harness::side-chat::open on a conversation \
                               of Claude Code), or, with conversation, in one of the person's own \
-                              chats itself (home::chat::talk gives it), which only the person's \
-                              own screens may: a speech model of a service listens and speaks at \
+                              chats itself (cockpit::dashboard::chat::talk gives it), which \
+                              only the person's own screens may: a speech model of a service listens and speaks at \
                               once, charged by the minute from here on, and the chat's own agent \
                               looks up what it asks. Every step goes to output_function_id, \
                               with the sound. What waits for the person is answered by touch, \
@@ -367,9 +367,9 @@ fn question_of_own(
         title: format!("Talk through {name}?"),
         text: format!(
             "Your voice goes to {talks} while the microphone is on. It also gets, without you \
-             asking: {about}, the last {BEFORE} messages of this chat, every answer, to be \
-             spoken, and what you type here. {harness_name} does what you ask for, as when you \
-             type it.{anybody} {price}"
+             asking: {about}, the last {BEFORE} messages of this chat, and every answer, even to \
+             what you type here. {harness_name} does what you ask for, as when you type \
+             it.{anybody} {price}"
         ),
         agreed: AgreedTo {
             talk: vec![service.id.clone()],
@@ -933,8 +933,8 @@ mod tests {
         assert_eq!(
             asked.text,
             "Your voice goes to GPT-Live 1.2, by OpenAI, while the microphone is on. It also \
-             gets, without you asking: what Home shows, the last 12 messages of this chat, every \
-             answer, to be spoken, and what you type here. Codex does what you ask for, as when \
+             gets, without you asking: what Home shows, the last 12 messages of this chat, and \
+             every answer, even to what you type here. Codex does what you ask for, as when \
              you type it. It costs about US$ 0.05 a minute on your OpenAI key, silence included. \
              What Codex does is billed apart."
         );

@@ -20,7 +20,8 @@ The scenario is the JSON file named by FAKE_III:
                                         # (its hash and size computed, unless the entry gives them); "cloud":
                                         # {"<iii-cloud fn>": <result>, or a list of results given in turn (the
                                         # last one again after the list), or {"error": {<body>}}} for the
-                                        # iii-cloud worker, through `trigger` and `call`
+                                        # iii-cloud worker, through `trigger` and `call`; "canvas": the same for
+                                        # the canvas worker and the other functions the canvas blocks call
      "store": "/tmp/x",                 # where objects live: <store>/<bucket>/<key>
      "size_delta": 0,                   # added to every headObject size (to fake a short upload)
      "style": "0.26",                   # "0.27": errors on one compact line, as iii 0.27 prints them
@@ -53,8 +54,8 @@ def handler_error(**body) -> None:
 
 
 def cloud(scenario_path: pathlib.Path, workers: dict, function: str) -> bool:
-    """Answers an iii-cloud function the scenario gives; False when it gives none."""
-    answers = workers.get("cloud", {})
+    """Answers an iii-cloud or a canvas function the scenario gives; False when it gives none."""
+    answers = {**workers.get("cloud", {}), **workers.get("canvas", {})}
     if function not in answers:
         return False
     answer = answers[function]

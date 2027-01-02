@@ -33,7 +33,74 @@ const assistantMessage: AssistantMessage = {
   createdAt: 0,
 }
 
+describe('what a person attached', () => {
+  const picture = (id: string, offset?: number) => ({
+    id,
+    name: `${id}.png`,
+    size: 1,
+    type: 'image/png',
+    ...(offset === undefined ? {} : { offset }),
+  })
+  const draw = (
+    content: string,
+    attachments: UserMessage['attachments'],
+  ): HTMLElement => {
+    const body = document.createElement('div')
+    body.innerHTML = renderToStaticMarkup(
+      <Message
+        message={{ id: 'm', role: 'user', content, attachments, createdAt: 0 }}
+      />,
+    )
+    return body
+  }
+
+  it('stands in the sentence, and above it only without a place', () => {
+    const body = draw('make  look like ', [
+      // What the read made of it is not part of its name.
+      { ...picture('b', 16), name: 'b.png · 45 kb · resized' },
+      picture('a', 5),
+      picture('no place'),
+    ])
+    expect(body.querySelector('p')?.textContent?.trim()).toBe(
+      'make a.png look like b.png',
+    )
+    expect(
+      body.querySelector('[data-user-attachments]')?.children,
+    ).toHaveLength(1)
+  })
+
+  it('stands above when the words have no room for it', () => {
+    const body = draw('look', [{ ...picture('a', 4), trailing: true }])
+    expect(body.querySelector('p')?.textContent).toBe('look')
+    expect(
+      body.querySelector('[data-user-attachments]')?.children,
+    ).toHaveLength(1)
+  })
+
+  it('stands alone when there are no words', () => {
+    const body = draw('', [picture('a', 0)])
+    expect(
+      body.querySelector('[data-user-attachments]')?.children,
+    ).toHaveLength(1)
+  })
+})
+
 describe('AssistantMessage', () => {
+  it('has no header line for a memory that recalled nothing', () => {
+    const html = (memories: number) =>
+      renderToStaticMarkup(
+        <Message
+          showHeader={false}
+          message={{
+            ...assistantMessage,
+            memory: { bank: 'main', memories, memoryIds: [], memoryBanks: [] },
+          }}
+        />,
+      )
+    expect(html(0)).not.toContain('chat-agent-header')
+    expect(html(1)).toContain('chat-agent-header')
+  })
+
   it('shows the session agent profile name in the message header', () => {
     const html = renderToStaticMarkup(
       <Message message={assistantMessage} agentName="Researcher" />,
@@ -366,44 +433,50 @@ describe('CompactionMarker', () => {
 })
 
 describe('HarnessSwitchDivider', () => {
-  it('reads the switch with catalogue names, and the id of one the catalogue lacks', () => {
-    const html = renderToStaticMarkup(
-      <ReplyHarnessContext.Provider
-        value={{
-          id: 'claude-code',
-          name: 'Claude Code',
-          modelOptions: [],
-          catalog: {
-            default: 'iii',
-            harnesses: [
-              {
-                id: 'claude-code',
-                name: 'Claude Code',
-                description: '',
-                worker: 'acp-client',
-                state: 'ready',
-                capabilities: ALL_HARNESS_CAPABILITIES,
-              },
-            ],
-          },
-        }}
-      >
-        <Message
-          message={{
-            id: 'e_sw_1',
-            role: 'system',
-            kind: 'harness-switch',
-            content: 'Switched from codex to claude-code',
-            harnessSwitch: { from: 'codex', to: 'claude-code' },
-            createdAt: 0,
+  it.each([
+    ['codex', 'Codex'],
+    ['some-agent', 'some-agent'],
+  ])(
+    'reads the switch from %s, which the catalogue lacks, as %s',
+    (from, name) => {
+      const html = renderToStaticMarkup(
+        <ReplyHarnessContext.Provider
+          value={{
+            id: 'claude-code',
+            name: 'Claude Code',
+            modelOptions: [],
+            catalog: {
+              default: 'iii',
+              harnesses: [
+                {
+                  id: 'claude-code',
+                  name: 'Claude Code',
+                  description: '',
+                  worker: 'acp-client',
+                  state: 'ready',
+                  capabilities: ALL_HARNESS_CAPABILITIES,
+                },
+              ],
+            },
           }}
-        />
-      </ReplyHarnessContext.Provider>,
-    )
-    expect(html).toContain('data-harness-switch=""')
-    expect(html).toContain('role="separator"')
-    expect(html).toContain('Switched from codex to Claude Code')
-  })
+        >
+          <Message
+            message={{
+              id: 'e_sw_1',
+              role: 'system',
+              kind: 'harness-switch',
+              content: `Switched from ${from} to claude-code`,
+              harnessSwitch: { from, to: 'claude-code' },
+              createdAt: 0,
+            }}
+          />
+        </ReplyHarnessContext.Provider>,
+      )
+      expect(html).toContain('data-harness-switch=""')
+      expect(html).toContain('role="separator"')
+      expect(html).toContain(`Switched from ${name} to Claude Code`)
+    },
+  )
 })
 
 describe('replyProvider', () => {

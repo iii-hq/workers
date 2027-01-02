@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "iii-chat-protocol"
+version = "0.1.0"
+edition = "2024"
+description = "What chat-server and chat-client agree on: machine keys, the signed list of a person's machines, sealed conversation keys, signed entries and the server's requests"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Path-linked by the two workers, never published.
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Must stay on the same schemars major as iii-sdk so the derived schemas line up.
+schemars = "0.8"
+base64 = "0.22"
+sha2 = "0.10"
+getrandom = "0.3"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "aes", "getrandom"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+zeroize = { version = "1", features = ["derive"] }
+
+# The codes people compare take 120 000 rounds; without optimization that is seconds.
+[profile.dev.package."*"]
+opt-level = 3

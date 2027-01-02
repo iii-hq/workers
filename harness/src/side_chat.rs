@@ -36,6 +36,7 @@ use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSumm
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
+use crate::linked_items::{LINKED_ITEMS_KEY, UNLINKED_KEY};
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
@@ -117,15 +118,18 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
 ];
 
 /// Keys that name or describe the conversation itself. A side chat has its
-/// own title and description, so it does not inherit who wrote them.
-const OWN_NAME_KEYS: [&str; 7] = [
+/// own title and no description, so it does not inherit who wrote them. The
+/// harness writes no description any more; older conversations have these.
+const OWN_NAME_KEYS: [&str; 9] = [
     "title_manual",
     "title_by",
     "description_by",
     "description_at_ms",
     "description_manual",
     "description_history",
-    crate::titles::HARNESS_DESCRIPTION_AT_MS,
+    "harness_description_at_ms",
+    crate::titles::WRITING_AT,
+    crate::titles::LEFT,
 ];
 
 const LOCKED_MESSAGE: &str =
@@ -406,9 +410,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
     match message {
         MessageInput::Text(text) => Some(text.clone()),
         MessageInput::Message(message) => match message.as_ref() {
-            AgentMessage::User(user) => Some(crate::types::content::ContentBlock::join_text(
-                &user.content,
-            )),
+            AgentMessage::User(user) => Some(crate::types::attachment_names::words(&user.content)),
             _ => None,
         },
     }
@@ -432,6 +434,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.recall_sent = false;
     record.message_preview = None;
     record.abort = false;
+    record.stopped_by = None;
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
@@ -613,6 +616,7 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
         .and_then(|item| item["entry_id"].as_str())
@@ -1161,7 +1165,7 @@ pub async fn close(
 
 pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepResponse, HarnessError> {
     let session = deps.session().await;
-    let (_, parent) = side_chat(&session, &req.session_id).await?;
+    side_chat(&session, &req.session_id).await?;
     if let Some(consults) = consult::record(deps, &req.session_id).await? {
         // On its own it would be judged by nothing.
         return Err(HarnessError::rejected(
@@ -1174,6 +1178,23 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
             json!({ "harness": consults.harness }),
         ));
     }
+    // What is linked was the conversation's all along (its root's, for a
+    // sub-agent); the side chat holds only a copy from when it was forked. Held
+    // until it has its own: a link or unlink meanwhile would be lost for it.
+    let (_held, links) = match crate::linked_items::hold(deps, &req.session_id).await {
+        Ok((guard, _, links)) => (guard, links),
+        // The chat above is gone, and with it what it was linked to: the
+        // old copy must not pass for it. Its own links are held then, which
+        // another keep and the first link after it wait for.
+        Err(HarnessError::InvalidRequest(why)) => {
+            tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
+            let own = crate::linked_items::hold_own(deps, &req.session_id).await;
+            (own, Map::new())
+        }
+        Err(error) => return Err(error),
+    };
+    // Again: another call may have kept it while this one waited.
+    let (_, parent) = side_chat(&session, &req.session_id).await?;
     let parent = session.summary(&parent).await?;
     // Membership writes keep `updated_at` (D50): the kept conversation sorts
     // by its own last activity.
@@ -1195,6 +1216,14 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
                     .insert(crate::projects::METADATA_KEY.into(), json!(project));
             }
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
+        }
+    }
+    for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
+        match links.get(key) {
+            Some(links) => {
+                patch.set.insert(key.into(), links.clone());
+            }
+            None => patch.unset.push(key.into()),
         }
     }
     let meta = session.patch_meta(&req.session_id, &patch).await?;

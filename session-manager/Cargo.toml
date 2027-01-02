@@ -2,7 +2,7 @@
 
 [package]
 name = "session-manager"
-version = "1.7.5"
+version = "1.7.10"
 edition = "2024"
 publish = false
 
@@ -41,7 +41,12 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 # SHA-256 of stored attachment bytes (`AttachmentMeta.sha256`).
 sha2 = "0.10"
+# Packs the text `session::search` keeps in memory.
+miniz_oxide = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 dirs = "5"
+# NFC, the form attachment names are stored and compared in.
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 serde_json = "1"

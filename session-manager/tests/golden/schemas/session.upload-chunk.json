@@ -1,0 +1,54 @@
+{
+  "function_id": "session::upload-chunk",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "data": {
+        "description": "The bytes as standard (padded) base64, at most `chunk_bytes` decoded.",
+        "type": "string"
+      },
+      "offset": {
+        "description": "Where the chunk starts in the file: the `received` last answered. A chunk already held is answered again without effect.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "data",
+      "offset",
+      "session_id",
+      "upload_id"
+    ],
+    "title": "UploadChunkRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "expires_at": {
+        "description": "When the upload is removed if no byte arrives before, in milliseconds since epoch.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "received": {
+        "description": "Bytes held so far: where the next chunk starts.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "expires_at",
+      "received"
+    ],
+    "title": "UploadProgress",
+    "type": "object"
+  }
+}

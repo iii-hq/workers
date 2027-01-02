@@ -246,14 +246,16 @@ pub struct SttConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanupConfig {
-    /// Run the clean-up pass when a dictation stops. Off hands back the
-    /// recognizer's text as it is.
+    /// Run the clean-up pass when a dictation stops, and on a text that
+    /// voice::cleanup is given. Off hands back the text as it is.
     #[serde(default = "default_cleanup_enabled")]
     pub enabled: bool,
 
     /// Chat model as llm-router lists it (`provider::model`, or a bare id the
-    /// router resolves). Empty uses the default model of the first configured
-    /// provider.
+    /// router resolves). Empty uses the model chosen for all texts in
+    /// llm-router's settings, else the default model of the first configured
+    /// provider. While nobody can say which was chosen, the text stays as it
+    /// was heard.
     #[serde(default)]
     pub model: String,
 

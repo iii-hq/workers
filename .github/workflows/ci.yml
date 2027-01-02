@@ -36,7 +36,9 @@ jobs:
           node-version: 22
           package-manager-cache: false
       - run: pip install --quiet pytest pytest-xdist pyyaml
-      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS).
+      # The app-skills kit tests run the skills' shell blocks under bash and zsh (Claude Code's shell on macOS), and
+      # those ask pnpm.
+      - run: npm install --global --silent pnpm@11
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
       - run: pytest -n auto .github/scripts/tests/ ade/web/e2e/test_namespaced_provider_ports.py kits/app-skills/tests/ -v
       # One geometry for the iii mark in every drawing and favicon (the same
@@ -160,6 +162,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+
+      # A warning only, on the schema file of a new function.
+      - name: New functions for the Dashboard's chat
+        continue-on-error: true
+        run: python3 .github/scripts/new_for_home.py --base HEAD^1
 
       - name: Validate workers
         env:
@@ -255,12 +265,12 @@ jobs:
           while IFS= read -r dependency; do
             roots+=("../$dependency")
           done < <(
-            grep -oE 'path *= *"\.\./[A-Za-z0-9_-]+"' Cargo.toml \
+            grep -oE 'path *= *"\.\./[A-Za-z0-9_/-]+"' Cargo.toml \
               | sed 's|.*"\.\./||; s|"||' \
               | sort -u
           )
           # Its end-to-end tests run State, whose build embeds its frontends.
-          if [[ "$WORKER" == home ]]; then roots+=(../state); fi
+          if [[ "$WORKER" == cockpit ]]; then roots+=(../state); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -385,6 +395,11 @@ jobs:
         if: matrix.worker == 'voice'
         run: sudo apt-get update && sudo apt-get install -y cmake g++ libvulkan-dev glslc spirv-headers
 
+      # image-resize compiles libjpeg-turbo, whose x86-64 SIMD is NASM assembly.
+      - name: Provision libjpeg-turbo build tools (image-resize)
+        if: matrix.worker == 'image-resize'
+        run: sh scripts/provision-build-tools.sh
+
       - name: Run clippy
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -407,9 +422,12 @@ jobs:
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
       # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
       # (observers, accounts, the ask relay), two of them an iii 0.28 or later
-      # (tests/support/engine.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
+      # (tests/support/engine.rs). provider-claude-code: so does its test of
+      # who receives an install's status (src/register.rs). cockpit: a widget
+      # from the agent that writes it to the finger that touches it
+      # (tests/widgets/whole.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, cockpit)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'cockpit'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -474,8 +492,8 @@ jobs:
 
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron, home)
-        if: matrix.worker == 'cron' || matrix.worker == 'home'
+      - name: Install pinned iii engine and build State (cron, cockpit)
+        if: matrix.worker == 'cron' || matrix.worker == 'cockpit'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -501,8 +519,77 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
 
-      - name: End to end (home)
-        if: matrix.worker == 'home'
+      # tailscale: a new key's value handed to the real `secrets` worker over a
+      # real engine. Without both the suite above skips it.
+      - name: Install pinned iii engine and build secrets (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets
+          secrets_bin="$GITHUB_WORKSPACE/secrets/target/debug/secrets"
+          [[ -x "$secrets_bin" ]] || { echo "::error::secrets worker is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SECRETS_BIN=$secrets_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: New keys end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_secrets
+
+      # The Dashboard, and a page that an agent made kept on it.
+      - name: End to end (cockpit)
+        if: matrix.worker == 'cockpit'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: |
+          set -euo pipefail
+          # A filter that finds nothing passes: a module that gets another name
+          # would take its tests out of here unseen. `grep` fails then.
+          of_it() {
+            cargo test --locked --test "$1" "$2" -- --list | grep ': test$'
+            cargo test --locked --test "$1" "$2"
+          }
+          of_it dashboard e2e::
+          of_it widgets off_the_dashboard
+
+      # identity, chat-client: several machines against engines the tests start
+      # themselves, with real workers next to them. Without those the suite above
+      # skips.
+      - name: Install pinned iii engine and build the workers next to it (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKERS: secrets rbac-proxy ${{ matrix.worker == 'chat-client' && 'identity chat-server' || '' }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          for worker in $WORKERS; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker"
+            built="$GITHUB_WORKSPACE/$worker/target/debug/$worker"
+            [[ -x "$built" ]] || { echo "::error::$worker is unavailable"; exit 3; }
+            name=$(echo "$worker" | tr 'a-z-' 'A-Z_')
+            echo "III_${name}_BIN=$built" >> "$GITHUB_ENV"
+          done
+
+      - name: End to end (identity, chat-client)
+        if: matrix.worker == 'identity' || matrix.worker == 'chat-client'
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
@@ -550,6 +637,23 @@ jobs:
           sudo apt-get update && sudo apt-get install -y musl-tools
           rustup target add x86_64-unknown-linux-musl
           cargo build --locked --target x86_64-unknown-linux-musl
+
+      # This runner's disk cannot clone files, and cloning is another call on
+      # Linux than on a Mac: the fast checkout's tests get a disk that can.
+      - name: Fast checkout on Btrfs (ide)
+        if: matrix.worker == 'ide'
+        env:
+          III_TEST_MUST_CLONE: "1"
+        run: |
+          sudo apt-get install -y btrfs-progs \
+            || { sudo apt-get update && sudo apt-get install -y btrfs-progs; }
+          truncate -s 3G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir /mnt/btrfs
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/btrfs
+          sudo chmod 1777 /mnt/btrfs
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --test worktree_fast_checkout
+          TMPDIR=/mnt/btrfs cargo test --locked --all-features --lib -- worktree::
 
       # Boots the worker against a live engine as the registry publish does.
       # Voice boots its release archive instead (interface-smoke below).
@@ -748,7 +852,10 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      # This disk can clone files, so the fast checkout's tests must not skip.
       - name: Run tests
+        env:
+          III_TEST_MUST_CLONE: "1"
         run: cargo test --locked --all-features
 
   sandbox-libkrun-vm-linux:
@@ -1164,12 +1271,13 @@ jobs:
 
       # The testkit enables every provider feature, including the Codex
       # provider's bundled UI, so make that build dependency available before
-      # Cargo reaches provider-openai-codex/build.rs.
-      - name: Setup pnpm (provider testkit UI)
-        if: matrix.crate == 'provider-integration-testkit'
+      # Cargo reaches provider-openai-codex/build.rs. widget-compiler embeds the
+      # SDK of a widget, and is held to what Babel gives in Node.
+      - name: Setup pnpm (provider testkit UI, widget-compiler)
+        if: matrix.crate == 'provider-integration-testkit' || matrix.crate == 'widget-compiler'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
-      - name: Setup Node (provider testkit UI)
-        if: matrix.crate == 'provider-integration-testkit'
+      - name: Setup Node (provider testkit UI, widget-compiler)
+        if: matrix.crate == 'provider-integration-testkit' || matrix.crate == 'widget-compiler'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -1179,6 +1287,11 @@ jobs:
       - name: Pre-build provider testkit UI
         if: matrix.crate == 'provider-integration-testkit'
         working-directory: provider-openai-codex/ui
+        run: pnpm install --frozen-lockfile && pnpm build
+
+      - name: Pre-build the SDK of a widget
+        if: matrix.crate == 'widget-compiler'
+        working-directory: crates/widget-compiler/native-ui
         run: pnpm install --frozen-lockfile && pnpm build
 
       # llama-native (and llama-runtime through it) compiles llama.cpp (curl,
@@ -1286,18 +1399,18 @@ jobs:
         # iii cloud's are in the job below.
         run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
 
-      - name: Every widget has its row in the home worker's table
-        # home/src/widgets.json: what a widget answers, the words to find it by
+      - name: Every widget has its row in the cockpit worker's table
+        # cockpit/src/dashboard/widgets.json: what a widget answers, the words to find it by
         # and its settings as one sentence. Without a row a widget works with
         # what it declares, so a change of another worker is only told the row
-        # to add; one of home's own fails.
+        # to add; one of cockpit's own fails.
         env:
-          OF_HOME: ${{ contains(fromJSON(needs.discover.outputs.source_changed), 'home') }}
+          OF_COCKPIT: ${{ contains(fromJSON(needs.discover.outputs.source_changed), 'cockpit') }}
         run: |
           pnpm --filter '@iii-workers/*-native-ui' exec node build.mjs
           warn=()
-          if [[ "$OF_HOME" != true ]]; then warn=(--warn); fi
-          node home/tests/declared.mjs "${warn[@]}"
+          if [[ "$OF_COCKPIT" != true ]]; then warn=(--warn); fi
+          node cockpit/tests/dashboard/declared.mjs "${warn[@]}"
 
   # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
   # its own, beside the one above, so that no other app waits for them. Same gate and setup.
@@ -1421,6 +1534,37 @@ jobs:
 
       - name: Docs build (every example through buildNativeUi, then next build)
         run: pnpm --filter '@iii-dev/native-ui-docs' build
+
+      - name: Docs static build (what iii.dev serves)
+        run: pnpm --filter '@iii-dev/native-ui-docs' build:static
+
+  # iii.dev/components is part of iii.dev's static site: deploy-website.yml of
+  # iii-hq/iii builds this repository's main and uploads it to the site's
+  # bucket. This asks for that deploy when a push changed the site and the job
+  # above passed (it is skipped with it). The III_CI_APP GitHub App must be
+  # installed on iii-hq/iii with Actions: write.
+  native-ui-docs-publish:
+    name: "native-ui-docs: publish to iii.dev"
+    needs: native-ui-docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint a token that can run iii-hq/iii's workflows
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.III_CI_APP_ID }}
+          private-key: ${{ secrets.III_CI_APP_PRIVATE_KEY }}
+          owner: iii-hq
+          repositories: iii
+          permission-actions: write
+
+      - name: Deploy iii.dev
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh workflow run deploy-website.yml --repo iii-hq/iii --ref main
 
   # ──────────────────────────────────────────────────────────────
   # The ADE console's vitest suite (ade/web, chat-app) and ade/ui's tests. The

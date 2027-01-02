@@ -53,6 +53,17 @@ describe('an observe run', () => {
     ])
   })
 
+  it('leaves a credential out of an intent, but not while it waits for approval', () => {
+    const call = observe(undefined, {
+      description: 'Watching curl -u me:hunter2 x.dev',
+    })
+    expect(describeRun([call, call])[0]).toBe('Observing curl -u me:••• x.dev')
+    const waiting = { ...call, pendingApproval: true }
+    expect(describeRun([waiting, waiting])[0]).toBe(
+      'Observing curl -u me:hunter2 x.dev',
+    )
+  })
+
   it('counts failures and lets approval outrank running', () => {
     expect(
       describeRun([

@@ -7,15 +7,19 @@ use futures_util::{SinkExt, StreamExt};
 use std::sync::{Arc, Mutex};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
+use crate::ask_store::{self, AskState, Entry};
 use crate::functions::send;
-use crate::types::turn::{ParentLink, SkillContext};
+use crate::types::turn::{CallCheckpoint, CallState, ParentLink, SkillContext};
 
 pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
+/// A call of it restarts the engine.
+pub(crate) const RESTARTS: &str = "test::restarts";
+
 #[derive(Default)]
 pub(crate) struct Data {
-    state: BTreeMap<(String, String), Value>,
+    pub(crate) state: BTreeMap<(String, String), Value>,
     pub(crate) sessions: BTreeMap<String, Value>,
     pub(crate) entries: BTreeMap<String, Vec<Value>>,
     pub(crate) calls: Vec<(String, Value)>,
@@ -28,6 +32,38 @@ pub(crate) struct Data {
     pub(crate) allowed: BTreeMap<String, Value>,
     /// How many reads of a turn's record fail before one answers.
     pub(crate) unread_turns: usize,
+    /// How many `state::list` fail before one answers.
+    pub(crate) unread_lists: usize,
+    /// How many writes that close an answered card fail before one lands.
+    pub(crate) unclosed_cards: usize,
+    /// What approval-gate denies, whatever the conversation: a function, or
+    /// one of another namespace as `namespace/function`.
+    pub(crate) denied: std::collections::BTreeSet<String>,
+    /// What it lets every conversation call.
+    pub(crate) open: std::collections::BTreeSet<String>,
+    /// It answers what the harness can't read.
+    pub(crate) unread_verdicts: bool,
+    /// It fails, and its error quotes the arguments it was asked about.
+    pub(crate) verdicts_fail: bool,
+    /// Functions that never answer.
+    pub(crate) silent: std::collections::BTreeSet<String>,
+    /// The background jobs the shell worker has; `None`: it is not there, or
+    /// too old to answer.
+    pub(crate) shell: Option<Vec<Value>>,
+    /// What `secrets` keeps.
+    pub(crate) private: Option<&'static str>,
+    /// The error `secrets` answers with instead.
+    pub(crate) scrub_fails: Option<&'static str>,
+    /// The longest call `secrets` gets to the end of in time, when there is
+    /// one it does not.
+    pub(crate) scrubs_up_to: Option<usize>,
+    /// The observer of what `secrets` says of its forms.
+    pub(crate) watch: Option<String>,
+    /// `secrets` is there, and has yet to take that observer in.
+    pub(crate) not_taken: bool,
+    /// What the engine says of that observer, next to its next answer to
+    /// `payments::reads` and ahead of it on the connection.
+    pub(crate) says: Vec<Value>,
 }
 
 impl Data {
@@ -79,6 +115,10 @@ impl Data {
                 self.state.remove(&(scope, key));
                 json!({})
             }
+            "state::list" | "harness::state::list" if self.unread_lists > 0 => {
+                self.unread_lists -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
             "state::list" | "harness::state::list" => Value::Array(
                 self.state
                     .iter()
@@ -92,6 +132,12 @@ impl Data {
                 .filter(|(s, _)| *s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() }),
+            "harness::state::compare-and-set"
+                if p["value"]["state"] == "answered" && self.unclosed_cards > 0 =>
+            {
+                self.unclosed_cards -= 1;
+                return Err(("adapter_error".into(), "the store is away".into()));
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(&scope, &key);
                 let swapped = old == p["expected"];
@@ -102,6 +148,21 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_ids"] == json!(["secrets::form::scrub"]) => {
+                let mut scrub = json!({ "function_id": "secrets::form::scrub" });
+                if self.scrub_fails == Some("function_not_found") {
+                    scrub["error"] = json!("not_found");
+                }
+                json!({ "functions": [scrub] })
+            }
+            "engine::observers::get" if self.watch.is_some() && p["id"] == json!(self.watch) => {
+                let gone = self.scrub_fails == Some("function_not_found") && !self.not_taken;
+                let reason = gone.then(|| json!({ "code": "OWNER_UNAVAILABLE", "message": "" }));
+                json!({ "id": p["id"], "state": "pending", "reason": reason })
+            }
+            "engine::observers::get" => {
+                return Err(("OBSERVER_NOT_FOUND".into(), "no such observer".into()));
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
@@ -273,12 +334,86 @@ impl Data {
                     }
                 }
             }
+            "secrets::form::scrub" => match self.scrub_fails {
+                Some(code) => return Err((code.into(), "it does not check".into())),
+                None => crate::private_form::tests::scrubbed(p, self.private),
+            },
+            "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // Two workers whose errors quote what they were given.
+            "payments::fails" => {
+                let said = format!(
+                    "Quay said: `{}` cannot do that",
+                    crate::private_form::tests::KEY
+                );
+                return Err(("invocation_failed".into(), said));
+            }
+            "state::barrier" => {
+                let said = format!("invalid request: unexpected event {}", p["event"]);
+                return Err(("invalid_request".into(), said));
+            }
+            shell if shell.starts_with("shell::background::") => self.shell_answers(shell, p)?,
             READ => read_as_the_ide(p)?,
+            crate::hooks::APPROVAL_GATE_ID => json!({ "decision": "hold" }),
+            "approval::evaluate" if self.unread_verdicts => json!({}),
+            "approval::evaluate" if self.verdicts_fail => {
+                let said = format!("cannot judge {}", p["arguments"]);
+                return Err(("invocation_failed".into(), said));
+            }
+            "approval::evaluate"
+                if {
+                    let [function, namespace] =
+                        ["function_id", "namespace"].map(|field| p[field].as_str().unwrap());
+                    let there = format!("{namespace}/{function}");
+                    self.denied.contains(function) || self.denied.contains(&there)
+                } =>
+            {
+                json!({ "verdict": "deny", "reason": "Permission denied by a rule." })
+            }
             // Its default mode, where the person left the asking to the limits.
-            "approval::evaluate" if p["limited"] == true => json!({ "verdict": "allow" }),
+            "approval::evaluate"
+                if p["limited"] == true
+                    || self.open.contains(p["function_id"].as_str().unwrap()) =>
+            {
+                json!({ "verdict": "allow" })
+            }
             "approval::evaluate" => json!({ "verdict": "needs_approval" }),
             _ => Value::Null,
         })
+    }
+}
+
+impl Data {
+    fn shell_answers(&self, function: &str, p: &Value) -> Result<Value, (String, String)> {
+        let jobs = self.shell.as_ref().ok_or((
+            "function_not_found".to_string(),
+            format!("Function {function} not found"),
+        ))?;
+        let mut asked = jobs.iter().filter(|job| {
+            let sessions = p["session_ids"].as_array().unwrap();
+            sessions.contains(&job["session_id"])
+        });
+        if function == "shell::background::list" {
+            return Ok(json!({ "jobs": asked.collect::<Vec<_>>(), "now_ms": 1 }));
+        }
+        let job = asked.find(|job| job["id"] == p["id"]).ok_or((
+            "S211".to_string(),
+            format!("no such background job: {}", p["id"]),
+        ))?;
+        let state = job["state"].as_str().unwrap();
+        match function {
+            "shell::background::read" => {
+                let from = p["after"].as_u64().unwrap_or(0);
+                Ok(
+                    json!({ "id": job["id"], "state": state, "exit_code": job["exit_code"],
+                    "rev": job["rev"], "from": from, "next": 8, "text": "one\ntwo\n",
+                    "more": false, "truncated": false }),
+                )
+            }
+            _ if ["running", "stopping"].contains(&state) => {
+                Ok(json!({ "id": job["id"], "state": "stopping", "via": "signal" }))
+            }
+            _ => Err(("S210".into(), format!("already ended ({state})"))),
+        }
     }
 }
 
@@ -380,8 +515,29 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
             "created_at": 100, "updated_at": 500 })
 }
 
+/// How an answer that a card handed over once comes a second time. Each starts
+/// with the write that closes the card, which fails.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Again {
+    /// The harness tries again a moment later.
+    Retried,
+    /// The harness restarts, and finds the card still open.
+    Restarted,
+    /// It tries again while the first one waits for the session's lock.
+    Queued,
+}
+
+impl Again {
+    pub(crate) const ALL: [Self; 3] = [Self::Retried, Self::Restarted, Self::Queued];
+}
+
 impl Fake {
     pub(crate) async fn new() -> Self {
+        Self::start(None).await
+    }
+
+    /// `gate_at`: the hook point where approval-gate holds every call.
+    async fn start(gate_at: Option<&'static str>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -400,18 +556,65 @@ impl Fake {
                 .await
                 .unwrap();
             let _ = ready.send(());
+            // An engine that started again says what it is after its first answer.
+            let mut unsaid = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
-                let reply = if request["type"] == "registerfunction" {
+                if request["function_id"] == RESTARTS {
+                    _ = socket.close(None).await;
+                    let tcp = loop {
+                        let (tcp, _) = listener.accept().await.unwrap();
+                        // The SDK's traces have a connection of their own.
+                        let mut asks = [0; 9];
+                        _ = tcp.peek(&mut asks).await.unwrap();
+                        if &asks != b"GET /otel" {
+                            break tcp;
+                        }
+                    };
+                    socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    unsaid = Some(hello.clone());
+                    continue;
+                }
+                if request["type"] == "observe"
+                    && request["source"]["function_id"] == "secrets::form::on-changed"
+                {
+                    let mut data = shared.lock().unwrap();
+                    if data.silent.contains("observe") {
+                        continue;
+                    }
+                    data.watch = request["id"].as_str().map(str::to_owned);
+                }
+                if request["function_id"] == "payments::reads" {
+                    let (says, watch) = {
+                        let mut data = shared.lock().unwrap();
+                        (std::mem::take(&mut data.says), data.watch.clone())
+                    };
+                    for mut said in says {
+                        said["type"] = json!("observerstatechanged");
+                        said["id"] = json!(watch);
+                        said["fires"] = json!(0);
+                        let said = Frame::Text(said.to_string().into());
+                        socket.send(said).await.unwrap();
+                    }
+                }
+                let reply = if request["type"] == "observe" {
+                    json!({ "type": "observeresult", "id": request["id"], "state": "pending" })
+                } else if request["type"] == "registerfunction" {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
-                    let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
+                    let seen = [RETURNED, NEEDS_YOU, crate::background::ON_CHANGED_ID]
+                        .contains(&request["id"].as_str().unwrap());
+                    let target = if gate_at == request["id"].as_str() {
+                        Some(crate::hooks::APPROVAL_GATE_ID)
+                    } else {
+                        seen.then_some("test::app")
+                    };
+                    let observers = target.map(|target| json!({ "id": "o_1", "target": target }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
                         "namespace": "default", "revision": revision,
@@ -423,7 +626,15 @@ impl Fake {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
-                    if request["invocation_id"].is_null() {
+                    let silent = {
+                        let data = shared.lock().unwrap();
+                        let long = data.scrubs_up_to.is_some_and(|most| {
+                            function == "secrets::form::scrub"
+                                && request["data"].to_string().len() > most
+                        });
+                        long || data.silent.contains(function)
+                    };
+                    if request["invocation_id"].is_null() || silent {
                         continue;
                     }
                     let mut reply = json!({ "type": "invocationresult",
@@ -444,6 +655,12 @@ impl Fake {
                     .is_err()
                 {
                     break;
+                }
+                if request["type"] == "invokefunction"
+                    && let Some(hello) = unsaid.take()
+                {
+                    let hello = Frame::Text(hello.to_string().into());
+                    socket.send(hello).await.unwrap();
                 }
             }
         });
@@ -478,7 +695,17 @@ impl Fake {
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
     pub(crate) async fn with_conversation() -> Self {
-        let fake = Self::new().await;
+        Self::conversation(None).await
+    }
+
+    /// [`Self::with_conversation`], where approval-gate holds every call at the
+    /// hook `point`.
+    pub(crate) async fn with_a_gate_at(point: &'static str) -> Self {
+        Self::conversation(Some(point)).await
+    }
+
+    async fn conversation(gate_at: Option<&'static str>) -> Self {
+        let fake = Self::start(gate_at).await;
         {
             let mut data = fake.data.lock().unwrap();
             data.sessions.insert(
@@ -539,6 +766,55 @@ impl Fake {
             .collect()
     }
 
+    /// The person says yes on `card`, whose call `fc_1` waits for it, and the
+    /// answer is handed over twice. The call and the card after both.
+    pub(crate) async fn allowed_twice(
+        &self,
+        card: &Entry,
+        again: Again,
+    ) -> (CallCheckpoint, Entry) {
+        let sid = &card.session_id;
+        let call = async || self.turn(sid).await.unwrap().calls["fc_1"].clone();
+        let asked = call().await.held_by;
+        // The card's call has moved on: another holds it, or it is over.
+        let released = async || {
+            until(async || {
+                let call = call().await;
+                call.held_by != asked || call.state == CallState::Done
+            })
+            .await;
+        };
+        let stored = async || {
+            let cards = ask_store::all(&self.deps).await.unwrap();
+            let mut cards = cards.into_iter();
+            cards.find(|c| c.question_id == card.question_id).unwrap()
+        };
+
+        let busy = match again {
+            Again::Queued => Some(self.deps.locks.guard(sid).await),
+            Again::Retried | Again::Restarted => None,
+        };
+        self.data.lock().unwrap().unclosed_cards = 1;
+        let yes = json!({ "session_id": sid, "question_id": card.question_id,
+            "answers": [{ "header": "Permission", "choice": "Allow once" }],
+            "by": { "channel": "chat" } });
+        let yes = ask_store::answer(&self.deps, serde_json::from_value(yes).unwrap()).await;
+        assert!(yes.is_err(), "{again:?}: {yes:?}");
+        if let Again::Restarted = again {
+            let retry = format!("ask-retry:{sid}/{}", card.question_id);
+            self.deps.ask_timers.cancel(&retry);
+            released().await;
+            assert_eq!(stored().await.state, AskState::Answering);
+            ask_store::recover(&self.deps).await.unwrap();
+        }
+        until(async || stored().await.state == AskState::Answered).await;
+        drop(busy);
+        released().await;
+        // Time for the second one, which goes on in the background.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        (call().await, stored().await)
+    }
+
     pub(crate) async fn open(&self) -> SideChatOpenResponse {
         open(
             &self.deps,
@@ -561,10 +837,47 @@ impl Fake {
         req["session_id"] = json!(session_id);
         send::handle(&self.deps, serde_json::from_value(req).unwrap()).await
     }
+
+    /// The last answer in `sid` failed and is tried again: the new turn.
+    pub(crate) async fn tried_again(&self, sid: &str) -> TurnRecord {
+        let mut failed = self.turn(sid).await.unwrap();
+        failed.status = TurnStatus::Failed;
+        self.put_turn(&failed).await;
+        let request = serde_json::from_value(json!({ "session_id": sid })).unwrap();
+        crate::accounts::retry(&self.deps, request).await.unwrap();
+        let turn = self.turn(sid).await.unwrap();
+        assert_ne!(turn.turn_id, failed.turn_id);
+        turn
+    }
+}
+
+async fn until(mut done: impl AsyncFnMut() -> bool) {
+    for _ in 0..500 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("it never happened");
 }
 
 pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
+}
+
+// Prevents: a side chat forked at a card that shows another chat's message, an
+// entry its own reads leave out: it took the whole conversation for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_does_not_fork_at_what_only_the_person_sees() {
+    let fake = Fake::with_conversation().await;
+    let card = json!({ "entry_id": "e_am_1_card", "message": assistant("a card"),
+        "origin": { "person_only": true } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.entries.get_mut(MAIN).unwrap().push(card);
+    }
+    fake.open().await;
+    assert_eq!(fake.calls_to("session::fork")[0]["entry_id"], "e_a2");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1095,6 +1408,15 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .patch_meta(MAIN, &MetaPatch::set("project_id", json!("prj_2")))
         .await
         .unwrap();
+    // And something was linked to it, while the copy still has an old link.
+    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+        fake.deps
+            .session()
+            .await
+            .patch_meta(session, &MetaPatch::set(LINKED_ITEMS_KEY, links))
+            .await
+            .unwrap();
+    }
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1106,6 +1428,7 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,
@@ -1136,6 +1459,113 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+/// Somebody links to the conversation while its side chat is being kept: the
+/// kept chat has that link too, and a second keep finds nothing to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_waits_for_a_link_that_is_being_written() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let held = crate::linked_items::hold(&fake.deps, &sid).await.unwrap();
+    let keeping = [sid.clone(), sid.clone()].map(|session_id| {
+        let deps = fake.deps.clone();
+        tokio::spawn(async move { keep(&deps, SideChatRequest { session_id }).await })
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(keeping.iter().all(|one| !one.is_finished()));
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["new"])))
+        .await
+        .unwrap();
+    drop(held);
+    let mut kept = Vec::new();
+    let mut refused = Vec::new();
+    for one in keeping {
+        match one.await.unwrap() {
+            Ok(done) => kept.push(done),
+            Err(error) => refused.push(code(&error)),
+        }
+    }
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(refused, [Some("not_side_chat".to_string())]);
+}
+
+/// The same when the conversation is gone: a second keep would take away what was
+/// linked after the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_without_its_conversation_is_kept_once() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.remove(MAIN);
+    let held = crate::linked_items::hold_own(&fake.deps, &sid).await;
+    let keeping = [sid.clone(), sid.clone()].map(|session_id| {
+        let deps = fake.deps.clone();
+        tokio::spawn(async move { keep(&deps, SideChatRequest { session_id }).await })
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(keeping.iter().all(|one| !one.is_finished()));
+    drop(held);
+    let (mut kept, mut refused) = (0, Vec::new());
+    for one in keeping {
+        match one.await.unwrap() {
+            Ok(_) => kept += 1,
+            Err(error) => refused.push(code(&error)),
+        }
+    }
+    assert_eq!(kept, 1);
+    assert_eq!(refused, [Some("not_side_chat".to_string())]);
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_of_a_sub_agent_has_the_links_of_its_root() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_root".into(),
+        meta("s_root", "Release", json!({ LINKED_ITEMS_KEY: ["new"] }), 1),
+    );
+    fake.deps
+        .session()
+        .await
+        .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_root")))
+        .await
+        .unwrap();
+    let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+        .await
+        .unwrap();
+    assert_eq!(kept.meta["metadata"][LINKED_ITEMS_KEY], json!(["new"]));
+}
+
+#[tokio::test]
+async fn a_kept_side_chat_whose_conversation_is_gone_has_no_links_rather_than_old_ones() {
+    for root_only in [true, false] {
+        let fake = Fake::with_conversation().await;
+        let sid = fake.open().await.session_id;
+        let session = fake.deps.session().await;
+        session
+            .patch_meta(&sid, &MetaPatch::set(LINKED_ITEMS_KEY, json!(["old"])))
+            .await
+            .unwrap();
+        if root_only {
+            session
+                .patch_meta(MAIN, &MetaPatch::set("parent_session_id", json!("s_gone")))
+                .await
+                .unwrap();
+        } else {
+            fake.data.lock().unwrap().sessions.remove(MAIN);
+        }
+        let kept = keep(&fake.deps, SideChatRequest { session_id: sid })
+            .await
+            .unwrap();
+        assert!(
+            kept.meta["metadata"].get(LINKED_ITEMS_KEY).is_none(),
+            "root_only: {root_only}"
+        );
+    }
 }
 
 /// The text a session gets from one read.
@@ -1594,6 +2024,26 @@ async fn words_said_in_an_ordinary_conversation_come_back_too() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_spoken_message_stays_a_spoken_one_in_an_ordinary_conversation() {
+    let fake = Fake::with_conversation().await;
+    fake.data
+        .lock()
+        .unwrap()
+        .sessions
+        .insert("s_home".into(), meta("s_home", "Home", json!({}), 0));
+    let mut said = aloud("k-0", "Refund it.");
+    said["model"] = json!("gpt-5");
+    said["provider"] = json!("openai");
+    fake.send("s_home", said).await.unwrap();
+    let metadata = fake.tried_again("s_home").await.options.metadata.unwrap();
+    assert_eq!(
+        metadata[voice::VOICE_KEY],
+        json!({ "entry_id": "e_idem_k-0" })
+    );
+    assert!(metadata.get(consult::SIDE_CHAT_CONSULTS).is_none());
+}
+
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
 
@@ -1705,6 +2155,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2032,6 +2483,17 @@ fn the_lock_fills_what_a_send_leaves_out_only_where_the_last_turn_differs() {
 }
 
 #[test]
+fn a_side_chat_is_titled_with_the_names_of_its_files() {
+    let message: MessageInput = serde_json::from_value(json!({ "role": "user", "timestamp": 1, "content": [
+                { "type": "text", "text": "read @attachment(id=\"a_1\") first" },
+                { "type": "file", "attachment_id": "a_1", "name": "plan.md", "mime": "text/markdown", "size": 1 }
+            ] }))
+    .unwrap();
+    let title = message_text(&message).and_then(|text| derive_title(&text));
+    assert_eq!(title.as_deref(), Some("read plan.md first"));
+}
+
+#[test]
 fn a_first_message_names_the_side_chat_like_the_clients_do() {
     assert_eq!(
         derive_title("  Why 5\n attempts?  ").as_deref(),
@@ -2334,4 +2796,17 @@ async fn context_items_reads_the_turn_log_and_ledger_once_while_nothing_changes(
         (3, 3),
         "working: read once, then served for a moment"
     );
+}
+
+/// Prevents: a side chat that says another chat stopped it before its first
+/// message, because its conversation was.
+#[test]
+fn a_side_chat_was_not_stopped_by_who_stopped_its_conversation() {
+    let mut parent = crate::types::turn::tests::record();
+    parent.status = TurnStatus::Cancelled;
+    parent.abort = true;
+    parent.stopped_by = Some(crate::calling_chat::Sender::session("s_2", None));
+    let seeded = seeded_record(&parent, "side");
+    assert_eq!(seeded.status, TurnStatus::Completed);
+    assert_eq!(seeded.stopped_by, None);
 }

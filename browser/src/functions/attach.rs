@@ -23,6 +23,9 @@ pub struct AttachInput {
     /// Inspection-only session; see browser::sessions::start.
     #[serde(default)]
     pub read_only: Option<bool>,
+    /// The conversation this tab belongs to; see browser::sessions::start.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
