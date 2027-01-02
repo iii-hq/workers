@@ -2,6 +2,7 @@ import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import * as React from 'react'
 import { buttonVariants as shadcnButtonVariants } from '@/components/shadcn/button'
+import { type Risky, riskAttribute } from '@/lib/risky'
 import { cn } from '@/lib/utils'
 
 /*
@@ -87,10 +88,11 @@ export interface ButtonProps
   variant?: LegacyVariant | null
   size?: LegacySize | null
   asChild?: boolean
+  risky?: Risky
 }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild, children, ...props }, ref) => {
+  ({ className, variant, size, asChild, risky, children, ...props }, ref) => {
     const render =
       asChild && React.isValidElement(children)
         ? (children as React.ReactElement<Record<string, unknown>>)
@@ -100,7 +102,10 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       ref,
       render,
       props: mergeProps<'button'>(
-        { className: cn(buttonVariants({ variant, size }), className) },
+        {
+          className: cn(buttonVariants({ variant, size }), className),
+          ...riskAttribute(risky),
+        } as React.ComponentProps<'button'>,
         props,
         {
           ...(render ? {} : { children }),

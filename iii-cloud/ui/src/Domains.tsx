@@ -122,6 +122,7 @@ function Row({
             </Button>
           ) : null}
           <Button
+            risky={false}
             variant="secondary"
             size="sm"
             aria-label={`Remove ${domain.hostname}`}

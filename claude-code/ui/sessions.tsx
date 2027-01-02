@@ -591,7 +591,7 @@ function Composer({
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={!prompt.trim() || sending}>
+        <Button risky="Sends the message to this Claude Code session, which goes on working" type="submit" size="sm" disabled={!prompt.trim() || sending}>
           {sending ? 'Sending…' : 'Send'}
         </Button>
       </span>

@@ -251,6 +251,7 @@ export function StoriesConfigForm({ value, onChange, errors, focusField }: Confi
                 <SettingsRow
                   action={
                     <Button
+                      risky={false}
                       disabled={workspaces.length <= 1}
                       onClick={() => {
                         update(

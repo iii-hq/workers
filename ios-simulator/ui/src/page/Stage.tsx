@@ -192,7 +192,7 @@ export function Stage({
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => void remove()}>
+                <DropdownMenuItem risky={false} onSelect={() => void remove()}>
                   Delete simulator
                 </DropdownMenuItem>
               </DropdownMenuContent>

@@ -103,7 +103,7 @@ export function TaskDetail({
         <Button variant="ghost" onClick={onReplace}>
           Replace
         </Button>
-        <Button variant="primary" onClick={() => setConfirming(true)}>
+        <Button risky={false} variant="primary" onClick={() => setConfirming(true)}>
           Remove
         </Button>
       </footer>

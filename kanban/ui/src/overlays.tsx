@@ -677,6 +677,7 @@ export function KanbanConfigForm({ value, onChange, errors, focusField }: Config
                 <SettingsRow
                   action={
                     <Button
+                      risky={false}
                       disabled={columns.length <= 1}
                       onClick={() => removeColumn(activeColumn)}
                       size="sm"

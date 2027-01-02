@@ -765,7 +765,7 @@ function StorageExplorer({
                   >
                     copy key
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={transfer !== null} onClick={() => void remove()}>
+                  <Button risky={false} variant="ghost" size="sm" disabled={transfer !== null} onClick={() => void remove()}>
                     <Trash2 /> delete
                   </Button>
                 </Toolbar>

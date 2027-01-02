@@ -129,7 +129,7 @@ export function SignIn({
       ) : null}
       {signOut ? (
         <div className="mcp-ui-run">
-          <Button size="sm" variant="ghost" onClick={() => void onSignOut()}>
+          <Button risky={false} size="sm" variant="ghost" onClick={() => void onSignOut()}>
             Sign out
           </Button>
         </div>

@@ -168,6 +168,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
             </button>
             {file ? (
               <IconButton
+                risky={false}
                 label="Remove file"
                 variant="ghost"
                 onClick={() => {
@@ -219,7 +220,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
                 <Copy />
               </IconButton>
               {host.chat?.compose ? (
-                <ShadcnButton variant="secondary" size="sm" onClick={sendToChat}>
+                <ShadcnButton risky={false} variant="secondary" size="sm" onClick={sendToChat}>
                   <Send />
                   Send to chat
                 </ShadcnButton>

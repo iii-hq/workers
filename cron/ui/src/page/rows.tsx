@@ -138,7 +138,11 @@ export function TaskRow({
               </ShadcnDropdownMenuItem>
             </ShadcnDropdownMenuGroup>
             <ShadcnDropdownMenuSeparator />
-            <ShadcnDropdownMenuItem variant="destructive" onClick={onRemove}>
+            <ShadcnDropdownMenuItem
+              risky="Removes this schedule; it has to be created again"
+              variant="destructive"
+              onClick={onRemove}
+            >
               <Trash2 aria-hidden />
               Remove
             </ShadcnDropdownMenuItem>

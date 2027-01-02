@@ -111,6 +111,7 @@ export function MediaPanel({
             }}
             trailing={
               <IconButton
+                risky="Deletes this screenshot or recording"
                 label="Delete"
                 onClick={(e) => {
                   e.stopPropagation()

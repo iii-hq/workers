@@ -702,6 +702,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               </Button>
             ) : null}
             <Button
+              risky="Sends your answers to the agent, which goes on with them"
               type="submit"
               variant="primary"
               size="sm"

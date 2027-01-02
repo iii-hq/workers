@@ -313,6 +313,7 @@ export function LlmRouterConfigForm(props: LlmRouterConfigFormProps) {
                   }
                   action={
                     <Button
+                      risky={false}
                       type="button"
                       variant="ghost"
                       size="sm"

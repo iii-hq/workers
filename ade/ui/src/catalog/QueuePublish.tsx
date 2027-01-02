@@ -67,7 +67,14 @@ export function QueuePublish({ host, topic }: { host: Host; topic: string }) {
       <div className="console-catalog-invoke-foot">
         {confirming ? (
           <>
-            <Button className="console-catalog-btn" variant="primary" size="sm" onClick={publish} disabled={sending}>
+            <Button
+              risky="Puts this message on the queue, for whoever reads from it"
+              className="console-catalog-btn"
+              variant="primary"
+              size="sm"
+              onClick={publish}
+              disabled={sending}
+            >
               {sending ? 'Publishing…' : 'Publish to the queue'}
             </Button>
             <Button
@@ -82,6 +89,7 @@ export function QueuePublish({ host, topic }: { host: Host; topic: string }) {
           </>
         ) : (
           <Button
+            risky={false}
             className="console-catalog-btn"
             variant="primary"
             size="sm"

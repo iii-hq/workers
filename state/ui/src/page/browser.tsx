@@ -476,6 +476,7 @@ export function StateBrowser({
                   <RefreshCw size={16} aria-hidden />
                 </IconButton>
                 <IconButton
+                  risky={false}
                   label="Delete scope"
                   onClick={() => setPendingDelete({ kind: 'scope', scope })}
                 >

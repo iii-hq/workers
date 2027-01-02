@@ -72,7 +72,7 @@ export function CredentialControl({ host, control, label, value, target, onChang
   }
   const startEdit = () => { setEditing(true); setDraft(''); setError(null) }
   const replace = <Button type="button" variant="ghost" disabled={busy} onClick={startEdit}>Replace</Button>
-  const remove = <Button type="button" variant="ghost" disabled={busy} onClick={() => onChange(undefined)}>Remove</Button>
+  const remove = <Button risky={false} type="button" variant="ghost" disabled={busy} onClick={() => onChange(undefined)}>Remove</Button>
   const row = (copy: ReactNode, buttons: ReactNode) => <div className="wa-ui-credential-row" data-field={control['data-field']} tabIndex={-1}>
     <span className="wa-ui-credential-copy">{copy}</span>
     <span className="wa-ui-credential-buttons">{buttons}</span>

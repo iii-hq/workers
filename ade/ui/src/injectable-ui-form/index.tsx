@@ -356,6 +356,7 @@ export function InjectableUiConfigForm(props: ConfigFormProps & { host: Host }) 
                 }
                 action={
                   <Button
+                    risky={false}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -471,6 +472,7 @@ function StringListEditor({
           {values.map((entry) => (
             <li className="console-ui-string-chip" key={entry}>
               <span>{entry}</span>
+              {/* lint-allow risky-control: an unsaved list */}
               <button
                 type="button"
                 onClick={() => onChange(values.filter((item) => item !== entry))}

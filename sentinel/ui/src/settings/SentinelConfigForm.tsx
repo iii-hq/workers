@@ -380,6 +380,7 @@ export function SentinelConfigForm({
                   description="Recorded errors stay."
                   control={
                     <Button
+                      risky={false}
                       size="sm"
                       variant="ghost"
                       onClick={() => {

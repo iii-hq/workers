@@ -65,7 +65,7 @@ export function CustomModelsSection({ host, models, activePath, onNotice, onChan
                 `Transcripts use ${model.name}.`)}>
               <Check /> Use for transcription
             </ShadcnButton> : null}
-            <ShadcnButton size="sm" variant="ghost" disabled={busy !== null}
+            <ShadcnButton risky={false} size="sm" variant="ghost" disabled={busy !== null}
               aria-label={`Remove saved path: ${model.name}`}
               onClick={() => run('remove-path', patchConfig(host.iii, (current) =>
                 setPath(current, CUSTOM_PATHS, savedCustomModelPaths(current).filter((path) => path !== model.path))),

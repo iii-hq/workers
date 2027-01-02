@@ -1,5 +1,5 @@
 import type * as React from 'react'
-import type { ExtensionIii, ObserveSource } from './index.js'
+import type { ExtensionIii, JsonValue, ObserveSource } from './index.js'
 
 /**
  * Container-driven narrow state: attach `ref` to the pane root; `narrow`
@@ -55,7 +55,8 @@ export declare function useCopyFlash(
 export interface WorkerLiveOptions<T> {
   iii: ExtensionIii
   /**
-   * Functions whose calls re-run `fetch`, each observed with the target
+   * Functions whose calls re-run `fetch` (calls during a read are remembered,
+   * and one read follows it), each observed with the target
    * `${handlerId}::${browserId}`. An object form carries `args` (for a
    * function that takes them) and `filters`:
    * `{ function_id: 'state::on-changed', filters: { 'input.scope': { $eq: 'orders' } } }`.
@@ -66,6 +67,26 @@ export interface WorkerLiveOptions<T> {
   pollMs?: number
   /** Tab-scoped handler id, e.g. `iii::<worker>-ui::events`; the host appends `::<browserId>`. */
   handlerId: string
+  /**
+   * Keeps the last answer in this tab's memory, so the next visit shows it at
+   * once (`fresh: false`) while it reads again. Name the read and everything
+   * its answer depends on: `['orders::list', { shop, status }]`. Reads with
+   * the same key share an answer; a changed key reads again by itself.
+   *
+   * Leave it out for secrets, sign-in links and codes, and a running
+   * sign-in's state: nothing is kept then. With it, disable what acts on the
+   * data until `fresh`.
+   */
+  remember?: readonly JsonValue[]
+  /**
+   * Puts what an event tells into `data` without a read, for events that carry
+   * the changed row. Return the new data, never `data` changed in place, or
+   * undefined whenever you are not sure (a filter, a page of a longer list,
+   * counts beside it): it is read again then. An event can be given twice and
+   * out of order (also to the answer of a read that was on its way): compare
+   * the row's own number or time.
+   */
+  onEvent?: (data: T, event: unknown) => T | undefined
 }
 export interface WorkerLive<T> {
   data: T | null
@@ -74,8 +95,18 @@ export interface WorkerLive<T> {
   /** True while updates arrive through the observers. */
   live: boolean
   refresh: () => void
+  /**
+   * True once this page has read `data` itself, under the key it has now. It
+   * stays true while it reads again, and when that read reaches nobody. False
+   * without data, while `data` comes from the tab's memory, and after an event
+   * in a background tab until it was read again: say so on the page
+   * (`loading`: updating; not `loading`: it could not be updated).
+   */
+  fresh: boolean
+  /** When `data` was read, in epoch milliseconds; null without data. */
+  readAt: number | null
 }
-/** `fetch` once, re-fetch on every observed call; without observers, re-read on tab focus. */
+/** `fetch` once, and again after observed calls, one read at a time; without observers, re-read on tab focus. */
 export declare function useWorkerLive<T>(options: WorkerLiveOptions<T>): WorkerLive<T>
 
 /** Subscribe to the console's date and clock choices. Older hosts return System. */

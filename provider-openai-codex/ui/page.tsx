@@ -269,6 +269,7 @@ function CodexProviderForm({ host }: ProviderConfigFormProps & { host: Host }) {
           </span>
           {(authenticated || expired) && !state.login && (
             <Button
+              risky="Signs iii out of this Codex account; using it again needs a new sign-in"
               type="button"
               variant="secondary"
               size="sm"

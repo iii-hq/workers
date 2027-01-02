@@ -978,6 +978,7 @@ export const WorktreeMenu = memo(function WorktreeMenu({
       >
         <List className={`${uiClasses.tree} shui-wt-menu-list`} aria-label={`Actions for ${basename(path)}`}>
           <div className={`${uiClasses.treeItem} shui-wt-row shui-wt-action`} data-tone="alert">
+            {/* lint-allow risky-control: it opens a question */}
             <button
               type="button"
               data-list-item=""

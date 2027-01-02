@@ -207,6 +207,7 @@ function PatternEditor({
                     onChange={(next) => onChange(patterns.map((p, i) => (i === index ? next : p)))}
                   />
                   <IconButton
+                    risky={false}
                     label={`Remove pattern ${index + 1}`}
                     variant="ghost"
                     onClick={() => onChange(patterns.filter((_, i) => i !== index))}
@@ -311,7 +312,7 @@ function AgentDetail({
             label="Remove this agent"
             description="Its panes show their command instead."
             control={
-              <Button size="sm" variant="ghost" onClick={onRemove}>
+              <Button risky={false} size="sm" variant="ghost" onClick={onRemove}>
                 <Trash2 aria-hidden />
                 Remove
               </Button>

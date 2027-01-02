@@ -1481,6 +1481,7 @@ export function AgentForm(ctx: FormContext) {
       {onRemove ? (
         <div className="dir-agent-danger">
           <ShadcnButton
+            risky={false}
             variant="ghost"
             size="sm"
             className="dir-delete"

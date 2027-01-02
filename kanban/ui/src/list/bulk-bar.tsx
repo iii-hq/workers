@@ -262,6 +262,7 @@ export function BulkBar({
       />
       <span aria-hidden="true" className="kb-bulk__rule" />
       <ShadcnButton
+        risky={false}
         className="kb-bulk__delete"
         disabled={busy}
         onClick={onDelete}

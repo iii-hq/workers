@@ -203,6 +203,7 @@ export function KitDetail({
       </Tabs>
       <footer className="dir-ui-kit-foot">
         <Button
+          risky={false}
           variant="ghost"
           size="sm"
           className="dir-ui-kit-danger-ghost"

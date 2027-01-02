@@ -309,7 +309,7 @@ export function CommitView({
               <span className="shui-repo-publish-title">Not on GitHub yet</span>
               <span className="shui-repo-publish-detail">Publish it to back it up and share it.</span>
             </span>
-            <Button type="button" variant="secondary" size="sm" onClick={() => root && setSetup({ root, start: 'publish' })}>
+            <Button risky={false} type="button" variant="secondary" size="sm" onClick={() => root && setSetup({ root, start: 'publish' })}>
               Publish
             </Button>
             <IconButton

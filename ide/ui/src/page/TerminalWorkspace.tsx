@@ -290,6 +290,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
             <Tooltip>
               <TooltipTrigger
                 render={
+                  // lint-allow risky-control: only the pane goes, nothing is stopped
                   <button
                     type="button"
                     className="shui-terminal-action"

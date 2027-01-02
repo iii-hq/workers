@@ -95,6 +95,7 @@ export function ServerList({
               )}
               action={
                 <Button
+                  risky={false}
                   variant="secondary"
                   size="sm"
                   aria-label={`Remove rules for ${orphan.server}`}

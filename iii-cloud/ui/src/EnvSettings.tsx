@@ -366,6 +366,7 @@ export function EnvSettings({ host, status, narrow, paneKey, envId, go }: EnvTab
           <span className="iii-cloud-desc">{`${and(r.required_by)} reads it, so it can't be deleted`}</span>
         ) : null}
         <Button
+          risky={false}
           variant="destructive"
           disabled={r.required_by.length > 0}
           onClick={() =>

@@ -95,6 +95,7 @@ export function EnvRowsEditor({
             disabled={disabled}
           />
           <IconButton
+            risky={false}
             variant="ghost"
             label={`remove env row ${index + 1}`}
             onClick={() => onChange(rows.filter((_, i) => i !== index))}

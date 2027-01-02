@@ -146,7 +146,7 @@ function PemValueControl({
               Replace
             </Button>
             {upload}
-            <Button type="button" variant="ghost" size="sm" onClick={() => onChange(undefined)}>
+            <Button risky={false} type="button" variant="ghost" size="sm" onClick={() => onChange(undefined)}>
               Remove
             </Button>
           </span>

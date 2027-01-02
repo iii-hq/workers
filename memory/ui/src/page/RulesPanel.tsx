@@ -115,6 +115,7 @@ function RuleEditor({
           {confirmDelete ? (
             <>
               <Button
+                risky="Deletes this rule and its text"
                 variant="ghost"
                 size="sm"
                 disabled={busy}
@@ -141,6 +142,7 @@ function RuleEditor({
             </>
           ) : (
             <Button
+              risky={false}
               variant="ghost"
               size="icon"
               disabled={busy}

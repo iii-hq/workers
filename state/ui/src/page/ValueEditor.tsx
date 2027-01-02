@@ -257,7 +257,7 @@ export function ValueEditor({
             {saving ? 'saving…' : 'save'}
           </Button>
           {onRequestDelete ? (
-            <IconButton label="Delete key" onClick={onRequestDelete}>
+            <IconButton risky={false} label="Delete key" onClick={onRequestDelete}>
               <Trash2 size={16} aria-hidden />
             </IconButton>
           ) : null}

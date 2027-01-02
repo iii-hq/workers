@@ -162,6 +162,7 @@ export function ModelsSection({
                   ) : null}
                   {m.installed ? (
                     <ShadcnButton
+                      risky={false}
                       variant="ghost"
                       size="sm"
                       className="voice-model-remove"

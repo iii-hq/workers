@@ -1,5 +1,5 @@
 import { formatDuration, formatRelative } from '@iii-dev/console-ui/format'
-import { z } from 'zod'
+import * as z from 'zod'
 import { formatTokenCount } from './format'
 import {
   type DagCounts,

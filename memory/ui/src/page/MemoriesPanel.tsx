@@ -190,6 +190,7 @@ function FactRow({
           <Pencil size={16} aria-hidden />
         </Button>
         <Button
+          risky="Takes this memory out of what agents recall"
           variant="icon"
           size="icon"
           onClick={() => onDelete(memory)}

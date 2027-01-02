@@ -278,7 +278,13 @@ export function ImageResizeView({
               {source ? 'Choose another' : 'Choose an image'}
             </Button>
             {source ? (
-              <Button variant="secondary" size="sm" data-settings-narrow-action="" onClick={handlers.onRemove}>
+              <Button
+                risky={false}
+                variant="secondary"
+                size="sm"
+                data-settings-narrow-action=""
+                onClick={handlers.onRemove}
+              >
                 <Trash2 />
                 Remove
               </Button>

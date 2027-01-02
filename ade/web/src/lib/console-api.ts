@@ -14,6 +14,7 @@ import tokenNames from '@iii-dev/console-ui/token-names'
 import sharedUiClasses from '@iii-dev/console-ui/ui-classes'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
+import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
 import {
   Avatar as ShadcnAvatar,
@@ -161,6 +162,7 @@ import { Input } from '@/components/ui/Input'
 import { Kbd } from '@/components/ui/Kbd'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { List, ListGroup, ListGroupLabel, ListItem } from '@/components/ui/List'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { MarkdownPreview } from '@/components/ui/MarkdownPreview'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
@@ -171,6 +173,7 @@ import {
   PageShell,
   PageSidebar,
 } from '@/components/ui/PageChrome'
+import { Pressable } from '@/components/ui/Pressable'
 import { RawValueInput } from '@/components/ui/RawValueInput'
 import { SearchField } from '@/components/ui/SearchField'
 import { Select } from '@/components/ui/Select'
@@ -183,8 +186,6 @@ import {
 } from '@/components/ui/Settings'
 import { SettingsDeck } from '@/components/ui/SettingsDeck'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { LiveBadge } from '@/components/ui/LiveBadge'
-import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
@@ -301,6 +302,7 @@ export const components: ConsoleApi['components'] = {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Pressable,
   RawValueInput,
   Select,
   SegmentedControl,
