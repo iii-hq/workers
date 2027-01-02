@@ -194,3 +194,52 @@ it('reads the functions for a new schedule only, and follows them while it is op
   }
   expect(observed.size).toBe(0)
 })
+
+it('releases the schedule it was asked for, and only that, when the page is left while it is sent', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const node = document.createElement('div')
+  const root = createRoot(node)
+  let answer!: (sent: unknown) => void
+  const held = (function_call_id: string, turn_id: string, args: unknown) => ({
+    function_call_id, turn_id, session_id: 's1', function_id: 'harness::observe', arguments_excerpt: args,
+  })
+  const call = vi.fn(async (id: string, _payload?: unknown): Promise<unknown> => {
+    if (id === 'harness::send') return new Promise((done) => { answer = done })
+    if (id === 'engine::functions::list') {
+      return { functions: [{ function_id: 'approval::list-pending' }, { function_id: 'approval::resolve' }] }
+    }
+    if (id === 'approval::list-pending') return { pending: [
+      held('asked', 't1', { function_id: 'cron::on-tick' }),
+      held('another-turn', 't2', { function_id: 'cron::on-tick' }),
+      held('with-a-target', 't1', { function_id: 'cron::on-tick', target: { function_id: 'shell::exec' } }),
+    ] }
+    if (id === 'harness::status') return { turn_id: 't1', status: 'running' }
+    return {}
+  })
+  const selectConversation = vi.fn()
+  const host = {
+    chat: { composerModel: () => 'test', selectConversation },
+    iii: { browserId: 'test', call, on: () => () => {}, observe: () => () => {} },
+  } as unknown as Host
+  const resolved = () => call.mock.calls.filter(([id]) => id === 'approval::resolve').map(([, payload]) => payload)
+  try {
+    await act(() => root.render(<CronSchedulesPage host={host} />))
+    const idea = Array.from(node.querySelectorAll('button')).find((b) => b.textContent === 'Check the build hourly')!
+    await act(() => idea.click())
+    await act(() => {
+      node.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(answer).toBeDefined()
+    expect(resolved()).toEqual([])
+    await act(() => root.render(null))
+    await act(async () => answer({ session_id: 's1', turn_id: 't1' }))
+    await vi.waitFor(() => expect(resolved()).toEqual([
+      { session_id: 's1', function_call_id: 'asked', decision: 'allow' },
+    ]))
+    // The page is gone: it opens no chat behind somebody's back.
+    expect(selectConversation).not.toHaveBeenCalled()
+  } finally {
+    await act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})

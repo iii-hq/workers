@@ -165,6 +165,9 @@ export function CronSchedulesPage({
   const awaitedSession = useRef<{ title: string; since: number } | null>(null)
 
   const sendRequest = useRef(0)
+  /** The send somebody pressed last. Unlike `sendRequest` it stays when the page
+      is left: what its button started goes on, as the chat it opens does. */
+  const pressed = useRef(0)
   const focusFrame = useRef(0)
   const focusNextFrame = useCallback((fn: () => void) => {
     window.cancelAnimationFrame(focusFrame.current)
@@ -370,6 +373,7 @@ export function CronSchedulesPage({
     if (!taskRequest || sending || !canReplace) return
     setFollowing(null)
     const request = ++sendRequest.current
+    pressed.current = request
     const replacing = replacementTask
     setSending(true)
     setFeedback(null)
@@ -394,7 +398,7 @@ export function CronSchedulesPage({
           instruction,
           model,
         })
-        void releaseScheduleCalls(host, sent, {})
+        if (request === pressed.current) void releaseScheduleCalls(host, sent, {})
         // Usually the observer got there first; this covers a session-manager
         // that does not host session::on-created.
         if (request !== sendRequest.current) return
@@ -427,6 +431,7 @@ export function CronSchedulesPage({
   const sendManualTask = async (spec: ManualTaskSpec) => {
     setFollowing(null)
     const request = ++sendRequest.current
+    pressed.current = request
     setSending(true)
     setFeedback(null)
     try {
@@ -450,12 +455,14 @@ export function CronSchedulesPage({
         model,
         target,
       })
-      void releaseScheduleCalls(host, sent, {
-        target,
-        expression: spec.expression,
-        maxFires: spec.maxFires || undefined,
-        given,
-      })
+      if (request === pressed.current) {
+        void releaseScheduleCalls(host, sent, {
+          target,
+          expression: spec.expression,
+          maxFires: spec.maxFires || undefined,
+          given,
+        })
+      }
       if (request !== sendRequest.current) return
       awaitedSession.current = null
       openConversation(sent.sessionId)
