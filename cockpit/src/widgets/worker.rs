@@ -210,8 +210,8 @@ what the person needs to know."
             )
         };
         (page && !none && !any).then(|| {
-            "the iii app that is connected can't open a page, and the person sees nothing of this one there. Unless \
-they asked for a page, write it again with `places: [\"message\"]`."
+            "the iii app that is connected can't open a page: the person sees this one in the conversation as a card, \
+which takes no touch. Unless they asked for a page, write it again with `places: [\"message\"]`."
                 .to_string()
         })
     }
