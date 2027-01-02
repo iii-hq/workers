@@ -26,7 +26,3 @@ type Defaults = {
   skip_git_repo_check: Bool?,
   ..
 }
-
-/// A turn that the last process did not bring to its end is over.
-fn settle_left() { agent-base::settle({ agent: AGENT, before: now() }) ?> { Ok(_) => {}, Err(e) => log.warn("the turns that were left could not be settled", { error: e.message }) } }
-fn start() { spawn settle_left() }

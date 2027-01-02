@@ -20,9 +20,12 @@ What differs:
 - When the worker that runs the CLI goes away, the turn ends with an error after half a minute of silence.
 - The record of a turn is saved before its session is free for the next one.
 - The REST API is asked over HTTP/1.1, and a redirect is not followed: it is a failure with its status.
-- `DEVIN_HOSTS` can name the only hosts that the API may be reached at, such as `api.devin.ai`.
-- A turn that fails in a way that nobody thought of breaks off its call, and its session can stay `working`. The Rust worker
-  marks it as `error` for `devin::start`.
+- `DEVIN_HOSTS` can name the only hosts that the API may be reached at, such as `api.devin.ai`. A worker that the system holds
+  (`fx.sealed`) gets to no server without it, and there it names the port: `api.devin.ai:443`.
+- An empty `api_key` or `org_id` is `DEVIN_API_KEY` or `DEVIN_ORG_ID` of its own environment. The Rust worker stores a reference to the
+  variable, which the configuration worker fills from the environment of the engine, and that is closed to a worker that the system holds.
+- A turn can be stopped, and keeps its place in the session, also while another process takes over from the worker. When the worker
+  that runs it is gone, its session is an `error` and no longer `working`.
 
 What is NOT there yet:
 

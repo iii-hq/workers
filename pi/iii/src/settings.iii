@@ -46,9 +46,4 @@ type TerminalSettings = {
 fn terminal_args(): String[] = config.terminal.args.or(["-a", "--use-theme", "dark"])
 fn thinking_word(t: Thinking): String = t ?> { Off => "off", Minimal => "minimal", Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" }
 
-/// A turn that the last process did not bring to its end is over.
-fn settle_left() { agent-base::settle({ agent: AGENT, before: now() }) ?> { Ok(_) => {}, Err(e) => log.warn("the turns that were left could not be settled", { error: e.message }) } }
-fn start() {
-  prepare_soon()
-  spawn settle_left()
-}
+fn start() { prepare_soon() }

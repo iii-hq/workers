@@ -3,10 +3,10 @@ const NO_TEXT = "message content has no text blocks"
 
 /// Devin account and CLI settings.
 config "Devin" metadata { ui_form: "devin" } {
-  /// Devin API bearer token for the cloud surface. Accepts a personal token (`apk_...`, which uses the flat v1 API) or an organization service key (`cog_...`, which uses the v3 API with `org_id` set and `base_url` pointed at v3). This is separate from the devin CLI's own login (`devin auth login`), which the CLI surface uses. Seed as `${DEVIN_API_KEY}` so the configuration worker expands it from the environment; empty disables the API surface (`devin::session::*` and `devin::api`) while the CLI surface still works if the CLI is logged in.
-  api_key: String = from_env("DEVIN_API_KEY"),
-  /// Devin organization id. Leave empty for a personal token: the session functions then use the flat v1 API (`sessions`, `session/{id}`). Set it for a service key: the session functions switch to the v3 org-scoped shape (`organizations/{org_id}/sessions`), and it becomes the required path segment for pr-review. Set `base_url` to match (v1 vs v3).
-  org_id: String = from_env("DEVIN_ORG_ID"),
+  /// Devin API bearer token for the cloud surface. Accepts a personal token (`apk_...`, which uses the flat v1 API) or an organization service key (`cog_...`, which uses the v3 API with `org_id` set and `base_url` pointed at v3). This is separate from the devin CLI's own login (`devin auth login`), which the CLI surface uses. Empty = `DEVIN_API_KEY` of this worker's environment; without either it disables the API surface (`devin::session::*` and `devin::api`) while the CLI surface still works if the CLI is logged in.
+  api_key: String = "",
+  /// Devin organization id. Empty = `DEVIN_ORG_ID` of this worker's environment. Without either, as for a personal token, the session functions use the flat v1 API (`sessions`, `session/{id}`). Set it for a service key: the session functions switch to the v3 org-scoped shape (`organizations/{org_id}/sessions`), and it becomes the required path segment for pr-review. Set `base_url` to match (v1 vs v3).
+  org_id: String = "",
   /// Base URL for the Devin REST API. Default is the v1 endpoint, which personal tokens use; set it to `https://api.devin.ai/v3` alongside `org_id` for a service key.
   base_url: String = "https://api.devin.ai/v1",
   /// HTTP request timeout for Devin API calls, in seconds.
@@ -20,13 +20,7 @@ config "Devin" metadata { ui_form: "devin" } {
   /// Record each `devin::run` / `devin::start` turn as a `session-manager` session (prompt, streamed output, failure notice, status) so it is listed in the console. Best-effort: skipped when session-manager is not installed. Defaults on; override per turn with `session_recording`.
   session_recording: Bool = true,
 }
-/// What is stored names the variable, and never holds its secret. The configuration worker puts the value in its place.
-fn from_env(name: String): String = "$" + "{${name}:}"
-/// A value that nobody put in its place is none.
-fn filled(value: String, name: String): String = if value == from_env(name) { "" } else { value }
-fn api_key(): String = filled(config.api_key, "DEVIN_API_KEY")
-fn org(): String = filled(config.org_id, "DEVIN_ORG_ID")
-
-/// A turn that the last process did not bring to its end is over.
-fn settle_left() { agent-base::settle({ agent: AGENT, before: now() }) ?> { Ok(_) => {}, Err(e) => log.warn("the turns that were left could not be settled", { error: e.message }) } }
-fn start() { spawn settle_left() }
+/// What is stored may name a variable, as the Rust worker stores it. One that nobody put in its place is none.
+fn filled(value: String): String? = if value == "" || value.starts_with("$" + "{") { None } else { Some(value) }
+fn api_key(): String = filled(config.api_key).or(env("DEVIN_API_KEY").or(""))
+fn org(): String = filled(config.org_id).or(env("DEVIN_ORG_ID").or(""))

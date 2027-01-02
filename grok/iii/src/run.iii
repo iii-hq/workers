@@ -61,8 +61,14 @@ export fn run(
   ..
 ): RunAnswer = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, prompt, messages, model, cwd, always_approve, iii_context, timeout_ms })
 
+const BUSY = "a run is already active for this session"
+fn is_live(session: String): Bool = agent-base::running({ agent: AGENT, session }) ?> { Ok(r) => r.run != None, Err(_) => false }
+fn release(session: String, run: String) { agent-base::end({ agent: AGENT, session, run }) ?> { Ok(_) => {}, Err(e) => log.warn("the place of a turn could not be given back", { session_id: session, error: e.message }) } }
+fn stop_run(session: String): Bool = agent-base::stop({ agent: AGENT, session }) ?> { Ok(r) => r.stopped, Err(_) => false }
+
 fn turn_in(session: String, r: RunRequest): RunAnswer {
-  const run = reserve(session) ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  const begun = agent-base::begin({ agent: AGENT, session }) ?> { Ok(b) => b, Err(e) => { return { session_id: session, is_error: true, stop_reason: "error", result: e.message } } }
+  const run = begun.run ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
   using place = run then release(session, place)
   const prompt = agent-base::prompt({ asks: "grok::run", prompt: r.prompt, messages: r.messages, no_text: "grok::run message content has no text blocks", empty_lines: true }) ?> { Ok(p) => p, Err(e) => { return { session_id: session, is_error: true, result: e.message } } }
   // Without it the next turn would begin a new thread over the old record, so the turn fails and what is stored stays.
@@ -102,7 +108,7 @@ fn follow(said: Stream<Said>, mut record: SessionRecord): Turned {
   while true {
     const s = said.next() ?> { Ok(Some(s)) => s, _ => break }
     s ?> {
-      Line { text } if !unreadable && !is_stopped(session) && text.trim() != "" => {
+      Line { text } if !unreadable && text.trim() != "" => {
         const raw = text.json() ?> {
           Some(v) => v
           None => {
@@ -121,8 +127,8 @@ fn follow(said: Stream<Said>, mut record: SessionRecord): Turned {
         for f in frames { tell_agent(session, f) }
       }
       Broken { text } => { unreadable = true }
-      Ended { well, how, errors } => {
-        if is_stopped(session) { return Turned { ..t, result: "", stop_reason: "aborted", is_error: false } }
+      Ended { well, how, errors, stopped } => {
+        if stopped { return Turned { ..t, result: "", stop_reason: "aborted", is_error: false } }
         if unreadable { return Turned { ..t, result: "stdout read error: stream did not contain valid UTF-8", stop_reason: "error", is_error: true } }
         return judged(t, well, how, errors)
       }
@@ -199,7 +205,7 @@ test "what Grok writes becomes the turn and its record" {
   const lines = ["no json", "", "{\"type\":\"text\",\"data\":\"done\"}", "{\"type\":\"end\",\"sessionId\":\"th-1\"}"]
   let record = SessionRecord { session_id: "s", grok_thread_id: Some(None), cwd: "", model: "m", status: Working, turns: 0, updated_at_ms: 0 }
   // It ends with 3, which is a failure, and what it said stays.
-  const t = follow(these(lines.map(text => Line { text }).concat([Ended { well: false, code: 3, how: "exit status: 3", lost: false, errors: "" }])), mut record)
+  const t = follow(these(lines.map(text => Line { text }).concat([Ended { well: false, code: 3, how: "exit status: 3", lost: false, stopped: false, errors: "" }])), mut record)
   expect t.result == "done" && t.is_error && t.stop_reason == "error" && record.grok_thread_id == Some(Some("th-1"))
   expect judged(new_turn("m"), false, "signal: 9 (SIGKILL)", "x").result == "grok exited with signal: 9 (SIGKILL)"
   expect judged(Turned { ..new_turn("m"), is_error: true }, false, "exit status: 1", "no login").result == "no login"

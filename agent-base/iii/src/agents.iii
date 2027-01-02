@@ -58,12 +58,6 @@ export fn fail(agent: String, session: String): { failed: Bool } execution { uno
   save(agent, session, record.and("status", "error").and("updated_at_ms", now()))?
   return { failed: true }
 }
-/// For an agent that starts: a turn that its last process left `working` before then is an `error`, as nobody goes on with it.
-export fn settle(agent: String, before: Int): { failed: Int } execution { unobservable } throws AgentError {
-  const left = list(agent)?.filter(r => r.get("status") == Some("working") && r.int_at("updated_at_ms").or(0) < before).map(r => r.text_at("session_id")).compact()
-  for session in left { fail(agent, session)? }
-  return { failed: left.len() }
-}
 
 test "the prompt" {
   const first = Message { role: "user", content: [{ type: "text", text: "first" }, "no block", { type: "text", text: "" }] }
@@ -83,11 +77,4 @@ test "the record of a session" {
   expect fail("x", "s")?.failed && !fail("x", "s")?.failed && !fail("x", "other")?.failed
   const r = load("x", "s")?
   expect r.text_at("status") == Some("error") && r.int_at("turns") == Some(1) && list("x")?.len() == 1 && list("y")?.is_empty()
-}
-test "what the last process left" {
-  save("z", "old", { session_id: "old", status: "working", updated_at_ms: 5 })?
-  save("z", "new", { session_id: "new", status: "working", updated_at_ms: 9 })?
-  save("z", "done", { session_id: "done", status: "done", updated_at_ms: 5 })?
-  expect settle("z", 9)?.failed == 1 && settle("z", 9)?.failed == 0
-  expect load("z", "old")?.text_at("status") == Some("error") && load("z", "new")?.text_at("status") == Some("working") && load("z", "done")?.text_at("status") == Some("done")
 }

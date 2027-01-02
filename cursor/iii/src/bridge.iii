@@ -1,5 +1,5 @@
 /// The bridge program is on this machine, at a port that it chooses: see `loopback_url`.
-resource Loopback = web("http://127.0.0.1:*, http://localhost:*, http://[::1]:*")
+resource Loopback = web(env "CURSOR_BRIDGE_HOSTS", "http://127.0.0.1:*, http://localhost:*, http://[::1]:*")
 
 // `cursor-sdk-bridge`: a program that says where it listens on this machine, and takes Connect calls there as JSON.
 
