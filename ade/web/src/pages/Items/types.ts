@@ -111,6 +111,8 @@ export type ProblemCode =
   | 'offline'
   /** The text says something else by now: nothing was written over it. */
   | 'changed'
+  /** A click alone isn't enough for it: nothing was sent. */
+  | 'needs_approval'
   /** The worker says why it failed, but not whether anything was done. */
   | 'unclear'
 

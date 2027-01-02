@@ -18,6 +18,7 @@ const CODES: readonly ProblemCode[] = [
   'merge_unknown',
   'offline',
   'changed',
+  'needs_approval',
   'unclear',
 ]
 

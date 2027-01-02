@@ -183,7 +183,9 @@ export function ActionDialog({
             </FormDialogDescription>
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
-            <Fact name="Repository">{item.scope}</Fact>
+            <Fact name={item.provider === 'jira' ? 'Project' : 'Repository'}>
+              {item.scope}
+            </Fact>
             {item.branch ? (
               <>
                 <Fact name="Commit">

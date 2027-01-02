@@ -22,6 +22,17 @@ it('knows a text that somebody else has changed for a refusal', () => {
   expect(problemOf(new Error(said)).message).toBe(said)
 })
 
+it('says what a click alone may not do in the worker’s words, as a refusal', () => {
+  const error = new Error(
+    'needs_approval: It names a bot. Nothing was changed.',
+  )
+  expect(problemOf(error)).toEqual({
+    code: 'needs_approval',
+    message: 'It names a bot. Nothing was changed.',
+  })
+  expect(gotNoAnswer(error)).toBe(false)
+})
+
 it('takes no code out of the middle of a sentence', () => {
   const message = 'The branch was not_found in this list'
   expect(problemOf(new Error(message))).toEqual({
