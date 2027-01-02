@@ -10,7 +10,7 @@ scripts:
   build: iiic build .
   start: ./build/provider-claude-code
 dependencies:
-  state: "latest"
   llm-router: "latest"
+  provider-base: "latest"
   # shell::program runs claude and reads its files.
   ide: "latest"

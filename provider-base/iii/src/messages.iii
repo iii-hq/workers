@@ -129,7 +129,7 @@ fn system_of(prompt: String, ways: ClaudeWays): Json? {
   if all.is_empty() { return None }
   const marked = ways.keeps != None && ways.first.or("").len() + prompt.len() >= WORTH_KEEPING
   if marked { all[all.len() - 1].cache_control = Some(mark(None)) }
-  return Some(if all.len() == 1 && !marked { all[0].text } else { all })
+  return Some(if ways.first == None && !marked { all[0].text } else { all })
 }
 /// One in sections, with a mark at each boundary, two at most: Anthropic takes four, and the functions and the conversation
 /// have one each. Whether it is long enough Anthropic finds itself, with the functions in front of it.
@@ -209,7 +209,6 @@ fn on_block(mut a: Answering, index: Int?, b: Json): Frame[] {
   return [kind ?> { IsText => TextStart { partial }, IsCall => CallStart { partial }, _ => ThinkingStart { partial } }]
 }
 fn close_block(mut a: Answering, k: Int): Frame[] {
-  a.parts[k].closed = true
   a.open = Some(k)
   return close_part(mut a)
 }

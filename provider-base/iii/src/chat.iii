@@ -38,15 +38,17 @@ type Dialect = {
   name: String?,
   /// What only Messages has.
   claude: ClaudeWays?,
-  /// A function that gives another key when this one is refused, for a sign-in that ends. It takes `refused` and gives a `Renewed`.
-  renew: String?,
+  /// How to get another key when this one is refused, for a sign-in that ends.
+  renew: Renewal?,
   /// A function that hears each request with the name of its conversation, for who looks into them.
   watched_by: String?,
 }
-/// `code`: the word of the service, or its status. `reasoned`: its own words follow.
+/// `code`: the word of the service, or its status, or the kind of the error. `reasoned`: its own words follow.
 type Explained = { code: String, why: String, reasoned: Bool = false }
+/// `by`: a function that takes the `account` and the key that was `refused`, and gives a `Renewed`.
+type Renewal = { by: String, account: String = "" }
 /// Another key, or `why` there is none. Without both the refusal stands.
-export type Renewed = { key: Secret?, why: String? }
+export type Renewed = { key: Secret?, why: String?, kind: ErrorKind? }
 enum Speech { Completions "chat_completions", Responses "responses", Messages "messages" }
 /// What a service makes of a reply that has to be JSON: it keeps to a schema, it takes the schema as llama.cpp does, or it only promises some object.
 enum JsonMode { Schema "schema", PlainSchema "plain_schema", Object "object" }
@@ -227,8 +229,8 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
       Body { text } => {
         if limit == None && goes_without_priority(mut a, refused.or(0), text, d) { return relay(run, mut a, Call { ..c, body: without(without(c.body, "service_tier"), "speed"), betas: c.betas.filter(b => Some(b) != d.claude.then(w => w.fast_beta)) }, d) }
         if refused == Some(401) && !c.renewed {
-          const other = d.renew.then(id => renewed(id, c.to.key)).or({})
-          other.why ?> { Some(why) => { return Some(broke(a, AuthExpired, why)) }, None => {} }
+          const other = d.renew.map(r => renewed(r, c.to.key)).or({})
+          other.why ?> { Some(why) => { a.native_stop = None; return Some(broke(a, other.kind.or(AuthExpired), why)) }, None => {} }
           other.key ?> { Some(key) => { a.native_stop = None; return relay(run, mut a, Call { ..c, to: { ..c.to, key }, renewed: true }, d) }, None => {} }
         }
         const shorter = if d.holds_back { shorter_after(c, refused.or(0), text, mut a) } else { None }
@@ -241,7 +243,8 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         if limit != None { return Some(broke(a, RateLimited, used_up(a, d, text), limit)) }
         // A gateway can answer with a whole page.
         const why = if text == "" { "${a.provider} http ${status}" } else if text.len() > 2000 { "${text.take(2000)}…" } else { text }
-        const explained = d.explains.find(x => Some(x.code) == code || Some(x.code) == refused.map(s => "${s}"))
+        const named: Json = kind
+        const explained = d.explains.find(x => [code, refused.map(s => "${s}"), named.string()].contains(Some(x.code)))
         [limit_reached(a, d, refused.or(0), text).or(broke(a, kind, explained.map(x => if x.reasoned { "${x.why}${reason_in(text)}" } else { x.why }).or(why)))]
       }
       Silence { ms } => if ms >= silence() && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [Ping] }

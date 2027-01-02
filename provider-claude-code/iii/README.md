@@ -4,7 +4,7 @@ The Messages API half is whole: models, streaming, token counting, the router an
 
 ## What is there
 
-- `provider::claude-code::*`, with the sign-in from the vault, from `~/.claude/.credentials.json` or from the macOS Keychain.
+- `provider::claude-code::*`, on `provider-base`, which speaks Anthropic's Messages for it. Only what is Claude Code's own is here: the sign-in, how a call has to look, the models and how they think. The sign-in comes from the accounts of `tmux`, or else from the vault, from `~/.claude/.credentials.json` or from the macOS Keychain.
 - `claude-code::harness::models` and `::commands`, `claude-code::terminal::needs`, `claude-code::inbox::get` and `::set`. The worker offers them when it starts, and not when `harness.enabled` is false.
 - Starting, listing, stopping and forgetting the background sessions of Claude Code (`claude --bg`), for the parts that are missing. No function uses it yet.
 
@@ -19,9 +19,9 @@ The Messages API half is whole: models, streaming, token counting, the router an
 
 - The settings are in the configuration `provider-claude-code`, under `harness`. The original reads them from its `config.yaml`.
 - Claude Code runs, and its files are read and written, where the `shell` functions are.
-- A count that fails has the code `provider/not_counted`, and a router that fails `provider/router_failed`.
-- No pings go to the router while the sign-in is asked for. No redirect is followed. The debug log of the timings is not there.
+- A count that fails has the code `provider/not_counted`. No pings go to the router while the sign-in is asked for.
+- `refresh_models` also says how the look at the list went, in `discovery`. A conversation with nothing left to send is refused here, and not by Anthropic.
 - `inbox::set` gives up on a settings file that is larger than one environment variable may be, and says that it could not be written. Nothing is changed then.
 - The start of a skill or a command, 64 KiB, is read for its description, and not the whole file.
 
-Checked and tested with its own tests. The shell scripts ran on Linux. Nothing ran with an engine, a real Claude Code or Anthropic.
+The provider is compared with the Rust worker by random calls on two engines, in `provider-base/iii/tests/rust/tests/messages.rs`. The harness has its own tests only: nothing ran with a real Claude Code or Anthropic.

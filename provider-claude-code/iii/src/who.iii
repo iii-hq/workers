@@ -1,0 +1,33 @@
+// Who is signed in, from what Claude Code itself keeps.
+
+/// Read who the Claude Code sign-in belongs to (email, organization, plan) from Claude Code's local config. Never returns tokens.
+export fn auth_status as "auth::status"(): {
+  /// Claude Code holds a claude.ai sign-in (its config names an account).
+  signed_in: Bool,
+  email: String?,
+  organization: String?,
+  /// `team`, `enterprise`, `max` or `pro`, as `/status` names the account.
+  plan: String?,
+} metadata { internal: true } {
+  const h = host() ?> { Ok(h) => h, Err(_) => { return { signed_in: false } } }
+  const folder = if h.claude_dir != "" { h.claude_dir } else { h.home }
+  const text = read_text("${folder}/.claude.json") ?> { Ok(t) => t, Err(_) => { return { signed_in: false } } }
+  return status_in(json_in(text).or(null))
+}
+type SignedIn = { signed_in: Bool, email: String?, organization: String?, plan: String? }
+fn status_in(root: Json): SignedIn {
+  const a = root.get("oauthAccount") ?> { Some(a) => a, None => { return { signed_in: false } } }
+  const email = cut(a, "emailAddress")
+  return { signed_in: email != None || cut(a, "accountUuid") != None, email, organization: cut(a, "organizationName"), plan: plan_of(a) }
+}
+fn cut(v: Json, key: String): String? = words(v, key).map(t => t.trim()).filter(t => t != "")
+fn plan_of(a: Json): String? {
+  const kind = cut(a, "organizationType").or("")
+  const tier = cut(a, "userRateLimitTier") ?> { Some(t) => t, None => cut(a, "organizationRateLimitTier").or("") }
+  return ["enterprise", "team", "max", "pro"].find(p => kind.contains(p)) ?> { Some(p) => Some(p), None => ["max", "pro"].find(p => tier.contains(p)) }
+}
+test "who is signed in" {
+  expect status_in({ oauthAccount: { emailAddress: " a@b.example ", organizationName: "O", organizationType: "claude_team", userRateLimitTier: "x_max_5x" } }) == { signed_in: true, email: Some("a@b.example"), organization: Some("O"), plan: Some("team") }
+  expect status_in({ oauthAccount: { accountUuid: "u", organizationRateLimitTier: "default_max_5x" } }) == { signed_in: true, plan: Some("max") }
+  expect status_in(null) == { signed_in: false }
+}

@@ -144,6 +144,16 @@ fn as_credential(t: AccountToken): Json {
   const ends: Json? = t.expires_at_ms.map(ms => ms / 1000)
   return c.and_some("expires_at", ends)
 }
+/// What a call is signed with. `account`: whose it is, when `tmux` gave it.
+type SignIn = { key: String, account: String? }
+fn signed_in(requested: String?): SignIn throws CredentialError {
+  const c = credential_for(requested)
+  const cred = c.cred ?> { Some(cred) => cred, None => throw NoCredential { wrong: { kind: Permanent, why: NOT_CONFIGURED } } }
+  if c.token == None && expired(cred) { throw NoCredential { wrong: { kind: AuthExpired, why: SIGN_IN_EXPIRED } } }
+  if is_api_key(cred) { throw NoCredential { wrong: { kind: Permanent, why: API_KEY_REJECTED } } }
+  const key = access_token(cred) ?> { Some(t) => t, None => throw NoCredential { wrong: { kind: Permanent, why: NOT_CONFIGURED } } }
+  return { key, account: c.token.map(t => t.account) }
+}
 /// After a 401: another token than the refused one, or None when there is only that, and the 401 stands.
 fn ask_again(refused: AccountToken): AccountToken? throws CredentialError {
   drop_token(refused.account)

@@ -104,6 +104,7 @@ fn broke(a: Answering, kind: ErrorKind, message: String, details: ErrorDetails? 
 fn close_part(mut a: Answering): Frame[] {
   const k = a.open ?> { Some(k) => k, None => { return [] } }
   a.open = None
+  a.parts[k].closed = true
   a.parts[k].pieces = [a.parts[k].pieces.join("")]
   const partial = said(a)
   return [a.parts[k].kind ?> { IsText => TextEnd { partial }, IsThought | IsHidden => ThinkingEnd { partial }, IsCall => CallEnd { partial } }]
@@ -115,7 +116,9 @@ fn open_part(mut a: Answering, kind: PartKind, index: Int, id: String? = None, n
   const ended = close_part(mut a)
   const before = if kind == IsCall { a.parts.find_index(p => p.kind == kind && p.index == index) } else { None }
   if before == None { a.parts.push({ kind, index, pieces: [], id: id.or(""), name: inside(name.or("")) }) }
-  a.open = Some(before.or(a.parts.len() - 1))
+  const k = before.or(a.parts.len() - 1)
+  a.parts[k].closed = false
+  a.open = Some(k)
   const partial = said(a)
   return ended.concat([kind ?> { IsText => TextStart { partial }, IsThought | IsHidden => ThinkingStart { partial }, IsCall => CallStart { partial } }])
 }
@@ -246,8 +249,7 @@ fn at_the_end(a: Answering, tail: String, d: Dialect): Frame {
 fn cut_short(a: Answering, tail: String): String? {
   if a.finished { return None }
   if tail != "" { return Some("the body ended inside an event frame (${tail.len()} undecoded bytes) [phase=sse-decode reason=partial_frame]") }
-  const open_call = a.open.map(k => a.parts[k].kind == IsCall).or(false)
-  if open_call || a.parts.any(p => p.kind == IsCall && is_unfinished(p.pieces.join(""))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
+  if a.parts.any(p => p.kind == IsCall && (!p.closed || is_unfinished(p.pieces.join("")))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
   if a.parts.is_empty() { return Some("the body ended before any output [phase=sse-decode reason=empty]") }
   if a.in_events { return Some("the body ended before its last event [phase=sse-decode reason=no_completion]") }
   return None

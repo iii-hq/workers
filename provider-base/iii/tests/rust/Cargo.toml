@@ -19,6 +19,8 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+real-anthropic = { package = "provider-anthropic", path = "../../../../provider-anthropic" }
+real-claude-code = { package = "provider-claude-code", path = "../../../../provider-claude-code" }
 futures = "0.3"
 parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false }

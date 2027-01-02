@@ -15,6 +15,9 @@ pub mod register {
         let program = repo.join(worker).join("iii/build").join(worker);
         let mut command = Command::new(&program);
         command.env("III_URL", url).stdin(Stdio::null());
+        if let Ok(dir) = std::env::var("III_PROVIDER_CAPTURE_TEST") {
+            command.env("PROVIDER_ANTHROPIC_CAPTURE_DIR", dir);
+        }
         // Nothing of a test leaves this machine.
         command.env("HTTP_CLIENT_REACHES", "127.0.0.1");
         for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {

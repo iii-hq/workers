@@ -87,6 +87,8 @@ type Access = {
   key_header: String?,
   /// The header that takes the key in the place of `authorization`. A sign-in goes in `authorization` all the same.
   key_in: String?,
+  /// The provider signs in itself, and what the router has for it is no key.
+  signs_in: Bool = false,
 }
 enum Credential by "type" {
   ApiKey "api_key" { key: String, .. }
@@ -101,13 +103,14 @@ fn resolved(provider: String, begin_discovery: Bool? = None): Resolved throws Re
 }
 /// What the router says counts more than what the provider brings itself, which is `own`.
 fn access_from(r: Resolved, own: Access): Access {
-  const key = r.credential ?> {
+  const given = r.credential.filter(_ => !own.signs_in)
+  const key = given ?> {
     Some(ApiKey { key }) => key
     Some(Oauth { access_token }) => access_token
     // No other key takes the place of a secret that somebody named and that is not there.
-    None => if r.credential_source == Some("secret") { "" } else { "${own.key}" }
+    None => if r.credential_source == Some("secret") && !own.signs_in { "" } else { "${own.key}" }
   }
-  const signed_in = r.credential ?> { Some(Oauth) => true, _ => false }
+  const signed_in = given ?> { Some(Oauth) => true, _ => false }
   const url = r.api_url.map(u => u.trim()).filter(u => u != "")
   return { ..own, key_in: own.key_in.filter(_ => !signed_in), url: url.map(u => whole_url(u, own.url)).or(own.url), key: Secret(key.trim()), max_tokens: if r.max_tokens == None { own.max_tokens } else { r.max_tokens } }
 }
@@ -134,20 +137,20 @@ export fn send(
   /// Refuse when the service is not on this machine.
   local_only: Bool = false,
   /// As in `Dialect`.
-  renew: String?,
+  renew: Renewal?,
 ): Sent? execution { unobservable } throws Refusal {
   const a = access_to(provider, own)
   return if can_ask(a) { Some(sent(a, route, body, form, headers, timeout_ms, local_only, renew)) } else { None }
 }
-fn renewed(function_id: String, refused: Secret): Renewed = call(function_id, { refused }) ?> { Ok(v) => v.read<Renewed>().or({}), Err(e) => { why: Some(e.message) } }
+fn renewed(r: Renewal, refused: Secret): Renewed = call(r.by, { account: r.account, refused }) ?> { Ok(v) => v.read<Renewed>().or({}), Err(e) => { why: Some(e.message) } }
 /// `json`: the answer when it is JSON, and otherwise it is in `text`.
 type Sent = { status: Int, json: Json?, text: String? }
 fn in_short(s: Sent): String = s.text.or(s.json.map(j => j.text()).or("")).chars().take(300).join("")
-fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false, renew: String? = None): Sent throws Refusal {
+fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false, renew: Renewal? = None): Sent throws Refusal {
   const url = route_of(a.url, route)
   const all = headers_with(a, headers).filter(h => form == None || h.name != "content-type")
   const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only }) ?> { Ok(s) => s, Err(e) if e.code == "http-client/not_local" => throw NotLocal, Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
-  const other = (if said.status == 401 { renew } else { None }).then(id => renewed(id, a.key)).then(r => r.key)
+  const other = (if said.status == 401 { renew } else { None }).then(r => renewed(r, a.key).key)
   other ?> { Some(key) => { return sent({ ..a, key }, route, body, form, headers, timeout_ms, local_only) }, None => {} }
   const json = json_of(said.body)
   return { status: said.status, json, text: if json == None { Some(said.body) } else { None } }

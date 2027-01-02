@@ -1,0 +1,149 @@
+// Claude Code behind the router: Anthropic's Messages with the sign-in of a subscription. `provider-base` speaks with it, and
+// what is Claude Code's own is here: whose sign-in, how it has to look, and how its models think.
+
+import { chat, join, stop, refuse, known, count_messages, ChatRequest, Access, Declaration, Dialect, ClaudeWays, Keeping, Renewal, Renewed, Explained, Known, Level, Message, Callable, ErrorKind } from provider-base
+
+const DEFAULT_API_URL = "https://api.anthropic.com/v1/messages"
+const DEFAULT_MAX_TOKENS = 8192
+/// Anthropic takes the sign-in of a subscription only with this.
+const OAUTH_BETA = "oauth-2025-04-20"
+/// The first part of every system prompt: Anthropic takes the sign-in of a subscription only on calls that look like those of
+/// Claude Code itself. Nobody but Anthropic sees it.
+const CLAUDE_CODE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude."
+const SIGN_IN_AGAIN = "Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which need the tmux worker on this engine: sign the account in again there, then try again."
+const SIGN_IN_EXPIRED = "Your Claude Code sign-in has expired. ${SIGN_IN_AGAIN}"
+const SIGN_IN_REJECTED = "Claude Code rejected the current sign-in. ${SIGN_IN_AGAIN}"
+
+enum Refusal {
+  SignInExpired "provider/auth_expired" { why: String } says "${why}"
+  /// The list of models stays as it was.
+  UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
+  NotCounted "provider/not_counted" { why: String } says "${why}"
+}
+
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } {
+  keep_sign_in() with { wait: false }
+  return join({ provider: Declaration {
+    id: PROVIDER,
+    display_name: "Claude Code",
+    defaults: { api_url: DEFAULT_API_URL, max_tokens: DEFAULT_MAX_TOKENS },
+    default_models: ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-haiku-5-5", "claude-haiku-4-5"].map(m => "claude-code/${m}"),
+    default_thinking_level: Minimal,
+    locality: "remote",
+    worker_id: WORKER,
+    icon_svg: embed("icon.svg"),
+  } })
+}
+fn start() {
+  offer_harness()
+  spawn list_again()
+}
+/// An account can come, and its models can change, without a word to this worker.
+fn list_again() {
+  while true {
+    sleep(EVERY)
+    refresh_models() ?> { Ok(_) => {}, Err(e) => log.warn("the models could not be listed; the last list stays", { why: e.message }) }
+  }
+}
+
+/// The router has no key for this provider, and what it has under that name is none.
+fn own(key: String): Access = { url: DEFAULT_API_URL, key, max_tokens: DEFAULT_MAX_TOKENS, signs_in: true }
+fn upstream_model(id: String): String = if id.starts_with("claude-code/") { id.slice(12, id.len()) } else { id }
+/// How long the cache keeps things. An hour costs twice the price of the input once, and a conversation that starts within it
+/// reads at a tenth or less. For the conversation itself it is five minutes, unless somebody asks for an hour: that pays for an
+/// agent that waits for others between its turns, and not for a chat.
+fn keeping(): Keeping? = if ["0", "false", "FALSE", "False"].contains(env("PROVIDER_CLAUDE_CODE_CACHE").or("")) { None } else {
+  Some({ shared: if env("PROVIDER_CLAUDE_CODE_CACHE_TTL") == Some("5m") { None } else { Some("1h") }, own: env("PROVIDER_CLAUDE_CODE_CACHE_MESSAGES_TTL").filter(t => t == "1h") })
+}
+/// How Anthropic takes a call with this sign-in, and what a person reads when it does not.
+fn dialect(s: SignIn, model: String): Dialect = {
+  speaks: Messages,
+  name: "Claude Code",
+  claude: ClaudeWays { first: CLAUDE_CODE_SYSTEM, keeps: keeping(), eager: true, betas: [OAUTH_BETA], fast_beta: fast_beta(model) },
+  explains: [
+    { code: "401", why: s.account.map(rejected_message).or(SIGN_IN_REJECTED), reasoned: true },
+    // A new sign-in does not mend this one.
+    { code: "auth_expired", why: "Anthropic refused this request for the current Claude Code sign-in.", reasoned: true },
+  ],
+  renew: renewal(s),
+}
+fn renewal(s: SignIn): Renewal? = s.account.map(account => Renewal { by: "provider::claude-code::renew", account })
+
+/// Stream a Claude (subscription) chat completion: resolve credentials, call the upstream Messages API, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true } {
+  // A subscription is an account somewhere else, whatever the address says.
+  if request.local_only.or(false) { return refuse({ provider: PROVIDER, request, kind: Permanent, why: "provider/not_local: the call is local_only and this provider always uses a remote account service" }) }
+  const s = signed_in(requested_account(request.provider_options.or(null))) ?> { Ok(s) => s, Err(NoCredential { wrong }) => { return refuse({ provider: PROVIDER, request, kind: wrong.kind, why: wrong.why }) } }
+  const model_meta = if request.model_meta != None { request.model_meta } else { known({ provider: PROVIDER, model: request.model }) }
+  const thinks = thinking_for(request.thinking_level, model_meta)
+  const ignored = if request.response_format == None { [] } else { ["response_format ignored: claude-code has no native structured-output mode"] }
+  return chat({
+    provider: PROVIDER,
+    request: { ..request, model_meta },
+    own: own(s.key),
+    warnings: ignored.concat(thinks.warnings),
+    more: { model: upstream_model(request.model), thinking: thinks.config, output_config: thinks.effort.map(effort => ({ effort })) },
+    dialect: dialect(s, request.model),
+  })
+}
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
+/// Internal: another token of an account whose last one Anthropic refused, or why there is none.
+export fn renew(account: String, refused: String): Renewed metadata { internal: true } execution { unobservable } = ask_again({ account, access_token: refused }) ?> {
+  Ok(t) => { key: t.map(t => t.access_token) }
+  Err(NoCredential { wrong }) => { why: Some(wrong.why), kind: Some(wrong.kind) }
+}
+/// The sign-in was changed since it was asked for, so the next call asks again.
+provider-base::on_refused { provider: "claude-code" } ~> (r) if r.kind == AuthExpired => forget_tokens()
+fn forget_tokens() { for account in Tokens.keys() { drop_token(account) } }
+
+/// Count prompt tokens for {model, system_prompt?, tools?, thinking_level?, messages} via the upstream count_tokens metering endpoint with the Claude Code subscription OAuth token; never runs the model and costs nothing.
+export fn count_tokens(
+  /// Model id the prompt targets (required by the upstream endpoint); a namespaced router id (`claude-code/<id>`) is mapped to the upstream id.
+  model: String,
+  /// System prompt counted as the second wire `system` block when present (the first is always the Claude Code identity line).
+  system_prompt: String?,
+  /// Function invocation schemas; mapped to the wire `tools` array.
+  tools: Callable[]?,
+  /// Reasoning level the turn would stream with; mapped to the same `thinking` / `output_config.effort` fields, which Anthropic renders into the prompt. Absent behaves like the stream's absent level.
+  thinking_level: Level?,
+  /// Wire agent messages, the same shape `provider::claude-code::stream` accepts. Must be non-empty.
+  messages: Message[],
+  ..
+): {
+  /// Upstream model id the count was computed for.
+  model: String,
+  /// Prompt tokens the upstream endpoint counted for the assembled request.
+  tokens: Int,
+  /// Always `provider`: the count came from the upstream metering API.
+  estimator: String,
+} metadata { internal: true } {
+  // There is no turn here, so it is the global account.
+  const s = signed_in(None) ?> { Ok(s) => s, Err(NoCredential { wrong }) => throw NotCounted { why: wrong.why } }
+  const thinks = thinking_for(thinking_level, known({ provider: PROVIDER, model }))
+  return count_messages({
+    provider: PROVIDER,
+    model: upstream_model(model),
+    messages,
+    system_prompt,
+    tools: tools.or([]),
+    own: own(s.key),
+    dialect: dialect(s, model),
+    more: { thinking: thinks.config, output_config: thinks.effort.map(effort => ({ effort })) },
+  })
+}
+
+test "a call goes out as Claude Code, for the account it names" {
+  with engine::functions::list = () => ({ functions: [{ function_id: "tmux::accounts::credential" }] })
+  with tmux::accounts::credential = (account: String) => ({ account, access_token: "t-${account}", expires_at_ms: now() + 3600000 })
+  const s = signed_in(Some("work"))?
+  expect s == { key: "t-work", account: Some("work") }
+  const d = dialect(s, "claude-code/claude-opus-5")
+  expect d.claude.then(c => c.first) == Some(CLAUDE_CODE_SYSTEM) && d.claude.then(c => c.fast_beta) == Some("fast-mode-2026-02-01")
+  expect d.explains.or([])[0].why == rejected_message("work") && d.renew == Some(Renewal { by: "provider::claude-code::renew", account: "work" })
+  // The same token again: the refusal stands.
+  expect renew("work", "t-work") == {} && renew("work", "old").key == Some("t-work")
+}

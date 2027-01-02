@@ -1,5 +1,6 @@
-//! The Rust worker and the one in iii side by side: each on an engine of its own, with the same calls made up at random,
-//! the same answers from a made-up Anthropic, and the same asked of both: what Anthropic gets, and what the router hears.
+//! The providers that speak Anthropic's Messages, each in Rust and in iii side by side: each on an engine of its own, with the
+//! same calls made up at random, the same answers from a made-up Anthropic, and the same asked of both: what Anthropic gets, and
+//! what the router hears.
 //!
 //! `SAME`: how many calls of each kind (400), `SEED`: which ones. The environment of both decides the rest, such as
 //! `PROVIDER_ANTHROPIC_CACHE_MESSAGES_TTL=1h`.
@@ -548,7 +549,26 @@ fn an_answer(r: &mut Rng) -> Reply {
 
 // ── one side
 
+/// The Rust worker, or the one in iii.
+async fn start_rust(who: &str, url: &str) {
+    let iii = register_worker(url, test_init_options());
+    match who {
+        "anthropic" => real_anthropic::register::register_provider(iii).await,
+        "claude-code" => real_claude_code::register::register_provider(iii).await,
+        _ => unreachable!("{who}"),
+    }
+    .unwrap();
+}
+fn start_ours(who: &str, url: &str) {
+    provider_shim::register::start_all(
+        &register_worker(url, test_init_options()),
+        &format!("provider-{who}"),
+    );
+}
+
 struct Side {
+    /// The provider.
+    who: &'static str,
     /// Its functions run on it.
     iii: IIIClient,
     replies: Arc<Mutex<VecDeque<Reply>>>,
@@ -586,7 +606,7 @@ async fn read_request(
     }
 }
 impl Side {
-    async fn new(engine: &str, resolved: &Value, path: &str) -> Side {
+    async fn new(who: &'static str, engine: &str, resolved: &Value, path: &str) -> Side {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}{path}", listener.local_addr().unwrap());
         let (replies, asked, told) = (
@@ -655,6 +675,7 @@ impl Side {
         let iii = register_worker(engine, test_init_options());
         let mut resolved = resolved.clone();
         resolved["api_url"] = json!(url);
+        let resolved_sign_in = resolved.as_object_mut().unwrap().remove("sign_in");
         let answers = move |v: Value| {
             let v = v.clone();
             move |_: Value| {
@@ -700,12 +721,42 @@ impl Side {
                         .unwrap()
                         .push(json!({"function": name, "payload": v}));
                     async move {
-                        Ok::<Value, Error>(json!({"ok": true, "registration_token": "token-1", "count": count}))
+                        Ok::<Value, Error>(
+                            json!({"ok": true, "registration_token": "token-1", "count": count}),
+                        )
                     }
                 }),
             );
         }
+        if let Some(token) = resolved_sign_in {
+            // The accounts that the `tmux` worker holds, or else the vault.
+            if token["account"].is_string() {
+                // Each time another token, where the test wants it so.
+                let given = std::sync::atomic::AtomicUsize::new(1);
+                iii.register_function(
+                    "tmux::accounts::credential",
+                    RegisterFunction::new_async(move |_: Value| {
+                        let mut token = token.clone();
+                        let n = given.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if token["access_token"] == "new" {
+                            token["access_token"] = json!(format!("new-{n}"));
+                        }
+                        async move { Ok::<Value, Error>(token) }
+                    }),
+                );
+                iii.register_function(
+                    "tmux::accounts::list",
+                    RegisterFunction::new_async(answers(json!({"global": "main"}))),
+                );
+            } else {
+                iii.register_function(
+                    "auth::get_token",
+                    RegisterFunction::new_async(answers(token)),
+                );
+            }
+        }
         Side {
+            who,
             iii,
             replies,
             asked,
@@ -736,6 +787,10 @@ impl Side {
             Err(e) => json!({"code": "?", "message": e.to_string()}),
         }
     }
+    async fn own(&self, name: &str, payload: Value) -> Value {
+        self.call(&format!("provider::{}::{name}", self.who), payload)
+            .await
+    }
     async fn stream(&self, input: &Value) -> Value {
         self.stream_until(input, None).await
     }
@@ -760,7 +815,7 @@ impl Side {
                 }
             }
         });
-        let answer = self.call("provider::anthropic::stream", payload).await;
+        let answer = self.own("stream", payload).await;
         let ended = answer.get("ok").is_none()
             || tokio::time::timeout(Duration::from_secs(3), &mut pump)
                 .await
@@ -793,7 +848,10 @@ impl Side {
                     if let Some(e) = m["error_message"].as_str() {
                         m["error_message"] = json!(e.replace(" <unknown status code>", ""));
                     }
-                    for own in ["stream read failed: ", "anthropic fetch failed: "] {
+                    for own in [
+                        "stream read failed: ",
+                        &format!("{} fetch failed: ", self.who)[..],
+                    ] {
                         if m["error_message"]
                             .as_str()
                             .is_some_and(|e| e.starts_with(own))
@@ -837,27 +895,56 @@ fn in_our_way(v: &mut Value) {
                     "the completion event [phase=sse-decode reason=no_terminator]",
                 );
                 // It is called something here when Anthropic says nothing, and a prompt is too long whatever the error is called.
-                let same = if same == "anthropic failed" { "".into() } else { same };
+                let same = if [
+                    "anthropic failed",
+                    "claude-code failed",
+                    "command-code failed",
+                ]
+                .contains(&&same[..])
+                {
+                    "".into()
+                } else {
+                    same
+                };
                 if same == "prompt is too long: 9" {
                     o.insert("error_kind".into(), json!("context_overflow"));
                 }
                 o.insert("error_message".into(), json!(same));
             }
             // A call that is refused before anything was asked says here what else was wrong with it.
-            if let Some([Value::Object(only)]) = o.get_mut("frames").and_then(|f| f.as_array_mut()).map(|f| &mut f[..])
+            if let Some([Value::Object(only)]) = o
+                .get_mut("frames")
+                .and_then(|f| f.as_array_mut())
+                .map(|f| &mut f[..])
                 && let Some(Value::Object(e)) = only.get_mut("error")
             {
                 e.remove("warnings");
             }
-            // That it did not run fast, as it should have, is told only here.
+            // That it did not run fast, as it should have, is told in other words, or only here.
             if let Some(Value::Array(w)) = o.get_mut("warnings") {
-                w.retain(|w| !w.as_str().is_some_and(|w| w.starts_with("fast mode was downgraded")));
+                w.retain(|w| {
+                    !w.as_str().is_some_and(|w| {
+                        w.starts_with("fast mode was downgraded")
+                            || w.contains("was requested but Anthropic served")
+                    })
+                });
+                // The Rust worker of Claude Code keeps it to itself that thinking was left out, and a model is called here as it was asked for.
+                w.retain(|w| {
+                    !w.as_str()
+                        .is_some_and(|w| w.starts_with("claude-code dropped replayed thinking"))
+                });
+                w.iter_mut().for_each(|w| {
+                    *w = json!(w.as_str().unwrap_or("").replace("for claude-code/", "for "))
+                });
                 if w.is_empty() {
                     o.remove("warnings");
                 }
             }
             // Nothing was used yet.
-            if o.get("usage").is_some_and(|u| u == &json!({})) {
+            if o.get("usage")
+                .and_then(|u| u.as_object())
+                .is_some_and(|u| u.keys().all(|k| k == "cost_usd"))
+            {
                 o.remove("usage");
             }
             // The most that an answer may have is told when the worker joins, and with each call.
@@ -865,10 +952,24 @@ fn in_our_way(v: &mut Value) {
                 d.remove("max_tokens");
             }
             // The results stand in the order of their calls here, and as they came there.
-            if o.get("role").is_some_and(|r| r == "user") && let Some(Value::Array(parts)) = o.get_mut("content") {
-                let mark = parts.iter_mut().filter(|p| p["type"] == "tool_result").filter_map(|p| p.as_object_mut()?.remove("cache_control")).last();
-                parts.sort_by_key(|p| if p["type"] == "tool_result" { p["tool_use_id"].to_string() } else { "z".into() });
-                if let Some(p) = parts.iter_mut().rfind(|p| p["type"] == "tool_result") && let Some(m) = mark {
+            if o.get("role").is_some_and(|r| r == "user")
+                && let Some(Value::Array(parts)) = o.get_mut("content")
+            {
+                let mark = parts
+                    .iter_mut()
+                    .filter(|p| p["type"] == "tool_result")
+                    .filter_map(|p| p.as_object_mut()?.remove("cache_control"))
+                    .last();
+                parts.sort_by_key(|p| {
+                    if p["type"] == "tool_result" {
+                        p["tool_use_id"].to_string()
+                    } else {
+                        "z".into()
+                    }
+                });
+                if let Some(p) = parts.iter_mut().rfind(|p| p["type"] == "tool_result")
+                    && let Some(m) = mark
+                {
                     p["cache_control"] = m;
                 }
             }
@@ -891,7 +992,9 @@ fn in_our_way(v: &mut Value) {
                 *turns = out;
             }
             // What has no body says all the same what it would be.
-            if o.get("line").and_then(|l| l.as_str()).is_some_and(|l| l.starts_with("GET"))
+            if o.get("line")
+                .and_then(|l| l.as_str())
+                .is_some_and(|l| l.starts_with("GET"))
                 && let Some(Value::Array(h)) = o.get_mut("headers")
             {
                 h.retain(|h| h != "content-type: application/json");
@@ -910,7 +1013,8 @@ fn in_our_way(v: &mut Value) {
 fn both_refuse(a: &Value, b: &Value) -> bool {
     let refuses = |v: &Value| {
         let told = v["frames"].as_array().map_or(0, |f| f.len());
-        v["asked"] == json!([]) && (v["answer"].get("code").is_some() || told == 1 && v["frames"][0]["type"] == "error")
+        v["asked"] == json!([])
+            && (v["answer"].get("code").is_some() || told == 1 && v["frames"][0]["type"] == "error")
     };
     refuses(a) && refuses(b)
 }
@@ -1037,12 +1141,59 @@ fn a_list(r: &mut Rng) -> Value {
     json!({"data": rows, "has_more": false})
 }
 
-/// One test after the other: the environment that they set is that of the whole process.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Who sets the environment, which is that of the whole process, is alone.
+static TURN: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
+fn key(credential: Value) -> Value {
+    json!({"configured": true, "source": "config", "credential_source": "config", "credential": credential})
+}
 #[tokio::test(flavor = "multi_thread")]
-async fn both_ask_and_say_the_same() {
-    let _turn = TURN.lock().await;
+async fn same_anthropic() {
+    let mut signed_in = key(json!({"type": "oauth", "access_token": "at-1"}));
+    signed_in["max_tokens"] = json!(4321);
+    let worlds = [
+        (
+            key(json!({"type": "api_key", "key": "sk-1"})),
+            "/v1/messages",
+        ),
+        (signed_in, "/gateway/v1/messages"),
+    ];
+    both_ask_and_say_the_same("anthropic", &worlds).await
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn same_claude_code() {
+    let late = 4_000_000_000_000u64;
+    let worlds = [
+        (
+            json!({"configured": true, "source": "config", "sign_in": {"account": "main", "access_token": "at-1", "expires_at_ms": late}}),
+            "/v1/messages",
+        ),
+        // What the router has for it is no key.
+        (
+            json!({"configured": true, "source": "config", "max_tokens": 4321, "sign_in": {"type": "oauth", "access_token": "at-2", "expires_at": late / 1000}}),
+            "/gateway/v1/messages",
+        ),
+    ];
+    both_ask_and_say_the_same("claude-code", &worlds).await
+}
+/// The same call for a provider with names and options of its own.
+fn as_asked_of(who: &str, r: &mut Rng, mut call: Value, accounts: bool) -> Value {
+    if who == "claude-code" {
+        if !r.one_in(4) {
+            call["model"] = json!(format!("claude-code/{}", call["model"].as_str().unwrap()));
+        }
+        if accounts && r.one_in(3) {
+            if !call["provider_options"].is_object() {
+                call["provider_options"] = json!({});
+            }
+            call["provider_options"]["account"] = json!(r.of(&["main", "global", " "]));
+        }
+    }
+    call
+}
+
+async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) {
+    let _turn = TURN.read().await;
     let n: usize = std::env::var("SAME")
         .ok()
         .and_then(|n| n.parse().ok())
@@ -1051,16 +1202,6 @@ async fn both_ask_and_say_the_same() {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(1);
-    let worlds = [
-        (
-            json!({"configured": true, "source": "config", "credential_source": "config", "credential": {"type": "api_key", "key": "sk-1"}}),
-            "/v1/messages",
-        ),
-        (
-            json!({"configured": true, "source": "config", "credential_source": "config", "credential": {"type": "oauth", "access_token": "at-1"}, "max_tokens": 4321}),
-            "/gateway/v1/messages",
-        ),
-    ];
     let mut wrong: Vec<String> = vec![];
     let mut done = [0usize; 4];
     for (w, (resolved, path)) in worlds.iter().enumerate() {
@@ -1068,21 +1209,15 @@ async fn both_ask_and_say_the_same() {
             return;
         };
         let (rust, ours) = (
-            Side::new(&e1.url, resolved, path).await,
-            Side::new(&e2.url, resolved, path).await,
-        );
-        let (c1, c2) = (
-            register_worker(&e1.url, test_init_options()),
-            register_worker(&e2.url, test_init_options()),
+            Side::new(who, &e1.url, resolved, path).await,
+            Side::new(who, &e2.url, resolved, path).await,
         );
         // What they list when they start.
         let none = sent(&mut Rng(3), "200 OK", "", b"{\"data\":[]}", false);
         rust.set(&[none.clone()]);
         ours.set(&[none]);
-        real::register::register_provider(c1.clone()).await.unwrap();
-        provider_anthropic::register::register_provider(c2.clone())
-            .await
-            .unwrap();
+        start_rust(who, &e1.url).await;
+        start_ours(who, &e2.url);
         for s in [&rust, &ours] {
             let soon = std::time::Instant::now() + Duration::from_secs(10);
             while s.told.lock().unwrap().len() < 2 && std::time::Instant::now() < soon {
@@ -1101,6 +1236,7 @@ async fn both_ask_and_say_the_same() {
         let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) + w as u64 + 1);
         for i in 0..n {
             let input = a_call(&mut r, i);
+            let input = as_asked_of(who, &mut r, input, w == 0);
             let replies = [an_answer(&mut r), an_answer(&mut r)];
             rust.set(&replies);
             ours.set(&replies);
@@ -1110,7 +1246,10 @@ async fn both_ask_and_say_the_same() {
             done[3] += a["frames"].as_array().map_or(0, |f| f.len());
             // Nothing is left of such a conversation, and Anthropic is not asked for its refusal here.
             let nothing = a["asked"][0]["body"]["messages"] == json!([]) && b["asked"] == json!([]);
-            if !nothing && !both_refuse(&a, &b) && let Some(d) = differ(String::new(), &a, &b) {
+            if !nothing
+                && !both_refuse(&a, &b)
+                && let Some(d) = differ(String::new(), &a, &b)
+            {
                 wrong.push(format!(
                     "world {w}, call {i}: {}\n  both: {}\n  call: {}",
                     d.chars().take(900).collect::<String>(),
@@ -1138,6 +1277,7 @@ async fn both_ask_and_say_the_same() {
                     "system_prompt",
                     "tools",
                     "response_format",
+                    "thinking_level",
                 ] {
                     if let Some(v) = input.get(name) {
                         count[name] = v.clone()
@@ -1157,15 +1297,20 @@ async fn both_ask_and_say_the_same() {
                 rust.set(&reply);
                 ours.set(&reply);
                 let (a, b) = tokio::join!(
-                    rust.call("provider::anthropic::count_tokens", count.clone()),
-                    ours.call("provider::anthropic::count_tokens", count.clone())
+                    rust.own("count_tokens", count.clone()),
+                    ours.own("count_tokens", count.clone())
                 );
                 let (a, b) = (
                     json!({"answer": a, "asked": *rust.asked.lock().unwrap()}),
                     json!({"answer": b, "asked": *ours.asked.lock().unwrap()}),
                 );
                 done[1] += 1;
-                if !both_refuse(&a, &b) && let Some(d) = differ(String::new(), &a, &b) {
+                let nothing =
+                    a["asked"][0]["body"]["messages"] == json!([]) && b["asked"] == json!([]);
+                if !nothing
+                    && !both_refuse(&a, &b)
+                    && let Some(d) = differ(String::new(), &a, &b)
+                {
                     wrong.push(format!(
                         "world {w}, count {i}: {}\n  call: {}",
                         d.chars().take(900).collect::<String>(),
@@ -1176,14 +1321,20 @@ async fn both_ask_and_say_the_same() {
             if i % 4 == 1 {
                 let list = a_list(&mut r);
                 // What a refusal means for the catalog is told in another way here: the tests of `provider-base` have it.
-                let reply = [sent(&mut r, "200 OK", "", list.to_string().as_bytes(), false)];
+                let reply = [sent(
+                    &mut r,
+                    "200 OK",
+                    "",
+                    list.to_string().as_bytes(),
+                    false,
+                )];
                 for s in [&rust, &ours] {
                     s.set(&reply);
                     s.told.lock().unwrap().clear();
                 }
                 let (a, b) = tokio::join!(
-                    rust.call("provider::anthropic::refresh_models", json!({})),
-                    ours.call("provider::anthropic::refresh_models", json!({}))
+                    rust.own("refresh_models", json!({})),
+                    ours.own("refresh_models", json!({}))
                 );
                 let all = |s: &Side, a: Value| json!({"answer": a, "asked": *s.asked.lock().unwrap(), "told": *s.told.lock().unwrap()});
                 done[2] += 1;
@@ -1213,26 +1364,25 @@ async fn both_ask_and_say_the_same() {
 }
 
 /// Both workers on engines of their own, with what this says of the environment.
-async fn two(env: &[(&str, &str)]) -> Option<(Engine, Engine, Side, Side)> {
+async fn two(
+    who: &'static str,
+    resolved: Value,
+    env: &[(&str, &str)],
+) -> Option<(Engine, Engine, Side, Side)> {
     // SAFETY: each of these tests is alone in its process when `cargo test` runs them with one thread, as `SAME` says.
     for (n, v) in env {
         unsafe { std::env::set_var(n, v) }
     }
     let (e1, e2) = (spawn_bare_engine().await?, spawn_bare_engine().await?);
-    let resolved = json!({"configured": true, "source": "config", "credential_source": "config", "credential": {"type": "api_key", "key": "sk-1"}});
     let (rust, ours) = (
-        Side::new(&e1.url, &resolved, "/v1/messages").await,
-        Side::new(&e2.url, &resolved, "/v1/messages").await,
+        Side::new(who, &e1.url, &resolved, "/v1/messages").await,
+        Side::new(who, &e2.url, &resolved, "/v1/messages").await,
     );
     let none = sent(&mut Rng(3), "200 OK", "", b"{\"data\":[]}", false);
     rust.set(&[none.clone()]);
     ours.set(&[none]);
-    real::register::register_provider(register_worker(&e1.url, test_init_options()))
-        .await
-        .unwrap();
-    provider_anthropic::register::register_provider(register_worker(&e2.url, test_init_options()))
-        .await
-        .unwrap();
+    start_rust(who, &e1.url).await;
+    start_ours(who, &e2.url);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     for s in [&rust, &ours] {
         *s.lines.lock().unwrap() = (0, 0)
@@ -1281,15 +1431,19 @@ fn whole() -> Reply {
 /// What takes time, all on two engines: who stops it, who leaves, and who says nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn both_stop_and_wait_the_same() {
-    let _turn = TURN.lock().await;
+    let _turn = TURN.write().await;
     let dir = std::env::temp_dir().join(format!("capture-{}", std::process::id()));
     let dirs = [dir.join("rust"), dir.join("iii")];
     // Each worker gets its own folder: the Rust one reads the environment when it is asked, and the other one when it starts.
     unsafe { std::env::set_var("III_PROVIDER_CAPTURE_TEST", &dirs[1]) };
-    let Some((_e1, _e2, rust, ours)) = two(&[
-        ("PROVIDER_READ_TIMEOUT_SECS", "5"),
-        ("PROVIDER_ANTHROPIC_CAPTURE_DIR", dirs[0].to_str().unwrap()),
-    ])
+    let Some((_e1, _e2, rust, ours)) = two(
+        "anthropic",
+        key(json!({"type": "api_key", "key": "sk-1"})),
+        &[
+            ("PROVIDER_READ_TIMEOUT_SECS", "5"),
+            ("PROVIDER_ANTHROPIC_CAPTURE_DIR", dirs[0].to_str().unwrap()),
+        ],
+    )
     .await
     else {
         return;
@@ -1303,17 +1457,11 @@ async fn both_stop_and_wait_the_same() {
         let q = a_question();
         let (out, aborted) = tokio::join!(s.stream(&q), async {
             tokio::time::sleep(Duration::from_millis(400)).await;
-            let one = s
-                .call("provider::anthropic::abort", json!({"request_id": "run-1"}))
-                .await;
-            (
-                one,
-                s.call("provider::anthropic::abort", json!({"request_id": "run-1"}))
-                    .await,
-            )
+            let one = s.own("abort", json!({"request_id": "run-1"})).await;
+            (one, s.own("abort", json!({"request_id": "run-1"})).await)
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
-        json!({"out": out, "aborted": aborted.0, "again": aborted.1, "other": s.call("provider::anthropic::abort", json!({"request_id": "nobody"})).await, "closed": s.lines.lock().unwrap().1})
+        json!({"out": out, "aborted": aborted.0, "again": aborted.1, "other": s.own("abort", json!({"request_id": "nobody"})).await, "closed": s.lines.lock().unwrap().1})
     };
     let (a, b) = tokio::join!(stop(&rust), stop(&ours));
     assert_eq!(b["closed"], 1, "{b}");
@@ -1386,4 +1534,65 @@ async fn both_stop_and_wait_the_same() {
     same("kept", &kept[0], &kept[1]);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A token that Anthropic refuses is asked for again once, and the refusal stands when that one is refused too.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_asks_for_another_token() {
+    let _turn = TURN.read().await;
+    let signed_in = json!({"configured": true, "source": "config", "sign_in": {"account": "main", "access_token": "new", "expires_at_ms": 4_000_000_000_000u64}});
+    let Some((_e1, _e2, rust, ours)) = two("claude-code", signed_in, &[]).await else {
+        return;
+    };
+    let refusal = || {
+        sent(
+            &mut Rng(3),
+            "401 Unauthorized",
+            "",
+            br#"{"error":{"type":"authentication_error","message":"no"}}"#,
+            false,
+        )
+    };
+    for (replies, last) in [
+        (vec![refusal(), whole()], "done"),
+        (vec![refusal(), refusal()], "error"),
+        (vec![whole()], "done"),
+    ] {
+        for s in [&rust, &ours] {
+            s.set(&replies)
+        }
+        let mut q = a_question();
+        q["model"] = json!("claude-code/claude-opus-5");
+        let (mut a, mut b) = tokio::join!(rust.stream(&q), ours.stream(&q));
+        for v in [&mut a, &mut b] {
+            let keys: Vec<String> = v["asked"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    a["headers"]
+                        .to_string()
+                        .split("Bearer ")
+                        .nth(1)
+                        .unwrap()
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .into()
+                })
+                .collect();
+            assert_eq!(keys.len(), replies.len(), "{keys:?}");
+            assert_eq!(
+                v["frames"].as_array().unwrap().last().unwrap()["type"],
+                last
+            );
+            assert!(keys.windows(2).all(|k| k[0] != k[1]), "{keys:?}");
+            v["asked"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .for_each(|a| a["headers"] = json!(0));
+        }
+        assert_eq!(differ(String::new(), &a, &b), None);
+    }
 }

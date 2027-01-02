@@ -1,9 +1,8 @@
 // The models: what `GET /v1/models` lists for the sign-in, and a short list for when Anthropic does not let it ask. There are no
 // prices: a subscription does not pay by the token.
 
-const ANTHROPIC_VERSION = "2023-06-01"
-/// Anthropic takes the sign-in of a subscription only with this.
-const OAUTH_BETA = "oauth-2025-04-20"
+import { look, Look, Offered } from provider-base
+
 const FAST_PREVIEW_BETA = "fast-mode-2026-02-01"
 const EVERY = 900000
 
@@ -76,64 +75,19 @@ fn model_of(row: Json): Model? {
   })
 }
 fn models_of(list: Json): Model[] = list_at(list, "data").map(model_of).compact()
-/// `…/v1/messages` has its list at `…/v1/models`. For any other address it is Anthropic's own.
-fn models_url(api_url: String): String = "${if api_url.ends_with("/messages") { api_url.slice(0, api_url.len() - 9) } else { "https://api.anthropic.com/v1" }}/models?limit=1000"
-
-fn reconcile(models: Model[]) throws Refusal {
-  call("router::models::reconcile", { provider: PROVIDER, models, token: token() }) with { timeout: ROUTER_PATIENCE } ?> { Ok(_) => {}, Err(e) => throw RouterFailed { why: in_words(e.code, e.message) } }
-}
-/// What Anthropic says of the models: its list, or why there is none.
-enum Fetched { GotModels { models: Model[] }, NotAllowed, TurnedDown }
-fn fetch_models(url: String, secret: String): Fetched throws Refusal {
-  const u = url_of(url) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "models fetch failed: the address is none" } }
-  const headers = [Header { name: "authorization", value: "Bearer ${secret}" }, Header { name: "anthropic-version", value: ANTHROPIC_VERSION }, Header { name: "anthropic-beta", value: OAUTH_BETA }]
-  const said = fetch({ method: "GET", url: u, headers, body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
-  if said.head.status == 401 { return TurnedDown }
-  if said.head.status == 403 { return NotAllowed }
-  if !is_good(said.head) { throw UpstreamUnavailable { why: "models fetch http ${said.head.status}" } }
-  const list = json_in(said.body) ?> { Some(j) => j, None => throw UpstreamUnavailable { why: "models response not json" } }
-  return GotModels { models: models_of(list) }
-}
-fn no_account(w: Wrong): Refusal = if w.kind == AuthExpired { SignInExpired { why: w.why } } else { UpstreamUnavailable { why: w.why } }
-
 /// Refresh the Claude Code catalog slice from the upstream models endpoint and reconcile it through the router; returns the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const url = models_url(resolve() ?> { Ok(r) => r.api_url.or(DEFAULT_API_URL), Err(_) => DEFAULT_API_URL })
-  // There is no turn here, so it is the global account.
-  const c = credential_for(None) ?> { Ok(c) => c, Err(NoCredential { wrong }) => throw no_account(wrong) }
-  const secret = c.cred.then(access_token) ?> {
-    Some(s) => s
-    None => {
-      log.info("no Claude Code login found (vault, ~/.claude/.credentials.json, macOS Keychain); listing no models")
-      reconcile([])
-      return { ok: true, count: 0 }
-    }
+export fn refresh_models(): Offered metadata { internal: true } {
+  // There is no turn here, so it is the global account. Without any, the list is empty; one that cannot be read leaves it as it is.
+  const s = signed_in(None) ?> {
+    Ok(s) => s
+    Err(NoCredential { wrong }) => wrong.kind ?> { Permanent => SignIn { key: "" }, AuthExpired => throw SignInExpired { why: wrong.why }, _ => throw UpstreamUnavailable { why: wrong.why } }
   }
-  if c.token == None && c.cred.map(expired).or(false) { throw SignInExpired { why: SIGN_IN_EXPIRED } }
-  let got = fetch_models(url, secret)
-  if got == TurnedDown && c.token != None {
-    const again = c.token.map(t => second_token(t)).or({})
-    if again.wrong != None { throw no_account(again.wrong.or({ kind: Transient, why: "" })) }
-    again.token ?> {
-      Some(t) => {
-        got = fetch_models(url, t.access_token)
-        if got == TurnedDown { drop_token(t.account) }
-      }
-      None => {}
-    }
-  }
-  const all = got ?> {
-    GotModels { models } if !models.is_empty() => models
-    // The sign-in can still be good for an answer, so the short list takes its place.
-    GotModels | NotAllowed => short_list()
-    TurnedDown => throw SignInExpired { why: c.token ?> { Some(t) => rejected_message(t.account), None => SIGN_IN_REJECTED } }
-  }
-  reconcile(all)
-  return { ok: true, count: all.len() }
+  const found = look({ provider: PROVIDER, route: "models?limit=1000", own: own(s.key), headers: Some([{ name: "anthropic-version", value: "2023-06-01" }, { name: "anthropic-beta", value: OAUTH_BETA }]), renew: renewal(s) })
+  const all = models_of(found.list.or(null))
+  // The sign-in can still be good for an answer when it may not ask for the list, so the short one takes its place.
+  const short = [Success, Empty, Permission].contains(found.outcome) && all.is_empty()
+  return provider-base::offer({ provider: PROVIDER, look: if short { Look { ..found, outcome: Success } } else { found }, models: if short { short_list() } else { all } })
 }
-/// `ask_again` as a value.
-type Second = { token: AccountToken?, wrong: Wrong? }
-fn second_token(refused: AccountToken): Second = ask_again(refused) ?> { Ok(token) => Second { token }, Err(NoCredential { wrong }) => Second { wrong: Some(wrong) } }
 
 test "the list has what this worker can ask of" {
   const list: Json = { data: [
@@ -147,5 +101,4 @@ test "the list has what this worker can ask of" {
   expect all[0].display_name == Some("Claude Opus 5 (Claude Code)") && all[0].supports_xhigh == Some(true) && all[0].speeds?.len() == 1 && all[0].context_window == 200000
   expect all[1].supports_thinking == Some(false)
   expect short_list().len() == 5
-  expect models_url("http://h/v1/messages") == "http://h/v1/models?limit=1000" && models_url("http://h/x") == "https://api.anthropic.com/v1/models?limit=1000"
 }

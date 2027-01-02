@@ -13,7 +13,7 @@ enum Reason {
 type Look = { attempt: String?, outcome: Outcome, http_status: Int?, code: Reason?, list: Json?, ids: String[] = [] }
 
 /// Looks at the list of models that the service of a provider has. What goes wrong is in `outcome`, for `offer`.
-export fn look(provider: String, route: String = "models", own: Access, headers: Header[] = [], timeout_ms: Int = 60000, renew: String?): Look execution { unobservable } throws Refusal {
+export fn look(provider: String, route: String = "models", own: Access, headers: Header[] = [], timeout_ms: Int = 60000, renew: Renewal?): Look execution { unobservable } throws Refusal {
   const r = resolved(provider, Some(true))
   const a = access_from(r, own)
   const attempt = r.discovery_attempt
