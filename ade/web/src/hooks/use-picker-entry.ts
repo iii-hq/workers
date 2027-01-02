@@ -12,17 +12,23 @@ export function usePickerEntry(
     let over = false
     let dispose: (() => void) | undefined
     let offConnection: (() => void) | undefined
-    // An older engine has no such entry: the choice stays this browser's.
     // Group events that arrive during a read or save into one more read.
     let busy = false
     let again = false
+    let observed = false
     const quietly = async () => {
       again = true
       if (busy) return
       busy = true
-      while (again && !over) {
-        again = false
-        await refresh(() => over).catch(() => undefined)
+      while ((again || observed) && !over) {
+        again = observed = false
+        try {
+          await refresh(() => over)
+        } catch {
+          // Keep the browser copy. A failed save's own events must not
+          // start another round of retries, but a new click still counts.
+          observed = false
+        }
       }
       busy = false
     }
@@ -48,7 +54,10 @@ export function usePickerEntry(
           },
         },
       },
-      quietly,
+      () => {
+        if (busy) observed = true
+        else void quietly()
+      },
     )
       .then((off) => {
         if (over) return off()

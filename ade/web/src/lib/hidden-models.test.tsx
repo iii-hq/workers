@@ -9,7 +9,7 @@ import {
   setModelsHidden,
   useHiddenModels,
 } from './hidden-models'
-import { ENTRY, list, type Pair, syncHiddenModels } from './hidden-models-entry'
+import { ENTRY, list, syncHiddenModels } from './hidden-models-entry'
 import { getIiiClient } from './iii-client'
 import { subscribeObserved } from './observe-events'
 
@@ -18,6 +18,7 @@ vi.mock('./iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('./observe-events', () => ({ subscribeObserved: vi.fn() }))
 
 const one = { harness: 'iii', model: 'a::one' }
+type Pair = typeof one
 const two = { harness: 'iii', model: 'a::two' }
 const other = { harness: 'future', model: 'a::one' }
 const legacy = 'iii-chat-hidden-models'
@@ -25,10 +26,11 @@ const writes = vi.fn()
 let engine: { value: unknown; away?: boolean; marker?: string }
 let changed: () => void
 let connected: (state: string) => void
-let close: () => void
+let close: (() => void) | undefined
 
 beforeEach(() => {
   vi.clearAllMocks()
+  writes.mockReset()
   localStorage.clear()
   resetHiddenModelsForTests()
   engine = { value: [], marker: 'hidden-models' }
@@ -60,7 +62,10 @@ beforeEach(() => {
   } as never)
 })
 
-afterEach(() => close?.())
+afterEach(() => {
+  close?.()
+  close = undefined
+})
 
 function Models() {
   return <span>{useHiddenModels().iii?.join(',')}</span>
@@ -81,8 +86,15 @@ async function open() {
   return host
 }
 
-const save = (hide: Pair[], show: Pair[] = []) =>
-  syncHiddenModels({ hide: list(hide), show: list(show) }, () => true)
+function save(hide: Pair[], show: Pair[] = []) {
+  let copy = { hidden: list(hide), hide: list(hide), show: list(show) }
+  return syncHiddenModels(
+    () => copy,
+    (next) => {
+      copy = next
+    },
+  )
+}
 
 it('keeps both hides when two browsers read the same list before either writes', async () => {
   engine.value = [other]
@@ -140,7 +152,7 @@ it.each([[], [other]].map((value) => ({ value })))(
     engine.value = [two]
     await act(async () => changed())
     expect(host.textContent).toBe(two.model)
-    close()
+    close?.()
     resetHiddenModelsForTests()
     engine.value = []
     await open()
@@ -157,7 +169,7 @@ it('keeps offline hides and shows through reload and sends only those actions on
     setModelsHidden('iii', [one.model], false)
     setModelsHidden('iii', [two.model], true)
   })
-  close()
+  close?.()
   resetHiddenModelsForTests()
   const host = await open()
   expect(host.textContent).toBe(two.model)
@@ -211,4 +223,55 @@ it('rejects malformed, duplicate and oversized entries', () => {
   ]) {
     expect(() => list(bad)).toThrow()
   }
+})
+
+it('persists the other browser’s edit if the engine goes away before the retry', async () => {
+  const client = await getIiiClient()
+  const original = client.call.bind(client)
+  const spy = vi.spyOn(client, 'call').mockImplementation(async (fn, args) => {
+    if (fn === 'configuration::set') {
+      engine.value = [two]
+      const result = await original(fn, args)
+      engine.away = true
+      return result
+    }
+    return original(fn, args)
+  })
+  setModelsHidden('iii', [one.model], true)
+  await open()
+  expect(engine.value).toEqual([one])
+  close?.()
+  resetHiddenModelsForTests()
+  expect(loadHiddenModels().iii).toEqual([two.model, one.model])
+  engine.away = false
+  spy.mockRestore()
+  await open()
+  expect(engine.value).toEqual([one, two])
+})
+
+it('keeps a newer click made while the earlier save is on its way', async () => {
+  await open()
+  writes.mockImplementationOnce(() =>
+    setModelsHidden('iii', [one.model], false),
+  )
+  await act(async () => setModelsHidden('iii', [one.model], true))
+  expect(writes.mock.calls).toEqual([[[one]], [[]]])
+  expect(engine.value).toEqual([])
+  expect(loadHiddenModels()).toEqual({})
+})
+
+it('stops after three contested saves and retries the pending edit on focus', async () => {
+  await open()
+  writes.mockImplementation(() => {
+    if (writes.mock.calls.length > 3) return
+    engine.value = [other]
+    changed()
+  })
+  await act(async () => setModelsHidden('iii', [one.model], true))
+  expect(writes).toHaveBeenCalledTimes(3)
+  expect(loadHiddenModels().iii).toEqual([one.model])
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  expect(engine.value).toEqual([other, one])
 })

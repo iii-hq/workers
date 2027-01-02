@@ -5,9 +5,9 @@ import {
 import type { ModelId } from '@/types/chat'
 import { checkEntry, partEntries } from './part-entries'
 
-export type Pair = { harness: string; model: ModelId }
+type Pair = { harness: string; model: ModelId }
 export type Models = Map<string, Pair>
-export type Changes = { hide: Models; show: Models }
+export type Copy = { hidden: Models; hide: Models; show: Models }
 export const ENTRY = partEntries.hiddenModels
 const LIMIT = 8192
 
@@ -37,42 +37,56 @@ export function list(value: unknown, limit = LIMIT): Models {
   throw new Error('Invalid hidden models')
 }
 
-// A whole-list set returns the value it replaced. Carry forward any edits
-// made between our read and write, except on models we explicitly changed.
-function recover(before: Models, replaced: Models, { hide, show }: Changes) {
+function apply(before: Models, { hide, show }: Copy) {
+  const next = new Map(before)
+  for (const id of show.keys()) next.delete(id)
+  for (const [id, pair] of hide) next.set(id, pair)
+  return next
+}
+
+function same(a: Models, b: Models) {
+  return a.size === b.size && [...a.keys()].every((id) => b.has(id))
+}
+
+// A whole-list set returns the value it replaced. Keep any intervening
+// changes in the browser too, in case we go offline before the next read.
+function recover(before: Models, replaced: Models, copy: Copy) {
+  const { hide, show } = copy
   for (const [id, pair] of replaced) {
     if (!before.has(id) && !show.has(id)) hide.set(id, pair)
   }
   for (const [id, pair] of before) {
     if (!replaced.has(id) && !hide.has(id)) show.set(id, pair)
   }
+  return { ...copy, hidden: apply(replaced, copy) }
 }
 
 export async function syncHiddenModels(
-  copy: Changes,
-  unchanged: () => boolean,
+  read: () => Copy | undefined,
+  remember: (copy: Copy) => void,
 ) {
   await checkEntry(ENTRY)
-  const hide = new Map(copy.hide)
-  const show = new Map(copy.show)
   for (let attempt = 0; attempt <= 3; attempt++) {
     const before = list(await getConfiguration(ENTRY))
-    if (!unchanged()) return
-    const next = new Map(before)
-    for (const id of show.keys()) next.delete(id)
-    for (const [id, pair] of hide) next.set(id, pair)
-    if (
-      next.size === before.size &&
-      [...next.keys()].every((id) => before.has(id))
-    ) {
-      return before
+    // Include clicks that arrived during the read, even on a retry.
+    const copy = read()
+    if (!copy) return
+    const next = apply(before, copy)
+    if (same(before, next)) {
+      remember({ hidden: before, hide: new Map(), show: new Map() })
+      return
     }
-    if (next.size > LIMIT || attempt === 3) return
+    if (next.size > LIMIT || attempt === 3)
+      throw new Error('Hidden models still pending')
     const { old_value } = await setConfiguration({
       id: ENTRY,
       value: [...next.values()],
     })
-    recover(before, list(old_value), { hide, show })
+    const replaced = list(old_value)
+    if (!same(before, replaced)) {
+      const latest = read()
+      if (latest) remember(recover(before, replaced, latest))
+    }
     // Read again even after a successful set: another browser may have won.
   }
 }

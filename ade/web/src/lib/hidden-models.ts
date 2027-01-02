@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { usePickerEntry } from '@/hooks/use-picker-entry'
 import type { ModelId } from '@/types/chat'
 import {
-  type Changes,
+  type Copy,
   ENTRY,
   key,
   list,
@@ -12,7 +12,6 @@ import {
   valid,
 } from './hidden-models-entry'
 
-type Copy = Changes & { hidden: Models }
 type HiddenModels = Readonly<Record<string, readonly ModelId[]>>
 
 const LEGACY = 'iii-chat-hidden-models'
@@ -147,21 +146,8 @@ export function resetHiddenModelsForTests(): void {
   memory = snapshot = undefined
 }
 
-function sameChanges(a: Changes, b: Changes) {
-  return (
-    a.hide.size === b.hide.size &&
-    a.show.size === b.show.size &&
-    [...a.hide.keys()].every((id) => b.hide.has(id)) &&
-    [...a.show.keys()].every((id) => b.show.has(id))
-  )
-}
-
-async function refresh(closed: () => boolean) {
-  const copy = read()
-  const unchanged = () => !closed() && sameChanges(copy, read())
-  const hidden = await syncHiddenModels(copy, unchanged)
-  if (hidden && unchanged())
-    remember({ hidden, hide: new Map(), show: new Map() })
+function refresh(closed: () => boolean) {
+  return syncHiddenModels(() => (closed() ? undefined : read()), remember)
 }
 
 export function HiddenModelsSync() {
