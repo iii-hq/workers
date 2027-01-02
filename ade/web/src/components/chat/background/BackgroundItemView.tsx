@@ -365,8 +365,8 @@ function ViewFooter({
         disabled={!copyText}
         onClick={() => {
           if (copyText)
-            void copyTextToClipboard(copyText()).then((ok) =>
-              setCopied(ok ? 'copied' : 'failed'),
+            void copyTextToClipboard(copyText(), { showsFailure: true }).then(
+              (ok) => setCopied(ok ? 'copied' : 'failed'),
             )
         }}
       >

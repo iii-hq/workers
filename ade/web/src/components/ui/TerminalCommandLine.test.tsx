@@ -65,7 +65,7 @@ describe('TerminalCommandLine', () => {
 
   it('funnels the copy through the insecure-origin-safe helper', () => {
     expect(SRC).toContain("from '@/lib/clipboard'")
-    expect(SRC).toContain('copyTextToClipboard(command)')
+    expect(SRC).toContain('copyTextToClipboard(command,')
     expect(SRC).not.toContain('navigator.clipboard')
   })
 

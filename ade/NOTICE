@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: the logos in the console, and code from T3 Code
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -33,6 +33,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The console's messages in the corner are from T3 Code too (commit
+72387102edd), changed for iii and under the license above; each file says what
+changed: web/src/components/ui/Toast.tsx, toast-body.tsx, toast-helpers.ts and
+toast-layout.ts.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

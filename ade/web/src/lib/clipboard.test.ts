@@ -1,6 +1,21 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const said = vi.hoisted(() => ({
+  announce: vi.fn(),
+  add: vi.fn(),
+  close: vi.fn(),
+}))
+vi.mock('@/lib/announce', () => ({ announce: said.announce }))
+vi.mock('@/components/ui/Toast', async () => ({
+  ...(await vi.importActual<object>('@/components/ui/toast-helpers')),
+  toastManager: { add: said.add, close: said.close },
+}))
+
 import { copyTextToClipboard } from './clipboard'
 
+beforeEach(() => {
+  for (const mock of Object.values(said)) mock.mockReset()
+})
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -75,5 +90,55 @@ describe('copyTextToClipboard', () => {
     vi.stubGlobal('navigator', undefined)
     vi.stubGlobal('document', undefined)
     await expect(copyTextToClipboard('x')).resolves.toBe(false)
+  })
+})
+
+describe('how a copy went', () => {
+  const browser = (allows: boolean) => {
+    const writeText = allows
+      ? vi.fn().mockResolvedValue(undefined)
+      : vi.fn().mockRejectedValue(new Error('denied'))
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    vi.stubGlobal('document', fakeDocument(false).doc)
+  }
+
+  it('says a failure in the corner, each time as the same message', async () => {
+    browser(false)
+    await copyTextToClipboard('one')
+    await copyTextToClipboard('two')
+    expect(said.add).toHaveBeenCalledTimes(2)
+    for (const [message] of said.add.mock.calls)
+      expect(message).toMatchObject({
+        id: 'copy-failed',
+        type: 'error',
+        title: "Couldn't copy",
+        data: { hideCopyButton: true },
+      })
+    expect(said.announce).not.toHaveBeenCalled()
+  })
+
+  it('tells a screen reader of one that worked, and takes the failure away', async () => {
+    browser(true)
+    await copyTextToClipboard('one')
+    expect(said.announce).toHaveBeenCalledWith('Copied')
+    expect(said.close).toHaveBeenCalledWith('copy-failed')
+    expect(said.add).not.toHaveBeenCalled()
+  })
+
+  it('leaves to a place what it shows or speaks itself', async () => {
+    const heard = () => said.announce.mock.calls.map(([text]) => text)
+    browser(false)
+    await copyTextToClipboard('x', { showsFailure: true })
+    expect(heard()).toEqual(["Couldn't copy"])
+    await copyTextToClipboard('x', { showsFailure: true, speaks: true })
+    expect(heard()).toHaveLength(1)
+    expect(said.add).not.toHaveBeenCalled()
+    await copyTextToClipboard('x', { speaks: true })
+    expect(said.add).toHaveBeenCalledTimes(1)
+    browser(true)
+    await copyTextToClipboard('x', { showsFailure: true, speaks: true })
+    expect(heard()).toHaveLength(1)
+    // What failed before is over, whoever copied now.
+    expect(said.close).toHaveBeenCalledTimes(1)
   })
 })

@@ -312,9 +312,7 @@ export function ClaudeSignInDialog({
                     size="sm"
                     variant="secondary"
                     onClick={() => {
-                      void copyTextToClipboard(phase.url).then(() =>
-                        setCopied(true),
-                      )
+                      void copyTextToClipboard(phase.url).then(setCopied)
                     }}
                   >
                     {copied ? W.LINK_COPIED : W.COPY_LINK}

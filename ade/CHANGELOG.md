@@ -396,3 +396,7 @@
   `attached-file` tag, iii's source code for example, reaches the agent whole. The tag is written with a
   backslash there (`<\/attached-file>`), and a `<` in a file's name no longer reads as a tag. The chip
   and the stored original are as before.
+- **A copy that fails says so.** When the browser didn't allow it, most copy buttons did nothing, and
+  pasting gave what had been copied before. A message in the corner says it now. A screen reader
+  hears a copy that worked, also one from a menu. Claude's sign-in and the traces said "copied"
+  either way; the traces' buttons say it only when it's true now.

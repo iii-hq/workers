@@ -239,7 +239,7 @@ export function DeviceSignIn({
   )
 
   const copy = async (current: DeviceCode) => {
-    const ok = await copyTextToClipboard(current.user_code)
+    const ok = await copyTextToClipboard(current.user_code, { speaks: true })
     if (!ok) return
     if (copiedTimer.current) clearTimeout(copiedTimer.current)
     setCopied(true)
