@@ -1,10 +1,7 @@
 /// <reference lib="dom" />
 
-import { fileURLToPath, URL } from 'node:url'
 import { expect, type Page, test } from '@playwright/test'
-import tailwindcss from '@tailwindcss/vite'
-import react from '@vitejs/plugin-react'
-import { build, type Rollup } from 'vite'
+import { fixturePage } from './fixture-page'
 
 // The real Markdown component in a real browser, no engine: only a browser
 // says what a reply makes it fetch. Every request to another origin is
@@ -15,54 +12,17 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 )
-const web = (path: string) =>
-  fileURLToPath(new URL(`../${path}`, import.meta.url))
 
 // One build for the file: the tests share a worker.
 test.describe.configure({ mode: 'default' })
 test.use({ channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL, video: 'off' })
 
-const files = new Map<string, string | Uint8Array>()
+let answer: Awaited<ReturnType<typeof fixturePage>>
 
 test.beforeAll(async () => {
   test.setTimeout(240_000)
-  const result = (await build({
-    configFile: false,
-    root: web('.'),
-    base: './',
-    publicDir: false,
-    logLevel: 'error',
-    plugins: [react(), tailwindcss()],
-    resolve: { alias: { '@': web('src') }, dedupe: ['react', 'react-dom'] },
-    build: {
-      write: false,
-      minify: false,
-      rollupOptions: { input: web('e2e/remote-pictures.fixture.tsx') },
-    },
-  })) as Rollup.RollupOutput
-  let head = ''
-  for (const file of result.output) {
-    files.set(
-      `/${file.fileName}`,
-      file.type === 'chunk' ? file.code : file.source,
-    )
-    if (file.type === 'chunk' && file.isEntry) {
-      head += `<script type="module" src="./${file.fileName}"></script>`
-    } else if (file.fileName.endsWith('.css')) {
-      head += `<link rel="stylesheet" href="./${file.fileName}">`
-    }
-  }
-  files.set(
-    '/',
-    `<!doctype html><html data-theme="dark"><head>${head}</head><body class="bg-bg text-ink font-sans"><div id="root"></div></body></html>`,
-  )
+  answer = await fixturePage('remote-pictures.fixture.tsx', 'dark')
 })
-
-const TYPES: Record<string, string> = {
-  js: 'text/javascript',
-  css: 'text/css',
-  svg: 'image/svg+xml',
-}
 
 /** Opens the page; the list grows with each request that leaves the ADE. */
 async function open(page: Page): Promise<string[]> {
@@ -73,12 +33,7 @@ async function open(page: Page): Promise<string[]> {
       left.push(url.href)
       return route.fulfill({ contentType: 'image/png', body: PNG })
     }
-    const body = files.get(url.pathname)
-    if (body === undefined) return route.fulfill({ status: 404 })
-    return route.fulfill({
-      contentType: TYPES[url.pathname.split('.').pop() ?? ''] ?? 'text/html',
-      body: typeof body === 'string' ? body : Buffer.from(body),
-    })
+    return answer(route)
   })
   await page.goto(`${ADE}/`)
   await page.waitForFunction(() => 'showReply' in window)
