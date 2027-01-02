@@ -1385,6 +1385,13 @@ export function MessageList({
   useEffect(() => cancelTailAnimation, [cancelTailAnimation])
 
   const pauseTailFollow = useCallback(() => {
+    cancelTailAnimation()
+    transitionTailState('paused')
+  }, [cancelTailAnimation, transitionTailState])
+
+  // A gesture only leaves the tail if there's room to scroll. A worker can
+  // ask to stay put before the next reply makes the list overflow.
+  const pauseOnGesture = useCallback(() => {
     const container = containerRef.current
     if (
       !container ||
@@ -1392,9 +1399,8 @@ export function MessageList({
     ) {
       return
     }
-    cancelTailAnimation()
-    transitionTailState('paused')
-  }, [cancelTailAnimation, transitionTailState])
+    pauseTailFollow()
+  }, [pauseTailFollow])
 
   // A worker that shows something further up, as reading aloud does, asks for
   // it (`ade/skills/injectable-ui.md`). Claimed, so that it knows it was heard.
@@ -1444,9 +1450,9 @@ export function MessageList({
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0) pauseTailFollow()
+      if (event.deltaY < 0) pauseOnGesture()
     },
-    [pauseTailFollow],
+    [pauseOnGesture],
   )
 
   const handleMouseDown = useCallback(() => {
@@ -1469,11 +1475,11 @@ export function MessageList({
       const nextY = event.touches[0]?.clientY
       const previousY = lastTouchYRef.current
       if (nextY !== undefined && previousY !== null && nextY > previousY) {
-        pauseTailFollow()
+        pauseOnGesture()
       }
       lastTouchYRef.current = nextY ?? null
     },
-    [pauseTailFollow],
+    [pauseOnGesture],
   )
 
   const clearTouchPosition = useCallback(() => {
@@ -1925,7 +1931,7 @@ export function MessageList({
             event.key === 'Home' ||
             (event.key === ' ' && event.shiftKey)
           ) {
-            pauseTailFollow()
+            pauseOnGesture()
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return

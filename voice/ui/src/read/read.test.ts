@@ -105,6 +105,12 @@ describe('clips of whole sentences', () => {
       { start: 0, text: 'One.' }, { start: 5, text: 'Two two. Three three.' }, { start: 27, text: 'Four.' },
     ])
   })
+  it('does not charge a clip for whitespace left between clips', () => {
+    expect(pieces('  Hi.  \n  Two two.   Next.', 8)).toEqual([
+      { start: 2, text: 'Hi.' }, { start: 10, text: 'Two two.' }, { start: 21, text: 'Next.' },
+    ])
+    expect(pieces('Go.  😀😀', 2, 3)).toEqual([{ start: 5, text: '😀😀' }])
+  })
   it('begins in the middle, and loses nothing', () => {
     const text = 'One two three. Four five.'
     expect(pieces(text, 600, 4)).toEqual([{ start: 4, text: 'two three.' }, { start: 15, text: 'Four five.' }])

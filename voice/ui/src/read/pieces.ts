@@ -15,14 +15,19 @@ export function pieces(text: string, limit: number, from = 0): Piece[] {
   if (!Number.isFinite(limit) || limit < 1) throw new Error('Invalid speech character limit.')
   const cap = Math.floor(limit)
   const out: Piece[] = []
-  let start = from
+  // Separators between clips aren't sent to the voice. Start the budget
+  // at the next spoken character and keep its offset in the original text.
+  const skipSpace = (at: number) => {
+    while (at < text.length && /\s/.test(text[at])) at++
+    return at
+  }
+  let start = skipSpace(from)
   /** Where a clip from `start` ends at the latest. */
   let far = after(text, start, cap)
   const take = (end: number) => {
-    const raw = text.slice(start, end)
-    const said = raw.trim()
-    if (said) out.push({ start: start + raw.length - raw.trimStart().length, text: said })
-    start = end
+    const said = text.slice(start, end).trimEnd()
+    if (said) out.push({ start, text: said })
+    start = skipSpace(end)
     far = after(text, start, cap)
   }
   let ready = from

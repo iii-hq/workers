@@ -146,7 +146,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
           },
           streaming: {
             prepare: (text, complete) => reading.prepare(text, complete, parts),
-            onText: (id, text, limit) => reader.grow({ id, session: sessionId, elements: () => entryElements(sessionId, id), code: parts.code, asked: false }, text, limit),
+            onText: (id, text, limit, blocks) => reader.grow({ id, blocks, session: sessionId, elements: () => entryElements(sessionId, id), code: parts.code, asked: false }, text, limit),
             onChunk: (text) => reader.next(text),
           },
           onReply: setLastReply,
@@ -202,8 +202,8 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     const onReadAloud = () => {
       setAutoError(null)
       if (!lastReply) return
-      const { id, text } = lastReply
-      void reader.readMessage({ id: replyId(id, text), session: sessionId, elements: () => entryElements(sessionId, id), code: readingSettings().code, asked: true }, text)
+      const { id, text, blocks } = lastReply
+      void reader.readMessage({ id: replyId(id, text), blocks, session: sessionId, elements: () => entryElements(sessionId, id), code: readingSettings().code, asked: true }, text)
     }
     const onReadSelection = () => {
       setAutoError(null)

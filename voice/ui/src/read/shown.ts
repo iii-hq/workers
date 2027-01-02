@@ -4,6 +4,7 @@
  * `apps/web/src/speech/readAloudHighlight.ts`, see `THIRD_PARTY_NOTICES.md`.
  */
 
+import type { ReplyBlock } from '../lib/streaming-speech'
 import type { TextRange } from './align'
 
 /** Text nobody hears: controls, icons, labels the console adds, formulas. */
@@ -24,8 +25,32 @@ export interface ShownText {
 
 const isText = (node: Node): node is Text => node.nodeType === Node.TEXT_NODE
 
+// Keep the rendered words when a row leaves, without retaining its DOM.
+// For a row never drawn, its original Markdown still anchors the alignment.
+const drawnText = new WeakMap<ReplyBlock, string>()
+
+function shownReply(roots: readonly HTMLElement[], code: boolean, blocks: readonly ReplyBlock[]): ShownText {
+  const mounted = new Map(roots.map((root) => [
+    root.dataset.replyProse ?? root.closest<HTMLElement>('[data-message-row]')?.dataset.messageRow, root,
+  ]))
+  const nodes: ShownText['nodes'] = []
+  let value = ''
+  for (const block of blocks) {
+    if (value && !/\s$/.test(value)) value += '\n'
+    const root = mounted.get(block.id)
+    if (root) {
+      const shown = shownText([root], code)
+      for (const { node, at } of shown.nodes) nodes.push({ node, at: value.length + at })
+      drawnText.set(block, shown.value)
+    }
+    value += drawnText.get(block) ?? block.text
+  }
+  return { value, nodes }
+}
+
 /** The text of `roots` that can be heard. Blocks and cells stand on lines of their own. */
-export function shownText(roots: readonly HTMLElement[], code = false): ShownText {
+export function shownText(roots: readonly HTMLElement[], code = false, blocks?: readonly ReplyBlock[]): ShownText {
+  if (blocks) return shownReply(roots, code, blocks)
   const silent = code ? SILENT : UNSPOKEN
   const nodes: ShownText['nodes'] = []
   let value = ''
@@ -54,7 +79,10 @@ export function shownText(roots: readonly HTMLElement[], code = false): ShownTex
 function pointAt(shown: ShownText, offset: number, end: boolean) {
   for (let index = shown.nodes.length - 1; index >= 0; index--) {
     const { node, at } = shown.nodes[index]
-    if (at < offset || (!end && at === offset)) return { node, offset: Math.min(offset - at, node.length) }
+    if (at < offset || (!end && at === offset)) {
+      // A missing row has text but no range. Never clamp it onto a neighbour.
+      return offset > at + node.length ? null : { node, offset: offset - at }
+    }
   }
   return null
 }

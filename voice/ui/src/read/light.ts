@@ -168,7 +168,7 @@ export class Lights {
       this.measure()
       return
     }
-    const shown = shownText(elements, heard.passage.code)
+    const shown = shownText(elements, heard.passage.code, heard.passage.blocks)
     const from = heard.passage.shownFrom ?? 0
     // Drawn anew under a dash: the word before it lights up there.
     const said = (stays && this.said) || heard.word
@@ -217,7 +217,7 @@ export class Lights {
       const elements = passage.elements()
       if (!elements.some((element) => element.contains(word.startContainer))) continue
       const reading = this.reader.reading(passage.id)
-      const shown = shownText(elements, passage.code)
+      const shown = shownText(elements, passage.code, passage.blocks)
       const from = passage.shownFrom ?? 0
       const offset = offsetAt(shown, word.startContainer, word.startOffset)
       if (!reading || offset === null || offset < from) continue

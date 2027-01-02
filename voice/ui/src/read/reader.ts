@@ -5,7 +5,7 @@
  * the voice said when its words come, else by reading on from that word.
  */
 
-import type { PreparedSpeech } from '../lib/streaming-speech'
+import type { PreparedSpeech, ReplyBlock } from '../lib/streaming-speech'
 import type { Clip, Playable, PlaybackState, Playing } from '../lib/playback'
 import { type TextRange, wordAt } from './align'
 import { pieces } from './pieces'
@@ -31,6 +31,8 @@ export interface Passage {
   session: string
   /** The elements that show it now; none while its row is out of the page. */
   elements(): HTMLElement[]
+  /** Every text of a multi-block reply, including rows outside the viewport. */
+  blocks?: ReplyBlock[]
   /** Where in their text it begins, for a passage somebody selected. */
   shownFrom?: number
   /** Its blocks of code are read too. */
@@ -174,8 +176,10 @@ export class Reader {
     this.limit = limit
     this.growing = passage.id
     const known = this.said.find((said) => said.id === passage.id)
-    if (known) known.text = text
-    else this.said.push({ ...passage, text, queued: 0 })
+    if (known) {
+      known.text = text
+      known.blocks = passage.blocks
+    } else this.said.push({ ...passage, text, queued: 0 })
   }
 
   /** Read the next chunk of the message that grew last. */

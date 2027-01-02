@@ -7,6 +7,7 @@ import { offsetAt, rangeAt, selectionPlace, shownText, wordUnder } from './shown
 const SAID = 'One two three. Four five. — Six.'
 /** Where a word is on the page: jsdom lays nothing out. */
 let boxes: Record<string, { top: number; bottom: number } | undefined> = {}
+const lightsInUse: Lights[] = []
 let caret: { offsetNode: Node; offset: number } | null = null
 const box = (range: Range) => ({ left: 0, right: 100, top: 400, bottom: 420, height: 20, width: 100, ...boxes[range.toString().replace('.', '')] })
 
@@ -20,6 +21,8 @@ beforeEach(() => {
   Object.assign(document, { caretPositionFromPoint: () => caret })
 })
 afterEach(() => {
+  for (const lights of lightsInUse.splice(0)) lights.dispose()
+  caret = null
   document.body.replaceChildren()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -29,7 +32,7 @@ const textOf = (selector: string) => document.querySelector(selector)!.firstChil
 const lit = (name: string) => [...((CSS.highlights as unknown as Map<string, Set<Range>>).get(`voice-read-${name}`) ?? [])].map(String)
 
 /** A chat of 1000 pixels that shows a reply, and a reader the test speaks for. */
-function rig({ asked = true, claims = true } = {}) {
+function rig({ asked = true, claims = true } = {}, reply?: Passage, text = SAID) {
   document.body.innerHTML = `<section data-message-list data-tail-scroll="following">
     <p id="said">${SAID}</p><p><a id="link" href="#x">Four</a></p><pre id="code">Four</pre></section>`
   const list = document.querySelector<HTMLElement>('[data-message-list]')!
@@ -39,18 +42,19 @@ function rig({ asked = true, claims = true } = {}) {
   const order: string[] = []
   list.addEventListener('iii:stop-following', (event) => { order.push('asked'); if (claims) event.preventDefault() })
   list.addEventListener('wheel', () => order.push('wheel'))
-  let passage: Passage = { id: 'reply', session: 'chat', elements: () => [document.querySelector<HTMLElement>('#said')!], asked }
+  let passage: Passage = reply ?? { id: 'reply', session: 'chat', elements: () => [document.querySelector<HTMLElement>('#said')!], asked }
   let heard: Heard | null = null
   let paint = () => {}
   const goTo = vi.fn()
   const reader = {
     getHeard: () => heard, subscribe: (listener: () => void) => { paint = listener; return () => {} },
-    passages: () => (heard ? [passage] : []), reading: () => ({ passage, text: SAID }), goTo,
+    passages: () => (heard ? [passage] : []), reading: () => ({ passage, text }), goTo,
   } as unknown as Reader
   const lights = new Lights(reader)
-  const hear = (word: string | null) => {
-    const start = word ? SAID.indexOf(word) : 0
-    heard = word ? { passage, text: SAID, word: { start, end: start + word.length } } : null
+  lightsInUse.push(lights)
+  const hear = (word: string | null, from = 0) => {
+    const start = word ? text.indexOf(word, from) : 0
+    heard = word ? { passage, text, word: { start, end: start + word.length } } : null
     paint()
   }
   const click = (selector: string, offset: number, detail = 1) => {
@@ -63,14 +67,51 @@ function rig({ asked = true, claims = true } = {}) {
 
 describe('the light', () => {
   it('is on the word that is heard and its paragraph, and goes out with the reading', () => {
-    const { hear, lights } = rig()
+    const { hear } = rig()
     hear('two')
     expect([lit('word'), lit('block')]).toEqual([['two'], [SAID]])
     hear('Four')
     expect(lit('word')).toEqual(['Four'])
     hear(null)
     expect([lit('word'), lit('block')]).toEqual([[], []])
+  })
+  it('cancels a pending click and ignores later clicks after disposal', () => {
+    const { hear, click, goTo, lights } = rig()
+    hear('One')
+    click('#said', 5)
     lights.dispose()
+    vi.advanceTimersByTime(300)
+    click('#said', 5)
+    vi.advanceTimersByTime(300)
+    expect(goTo).not.toHaveBeenCalled()
+    expect(lit('word')).toEqual([])
+  })
+  it('keeps repeated words in their own blocks as the chat unmounts rows', () => {
+    const blocks = [{ id: 'reply:0', text: 'Read this.' }, { id: 'reply:2', text: 'Read this.' }]
+    const text = blocks.map((block) => block.text).join('\n')
+    const second = text.lastIndexOf('Read')
+    const elements = () => [...document.querySelectorAll<HTMLElement>('[data-reply-prose]')]
+    const { hear, click, goTo, list } = rig({}, { id: 'reply', session: 'chat', asked: true, elements, blocks }, text)
+    const first = '<p data-reply-prose="reply:0">Read this.</p>'
+    list.innerHTML = '<p id="second" data-reply-prose="reply:2">Read this.</p>'
+    // The first row has never been drawn.
+    hear('Read')
+    expect(lit('word')).toEqual([])
+    hear('Read', second)
+    expect(lit('word')).toEqual(['Read'])
+    list.insertAdjacentHTML('afterbegin', first)
+    hear('this')
+    expect(lit('word')).toEqual(['this.'])
+    elements()[0].remove()
+    hear('this')
+    expect(lit('word')).toEqual([])
+    click('#second', 1)
+    vi.advanceTimersByTime(300)
+    expect(goTo).toHaveBeenCalledExactlyOnceWith('reply', second)
+    list.insertAdjacentHTML('afterbegin', first)
+    elements()[1].remove()
+    hear('Read', second)
+    expect(lit('word')).toEqual([])
   })
   it('takes the page along once the word leaves the middle, and asks the chat to stay there', () => {
     const { hear, scrolled, order } = rig()

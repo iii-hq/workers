@@ -32,6 +32,23 @@ describe('streaming phrases', () => {
     expect(r.onChunk.mock.calls.at(-1)).toEqual(['Próxima'])
     expect(r.onChunk).toHaveBeenCalledTimes(3)
   })
+  it('keeps the positions of text blocks across a thought and the final flush', async () => {
+    const onText = vi.fn()
+    const speech = new StreamingSpeech({
+      prepare: async (text) => ({ text, max_chunk_chars: 600 }), onText, onChunk: vi.fn(), onError: vi.fn(),
+    })
+    const content = [{ type: 'text', text: 'One.' }, { type: 'thinking' }, { type: 'text', text: 'Two. ' }]
+    speech.update({ ...snapshot(''), message: { role: 'assistant', content } })
+    await advance()
+    expect(onText).toHaveBeenCalledWith('entry', 'One.\nTwo. ', 600, [
+      { id: 'entry:0', text: 'One.' }, { id: 'entry:2', text: 'Two. ' },
+    ])
+    const blocks = [{ id: 'entry:0', text: 'One.' }, { id: 'entry:2', text: 'Two. Three.' }]
+    speech.finish({ id: 'entry', text: 'One.\nTwo. Three.', blocks })
+    await advance()
+    expect(onText).toHaveBeenLastCalledWith('entry', 'One.\nTwo. Three.', 600, blocks)
+    speech.stop()
+  })
   it('coalesces token bursts and ignores duplicate/out-of-order revisions', async () => {
     const r = rig()
     r.speech.update(snapshot('Oi. ', 1))
