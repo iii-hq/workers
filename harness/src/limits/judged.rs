@@ -218,8 +218,9 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         if agents_never_call(id) {
             return Some(never(id));
         }
-        // It would be anybody's: fp and code-runner refuse it too.
-        if function_of("cockpit::widgets::", id).is_some() {
+        // It would be anybody's: fp and code-runner refuse them too.
+        let of_one = |function: &str| function == "open" || function.starts_with("widgets::");
+        if function_of("cockpit::", id).is_some_and(of_one) {
             return Some(format!(
                 "{id} was not called: a call inside another doesn't say which conversation \
                  makes it. Call it yourself."
@@ -239,6 +240,26 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         };
         persons_only(call, in_folder, depth + 1)
     })
+}
+
+/// The first function that `call` has another call make and `is` says yes to, at
+/// every depth that [`judged`] doesn't refuse, as far as they can be read.
+pub(super) fn carried(call: Called, is: fn(&str) -> bool) -> Option<String> {
+    fn at(call: Called, is: fn(&str) -> bool, depth: usize) -> Option<String> {
+        let made = (depth < DEEPEST).then(|| makes(call));
+        made.into_iter().flatten().find_map(|inner| {
+            let call = Called {
+                function_id: &inner.function_id,
+                namespace: &inner.namespace,
+                payload: &inner.payload,
+            };
+            match is(&inner.function_id) {
+                true => Some(inner.function_id.clone()),
+                false => at(call, is, depth + 1),
+            }
+        })
+    }
+    at(call, is, 0)
 }
 
 /// A call that another one makes on this engine.

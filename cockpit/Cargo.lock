@@ -266,6 +266,7 @@ dependencies = [
  "clap",
  "futures-util",
  "hex",
+ "iii-caller-session",
  "iii-config-client",
  "iii-function-titles",
  "iii-helpers",
@@ -848,6 +849,14 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "iii-caller-session"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

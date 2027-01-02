@@ -18,6 +18,7 @@ use tokio::task::JoinSet;
 use crate::dashboard::bus::EngineBus;
 use crate::dashboard::functions::Home;
 use crate::dashboard::takeover::{Ids, Takeover};
+use crate::open;
 
 /// Called by the engine when a worker brings functions or takes them with it.
 /// (`engine::on-workers-changed` is called for each `iii call` too.)
@@ -61,8 +62,8 @@ struct Heard {
 
 pub struct BootHandle {
     ids: Arc<Ids>,
-    /// Those that no person and no agent calls.
-    internal: Vec<FunctionRef>,
+    /// Those that are there from the start, whoever has the Dashboard.
+    always: Vec<FunctionRef>,
     /// Stopped with the handle.
     _tasks: JoinSet<()>,
 }
@@ -76,7 +77,7 @@ impl BootHandle {
 
     pub fn shutdown(&self) {
         self.ids.withdraw();
-        for function in &self.internal {
+        for function in &self.always {
             function.unregister();
         }
     }
@@ -96,7 +97,8 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let wakes = Wakes::default();
     let ids = Arc::new(Ids::default());
     let takeover = Takeover::new(iii.clone(), home.clone(), bus, ids.clone());
-    let internal = register_internal(&iii, &home, &wakes);
+    let mut always = register_internal(&iii, &home, &wakes);
+    always.extend(open::register(&iii, &home));
 
     let mut tasks = JoinSet::new();
     tasks.spawn(takeover.tend(wakes.takeover));
@@ -125,7 +127,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     tasks.spawn(observe(iii, deleted, ON_SESSION_DELETED_FN));
     BootHandle {
         ids,
-        internal,
+        always,
         _tasks: tasks,
     }
 }
