@@ -170,9 +170,6 @@
 - **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
   selected last on this device. A project can have its own, in its dialog; the row names the projects
   that differ. A method the repository doesn't allow is never offered.
-- **Agent credits are removed when merging.** "Co-authored-by: Claude" and "Generated with …" no longer
-  end up in merge and squash messages; people stay as co-authors. The page of a pull request shows the
-  message before you merge. On by default, in Settings under "Repositories", or per project.
 - **A Claude Code history continues in Claude Code.** Import conversations offers **Continue in
   Claude Code**, on by default, when `provider-claude-code` can take a session over. The chat opens
   with the history, reasoning and sub-agents included (not its pictures, nor what `/rewind` took
