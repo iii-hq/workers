@@ -239,7 +239,15 @@ it('opens shared steps read-only, including one step, and stops reading on colla
     status: 'running',
     nodes: { check: 'running' },
     node_details: {
-      check: { label: 'Review draft', state: 'running', started_at: 1, session_id: 'node', waiting_approval: true },
+      check: {
+        label: 'Review draft',
+        state: 'running',
+        started_at: 1,
+        session_id: 'node',
+        harness_status: 'awaiting_functions',
+        usage: { complete: false },
+        waiting_approval: true,
+      },
     },
   })
   await render()
