@@ -296,6 +296,25 @@ function pushEmptyRun(acc: RichAccumulator, pmPos: number): void {
   acc.flat += 1
 }
 
+const SINGLE_TICK = {
+  open: RICH_TEXT_DELIMITERS.code,
+  close: RICH_TEXT_DELIMITERS.code,
+}
+
+/** What code goes between, so that no backtick in it ends it. */
+function codeDelimiters(code: string): typeof SINGLE_TICK {
+  // Only one at the edge or a lone one within ends a span of single ones.
+  const isEnded =
+    code.startsWith('`') || code.endsWith('`') || /[^`]`[^`]/.test(code)
+  if (!isEnded) return SINGLE_TICK
+  const runs = code.match(/`+/g) ?? []
+  const fence = '`'.repeat(Math.max(...runs.map((run) => run.length)) + 1)
+  // CommonMark strips one edge space from content that has both.
+  const hasSpaces = code.startsWith(' ') && code.endsWith(' ')
+  const pad = hasSpaces || code.startsWith('`') || code.endsWith('`') ? ' ' : ''
+  return { open: fence + pad, close: pad + fence }
+}
+
 export function appendInlineRuns(
   container: ProseMirrorNode,
   contentStart: number,
@@ -315,6 +334,7 @@ export function appendInlineRuns(
     while (index < left.length && left[index] === right[index]) index += 1
     return index
   }
+  let code = SINGLE_TICK
   let inlineOffset = 0
   children.forEach((child, index) => {
     const pmPos = contentStart + inlineOffset
@@ -327,16 +347,31 @@ export function appendInlineRuns(
       return
     }
     const marks = orderedMarks[index]!
-    const open = marks
-      .slice(commonLength(marks, orderedMarks[index - 1] ?? []))
-      .map((mark) => RICH_TEXT_DELIMITERS[mark])
+    const source = child.isText ? child.text! : readAtomSource(child)
+    const opening = marks.slice(
+      commonLength(marks, orderedMarks[index - 1] ?? []),
+    )
+    if (opening.includes('code')) {
+      // One span can go across text and chips.
+      const depth = marks.indexOf('code')
+      let span = source
+      for (let next = index + 1; next < children.length; next += 1) {
+        if (commonLength(marks, orderedMarks[next]!) <= depth) break
+        const node = children[next]!
+        span += node.isText ? node.text! : readAtomSource(node)
+      }
+      code = codeDelimiters(span)
+    }
+    const open = opening
+      .map((mark) => (mark === 'code' ? code.open : RICH_TEXT_DELIMITERS[mark]))
       .join('')
     const close = marks
       .slice(commonLength(marks, orderedMarks[index + 1] ?? []))
       .reverse()
-      .map((mark) => RICH_TEXT_DELIMITERS[mark])
+      .map((mark) =>
+        mark === 'code' ? code.close : RICH_TEXT_DELIMITERS[mark],
+      )
       .join('')
-    const source = child.isText ? child.text! : readAtomSource(child)
     const docLen = child.isText ? source.length : 1
     const mdText = open + source + close
     acc.runs.push({

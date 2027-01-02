@@ -22,7 +22,7 @@ import {
   markdownSourceKey,
 } from './markdown-source'
 import * as sourceRegions from './markdown-source-regions'
-import { serializeEditorDoc } from './to-markdown'
+import { serializeEditorDoc, serializeSelection } from './to-markdown'
 import { COMPOSER_TOKEN_NODE } from './tokens'
 
 describe('caret stops at styled edges', () => {
@@ -117,6 +117,34 @@ describe('inline code entry', () => {
       if (!handled) editor.view.dispatch(insert())
     }
   }
+
+  const chip = {
+    type: COMPOSER_TOKEN_NODE,
+    attrs: { kind: 'file', source: '#file(README.md)' },
+  }
+  it.each([
+    ['inside', [{ type: 'text', text: 'foo`bar' }], '``foo`bar``'],
+    ['at the edges', [{ type: 'text', text: '`users`' }], '`` `users` ``'],
+    ['two at once', [{ type: 'text', text: 'a``b' }], '`a``b`'],
+    [
+      'after a chip',
+      [{ type: 'text', text: 'see ' }, chip, { type: 'text', text: ' a`b' }],
+      '``see #file(README.md) a`b``',
+    ],
+  ])(
+    'keeps backticks %s when the words become code',
+    (_, content, expected) => {
+      const editor = editorFor()
+      editor.chain().insertContent(content).selectAll().toggleCode().run()
+      const { doc, selection } = editor.state
+      expect(serializeEditorDoc(doc).value).toBe(expected)
+      expect(serializeSelection(doc, selection.from, selection.to)).toBe(
+        expected,
+      )
+      const again = ProseMirrorNode.fromJSON(schema, buildDocJson(expected))
+      expect(serializeEditorDoc(again).value).toBe(expected)
+    },
+  )
 
   it.each(['prefix '])(
     'formats a filled pair after %j, leaves following text plain, and keeps the normal input rule',

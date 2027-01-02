@@ -1461,6 +1461,16 @@ it.each([
 
 it.each([
   ['- [x] built', 'built', '- [ ] test\n', '- [ ] test\n- [x] built'],
+  ['- [ ] next', 'next', '- [x] built\n', '- [x] built\n- [ ] next'],
+  ['- [x] shipped', 'shipped', 'Ready\n', '- [ ] Ready\n- [x] shipped'],
+  ['- [x] done', 'done', 'Ready\n', '- [x] Ready\n- [ ] ', 'replace'],
+  ['- [x] ', '', 'Ready\n', '- [x] Ready\n- [ ] '],
+  [
+    '- [ ] later',
+    'later',
+    '- [X] done\n- [ ] do ',
+    '- [X] done\n- [ ] do later',
+  ],
   [
     '- verbose\n- -help\n- version',
     '-help',
@@ -1470,7 +1480,7 @@ it.each([
   ['1. Intro\n2. May', 'May', '2026. ', '1. Intro\n2. 2026. May'],
 ])(
   'keeps list markers when pasting at the start of an item in %j',
-  async (initial, target, pasted, result) => {
+  async (initial, target, pasted, result, mode = 'insert') => {
     const handle = await open(initial)
     const editor = handle.editor()!
     let at = -1
@@ -1484,7 +1494,9 @@ it.each([
     })
     expect(at).toBeGreaterThan(0)
     await act(async () => {
-      editor.commands.setTextSelection(at)
+      editor.commands.setTextSelection(
+        mode === 'replace' ? { from: at, to: at + target.length } : at,
+      )
     })
     await paste(pasted)
     expect(serializeEditorDoc(editor.state.doc).value).toBe(result)
