@@ -2,6 +2,7 @@
 fn start() throws StartError {
   claim_scopes()
   define_queue()?
+  watch_gate()
   Ready.set("", now())
   on_ready("ready", now())
 }

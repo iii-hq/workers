@@ -1,0 +1,198 @@
+// Cards of other harnesses. Claude Code or another agent asks through its worker, and the answer goes back to that worker and never into
+// a new turn. The card waits in the record of its conversation like any other.
+
+enum RelayState { Applying "applying", Applied "applied", RelayFailed "failed" }
+type Relay = {
+  state: RelayState,
+  /// When the harness took this state (epoch ms).
+  at_ms: Int,
+  /// The option label the answer chose.
+  choice: String?,
+  /// The command that opens the agent's terminal, on `failed`.
+  attach: String?,
+  /// `allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined` for a held message, or the worker's words.
+  detail: String?,
+}
+/// How an answer is reaching the agent of another harness.
+export event on_ask_relay as "on-ask-relay"(session_id: String, question_id: String, relay: Relay, root_session_id: String?)
+
+// Opening one.
+
+type CardQuestion = {
+  /// Short label such as `Approach`, shown above the question.
+  header: String,
+  /// The question, shown as a heading above the options.
+  question: String,
+  /// Let the user pick several options (checkboxes) instead of one.
+  multi_select: Bool = false,
+  /// Up to 12 choices. Without any, the person types the answer.
+  options: AskOption[] = [],
+  /// `false`: the person takes one of the options and adds no words.
+  free_text: Bool?,
+}
+type CardRequest = {
+  /// 1-4 questions shown together on one card.
+  questions: CardQuestion[],
+  about: AskAbout?,
+  /// Minutes until the expiry action runs. Omitted asks wait forever.
+  expires_in_min: Int?,
+  on_expiry: Json?,
+  /// Permission card v2. The question's option labels are its choices' labels.
+  permission: Json?,
+  /// Trust card v2.
+  trust: Json?,
+  /// Terminal card, for a dialog the agent shows in its terminal with no card of its own.
+  terminal: Json?,
+  /// Held message card, for a message another session sent that the agent holds until the person delivers or declines it.
+  held_message: Json?,
+}
+export type AskShown = {
+  status: String, question_id: String, session_id: String, turn_id: String, questions: AskQuestion[], about: AskAbout?, expires_in_min: Int?, on_expiry: Json?,
+  permission: Json?, trust: Json?, terminal: Json?, held_message: Json?,
+}
+const MOST_IN_CARD = 16384
+
+/// Open a question card for the agent of another harness. Its answer goes to `<harness>::harness::answer`.
+export fn ask_open as "ask::open"(
+  session_id: String, turn_id: String,
+  /// The card's id, unique in the session.
+  question_id: String,
+  /// The question, plus at most one of `permission`, `trust`, `terminal` and `held_message`, each at most 16 KiB, which the harness keeps as given.
+  request: CardRequest,
+): AskShown throws SendError metadata { internal: true } {
+  not_an_agent()?
+  const questions = request.questions.map(q => AskQuestion { header: q.header, question: q.question, multi_select: q.multi_select, options: q.options, free_text: q.free_text })
+  const objects = [request.permission, request.trust, request.terminal, request.held_message].compact()
+  if objects.len() > 1 { throw InvalidRequest { why: "a card carries at most one of `permission`, `trust`, `terminal` and `held_message`" } }
+  if objects.any(o => !o.is_object() || o.text().bytes().len() > MOST_IN_CARD) { throw InvalidRequest { why: "what a card carries is a JSON object of at most ${MOST_IN_CARD} bytes" } }
+  fault_of({ questions, about: request.about, expires_in_min: request.expires_in_min, on_expiry: request.on_expiry }, 0, 12) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const harness = tree_of(session_id, 0).harness.filter(h => h != OURS_ID) ?> { Some(h) => h, None => throw InvalidRequest { why: "no other harness runs this conversation" } }
+  const at = now()
+  const card = Ask {
+    session_id, question_id, turn_id, questions, about: request.about.or(AskAbout {}), asked_at: at, state: Open, on_expiry: request.on_expiry.or("block"),
+    expires_in_min: request.expires_in_min, expires_at: request.expires_in_min.map(m => at + m * 60000), deliver_to: Some(harness),
+    permission: request.permission, trust: request.trust, terminal: request.terminal, held_message: request.held_message,
+  }
+  let there = filed(session_id, question_id)
+  let why = ""
+  if there == None {
+    const t = change(session_id, t => {
+      there = t.cards.find(a => a.question_id == question_id)
+      // A turn may end on its card, and the agent's sub-agents ask for more meanwhile.
+      const waits = t.cards.any(a => is_open(a) && a.deliver_to == Some(harness))
+      why = if t.turn_id == turn_id && (is_running(t) || waits) { "" } else { "`${turn_id}` is not the turn that runs in this conversation" }
+      return if there == None && why == "" { Some({ ..t, cards: t.cards.concat([card]) }) } else { None }
+    })
+    if t == None { why = "this conversation has no turn" }
+    if there == None {
+      if why != "" { throw InvalidRequest { why } }
+      t ?> { Some(t) => show(card, t), None => {} }
+    }
+  }
+  const a = there.or(card)
+  const same = a.turn_id == turn_id && a.questions == questions && a.about == card.about && [a.permission, a.trust, a.terminal, a.held_message] == [card.permission, card.trust, card.terminal, card.held_message]
+  if !same { throw rejected("ask.question_id_taken", "`${question_id}` is another card of this conversation") }
+  if !is_open(a) { throw rejected("ask.question_closed", "the card is ${over_already(a)}") }
+  return {
+    status: "awaiting_answer", question_id, session_id, turn_id, questions, about: request.about, expires_in_min: request.expires_in_min, on_expiry: request.on_expiry,
+    permission: a.permission, trust: a.trust, terminal: a.terminal, held_message: a.held_message,
+  }
+}
+fn rejected(code: String, why: String): SendError {
+  const more: Json = { code, message: why }
+  return Rejected { more: more.text() }
+}
+
+/// Takes back the open cards of a turn that another harness ran. `reason` is `turn_stopped`, or `hook_gone` when its worker is gone.
+fn withdraw_cards(session_id: String, turn_id: String, reason: String) {
+  change(session_id, t => {
+    const gone = t.cards.filter(a => a.turn_id == turn_id && a.deliver_to != None && is_open(a)).map(a => a.question_id)
+    return if gone.is_empty() { None } else { Some({ ..t, cards: t.cards.map(a => if gone.contains(a.question_id) { { ..withdrawn(a, Some(reason), None), settled_at: Some(now()) } } else { a }) }) }
+  })
+  file_cards(session_id)
+}
+
+// The way of an answer.
+
+const DELIVERY = 10000
+/// Gives an answer to the worker of the other harness. Who answered does it, and after a crash the clock.
+fn deliver(session_id: String, question_id: String) execution { in_order } {
+  const a = load(session_id).then(t => t.cards.find(a => a.question_id == question_id && a.state == Answering)) ?> { Some(a) => a, None => { return } }
+  const to = "${a.deliver_to.or("")}::harness::answer"
+  const left = a.outcome == Some("dismissed")
+  const answers: Json = if left { [] } else { a.answers.or([]) }
+  const took: Json = call(to, { session_id, turn_id: a.turn_id, question_id, answers, answer_text: a.answer_text, dismissed: left, by: a.by }) with { timeout: DELIVERY } ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("the answer of a card did not arrive", { session_id, question_id, to, code: e.code, message: e.message }); { delivered: false } }
+  }
+  const arrived = took.bool_at("delivered") == Some(true)
+  change(session_id, t => Some({ ..t, cards: t.cards.map(c => if c.question_id == question_id && c.state == Answering {
+    { ..c, state: if left { Dismissed } else { Replied }, outcome: if arrived { c.outcome } else { Some("not_delivered") }, settled_at: Some(now()) }
+  } else { c }) }))
+  file_cards(session_id)
+}
+
+/// Say how an answered card's answer reached the agent. Only the worker that the answer went to says so.
+export fn ask_relay as "ask::relay"(
+  session_id: String, question_id: String, state: RelayState,
+  /// The option label the answer chose; else the last relay state's, else the answer's first choice.
+  choice: String?,
+  /// The command that opens the agent's terminal, with `failed`.
+  attach: String?,
+  detail: String?,
+): Ask throws SendError metadata { internal: true } {
+  if attach.map(a => a.bytes().len() > 512 || a.matches(r"[\x00-\x1f\x7f]")).or(false) { throw InvalidRequest { why: "`attach` is one line of at most 512 bytes" } }
+  const a = card_now(session_id, question_id) ?> { Some(a) => a, None => throw rejected(NOT_ITS, "no such question card") }
+  if a.outcome != Some("answered") || a.state != Replied && a.state != Answering { throw rejected(NOT_ITS, "the card has no answer on its way") }
+  if !is_from(a.deliver_to) { throw rejected(NOT_ITS, "only the worker that the answer went to says how it arrived") }
+  const at_ms = now()
+  const n = relayed(session_id, question_id, a => {
+    const chose = choice ?> { Some(c) => Some(c), None => a.relay.then(r => r.choice) ?> { Some(c) => Some(c), None => a.answers.or([]).get(0).then(g => g.choice ?> { Some(c) => Some(c), None => g.choices.or([]).get(0) }) } }
+    return Some(Relay { state, at_ms, choice: chose.map(c => within(c, 2048)), attach: if state == RelayFailed { attach } else { None }, detail: detail.map(d => within(d, 2048)) })
+  })
+  if state == Applying { due(a, "relay", at_ms + NO_UPDATE) }
+  return n ?> { Some(n) => n, None => throw rejected(NOT_ITS, "no such question card") }
+}
+const NOT_ITS = "ask.relay_not_owner"
+const NO_UPDATE = 120000
+/// The first `most` bytes, and no half letter.
+fn within(s: String, most: Int): String {
+  let cut = s.take(most)
+  while cut.bytes().len() > most { cut = cut.take(cut.len() - 1 - (cut.bytes().len() - most) / 4) }
+  return cut
+}
+/// A name is no identity, as each namespace has its own: the connection that calls must be that of the worker, and take its answers.
+fn is_from(deliver_to: String?): Bool {
+  const who = caller()
+  const name = who.then(c => c.worker_name) ?> { Some(n) if observer() == None && deliver_to != None => n, _ => { return false } }
+  const info: Json = call("engine::workers::info", { name, namespace: "default" }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return false } }
+  const its = info.items_at("functions").any(f => f.text_at("function_id") == Some("${deliver_to.or("")}::harness::answer"))
+  return its && info.text_at("worker.id") == who.then(c => c.worker_id)
+}
+fn card_now(session_id: String, question_id: String): Ask? = load(session_id).then(t => t.cards.find(a => a.question_id == question_id)) ?> { Some(a) => Some(a), None => filed(session_id, question_id) }
+/// Writes how an answer fares where the card is now, and tells it. `by` gives None to leave it.
+fn relayed(session_id: String, question_id: String, by: (Ask) => Relay?): Ask? {
+  let done: Ask? = None
+  change(session_id, t => {
+    done = t.cards.find(a => a.question_id == question_id).then(a => by(a).map(r => { ..a, relay: Some(r) }))
+    return done.map(d => { ..t, cards: t.cards.map(a => if a.question_id == question_id { d } else { a }) })
+  })
+  if done == None {
+    rewrite(ASKS, "${session_id}/${question_id}", was => {
+      done = was.read<Ask>().then(a => by(a).map(r => { ..a, relay: Some(r) }))
+      return done ?> { Some(d) => d, None => was }
+    })
+  }
+  done ?> {
+    Some(a) => {
+      note_card(session_id, question_id)
+      a.relay ?> { Some(r) => on_ask_relay(session_id, question_id, r, root_of(session_id)), None => {} }
+    }
+    None => {}
+  }
+  return done
+}
+/// A card does not say "applying" for ever when its worker never comes back.
+fn no_update(session_id: String, question_id: String, at: Int) {
+  relayed(session_id, question_id, a => a.relay.filter(r => r.state == Applying && r.at_ms + NO_UPDATE <= at).map(r => { ..r, state: RelayFailed, at_ms: now(), detail: Some("no update from the provider") }))
+}

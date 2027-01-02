@@ -141,7 +141,7 @@ fn answered_call(t: Talk, a: Ask): Talk {
   return released(t, id, c => { ..c, came: Some(failed("The person said no to this call, so it did not run. Do not try it again in another way. Go on without it, or say what you need and why.", "denied_by_person")) })
 }
 /// A call that is over waits for nobody.
-fn without_card(t: Talk, id: String): Talk = { ..t, cards: t.cards.map(a => if is_open(a) && a.permission != None && a.turn_id == t.turn_id && call_of_card(a) == id { { ..withdrawn(a, Some("turn_stopped"), None), settled_at: Some(now()) } } else { a }) }
+fn without_card(t: Talk, id: String): Talk = { ..t, cards: t.cards.map(a => if is_open(a) && a.permission != None && a.deliver_to == None && a.turn_id == t.turn_id && call_of_card(a) == id { { ..withdrawn(a, Some("turn_stopped"), None), settled_at: Some(now()) } } else { a }) }
 
 /// Settle a call that a hook holds: `execute` lets it go on through the rest of the hooks and the limits, and `deliver` gives what came of it. The person's own card is answered with `harness::ask::answer`.
 export fn resolve_call as "function::resolve"(

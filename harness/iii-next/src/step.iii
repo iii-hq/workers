@@ -31,7 +31,7 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
   let t = started(session_id, turn_id, step, me) ?> { Some(t) => t, None => { return } }
   // Words for a run that is gone.
   words_for(turn_id).clear()
-  if t.cards.any(a => !is_open(a)) { file_cards(session_id) }
+  if t.cards.any(a => is_over(a)) { file_cards(session_id) }
   if t.owed { return tell_end(t)? }
   if !t.started { t = begin(t, message_preview)? }
   while true {
@@ -137,7 +137,7 @@ fn work(t: Talk, calls: Call[]): Talk throws Lost {
 fn settle(t: Talk, c: Call, came: Came): Talk throws Lost {
   write_result(t, c, came)
   const after = now_as(t, n => Some(without_card(with_calls(n, [c.id], c => { ..c, stage: Done, came: None }), c.id)))?
-  if after.cards.any(a => !is_open(a)) { file_cards(t.session_id) }
+  if after.cards.any(a => is_over(a)) { file_cards(t.session_id) }
   return after
 }
 fn with_calls(t: Talk, ids: String[], by: (Call) => Call): Talk = { ..t, calls: t.calls.map(c => if ids.contains(c.id) { by(c) } else { c }) }

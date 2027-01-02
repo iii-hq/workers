@@ -4,6 +4,7 @@ type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
 export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
 enum SendError {
   Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
+  Rejected "invocation_failed" { more: String } says "harness/rejected ${more}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
 }
 
@@ -90,7 +91,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
-  if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
+  if t.map(t => t.cards.any(c => is_over(c))).or(false) { file_cards(id) with { wait: false } }
   if !waits { return { session_id: id, turn_id } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true }
