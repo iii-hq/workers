@@ -3778,7 +3778,7 @@ newest lines while a host command runs. While a hook may still change a command'
 Pass `{ session_id, call_id, after? }`. The answer is `{}` while waiting or
 `{ output: { text, next, started_at_ms, now_ms } }`. The text combines both
 streams in arrival order, up to 2,000 characters. Pass the byte offset `next`
-as `after` to get empty text when nothing has changed. Only a direct browser read gets lines. Stop ends the row.
+as `after` to get empty text when nothing has changed. Only the open chat page can read them. Stop ends the row.
 Commands with `secret_env` and consulting side chats wait for the finished result.
 While a value entered in a form is stored, running commands show their output at the end.
 A hook that declares `changes_result: false` promises to leave the result

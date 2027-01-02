@@ -188,7 +188,7 @@ async fn stop_removes_the_row_even_when_the_dispatch_has_not_returned() {
         assert_eq!(asked["metadata"]["__harness_session"], "s");
         assert_eq!(asked["data"], json!({"command":"pwd","session_id":"s"}));
         assert_eq!(fake.deps.background.world().running.len(), 1);
-        fake.deps.cancels.stop(&record.turn_id, 1);
+        fake.deps.cancels.stop(&record.turn_id, 1, None);
     };
     let (result, ()) = tokio::join!(dispatch, stop);
     assert!(result.is_none());
