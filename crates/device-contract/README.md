@@ -67,7 +67,8 @@ of a device has one provider.
   as observing, and unlike location, presence never says where.
 - **Which camera.** A built-in camera under a closed lid has `connected: false`.
   Omit `camera` for the first connected one in the order the person set.
-  An unmatched `back` uses that one too. An unmatched `front` has no fallback.
+  If `front` or `back` has no match, try the next choice the caller gave or
+  give `NOT_AVAILABLE`. Never switch to a camera the caller didn't ask for.
 - **One picture.** Give an id, `front`, `back` or a list of those. Try in the
   caller's order, skipping disconnected or failed cameras and all-black
   pictures. Show each use. Only the first picture that fits leaves the device.

@@ -83,13 +83,15 @@ async function checkCameraOrder(page, call, unavailable) {
   const attempts = () => page.evaluate(() => window.attempts.splice(0))
   for (const [request, order] of [
     [{}, ['desk']],
-    [{ camera: 'back' }, ['environment', 'desk']],
+    [{ camera: ['back', 'desk'] }, ['environment', 'desk']],
     [{ camera: ['missing', 'failed', 'covered', 'side', 'desk'] }, ['failed', 'covered', 'side']],
   ]) {
     const photo = await call('camera::capture', request)
     assert.equal(photo.details.camera_id, order.at(-1))
     assert.deepEqual(await attempts(), order)
   }
+  await unavailable({ camera: 'back' })
+  assert.deepEqual(await attempts(), ['environment'])
   await unavailable({ camera: 'front' })
   assert.deepEqual(await attempts(), ['user'])
   await unavailable({ camera: 'covered' })

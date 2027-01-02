@@ -80,6 +80,25 @@
     },
     {
       "function_id": "camera::capture",
+      "name": "the caller allows another camera after back",
+      "request": {
+        "camera": [
+          "back",
+          "desk"
+        ]
+      },
+      "result": "ok",
+      "means": {
+        "camera": [
+          "back",
+          "desk"
+        ],
+        "require_person": false,
+        "include_location": false
+      }
+    },
+    {
+      "function_id": "camera::capture",
       "name": "try these in order",
       "request": {
         "camera": [
@@ -1614,6 +1633,15 @@
     {
       "function_id": "camera::capture",
       "name": "no front camera",
+      "error": {
+        "code": "NOT_AVAILABLE",
+        "message": "Choose another camera."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no back camera, even with a front camera connected",
       "error": {
         "code": "NOT_AVAILABLE",
         "message": "Choose another camera."

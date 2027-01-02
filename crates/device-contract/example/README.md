@@ -27,7 +27,9 @@ photos and locations it sent, newest first.
 Each switch starts off and registers its functions with `observable: false`.
 
 - Camera offers `camera::list` and `camera::capture`. Small pictures only.
-  It tries a list in order, skipping failures and black frames. The browser
+  Omit `camera` for the first camera. No match for `front` or `back` gives
+  `NOT_AVAILABLE` unless you give another choice in a list. The page skips
+  failures and black frames, in the order you gave. The browser
   sets the order for the default and cannot tell whether the lid is shut.
   The page refuses uploads and person checks.
 - Location offers `location::current`.

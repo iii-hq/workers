@@ -40,15 +40,8 @@ function picture(video, camera_id) {
 async function openCamera(id, cameras) {
   if (id === 'front' || id === 'back') {
     const exact = id === 'front' ? 'user' : 'environment'
-    if (media.getSupportedConstraints().facingMode) {
-      try {
-        return await media.getUserMedia({ video: { facingMode: { exact } } })
-      } catch (error) {
-        if (!['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error
-      }
-    }
-    if (id === 'front') return
-    id = cameras[0]?.id
+    if (!media.getSupportedConstraints().facingMode) return
+    return media.getUserMedia({ video: { facingMode: { exact } } })
   }
   if (!cameras.some(c => c.id === id)) return
   return media.getUserMedia({ video: id === 'default' ? true : { deviceId: { exact: id } } })

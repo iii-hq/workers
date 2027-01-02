@@ -69,8 +69,9 @@ fn camera<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Camera>, 
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CaptureRequest {
-    /// Left out, or when `back` has no match, use the first connected camera
-    /// in the order set on the device. An unmatched `front` has no fallback.
+    /// Left out, use the first connected camera in the order set on the
+    /// device. Never substitute another camera for `front` or `back`.
+    /// Without a match, try the next choice or give NOT_AVAILABLE.
     #[serde(
         default,
         deserialize_with = "camera",
