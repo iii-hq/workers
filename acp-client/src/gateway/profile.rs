@@ -1,7 +1,7 @@
-//! fx and Goose show one provider at a time. Each gateway profile has its
-//! own list, with the same provider and model checked again before a prompt.
+//! A separate profile for the gateway. Probe once for a single list, or
+//! once per connection for agents that show only the active provider.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -9,50 +9,67 @@ use serde_json::{Value, json};
 use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, fx, goose};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
-use crate::habits::Habits;
+use crate::manager::ManagerOptions;
 use crate::options::OptionValue;
 use crate::probe::{ProbeTimings, probe};
 
 type Env = BTreeMap<String, String>;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Kind {
-    Fx,
-    Goose,
+type Prepare = fn(&Path, &Env, &str, &[Model]) -> Result<Vec<Model>, String>;
+
+pub(crate) struct Kind {
+    pub(crate) name: &'static str,
+    pub(super) matches: fn(&AgentEntry) -> bool,
+    pub(super) root: fn(&ManagerOptions) -> Option<PathBuf>,
+    pub(super) prepare: Prepare,
+    pub(super) launch: fn(&mut Env, String, &Model, &str),
+    /// None when the agent lists all models together.
+    pub(super) provider: Option<fn(Speaks) -> &'static str>,
+    pub(crate) temporary_probe: bool,
+    pub(super) check_efforts: bool,
+    pub(crate) mode_env: Option<&'static str>,
+    pub(super) suffix: &'static str,
 }
 
+const PROFILES: &[&Kind] = &[&fx::PROFILE, &goose::PROFILE];
+
 impl Kind {
-    pub(crate) fn of(entry: &AgentEntry) -> Option<Self> {
-        if Habits::fx_acp(entry) {
-            Some(Self::Fx)
-        } else if Habits::of(entry).is_goose() && entry.args == ["acp"] {
-            Some(Self::Goose)
-        } else {
-            None
-        }
+    pub(crate) fn of(entry: &AgentEntry) -> Option<&'static Self> {
+        PROFILES.iter().copied().find(|kind| (kind.matches)(entry))
     }
 
-    fn provider(self, speaks: Speaks) -> &'static str {
-        match self {
-            Self::Fx => fx::provider(speaks),
-            Self::Goose => goose::provider(speaks),
-        }
+    pub(crate) fn home(&self, options: &ManagerOptions, entry: &AgentEntry) -> PathBuf {
+        (self.root)(options)
+            .unwrap_or_else(|| {
+                iii_worker_paths::resolve_path(format!("data/acp-client/{}", self.name))
+            })
+            .join(&entry.key)
     }
+
+    fn provider(&self, speaks: Speaks) -> Option<&'static str> {
+        self.provider.map(|name| name(speaks))
+    }
+}
+
+pub(crate) fn gateway_session(fingerprint: &str) -> bool {
+    fingerprint
+        .split_once("-gateway:")
+        .is_some_and(|(name, _)| PROFILES.iter().any(|p| p.name == name))
 }
 
 pub(crate) fn picked(model: &str) -> Option<&str> {
     model.strip_prefix(PROVIDER)?.strip_prefix('/')
 }
 
-pub(crate) fn selected(cache: &AgentCache, provider: &str, id: &str) -> bool {
+pub(crate) fn selected(cache: &AgentCache, provider: Option<&str>, id: &str) -> bool {
     let now = cache.listed("provider").and_then(|(_, current)| current);
-    now == Some(OptionValue::Text(provider.into()))
+    provider.is_none_or(|p| now == Some(OptionValue::Text(p.into())))
         && cache.model().and_then(|m| m.current).as_deref() == Some(id)
 }
 
 #[derive(Clone, Copy)]
 enum Pick<'a> {
-    Connection(Speaks),
+    Connection(Option<Speaks>),
     Model(&'a str),
 }
 
@@ -61,7 +78,7 @@ impl Offer {
     /// come from each process's own environment.
     async fn start_profile(
         self: &Arc<Self>,
-        kind: Kind,
+        kind: &'static Kind,
         env: &mut Env,
         home: PathBuf,
         pick: Pick<'_>,
@@ -73,32 +90,19 @@ impl Offer {
         let offer = self.clone();
         let own = env.clone();
         let models = tokio::task::spawn_blocking(move || {
-            let prepare = match kind {
-                Kind::Fx => fx::prepare,
-                Kind::Goose => goose::prepare,
-            };
-            prepare(&home, &own, offer.relay.url(), &offer.models)
+            (kind.prepare)(&home, &own, offer.relay.url(), &offer.models)
         })
         .await
         .map_err(|_| "The gateway settings could not be prepared.")??;
         let Some(model) = models.iter().find(|m| match pick {
-            Pick::Connection(speaks) => m.speaks == speaks,
+            Pick::Connection(speaks) => speaks.is_none_or(|s| m.speaks == s),
             Pick::Model(id) => m.id == id,
         }) else {
             return Ok(None);
         };
         let pass = self.relay.pass()?;
-        let provider = kind.provider(model.speaks);
-        match kind {
-            Kind::Fx => {
-                env.insert("FX_PERMISSION_MODE".into(), "ask".into());
-                env.insert("FX_HOME".into(), path);
-                env.insert("FX_PROVIDER".into(), provider.into());
-                env.insert("FX_MODEL".into(), model.id.clone());
-            }
-            Kind::Goose => goose::launch(env, path, provider, &model.id),
-        }
         env.insert(WORD.into(), pass.word.clone());
+        (kind.launch)(env, path, model, self.relay.url());
         let mut handed = super::handed(pass, None, &[]);
         handed.windows = models.iter().map(|m| (m.id.clone(), m.window)).collect();
         handed.profile_providers = models
@@ -110,7 +114,7 @@ impl Offer {
 
     pub(crate) async fn to_profile(
         self: &Arc<Self>,
-        kind: Kind,
+        kind: &'static Kind,
         env: &mut Env,
         home: PathBuf,
         id: &str,
@@ -124,29 +128,40 @@ impl Offer {
 
     pub(crate) async fn probe_profile(
         self: &Arc<Self>,
-        kind: Kind,
+        kind: &'static Kind,
         entry: &AgentEntry,
         home: PathBuf,
         path: Option<&str>,
         timings: &ProbeTimings,
     ) -> Vec<Model> {
-        let probe_dir = match kind {
-            Kind::Fx => None,
-            Kind::Goose => match tempfile::tempdir() {
+        let probe_dir = if kind.temporary_probe {
+            match tempfile::tempdir() {
                 Ok(dir) => Some(dir),
                 Err(error) => {
-                    tracing::warn!(%error, "Goose could not get a temporary profile");
+                    tracing::warn!(%error, "The agent could not get a temporary profile");
                     return Vec::new();
                 }
-            },
+            }
+        } else {
+            None
         };
         let home = probe_dir
             .as_ref()
             .map(|dir| dir.path().to_path_buf())
             .unwrap_or(home);
         let mut listed = Vec::new();
-        for speaks in [Speaks::Chat, Speaks::Responses, Speaks::Messages] {
-            if !self.models.iter().any(|m| m.speaks == speaks) {
+        let connections: &[Option<Speaks>] = if kind.provider.is_some() {
+            &[
+                Some(Speaks::Chat),
+                Some(Speaks::Responses),
+                Some(Speaks::Messages),
+            ]
+        } else {
+            &[None]
+        };
+        for &speaks in connections {
+            let includes = |m: &Model| speaks.is_none_or(|s| m.speaks == s);
+            if !self.models.iter().any(includes) {
                 continue;
             }
             let mut env = entry.env.clone();
@@ -164,19 +179,19 @@ impl Offer {
             let cache = probe(entry, &env, Default::default(), None, &[], path, timings).await;
             let first = models
                 .iter()
-                .find(|m| m.speaks == speaks)
+                .find(|m| includes(m))
                 .expect("the selected provider has a model");
             if cache.status != ProbeStatus::Ready
-                || !selected(&cache, kind.provider(speaks), &first.id)
+                || !selected(&cache, kind.provider(first.speaks), &first.id)
             {
                 tracing::warn!(?speaks, "The agent did not take the gateway connection");
                 continue;
             }
             let took = cache.model().map(|m| m.values).unwrap_or_default();
             let mut omitted = 0;
-            for mut model in models.into_iter().filter(|m| m.speaks == speaks) {
+            for mut model in models.into_iter().filter(includes) {
                 if took.iter().any(|(id, _)| id == &model.id) {
-                    if kind == Kind::Goose {
+                    if kind.check_efforts {
                         let levels = cache.in_model(&model.id).effort();
                         model.efforts.retain(|level| {
                             levels
@@ -207,11 +222,7 @@ pub(crate) fn append(list: &mut Value, entry: &AgentEntry, models: &[Model]) {
     let Some(rows) = list["models"].as_array_mut() else {
         return;
     };
-    let manual = if Habits::fx_acp(entry) {
-        " (Manual only)"
-    } else {
-        ""
-    };
+    let suffix = Kind::of(entry).map_or("", |kind| kind.suffix);
     for model in models {
         let id = format!("{PROVIDER}/{}", model.id);
         if rows.iter().any(|row| row["id"] == id) {
@@ -236,7 +247,7 @@ pub(crate) fn append(list: &mut Value, entry: &AgentEntry, models: &[Model]) {
         }
         rows.push(json!({
             "provider": entry.harness_id(), "id": id,
-            "display_name": format!("Gateway · {}{manual}", model.name),
+            "display_name": format!("Gateway · {}{suffix}", model.name),
             "context_window": model.window, "supports_vision": model.sees,
             "supports_thinking": !efforts.is_empty(),
             "supports_thinking_off": model.efforts.iter().any(|e| e == "none"),

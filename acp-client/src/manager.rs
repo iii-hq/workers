@@ -668,14 +668,14 @@ impl Manager {
             // A Goose without a default provider can initialize but cannot
             // open an ordinary session. Its gateway has its own provider.
             && (matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
-                || kind == Profile::Goose && cache.protocol_version.is_some())
+                || kind.temporary_probe && cache.protocol_version.is_some())
             && let Some(offer) = self.offer(&entry, true).await
         {
             profile_models = offer
                 .probe_profile(
                     kind,
                     &entry,
-                    self.profile_home(&entry, kind),
+                    kind.home(&self.options, &entry),
                     agent_path.as_deref(),
                     &self.options.probe,
                 )
@@ -1118,17 +1118,6 @@ impl Manager {
             return HashSet::new();
         }
         without
-    }
-
-    pub(crate) fn profile_home(&self, entry: &AgentEntry, kind: Profile) -> PathBuf {
-        // Entry keys have already passed check_agent (lowercase ids).
-        let (root, default) = match kind {
-            Profile::Fx => (&self.options.fx_profiles, "data/acp-client/fx"),
-            Profile::Goose => (&self.options.goose_profiles, "data/acp-client/goose"),
-        };
-        root.clone()
-            .unwrap_or_else(|| iii_worker_paths::resolve_path(default))
-            .join(&entry.key)
     }
 
     /// An existing model of the person's takes precedence over a name we add.

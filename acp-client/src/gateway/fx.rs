@@ -24,11 +24,31 @@ pub(crate) async fn check_reuse(entry: &AgentEntry) -> Result<(), String> {
         .inspect_err(|why| tracing::warn!(%why, "fx left the gateway model out"))
 }
 
-pub(super) fn provider(speaks: Speaks) -> &'static str {
+pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
+    name: "fx",
+    matches: crate::habits::Habits::fx_acp,
+    root: |options| options.fx_profiles.clone(),
+    prepare,
+    launch,
+    provider: Some(provider),
+    temporary_probe: false,
+    check_efforts: false,
+    mode_env: None,
+    suffix: " (Manual only)",
+};
+
+fn launch(env: &mut Env, path: String, model: &Model, _: &str) {
+    env.insert("FX_PERMISSION_MODE".into(), "ask".into());
+    env.insert("FX_HOME".into(), path);
+    env.insert("FX_PROVIDER".into(), provider(model.speaks).into());
+    env.insert("FX_MODEL".into(), model.id.clone());
+}
+
+fn provider(speaks: Speaks) -> &'static str {
     settings::name(speaks)
 }
 
-pub(super) fn prepare(
+fn prepare(
     home: &Path,
     env: &Env,
     url: &str,

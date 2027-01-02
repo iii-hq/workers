@@ -435,8 +435,11 @@ impl Turn {
     fn launch(&self) -> String {
         let fingerprint = self.entry.fingerprint();
         match &self.profile_model {
-            Some(_) if self.fx_gateway() => format!("fx-gateway:{fingerprint}"),
-            Some(_) => format!("goose-gateway:{fingerprint}"),
+            Some(_) => {
+                let profile =
+                    crate::gateway::profile::Kind::of(&self.entry).expect("a gateway profile");
+                format!("{}-gateway:{fingerprint}", profile.name)
+            }
             None => fingerprint,
         }
     }
@@ -913,13 +916,13 @@ impl Turn {
                     let offer = self.manager.offer(&self.entry, false).await
                         .ok_or_else(|| Failure::Other("The gateway is unavailable.".into()))?;
                     let kind = crate::gateway::profile::Kind::of(&self.entry).expect("a gateway profile");
-                    if kind == crate::gateway::profile::Kind::Goose && !env.contains_key("GOOSE_MODE")
+                    if let Some(variable) = kind.mode_env && !env.contains_key(variable)
                         && let Some(cache) = self.manager.cache(&self.entry.key).await
                         && let Some(mode) = cache.mode().and_then(|m| m.current)
                     {
-                        env.insert("GOOSE_MODE".into(), mode);
+                        env.insert(variable.into(), mode);
                     }
-                    return offer.to_profile(kind, &mut env, self.manager.profile_home(&self.entry, kind), id).await.map(Some).map_err(Failure::Other);
+                    return offer.to_profile(kind, &mut env, kind.home(&self.manager.options, &self.entry), id).await.map(Some).map_err(Failure::Other);
                 }
                 let path = agent_path.as_deref();
                 let gateway = self.manager.give_gateway(&self.entry, route, path, &mut env, false);
@@ -1192,8 +1195,7 @@ impl Turn {
             // Only a change between profiles loses access to the session.
             Some(_)
                 if self.profile_model.is_some()
-                    != (self.row.fingerprint.starts_with("fx-gateway:")
-                        || self.row.fingerprint.starts_with("goose-gateway:")) =>
+                    != crate::gateway::profile::gateway_session(&self.row.fingerprint) =>
             {
                 self.no_resume(
                     format!("{} starts a new session in another profile without the earlier messages.", self.entry.name),
@@ -1595,7 +1597,7 @@ impl Turn {
         Ok(())
     }
 
-    fn profile_provider(live: &Live, id: &str) -> Result<&'static str, Failure> {
+    fn profile_provider(live: &Live, id: &str) -> Result<Option<&'static str>, Failure> {
         live.gateway
             .as_ref()
             .and_then(|given| given.profile_providers.get(id))
@@ -1613,7 +1615,7 @@ impl Turn {
         // A gateway pick already names its connection. No stored preference
         // of the person's ordinary profile can choose another one.
         let picked = if let Some(id) = &self.profile_model {
-            Some(OptionValue::Text(Self::profile_provider(live, id)?.into()))
+            Self::profile_provider(live, id)?.map(|p| OptionValue::Text(p.into()))
         } else {
             let session_id = self.req.session_id.clone();
             self.manager.settle_options(&session_id).await;

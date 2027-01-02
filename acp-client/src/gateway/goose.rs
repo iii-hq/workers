@@ -12,7 +12,20 @@ use super::{Model, Speaks, WORD, files};
 
 type Env = BTreeMap<String, String>;
 
-pub(super) fn provider(speaks: Speaks) -> &'static str {
+pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
+    name: "goose",
+    matches: |entry| crate::habits::Habits::of(entry).is_goose() && entry.args == ["acp"],
+    root: |options| options.goose_profiles.clone(),
+    prepare,
+    launch,
+    provider: Some(provider),
+    temporary_probe: true,
+    check_efforts: true,
+    mode_env: Some("GOOSE_MODE"),
+    suffix: "",
+};
+
+fn provider(speaks: Speaks) -> &'static str {
     match speaks {
         Speaks::Chat => "custom_iii_chat",
         Speaks::Responses => "custom_iii_responses",
@@ -20,7 +33,9 @@ pub(super) fn provider(speaks: Speaks) -> &'static str {
     }
 }
 
-pub(super) fn launch(env: &mut Env, root: String, connection: &str, id: &str) {
+fn launch(env: &mut Env, root: String, model: &Model, _: &str) {
+    let connection = provider(model.speaks);
+    let id = model.id.as_str();
     env.retain(|key, _| !key.eq_ignore_ascii_case("GOOSE_ADDITIONAL_CONFIG_FILES"));
     env.entry("GOOSE_MODE".into())
         .or_insert_with(|| "approve".into());
@@ -37,7 +52,7 @@ pub(super) fn launch(env: &mut Env, root: String, connection: &str, id: &str) {
     }
 }
 
-pub(super) fn prepare(
+fn prepare(
     home: &Path,
     env: &Env,
     url: &str,
