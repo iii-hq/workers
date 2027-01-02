@@ -279,11 +279,11 @@ it('a page that goes away in the middle of a Stop has the message', async () => 
 
 it('a Stop saves the files of the draft where they stand in it', async () => {
   const plan = { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1 }
-  mocks.draft = 'see  for it'
   mocks.attachments = [{ ...plan, offset: 4 }]
-  await open()
+  await open('see  for it')
   await read([PLUMS])
-  await stop()
+  await pressStop()
+  await pass()
   const [, next] = mocks.saveDraftNow.mock.calls[0]
   expect(next.text).toBe('And the plums\n\nsee  for it')
   expect(next.attachments).toMatchObject([
