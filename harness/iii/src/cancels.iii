@@ -1,8 +1,8 @@
 // Who was asked to stop, and when. A stop reaches a turn that is in the middle of something, where what is stored can't: the step
 // holds the turn of its session. It all lives in this process only, as the turns of sessions do.
 
-/// `bell`: the reply that is on its way wakes up when the turn is stopped. `stops`: when each stop was asked for.
-type Cancel = { fired: Bool, stops: Int[], bell: String? }
+/// `waits`: the box at which the turn waits for something; a stop wakes it. `stops`: when each stop was asked for.
+type Cancel = { fired: Bool, stops: Int[], waits: String? }
 resource Cancels = memory<Cancel>() aside
 /// When each session was asked to stop: a message that came first may still be on its way to its turn.
 resource StopsAsked = memory<Int[]>() aside
@@ -14,7 +14,7 @@ fn cancel_of(turn_id: String): Cancel = Cancels.get(turn_id).or({ fired: false, 
 fn fire(turn_id: String) {
   const c = cancel_of(turn_id)
   Cancels.set(turn_id, { ..c, fired: true })
-  c.bell ?> { Some(b) => ring(b), None => {} }
+  c.waits ?> { Some(name) => wake(name), None => {} }
 }
 fn is_fired(turn_id: String): Bool = cancel_of(turn_id).fired
 /// A stop of this turn that was asked for at `asked_at`.
@@ -27,13 +27,17 @@ fn last_stopped_at(turn_id: String): Int? = cancel_of(turn_id).stops.last()
 fn first_stopped_at(turn_id: String): Int? = cancel_of(turn_id).stops.first()
 /// Once the turn is over.
 fn clear_cancel(turn_id: String) { Cancels.delete(turn_id) }
-/// This bell rings when the turn is stopped; at once when it was before.
-fn ring_on_stop(turn_id: String, bell: String) {
+/// Who waits at this box wakes when the turn is stopped; at once when it was before.
+fn wake_on_stop(turn_id: String, name: String) {
   const c = cancel_of(turn_id)
-  Cancels.set(turn_id, { ..c, bell: Some(bell) })
-  if c.fired { ring(bell) }
+  Cancels.set(turn_id, { ..c, waits: Some(name) })
+  if c.fired { wake(name) }
 }
-fn no_ring(turn_id: String) { Cancels.get(turn_id) ?> { Some(c) => { Cancels.set(turn_id, { ..c, bell: None }) }, None => {} } }
+/// Whoever takes from the box gets None, as when the time is up, and looks again.
+fn wake(name: String) {
+  const b: Mailbox<Json> = mailbox(name)
+  b.put(null)
+}
 
 /// The next stamp in the order of stops and messages: the time in milliseconds, and always later than the last one and than `seen`. So
 /// two are never the same, and the order holds when the clock is set back.

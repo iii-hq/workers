@@ -249,18 +249,14 @@ fn stop_members(d: Deletion) throws HarnessError execution { in_order } {
 }
 /// Until every turn is over and every call that went out was answered.
 fn wait_for_members(d: Deletion) throws HarnessError execution { in_order } {
-  const bell = hung_up("deletion ${d.snapshot.operation_id}")
-  WaitingDeletions.set(bell, true)
-  using waiting = bell then stop_waiting(waiting)
+  const moved: Mailbox<Json> = mailbox()
+  WaitingDeletions.set(moved.name, true)
+  using waiting = moved.name then WaitingDeletions.delete(waiting)
   while true {
     in_time(d)
     if stand_still(d) { return }
-    nap_short(bell, uptime() + max(d.deadline - now(), 0))
+    moved.take(max(d.deadline - now(), 0))
   }
-}
-fn stop_waiting(bell: String) {
-  WaitingDeletions.delete(bell)
-  put_away(bell)
 }
 fn stand_still(d: Deletion): Bool throws HarnessError execution { in_order } {
   let still = true

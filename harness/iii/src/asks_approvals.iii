@@ -7,7 +7,7 @@ const RECONCILE_EVERY = 60_000
 const APPROVAL_CREATED = "approval::on-pending-created"
 const APPROVAL_RESOLVED = "approval::on-pending-resolved"
 const LIST_PENDING = "approval::list-pending"
-const APPROVALS_BELL = "needs-you approvals"
+const APPROVALS = "needs-you approvals"
 
 approval::on-pending-created ~> needs_you_on_approval
 approval::on-pending-resolved ~> needs_you_on_approval
@@ -111,12 +111,13 @@ fn reconcile_approvals() {
   announce_items(approvals_as(started, items, read.complete, now()))
   log.debug("needs-you: approval items reconciled with the gate", { count: items.len() })
 }
-fn kick_needs_you() { ring(APPROVALS_BELL) }
+fn kick_needs_you() { wake(APPROVALS) }
 /// For the start, aside: it never ends.
 fn watch_approvals() {
-  hang_up(APPROVALS_BELL)
+  const asked: Mailbox<Json> = mailbox(APPROVALS)
   while true {
     reconcile_approvals()
-    nap(APPROVALS_BELL, uptime() + RECONCILE_EVERY)
+    asked.take(RECONCILE_EVERY)
+    asked.clear()
   }
 }

@@ -1,7 +1,6 @@
 // The steps of turns: each one waits in a queue, and a turn whose step got lost gets it again.
 
 const TURN_QUEUE = "harness-turn"
-const TURNS_BELL = "turns"
 const ENQUEUE_TRIES = 5
 const ENQUEUE_PAUSE = 500
 /// A turn that waits for a step this long, and has none here, lost it.
@@ -88,7 +87,7 @@ fn watch_step(session_id: String, turn_id: String, step: Int, seen: Int?, due: I
     None => Suspect { turn_id, step, seen, due, tries: 0 }
   }
   Suspects.set(session_id, next)
-  ring(TURNS_BELL)
+  turns_news().put(false)
 }
 /// None: the turn lives or is gone. Otherwise when it counts as an orphan.
 fn orphan_at(r: TurnRecord?, s: Suspect, here: Bool): Int? = r.filter(x =>
@@ -123,12 +122,9 @@ fn backed_off(session_id: String, s: Suspect, at: Int): Suspect? {
 
 // ── what wakes it
 
-resource TurnKicks = memory<Bool>() aside
-/// A worker came or went: lost steps can run again.
-fn kick_turns() {
-  TurnKicks.set("turns", true)
-  ring(TURNS_BELL)
-}
+/// True: a worker came or went, so lost steps can run again. False: there is another turn to look at.
+fn turns_news(): Mailbox<Bool> = mailbox("turns")
+fn kick_turns() { turns_news().put(true) }
 fn look_for_orphans() {
   redrive_orphans() ?> {
     Ok(p) => { for r in p.too_recent { watch_step(r.session_id, r.turn_id, r.step, Some(r.updated_at), r.updated_at + ORPHAN_AFTER) } }
@@ -137,20 +133,13 @@ fn look_for_orphans() {
 }
 /// Runs as long as the worker does.
 fn watch_turns() execution { in_order } {
-  hang_up(TURNS_BELL)
   sleep(LOOK_AFTER_START)
-  look_for_orphans()
+  let lost = true
   while true {
-    if TurnKicks.get("turns") != None {
-      TurnKicks.delete("turns")
-      look_for_orphans()
-    }
+    if lost { look_for_orphans() }
     follow_up(now())
     const due = Suspects.list().map(s => s.due).min()
-    due ?> {
-      Some(d) => nap_short(TURNS_BELL, uptime() + max(d - now(), 0))
-      None => nap(TURNS_BELL, uptime() + ORPHAN_AFTER)
-    }
+    lost = turns_news().take(due.map(d => max(d - now(), 0)).or(ORPHAN_AFTER)) == Some(true)
   }
 }
 

@@ -126,32 +126,18 @@ type Summary = {
   read_up_to: String?,
   files: FileName[],
 }
-resource SummariesOnTheWay = memory<Summarised_ ?> () aside
 const STOP_POLL = 2000
 /// A stop can come from another process: the record is looked at too, now and then.
 fn summary_or_stop(a: CompactAsk, live: String?): Summarised_ {
   const turn_id = a.stop_turn ?> { Some(t) => t, None => { return summarise(a, live) } }
-  using bell = hung_up("summary ${short_uuid()}") then forget_summary(bell, turn_id)
-  SummariesOnTheWay.set(bell, None)
-  ring_on_stop(turn_id, bell)
-  summarise_for(bell, a, live) with { wait: false }
-  while true {
-    SummariesOnTheWay.get(bell).or(None) ?> { Some(s) => { return s }, None => {} }
-    if is_fired(turn_id) || is_stopped_elsewhere(a.session_id, turn_id) { return SummaryStopped }
-    nap(bell, uptime() + STOP_POLL)
-  }
+  const made: Mailbox<Summarised_> = mailbox()
+  using waiting = made then waiting.close()
+  wake_on_stop(turn_id, made.name)
+  summarise_for(made, a, live) with { wait: false }
+  while !is_fired(turn_id) && !is_stopped_elsewhere(a.session_id, turn_id) { made.take(STOP_POLL) ?> { Some(s) => { return s }, None => {} } }
+  return SummaryStopped
 }
-fn forget_summary(bell: String, turn_id: String) {
-  no_ring(turn_id)
-  SummariesOnTheWay.delete(bell)
-  put_away(bell)
-}
-fn summarise_for(bell: String, a: CompactAsk, live: String?) {
-  const s = summarise(a, live)
-  if SummariesOnTheWay.get(bell) == None { return }
-  SummariesOnTheWay.set(bell, Some(s))
-  ring(bell)
-}
+fn summarise_for(made: Mailbox<Summarised_>, a: CompactAsk, live: String?) { made.put(summarise(a, live)) }
 fn is_stopped_elsewhere(session_id: String, turn_id: String): Bool = get_turn_unhydrated(session_id) ?> {
   Ok(t) => t.map(r => r.turn_id != turn_id || r.abort).or(true)
   Err(_) => false

@@ -24,7 +24,7 @@
     "src/agents_extend.iii": "sha256:081e80a21b96088db6b2583e9a3b8bcadb23e6fd65d5841c01220fdb820f368e",
     "src/asks.iii": "sha256:371691fba6027b66909ed8939086c979dd779adc67c4587ea2df778f3c4e0d6e",
     "src/asks_answer.iii": "sha256:9b00cd64e48f08b3237bc664c7c934343bb3d2a413b6c48288f2e7010182c35b",
-    "src/asks_approvals.iii": "sha256:2cc40bcea9e7ab8d6f07e24ad0d97bea4510b15f68511217380e872b4c16a69f",
+    "src/asks_approvals.iii": "sha256:3f4be555167e9b23a0d58f9b6f14ab75fd63a7e3c351dd5afcae812f0603ad27",
     "src/asks_card.iii": "sha256:0c4c41d23cf2ffc36ff84587c92c23116ee28185f376f53034ece24cfa5b7d75",
     "src/asks_events.iii": "sha256:2865c8609735cc1a68def177cc10b5a71781f0743fe15e598c86d07615724e37",
     "src/asks_heal.iii": "sha256:ccdfee03938d95b0fe3ae494fa30fd8de69b55f9c66d085dcfcf98c0a2a2eb60",
@@ -46,15 +46,15 @@
     "src/budget.iii": "sha256:153f021a7def7aabf3a92e5b34e2b01f1b01965f31764f50df351f550eb93081",
     "src/call.iii": "sha256:7ac4d4c90bd1138d0f5193cb12626d15d22b608d72b457a6b084962dbcfe3a54",
     "src/call_contracts.iii": "sha256:b6f896b20ad56c24f42a9bfc5f93d91b5068a00f2d54fd7990581bfaa3e39a60",
-    "src/cancels.iii": "sha256:fae998cb095afba0a0246cd2e6255652a7107a2a4bc5d9916c2de71cf79070fc",
+    "src/cancels.iii": "sha256:3d0e63175926a0a88111bb8241a8da7605467f40d8cc8f6a11b117625048c2d5",
     "src/chat.iii": "sha256:0a13e50947b066169f1386dcb24347d37e7a316bf04a4785510f103401e3c4b4",
-    "src/compaction.iii": "sha256:450de53b4d461a5e0e2510dad7ce6e78c790d1f253f896dca0d97645077832f5",
+    "src/compaction.iii": "sha256:0f4128f930f8a1b775bd544f82e5ac0f87ec884435434b4c51b2de3baee6bbbb",
     "src/context.iii": "sha256:e6847d1073b65cc42ce1a5331e630661c4dc174db7ed2717b406064a7596a027",
     "src/context_description.iii": "sha256:56ddf135577eb982c0eff3770be9a7664bf7de219f676c5e68ff0fdfa963c4aa",
     "src/context_files.iii": "sha256:2e1390248d73bbb05af542557dc67a28406879b747e7731b98bd9ed8285a4483",
     "src/context_handoff.iii": "sha256:dad89343aec2bd4658b2cea6a4b4c834800508e0843abf98f2b246bc37bd1569",
-    "src/context_items.iii": "sha256:1c2cd93eab67a81e5cb610623948d0638337c7e4e884a41143f91fe6712710a4",
-    "src/context_items_files.iii": "sha256:a3b8e956e1ef7a4ad99886b9f03d433f6d1d002b5d00a09896d7ba4880f2fb3b",
+    "src/context_items.iii": "sha256:9fabc3ff1cd484cf35689147dc54bdf1e4574edfe8e7ffe948773f0545871695",
+    "src/context_items_files.iii": "sha256:4ec0c4bb27b30c77c0a7a9fa43f545f8720684e684ddc950362986cba1f8dc36",
     "src/context_items_scan.iii": "sha256:9e7b0397ca1840d1d7e79f9d5a6d7ab66e660a8f13006e2b8b4fa98f64341f80",
     "src/context_judge.iii": "sha256:51c72fd1d8462f00963d5aa0b34cff5bc47c88912aca7e742e3dfa9f97157732",
     "src/context_language.iii": "sha256:a690e3ca412a533b364091055fdf5cee614f14ee83ea4de9bae4f471640f7878",
@@ -65,9 +65,9 @@
     "src/context_todo.iii": "sha256:0c39534ac55131b61d1daa52e60747dab9b6fa2459d6701b6a36a0891f212bde",
     "src/contract.iii": "sha256:9f24425f0847abfd1e2fe6b7c2f96f78a7830b518ebd0696f57bf93e707a2227",
     "src/deferred.iii": "sha256:8e0d25825eab93042fcaa71058e15db0b645992b793f14bf16af0db829942212",
-    "src/deletion.iii": "sha256:61897528c336754c0af5b08c4d27c3e4df776d3ca40fbf5d78978db16cd744dd",
+    "src/deletion.iii": "sha256:7ab83c12896cef3de2de2ce235f1be009de2acb24f1b11b72a06ca4bb5f45832",
     "src/deletion_cleanup.iii": "sha256:9ef5617eddbebdc6d72279c706f10fc8f3eba18174d3ded88f6ee0271fecdbb7",
-    "src/deletion_guard.iii": "sha256:4eb8c8f95d982cfba3b71ac16abba997be1b7c4c46d5f675d788575d80d65098",
+    "src/deletion_guard.iii": "sha256:b2b022ee06e4fab3531b267d613b11ec61463c1a81e8105c37737808de33e2d7",
     "src/discovery.iii": "sha256:56c38b2356a6b66cb3ff8293b136e0e7cdff8100b9774193698cdb08b418f6c2",
     "src/engine.iii": "sha256:432e49248f77da61e705b9abdd5a81ea737b8215393c11becb22bb8815f638a7",
     "src/events.iii": "sha256:ee986cbed685096683611b2125cc2fb88c4bcd4548537ff5d9d544e18694e78b",
@@ -94,7 +94,7 @@
     "src/limits_tests.iii": "sha256:c10fc96328c8d7c1d3a5765e07e726a78a0bd0ab72168befeccbf5e1f3b77eb0",
     "src/limits_texts.iii": "sha256:dab38721ceda16c90cfb1dfcbefdf89c3a65f30a7ce2b8d8bc5c224511f28d23",
     "src/metrics.iii": "sha256:c273fd7f7a42ca1322a5396cd430b6cefb3675a91a97c735459d87ee76a53fe8",
-    "src/models.iii": "sha256:2d2d28a4efae7c522dc00f0b62d6dd0d00d53e7cf5d9652bc68a2c579a22ce18",
+    "src/models.iii": "sha256:7df1bddf871af2e90ff495b07663ada09214927d6a09e09a9b95cb89456f44d5",
     "src/observers.iii": "sha256:d05c6546f79d2597451791852d88b45307deb902c353bad69fb5cebc6f280a99",
     "src/observers_calls.iii": "sha256:68e3d96bfc97198fec5b4352ff7a97f93212e9afda4da5d50f4ca5c8349e83f9",
     "src/observers_deliver.iii": "sha256:43ac1fbdd0d6457610ce773a9a0352aaab424fb99ba0e352f73704e57f03a299",
@@ -104,7 +104,7 @@
     "src/observers_list.iii": "sha256:f38c4199bfd769520f4021e2af8517683a57942bfb2e68ae67ccb17025ebc505",
     "src/observers_tests.iii": "sha256:631d1fde77fe047f7cc92bca5648f8a38ea0d94a6fb40526bc563d5c67df9783",
     "src/observers_timer.iii": "sha256:40050cfb36c732d238307dafcf35cec2ed77fd54471d15e375a7f56b6d5557a6",
-    "src/pipe.iii": "sha256:0fe4c520a24592044a3c1056413c849b0e79b29be3a1d95ba2c2bdb1b655d0f4",
+    "src/pipe.iii": "sha256:3ff13fb94314d971770acdfd6cad59d1adf87308de4563a222cf241918fe9563",
     "src/policy.iii": "sha256:9d481f6146a9961782f7581cd0125f085e26269661d994610ff05558baaf07c8",
     "src/projects.iii": "sha256:1971373da5b22e2bb80b0f754f2f48d701a9a19cf1bf54f2230749232b112d56",
     "src/projects_members.iii": "sha256:0284e08ebb2ada49a50b31ff3a25f7aa89de904a4efb6a515493f54e035060fa",
@@ -139,7 +139,7 @@
     "src/status.iii": "sha256:42acbaaf934aa26e042086da75522986fdd36f6ee9ec6f06cdbdb4cc672ae553",
     "src/step.iii": "sha256:fac8e430b0a979bc8d02c59415d840ababc7109fe4fac660ed78aba85cd31e42",
     "src/step_context.iii": "sha256:32916a29f67adc2e2915b183baba727fc9afc82cccfa52bcbc8ddaf15dab1427",
-    "src/step_finish.iii": "sha256:51023064b39d7465fc81f80e148ce0aa2a776fd96355aeaeaf818c6dadd23486",
+    "src/step_finish.iii": "sha256:3e205202738ebc157750c56caad68916a7a5dfda0996f70e224af3f297c5b572",
     "src/step_notices.iii": "sha256:f74e0a3181c86325f646a75b257eadceb9a0a93c9bb3a9cc9462ff4963045905",
     "src/step_reply.iii": "sha256:ddddd3d153a41d8a882c449977f495cc10e23312d15e4621b3d826f15b7c8080",
     "src/step_tools.iii": "sha256:4a2912dad62be91dc14a3477b670a15a54023214bfd773c8218b4532484574af",
@@ -161,11 +161,11 @@
     "src/titles.iii": "sha256:c96760e3f13b65b5ed28baf63faee4681286e6671f9989e010579348c5d76800",
     "src/turn.iii": "sha256:26eaa92653b8dd9498604d1b6b4bb88e74ac41079b5ac0ae50cdb35fc3c1030d",
     "src/turn_aid.iii": "sha256:b43296b47508f1f80211f3fbb42ff162a45397cbdf3204b2ba11fd17c2a77749",
-    "src/turn_calls.iii": "sha256:3ced22410abbaf796eaee8b9d4cd0e4335583a327dad32c7ab03c6442ebe02a6",
+    "src/turn_calls.iii": "sha256:cf65e08f0e1c260e854fd8a24739c4c6a2d63fa7ecb127f75ffc5197ade505c3",
     "src/turn_drain.iii": "sha256:a429a63093eeee448fcb3dae71249f0ff7351141ee6d56ca1dac08335179d8af",
     "src/turn_end.iii": "sha256:5cad63747a49992147809ddb5dd0484da69ec02cc8967bdd2b7462eb7c53f4f5",
     "src/turn_failure.iii": "sha256:67d7c2f32bd31c7742f36fc8b2ef8b22d55f011cb01a46b19a459223e7060368",
-    "src/turn_queue.iii": "sha256:39feddf87d26e93ccbec00d8f512a54e9e2380e2c6d0dd83054901981409938a",
+    "src/turn_queue.iii": "sha256:86a29dba427351d8d7b97b50727ce74d68fadfc57d075915bd129bb2da159045",
     "src/types.iii": "sha256:dc2c279f890b2f20ff6406281bfc217f360ed0973b68470999e12a5ef8ba4ae4",
     "src/ui.iii": "sha256:02e105679e0b1b4ac7eb8a298f7f69baa8ccd9b8acfda2c89f62270658db0e25",
     "src/usage.iii": "sha256:445b9be5724acecc14320981387ba8814bb945465edb8ee7e959227cf8df5af0",
@@ -11636,25 +11636,9 @@
         },
         {
           "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -12160,38 +12144,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -12224,14 +12176,6 @@
           "name": "harness:LivenessCounts",
           "place": {
             "memory": "LivenessCounts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -12453,22 +12397,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -12761,52 +12689,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -12969,30 +12853,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -16013,25 +15875,9 @@
         },
         {
           "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -16537,38 +16383,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -16601,14 +16415,6 @@
           "name": "harness:LivenessCounts",
           "place": {
             "memory": "LivenessCounts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -16825,22 +16631,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -17133,52 +16923,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -17341,30 +17087,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -19083,25 +18807,9 @@
         },
         {
           "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -19607,38 +19315,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:env.HOME",
           "place": {
             "variable": "HOME"
@@ -19671,14 +19347,6 @@
           "name": "harness:LivenessCounts",
           "place": {
             "memory": "LivenessCounts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -19900,22 +19568,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -20208,52 +19860,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -20416,30 +20024,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -25380,14 +24966,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:Cancels",
           "place": {
@@ -25405,14 +24983,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:ConsultsKnown",
           "place": {
             "memory": "ConsultsKnown"
@@ -25424,30 +24994,6 @@
           "name": "harness:ConsultsKnown",
           "place": {
             "memory": "ConsultsKnown"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -25670,14 +25216,6 @@
             "function": "session::patch-meta",
             "grade": "confirmed"
           }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -26414,30 +25952,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "coder::change-diff",
           "evidence": "in code"
@@ -26998,54 +26512,32 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:LastTick",
-          "place": {
-            "memory": "LastTick"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:LastTick",
-          "place": {
-            "memory": "LastTick"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "delete",
           "name": "harness:WaitingDeletions",
           "place": {
             "memory": "WaitingDeletions"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -27441,17 +26933,6 @@
           "name": "harness:ForeignStops",
           "place": {
             "memory": "ForeignStops"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -28220,52 +27701,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::delete-session-tree-run",
             "grade": "declared"
@@ -28484,28 +27921,6 @@
           "name": "llm-router:Due",
           "place": {
             "memory": "Due"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -29230,28 +28645,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "delete",
           "name": "harness:CompactingNow",
           "place": {
@@ -29412,39 +28805,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -29665,17 +29025,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -30291,42 +29640,26 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:LastTick",
-          "place": {
-            "memory": "LastTick"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:LastTick",
-          "place": {
-            "memory": "LastTick"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "delete",
           "name": "harness:WaitingDeletions",
           "place": {
             "memory": "WaitingDeletions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
           },
           "evidence": "in code"
         },
@@ -30713,14 +30046,6 @@
           "name": "harness:ForeignStops",
           "place": {
             "memory": "ForeignStops"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -31339,52 +30664,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -31603,28 +30884,6 @@
           "name": "llm-router:Due",
           "place": {
             "memory": "Due"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
           },
           "from": {
             "function": "harness::turn",
@@ -32229,22 +31488,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "delete",
           "name": "harness:CompactingNow",
           "place": {
@@ -32395,36 +31638,6 @@
             "memory": "Handles"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
         },
         {
           "kind": "read",
@@ -32604,17 +31817,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -35924,22 +35126,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:AskTimers",
           "place": {
             "memory": "AskTimers"
@@ -36264,25 +35450,9 @@
         },
         {
           "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -36849,14 +36019,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "directory::agents::get",
           "evidence": "in code"
@@ -37118,14 +36280,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "directory::skills::get",
           "evidence": "in code"
@@ -37291,22 +36445,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:FamiliesSeen",
           "place": {
             "memory": "FamiliesSeen"
@@ -37371,52 +36509,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -37579,30 +36673,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -37697,14 +36769,6 @@
           "name": "harness:DailyPruned",
           "place": {
             "memory": "DailyPruned"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -38828,22 +37892,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:SandboxAdapters",
           "place": {
             "memory": "SandboxAdapters"
@@ -38852,25 +37900,9 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -38991,22 +38023,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -39360,52 +38376,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -39697,30 +38669,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -40648,22 +39598,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "router::provider::list",
           "evidence": "in code"
@@ -40907,14 +39841,6 @@
           "name": "harness:Passes",
           "place": {
             "memory": "Passes"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -48704,22 +47630,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:ChatNow",
           "place": {
             "memory": "ChatNow"
@@ -49285,17 +48195,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -49304,52 +48203,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -49641,30 +48496,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -50016,22 +48849,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:CompactingNow",
           "place": {
             "memory": "CompactingNow"
@@ -50101,14 +48918,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -50251,28 +49060,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -50323,17 +49110,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -51548,22 +50324,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
@@ -52070,17 +50830,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -52089,52 +50838,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -52426,30 +51131,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -52801,22 +51484,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:CompactingNow",
           "place": {
             "memory": "CompactingNow"
@@ -52886,14 +51553,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -53044,28 +51703,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -53124,17 +51761,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -54006,22 +52632,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:RoutesNow",
           "place": {
@@ -54639,17 +53249,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -54658,52 +53257,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -54995,30 +53550,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -55400,22 +53933,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:CompactingNow",
           "place": {
             "memory": "CompactingNow"
@@ -55492,14 +54009,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -55773,28 +54282,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -55877,17 +54364,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -59436,22 +57912,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
@@ -59949,17 +58409,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -59968,52 +58417,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -60305,30 +58710,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -60680,22 +59063,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:CompactingNow",
           "place": {
             "memory": "CompactingNow"
@@ -60765,14 +59132,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -60923,28 +59282,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -61003,17 +59340,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -61712,30 +60038,6 @@
           "name": "harness:Passes",
           "place": {
             "memory": "Passes"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:TurnKicks",
-          "place": {
-            "memory": "TurnKicks"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -63085,17 +61387,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -63104,52 +61395,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -63441,30 +61688,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -63712,22 +61937,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:CompactingNow",
           "place": {
             "memory": "CompactingNow"
@@ -63797,14 +62006,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -63955,28 +62156,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -64035,17 +62214,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -65537,22 +63705,6 @@
         {
           "kind": "call",
           "function": "harness::child-report",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
           "evidence": "in code"
         },
         {
@@ -70385,7 +68537,7 @@
     },
     {
       "id": "harness::read-pipe",
-      "description": "Internal: reads the pipe that a chat of this router opened for the router. Only it knows the id of one.",
+      "description": "Internal: reads the pipe that a chat of this harness opened for the router. Only it knows the id of one.",
       "request": {
         "type": "object",
         "properties": {
@@ -70451,40 +68603,7 @@
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "harness::retry",
@@ -70817,22 +68936,6 @@
           "name": "harness:BookMoment",
           "place": {
             "memory": "BookMoment"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -71300,17 +69403,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -71319,52 +69411,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -71634,30 +69682,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -72131,22 +70157,6 @@
         },
         {
           "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
           "name": "harness:FamiliesSeen",
           "place": {
             "memory": "FamiliesSeen"
@@ -72237,14 +70247,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -72514,28 +70516,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -72618,17 +70598,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -74068,14 +72037,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:Cancels",
           "place": {
@@ -74088,14 +72049,6 @@
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -74683,30 +72636,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "directory::agents::get",
           "evidence": "in code"
@@ -74898,14 +72827,6 @@
           "name": "harness:LivenessNext",
           "place": {
             "memory": "LivenessNext"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -75144,52 +73065,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -75352,30 +73229,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -75679,22 +73534,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:SentRows",
           "place": {
@@ -75745,14 +73584,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -77027,54 +74858,32 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:LastTick",
-          "place": {
-            "memory": "LastTick"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:LastTick",
-          "place": {
-            "memory": "LastTick"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "delete",
           "name": "harness:WaitingDeletions",
           "place": {
             "memory": "WaitingDeletions"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -77470,17 +75279,6 @@
           "name": "harness:ForeignStops",
           "place": {
             "memory": "ForeignStops"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -78249,52 +76047,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::delete-session-tree-run",
             "grade": "declared"
@@ -78513,28 +76267,6 @@
           "name": "llm-router:Due",
           "place": {
             "memory": "Due"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -79259,28 +76991,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "delete",
           "name": "harness:CompactingNow",
           "place": {
@@ -79441,39 +77151,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -79694,17 +77371,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -83350,14 +81016,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:Cancels",
           "place": {
@@ -83370,14 +81028,6 @@
           "name": "harness:Cancels",
           "place": {
             "memory": "Cancels"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -84033,30 +81683,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "directory::agents::get",
           "evidence": "in code"
@@ -84264,14 +81890,6 @@
           "name": "harness:LivenessNext",
           "place": {
             "memory": "LivenessNext"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "evidence": "in code"
         },
@@ -84550,52 +82168,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -84758,30 +82332,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -85183,22 +82735,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:SentRows",
           "place": {
@@ -85249,14 +82785,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -86386,22 +83914,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:AliveNow",
           "place": {
             "memory": "AliveNow"
@@ -86863,17 +84375,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -86882,52 +84383,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -87146,28 +84603,6 @@
           "name": "llm-router:Due",
           "place": {
             "memory": "Due"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
           },
           "from": {
             "function": "harness::turn",
@@ -87530,22 +84965,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "router::models::supports",
           "from": {
@@ -87669,14 +85088,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -88057,28 +85468,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "observe",
           "function": "harness::hook::on-post-turn",
           "evidence": "in code"
@@ -88137,17 +85526,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -89550,22 +86928,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "queue:harness-turn",
           "place": {
@@ -89874,17 +87236,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -89893,52 +87244,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -90230,30 +87537,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -90655,22 +87940,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:RoutesNow",
           "place": {
@@ -90760,14 +88029,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "evidence": "in code"
         },
         {
@@ -91064,28 +88325,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::on-ask-relay",
           "evidence": "in code"
@@ -91200,17 +88439,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -93421,22 +90649,6 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:AliveNow",
           "place": {
             "memory": "AliveNow"
@@ -93971,17 +91183,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -93990,52 +91191,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -94254,28 +91411,6 @@
           "name": "llm-router:Due",
           "place": {
             "memory": "Due"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
           },
           "from": {
             "function": "harness::turn",
@@ -94780,22 +91915,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "router::models::supports",
           "from": {
@@ -94919,14 +92038,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -95323,28 +92434,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "observe",
           "function": "harness::hook::on-post-turn",
           "evidence": "in code"
@@ -95403,17 +92492,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -96583,33 +93661,9 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:SandboxAdapters",
           "place": {
             "memory": "SandboxAdapters"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -96622,14 +93676,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:StepsHere",
           "place": {
@@ -96645,17 +93691,6 @@
           "name": "harness:StepsHere",
           "place": {
             "memory": "StepsHere"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "from": {
             "function": "harness::turn",
@@ -96671,52 +93706,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -97008,30 +93999,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -97294,14 +94263,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -98242,28 +95203,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "read",
           "name": "harness:ChatNow",
           "place": {
@@ -98346,17 +95285,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -99423,33 +96351,9 @@
         },
         {
           "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "harness:SandboxAdapters",
           "place": {
             "memory": "SandboxAdapters"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -99462,14 +96366,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "harness:StepsHere",
           "place": {
@@ -99485,17 +96381,6 @@
           "name": "harness:StepsHere",
           "place": {
             "memory": "StepsHere"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
           },
           "from": {
             "function": "harness::turn",
@@ -99511,52 +96396,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -99848,30 +96689,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -100134,14 +96953,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -101082,28 +97893,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "read",
           "name": "harness:ChatNow",
           "place": {
@@ -101186,17 +97975,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "from": {
             "function": "harness::turn",
@@ -103224,53 +100002,13 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "evidence": "in code"
         },
         {
@@ -103572,40 +100310,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
           "evidence": "in code"
         },
         {
@@ -104359,38 +101065,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:RoutesNow",
           "place": {
@@ -104413,14 +101087,6 @@
           "name": "harness:Handles",
           "place": {
             "memory": "Handles"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
           },
           "evidence": "in code"
         },
@@ -104464,14 +101130,6 @@
           "name": "harness:JudgePauses",
           "place": {
             "memory": "JudgePauses"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
           },
           "evidence": "in code"
         },
@@ -107768,14 +104426,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "harness:ChangedTurns",
           "place": {
@@ -107820,30 +104470,6 @@
           "name": "harness:Suspects",
           "place": {
             "memory": "Suspects"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:TurnKicks",
-          "place": {
-            "memory": "TurnKicks"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "harness:TurnKicks",
-          "place": {
-            "memory": "TurnKicks"
           },
           "evidence": "in code"
         },
@@ -108619,6 +105245,17 @@
           }
         },
         {
+          "kind": "delete",
+          "name": "harness:WaitingDeletions",
+          "place": {
+            "memory": "WaitingDeletions"
+          },
+          "from": {
+            "function": "harness::delete-session-tree-run",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "harness::on-message-queued",
           "evidence": "in code"
@@ -108714,17 +105351,6 @@
           "name": "harness:LastTick",
           "place": {
             "memory": "LastTick"
-          },
-          "from": {
-            "function": "harness::delete-session-tree-run",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:WaitingDeletions",
-          "place": {
-            "memory": "WaitingDeletions"
           },
           "from": {
             "function": "harness::delete-session-tree-run",
@@ -109142,17 +105768,6 @@
           }
         },
         {
-          "kind": "delete",
-          "name": "harness:Bells",
-          "place": {
-            "memory": "Bells"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "engine::channels::create",
           "from": {
@@ -109161,52 +105776,8 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "harness::read-pipe",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -109498,30 +106069,8 @@
           }
         },
         {
-          "kind": "read",
-          "name": "harness:Pipes",
-          "place": {
-            "memory": "Pipes"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "router::abort",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:RouterAnswers",
-          "place": {
-            "memory": "RouterAnswers"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"
@@ -110209,22 +106758,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "router::provider::list",
           "evidence": "in code"
@@ -110488,36 +107021,6 @@
           }
         },
         {
-          "kind": "write",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:SummariesOnTheWay",
-          "place": {
-            "memory": "SummariesOnTheWay"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "directory::agents::get",
           "evidence": "in code"
@@ -110551,17 +107054,6 @@
         {
           "kind": "call",
           "function": "harness::on-ask",
-          "from": {
-            "function": "harness::turn",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "harness:AnswersOnTheWay",
-          "place": {
-            "memory": "AnswersOnTheWay"
-          },
           "from": {
             "function": "harness::turn",
             "grade": "declared"

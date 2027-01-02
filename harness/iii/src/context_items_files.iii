@@ -135,9 +135,9 @@ fn keep_count(change_id: String, c: LineCount) {
 fn with_line_counts(t: FileTable): FileItem[] execution { in_order } {
   const missing = missing_changes(t.rows).take(CHANGE_READS)
   if !missing.is_empty() && !function_known_absent("coder::change-diff") {
-    using bell = hung_up("changes ${short_uuid()}") then put_away(bell)
-    read_changes(missing, bell) with { wait: false }
-    nap_short(bell, uptime() + READ_BUDGET)
+    const read: Mailbox<Bool> = mailbox()
+    read_changes(missing, read) with { wait: false }
+    read.take(READ_BUDGET)
   }
   return t.rows.map(r => counted_row(r))
 }
@@ -159,9 +159,9 @@ fn counted_row(r: FileRow): FileItem {
   }
   return { ..r.item, added: Some(Whole(added)), removed: Some(Whole(removed)) }
 }
-fn read_changes(ids: String[], bell: String) {
-  const _read = ids.at_once(id => read_change(id))
-  ring(bell)
+fn read_changes(ids: String[], read: Mailbox<Bool>) {
+  const all = ids.at_once(id => read_change(id))
+  read.put(all.all(ok => ok))
 }
 fn read_change(change_id: String): Bool = call("coder::change-diff", { change_id }) with { timeout: 10000 } ?> {
   Ok(v) => {

@@ -154,10 +154,9 @@ fn resume_later(r: TurnRecord, e: ChatError, f: TurnTrouble, has_partial: Bool):
   return step_goes_on(next)
 }
 fn enqueue_after(r: TurnRecord, pause: Int) execution { in_order } {
-  using bell = hung_up("resume ${short_uuid()}") then put_away(bell)
-  ring_on_stop(r.turn_id, bell)
-  if !is_fired(r.turn_id) { nap(bell, uptime() + pause) }
-  no_ring(r.turn_id)
+  const stopped: Mailbox<Json> = mailbox()
+  wake_on_stop(r.turn_id, stopped.name)
+  stopped.take(pause)
   enqueue_step(r, r.step) ?> { Ok(_) => {}, Err(e) => log.warn("could not enqueue the resumed step", { session_id: r.session_id, turn_id: r.turn_id, error: e.message }) }
 }
 fn streak_ended(r: TurnRecord): TurnRecord {

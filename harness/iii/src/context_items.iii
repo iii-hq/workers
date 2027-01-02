@@ -351,15 +351,15 @@ fn with_pr_states(prs: PullRequestItem[]): PullRequestItem[] execution { in_orde
   if prs.is_empty() || function_known_absent("github::exec") { return prs }
   const old = prs.take(PRS_READ).map(p => p.url).filter(u => !is_fresh_pr(u))
   if !old.is_empty() {
-    using bell = hung_up("prs ${short_uuid()}") then put_away(bell)
-    read_prs(old, bell) with { wait: false }
-    nap_short(bell, uptime() + READ_BUDGET)
+    const read: Mailbox<Bool> = mailbox()
+    read_prs(old, read) with { wait: false }
+    read.take(READ_BUDGET)
   }
   return prs.map(p => PrReadings.get(p.url).then(r => r.found) ?> { Some(v) => { ..p, title: v.title, state: Some(v.state), checks: v.checks }, None => p })
 }
-fn read_prs(urls: String[], bell: String) {
-  const _read = urls.at_once(u => read_pr(u))
-  ring(bell)
+fn read_prs(urls: String[], read: Mailbox<Bool>) {
+  const all = urls.at_once(u => read_pr(u))
+  read.put(all.all(ok => ok))
 }
 fn read_pr(url: String): Bool {
   const args = ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"]

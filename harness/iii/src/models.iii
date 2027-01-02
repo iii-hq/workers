@@ -131,113 +131,79 @@ fn last_bytes(s: String, most: Int): String {
   return s.slice(from, s.len())
 }
 
-/// What the call of `router::chat` answered, beside the stream. `bell` wakes who reads.
+/// What the call of `router::chat` answered, beside the stream.
 enum RouterSaid { Nothing, Answered { value: Json }, Refused { code: String, message: String } }
-resource RouterAnswers = memory<RouterSaid>() aside
+/// What a chat waits for. `Over`: nothing more comes in the stream.
+enum ChatNews { Frame { text: String }, Over, RouterDone { answer: RouterSaid } }
 /// How long what still comes may take after the answer, and how long one silence.
 const DRAIN = 10000
 const DRAIN_STEP = 750
 
-fn ask_router(pipe: String, bell: String, input: Json) {
-  const heard = call("router::chat", input) with { timeout: int(config.router_timeout_ms) } ?> {
+fn ask_router(heard: Mailbox<ChatNews>, input: Json) {
+  heard.put(RouterDone { answer: call("router::chat", input) with { timeout: int(config.router_timeout_ms) } ?> {
     Ok(v) => RouterSaid::Answered { value: v }
     Err(e) => Refused { code: e.code, message: e.message }
-  }
-  // Nobody waits any more when the turn was stopped.
-  if Pipes.get(pipe) == None { return }
-  RouterAnswers.set(pipe, heard)
-  ring(bell)
+  } })
 }
 fn chat_input(q: ChatRequest, writer_ref: Json): Json {
   const one: Json = { writer_ref, request_id: q.request_id, session_id: q.session_id, model: q.model, messages: q.messages.map(m => for_model(m, Some(q.session_id), [])), tools: q.tools }
   return one.also("provider", q.provider).also("system_prompt", q.system_prompt).also("system_sections", q.system_sections).also("cache_intent", q.cache_intent).also("response_format", q.response_format).also("max_output_tokens", q.max_output_tokens).also("thinking_level", q.thinking_level).also("provider_options", q.provider_options)
 }
+/// A reply as far as it came. `last`: the whole, which the last frame has. `streamed`: there was something of it before.
+type Coming = { partial: Partial, last: Message?, trouble: String?, streamed: Bool }
+fn with_heard(c: Coming, f: StreamFrame): Coming {
+  if f.type == "done" && f.message != None { return { ..c, last: f.message } }
+  if f.type == "error" && f.error != None { return { ..c, last: f.error, trouble: Some(f.error.then(m => m.error_message).or("stream error")) } }
+  if f.type == "stop" && f.error_message != None { return { ..c, trouble: Some(c.trouble.or(f.error_message.or(""))) } }
+  return { ..c, partial: with_frame(c.partial, f), streamed: true }
+}
 /// One reply. `show` gets what is there so far, not more often than the settings say, and the whole at its end. A stop of the turn
 /// ends it at once: the router is told too, and may not have begun with it yet.
 fn chat(q: ChatRequest, show: (Message) => Unit): ChatOutcome {
-  const pipe = "chat ${short_uuid()}"
-  using bell = hung_up("bell of ${pipe}") then put_away(bell)
-  const writer = open_pipe(pipe, bell) ?> { Some(w) => w, None => throw Dependency { why: "create_channel: the engine gives none" } }
-  using held = pipe then forget_pipe(held)
-  RouterAnswers.set(pipe, Nothing)
-  ring_on_stop(q.turn_id, bell)
-  using stoppable = q.turn_id then no_ring(stoppable)
-  ask_router(pipe, bell, chat_input(q, writer)) with { wait: false }
+  const heard: Mailbox<ChatNews> = mailbox()
+  using waiting = heard then waiting.close()
+  const writer = open_pipe(heard) ?> { Some(w) => w, None => throw Dependency { why: "create_channel: the engine gives none" } }
+  wake_on_stop(q.turn_id, heard.name)
+  ask_router(heard, chat_input(q, writer)) with { wait: false }
 
-  let partial = no_partial()
-  let last: Message? = None
-  let trouble: String? = None
-  let streamed = false
+  let c = Coming { partial: no_partial(), streamed: false }
   let shown_at = 0 - 1000000
-  let drain_until: Int? = None
-  while true {
-    if drain_until == None && is_fired(q.turn_id) {
-      shut_pipe(pipe, true)
+  let over = false
+  let answer = Nothing
+  let answered_at = 0
+  while !over || answer == Nothing {
+    if answer == Nothing && is_fired(q.turn_id) {
       abort_chat(q.request_id) with { wait: false }
-      const m = last.or(so_far(partial).or(empty_assistant(q.provider.or(""), q.model)))
-      return { message: { ..m, stop_reason: Some(Aborted) }, ok: false, stop_reason: Some(Aborted), streamed }
+      const m = c.last.or(so_far(c.partial).or(empty_assistant(q.provider.or(""), q.model)))
+      return { message: { ..m, stop_reason: Some(Aborted) }, ok: false, stop_reason: Some(Aborted), streamed: c.streamed }
     }
-    if drain_until == None && RouterAnswers.get(pipe).or(Nothing) != Nothing { drain_until = Some(uptime() + DRAIN) }
-    const frames = take_frames(pipe)
-    for text in frames {
-      const f = text.json().then(j => j.read<StreamFrame>()) ?> { Some(f) => f, None => { continue } }
-      if f.type == "done" && f.message != None {
-        last = f.message
-        f.message ?> { Some(m) => show(m), None => {} }
-        continue
-      }
-      if f.type == "error" && f.error != None {
-        trouble = Some(f.error.then(m => m.error_message).or("stream error"))
-        last = f.error
-        continue
-      }
-      if f.type == "stop" && f.error_message != None {
-        if trouble == None { trouble = f.error_message }
-        continue
-      }
-      streamed = true
-      partial = with_frame(partial, f)
-      if CONTENT_FRAMES.contains(f.type) && uptime() - shown_at >= int(config.stream_coalesce_ms) {
-        shown_so_far(partial) ?> {
-          Some(m) => {
-            show(m)
-            shown_at = uptime()
+    heard.take(if answer == Nothing { int(config.router_timeout_ms) + DRAIN } else { DRAIN_STEP }) ?> {
+      Some(Frame { text }) => {
+        const f = text.json().then(j => j.read<StreamFrame>()) ?> { Some(f) => f, None => { continue } }
+        c = with_heard(c, f)
+        if f.type == "done" {
+          f.message ?> { Some(m) => show(m), None => {} }
+        } else if CONTENT_FRAMES.contains(f.type) && uptime() - shown_at >= int(config.stream_coalesce_ms) {
+          shown_so_far(c.partial) ?> {
+            Some(m) => {
+              show(m)
+              shown_at = uptime()
+            }
+            None => {}
           }
-          None => {}
         }
       }
-    }
-    if !frames.is_empty() { continue }
-    if is_drained(pipe) && drain_until != None { break }
-    drain_until ?> {
-      None => nap(bell, uptime() + int(config.router_timeout_ms) + DRAIN)
-      Some(until) => {
-        const from = uptime()
-        nap_short(bell, from + DRAIN_STEP)
-        if uptime() - from >= DRAIN_STEP && (last != None || uptime() >= until || !answered_well(RouterAnswers.get(pipe).or(Nothing))) { break }
+      Some(Over) => { over = true }
+      Some(RouterDone { answer: a }) => {
+        answer = a
+        answered_at = uptime()
       }
+      // Silence. What the stream still owes is waited for only when the router says that all went well.
+      None => { if answer != Nothing && (c.last != None || uptime() >= answered_at + DRAIN || !answered_well(answer)) { break } }
     }
   }
-  const s = settled(last, trouble, RouterAnswers.get(pipe).or(Nothing), q.provider.or(""), q.model)
-  return { message: s.message, ok: s.error == None, stop_reason: s.message.stop_reason, error: s.error, streamed, retried_usage: answer_in(RouterAnswers.get(pipe).or(Nothing)).then(v => v.get("retried_usage")).then(u => u.read<Usage>()) }
-}
-fn hung_up(bell: String): String {
-  hang_up(bell)
-  return bell
-}
-/// What came and nobody took.
-fn take_frames(pipe: String): String[] = Pipes.get(pipe) ?> {
-  Some(p) => {
-    if !p.frames.is_empty() { Pipes.set(pipe, { ..p, frames: [] }) }
-    p.frames
-  }
-  None => []
-}
-fn is_drained(pipe: String): Bool = Pipes.get(pipe).map(p => p.over || p.shut).or(true)
-/// The reader of the pipe sees that it is gone and stops.
-fn forget_pipe(pipe: String) {
-  Pipes.delete(pipe)
-  RouterAnswers.delete(pipe)
+  const s = settled(c.last, c.trouble, answer, q.provider.or(""), q.model)
+  return { message: s.message, ok: s.error == None, stop_reason: s.message.stop_reason, error: s.error, streamed: c.streamed, retried_usage: answer_in(answer).then(v => v.get("retried_usage")).then(u => u.read<Usage>()) }
 }
 fn answer_in(r: RouterSaid): Json? = r ?> { Answered { value } => Some(value), _ => None }
 fn answered_well(r: RouterSaid): Bool = r ?> { Answered { value } => value.bool_at("ok").or(true), _ => false }

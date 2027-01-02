@@ -244,33 +244,19 @@ fn spawn_in_step(r: TurnRecord, h: CallInHand, call_: PreCall, annotations: Map<
 // ── a call that a stop can cut off
 
 /// A target that never answers would keep the turn of the session, which the stop waits for. So the call runs aside, and a stop leaves it there.
-resource AnswersOnTheWay = memory<ResultData ?> () aside
 fn invoke_unless_stopped(r: TurnRecord, c: PreCall, namespace: String?): ResultData? execution { in_order } {
   const by = AgentCaller { session_id: r.session_id, policy: r.options.functions, holds_lock: true }
   // These write by themselves, and are quick: they must not be cut off halfway.
   if c.namespace == resolve_namespace(c.function_id) && is_locally_intercepted(c.function_id, c.arguments, r.session_id, true) { return Some(invoke_for_agent(by, c.function_id, namespace, c.arguments)) }
   if is_fired(r.turn_id) { return None }
-  using bell = hung_up("call ${short_uuid()}") then forget_invoked(bell, r.turn_id)
-  AnswersOnTheWay.set(bell, None)
-  ring_on_stop(r.turn_id, bell)
-  invoke_for(bell, by, c, namespace) with { wait: false }
-  while true {
-    if is_fired(r.turn_id) { return None }
-    AnswersOnTheWay.get(bell).or(None) ?> { Some(d) => { return Some(d) }, None => {} }
-    nap(bell, uptime() + int(config.dispatch_timeout_ms))
-  }
+  const answer: Mailbox<ResultData> = mailbox()
+  using waiting = answer then waiting.close()
+  wake_on_stop(r.turn_id, answer.name)
+  invoke_for(answer, by, c, namespace) with { wait: false }
+  while !is_fired(r.turn_id) { answer.take(int(config.dispatch_timeout_ms)) ?> { Some(d) => { return Some(d) }, None => {} } }
+  return None
 }
-fn forget_invoked(bell: String, turn_id: String) {
-  no_ring(turn_id)
-  AnswersOnTheWay.delete(bell)
-  put_away(bell)
-}
-fn invoke_for(bell: String, by: AgentCaller, c: PreCall, namespace: String?) {
-  const d = invoke_for_agent(by, c.function_id, namespace, c.arguments)
-  if AnswersOnTheWay.get(bell) == None { return }
-  AnswersOnTheWay.set(bell, Some(d))
-  ring(bell)
-}
+fn invoke_for(answer: Mailbox<ResultData>, by: AgentCaller, c: PreCall, namespace: String?) { answer.put(invoke_for_agent(by, c.function_id, namespace, c.arguments)) }
 fn append_stopped(r: TurnRecord, c: PreCall): TurnRecord throws HarnessError execution { in_order } {
   append_result(r, c.call_id, c.function_id, stopped_result(c.function_id), {})
   return with_call_done({ ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, c.call_id, no_updates()) }, c.call_id)
