@@ -117,6 +117,8 @@ function FactRow({
             value={editText}
             onChange={setEditText}
             preserveCase
+            autoCapitalize="sentences"
+            autoCorrect="on"
             aria-label="edit memory"
             className="mem-ui-flex1"
           />
@@ -321,6 +323,8 @@ export function MemoriesPanel({
           onChange={setDraft}
           preserveCase
           placeholder="remember something..."
+          autoCapitalize="sentences"
+          autoCorrect="on"
           aria-label="new memory"
           className="mem-ui-flex1"
         />

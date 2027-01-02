@@ -62,6 +62,7 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useOpenedFor } from '@/hooks/use-opened-for'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import {
   type ThemePreference,
@@ -82,7 +83,10 @@ import {
   useConversationsCtx,
 } from '@/lib/conversations-context'
 import { registerPageCommands } from '@/lib/page-commands'
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import {
+  onPaletteOpenRequest,
+  requestPaletteOpen,
+} from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
@@ -93,6 +97,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import { loadSharedIn } from '@/lib/shared-in'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
@@ -593,6 +598,14 @@ export function App({
     ],
   )
 
+  // What another app shared waits above the message box (`SharedInStrip`).
+  // The service worker loads the page anew for a share, so one look is enough.
+  useEffect(() => {
+    loadSharedIn().catch((error: unknown) => {
+      console.error('[iii-pwa] could not read what was shared', error)
+    })
+  }, [])
+
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
@@ -634,6 +647,13 @@ export function App({
       const tab = workspaceRef.current.tabs[index]
       if (tab) workspaceRef.current.activateTab(tab.id)
     },
+  })
+
+  useOpenedFor(layoutSource, {
+    chat: () => openWorkspaceScreen(CHAT_SCREEN),
+    newChat: () => requestChatDialog('new-chat'),
+    // `@` lists the chats alone.
+    search: () => requestPaletteOpen({ query: '@' }),
   })
 
   return (
@@ -2074,6 +2094,8 @@ export function ConfigurationOverlay({
   return (
     <Dialog
       open
+      // Settings is a route: Back steps from a section to the list, then out.
+      closeOnBack={false}
       // A full-page sheet has no "outside": a press on a worker form's
       // portaled popup (a select's list, a menu) must not close settings.
       // Back and Escape are the ways out.

@@ -4,10 +4,12 @@ import { Dialog as SheetPrimitive } from '@base-ui/react/dialog'
 import { XIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { cn } from '@/lib/utils'
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return <SheetPrimitive.Root data-slot="sheet" {...props} {...back} />
 }
 
 function SheetTrigger({ ...props }: SheetPrimitive.Trigger.Props) {

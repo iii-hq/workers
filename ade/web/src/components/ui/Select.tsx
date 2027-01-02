@@ -3,8 +3,9 @@ import { Check, ChevronDown } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SelectContent } from '@/components/shadcn/select'
+import { SelectContent, Select as SelectRoot } from '@/components/shadcn/select'
 import { composerPillClass } from '@/components/ui/ComposerPill'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import {
@@ -213,6 +214,8 @@ export function Select<T extends string>({
       window.requestAnimationFrame(() => triggerRef.current?.focus())
     }
   }
+  // As a page inside a sheet: Back returns to the sheet, then closes it.
+  useCloseOnBack(open && embeddedInSheet, () => closeMobilePicker(true))
 
   function handleMobileValueChange(next: string) {
     if (next !== rootValue) handleValueChange(next)
@@ -374,7 +377,7 @@ export function Select<T extends string>({
           disabled={disabled}
         />
       ) : null}
-      <SelectPrimitive.Root
+      <SelectRoot
         value={rootValue}
         onValueChange={(next) => handleValueChange(next ?? '')}
         open={open}
@@ -478,7 +481,7 @@ export function Select<T extends string>({
                 />
               ))}
         </SelectContent>
-      </SelectPrimitive.Root>
+      </SelectRoot>
     </>
   )
 }

@@ -325,6 +325,7 @@ export function StashView({
         description="Sets your uncommitted changes aside and leaves a clean working tree."
         label="Message"
         placeholder="WIP: login form"
+        sentence
         allowEmpty
         write={(revision) => writeStashMessage(host, root ?? '', { untracked: includeUntracked }, revision)}
         confirmLabel="Stash"

@@ -1,6 +1,7 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
 import * as React from 'react'
+import { Dialog } from '@/components/shadcn/dialog'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
@@ -112,10 +113,7 @@ export function ImageViewer({
     }
   }, [open])
   return (
-    <DialogPrimitive.Root
-      open={open}
-      onOpenChange={(next) => onOpenChange(next)}
-    >
+    <Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
       <DialogPrimitive.Portal>
         <PortalScope>
           <DialogPrimitive.Backdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
@@ -152,7 +150,7 @@ export function ImageViewer({
           </DialogPrimitive.Popup>
         </PortalScope>
       </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+    </Dialog>
   )
 }
 

@@ -1,12 +1,14 @@
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import type * as React from 'react'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
-  return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} {...back} />
 }
 
 function DropdownMenuPortal({ ...props }: MenuPrimitive.Portal.Props) {
@@ -115,7 +117,14 @@ function DropdownMenuItem({
 }
 
 function DropdownMenuSub({ ...props }: MenuPrimitive.SubmenuRoot.Props) {
-  return <MenuPrimitive.SubmenuRoot data-slot="dropdown-menu-sub" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return (
+    <MenuPrimitive.SubmenuRoot
+      data-slot="dropdown-menu-sub"
+      {...props}
+      {...back}
+    />
+  )
 }
 
 function DropdownMenuSubTrigger({

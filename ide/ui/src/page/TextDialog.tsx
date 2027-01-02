@@ -14,6 +14,8 @@ export interface TextDialogProps {
   placeholder?: string
   initial?: string
   confirmLabel: string
+  /** The line is a sentence: the phone's keyboard may capitalise and correct. */
+  sentence?: boolean
   /** An empty value is allowed (it clears, or means "none"). */
   allowEmpty?: boolean
   /** Writes the text for the person when they ask for it. */
@@ -32,6 +34,7 @@ export function TextDialog({
   placeholder,
   initial = '',
   confirmLabel,
+  sentence = false,
   allowEmpty = false,
   write,
   children,
@@ -65,6 +68,8 @@ export function TextDialog({
             value={value}
             onChange={setValue}
             placeholder={placeholder}
+            autoCapitalize={sentence ? 'sentences' : undefined}
+            autoCorrect={sentence ? 'on' : undefined}
             readOnly={isWriting}
             aria-busy={isWriting || undefined}
             autoFocus

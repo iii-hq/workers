@@ -12,6 +12,8 @@
  * (`mountedComposerCount`).
  */
 
+import type { Attachment } from '@/types/chat'
+
 /** Chat composers that take outside input, by id: when each was last used
  *  (0 = not yet), in the order they mounted. */
 const composers = new Map<string, number>()
@@ -228,12 +230,18 @@ export function claimDraftSend(conversationId: string): string | undefined {
   return text
 }
 
-type ComposerAttachListener = (files: File[]) => void
+type ComposerAttachListener = (files: File[] | Attachment[]) => void
 
-const attachments = bufferedBus<File[]>()
+const attachments = bufferedBus<File[] | Attachment[]>()
 
-/** Hand files to the composer as attachments; buffered like inserts. */
-export function attachToComposer(files: File[], composerId?: string): void {
+/**
+ * Hand files to the composer as attachments; buffered like inserts. Files are
+ * read first and are in the draft a moment later; attachments are there at once.
+ */
+export function attachToComposer(
+  files: File[] | Attachment[],
+  composerId?: string,
+): void {
   if (files.length === 0) return
   attachments.publish(files, composerId ?? composerTarget())
 }

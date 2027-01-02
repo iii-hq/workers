@@ -28,6 +28,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
+import { TOUCH_FIRST_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import type { ThemePreference } from '@/hooks/use-theme'
 import {
@@ -172,6 +173,7 @@ export function ConsoleSettingsTab({
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
+  const touchFirst = useMediaQuery(TOUCH_FIRST_QUERY)
 
   // Deployment defaults from the approval-gate configuration entry (single source).
   const [defaultMode, setDefaultMode] = useState<PermissionMode>('manual')
@@ -531,11 +533,11 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.sendKey}
             label="Send messages with"
-            description={
+            description={`${
               sendKey === 'enter'
                 ? 'Enter sends; Shift + Enter adds a new line.'
                 : `${sendKeyOptions.find((option) => option.value === sendKey)?.label} sends; Enter adds a new line.`
-            }
+            }${touchFirst ? ' On the on-screen keyboard, Return adds a new line.' : ''}`}
             control={
               <Select
                 value={sendKey}

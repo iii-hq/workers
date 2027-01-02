@@ -7,6 +7,9 @@ import { useEffect, useState } from 'react'
  */
 export const DESKTOP_POINTER_QUERY = '(hover: hover) and (pointer: fine)'
 
+/** Touch is the main pointer, so typing brings up an on-screen keyboard. */
+export const TOUCH_FIRST_QUERY = '(pointer: coarse)'
+
 /** The single-column phone layout: everything below the `sm` breakpoint. */
 export const MOBILE_LAYOUT_QUERY = '(max-width: 639px)'
 

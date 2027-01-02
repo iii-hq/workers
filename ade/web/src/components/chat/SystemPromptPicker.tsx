@@ -1,7 +1,11 @@
 import { Select as SelectPrimitive } from '@base-ui/react/select'
 import { Check, ChevronDown, ScrollText } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useState } from 'react'
-import { SelectContent, SelectTrigger } from '@/components/shadcn/select'
+import {
+  SelectContent,
+  Select as SelectRoot,
+  SelectTrigger,
+} from '@/components/shadcn/select'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { Select } from '@/components/ui/Select'
@@ -295,7 +299,7 @@ export function SystemPromptPicker({
   )
 
   return (
-    <SelectPrimitive.Root
+    <SelectRoot
       value={choiceToValue(value.choice)}
       onValueChange={(next) => handleValueChange(next ?? 'default')}
       onOpenChange={handleOpenChange}
@@ -345,7 +349,7 @@ export function SystemPromptPicker({
         ))}
         {allowCustom ? <PromptItem value="custom" label="Custom" /> : null}
       </SelectContent>
-    </SelectPrimitive.Root>
+    </SelectRoot>
   )
 }
 

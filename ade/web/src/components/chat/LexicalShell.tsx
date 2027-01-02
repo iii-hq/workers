@@ -50,8 +50,10 @@ import { onComposerFocusRequest, onComposerInsert } from '@/lib/composer-insert'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
+import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import { isSoftwareKeyboardEnter } from '@/lib/software-keyboard'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import {
   type ComposerEditorSize,
@@ -188,6 +190,7 @@ function ChangePlugin({
  * that is, and so which one breaks the line, is the Settings choice (see
  * `lib/send-key`: Enter by default, with Shift+Enter the new line; ⌘↵, ⌥↵
  * or Shift+Enter instead, with a bare Enter the new line). ⌘↵ always sends.
+ * A phone's Return never does: it is always the new line.
  *
  * The message is markdown with lists and code blocks, so the new-line key
  * makes the new line the caret's block expects. In order: "```" alone on a
@@ -279,6 +282,16 @@ function ComposerEnterPlugin({
           event.preventDefault()
           return $leaveList(container)
         }
+        // On an iPhone or iPad, Return goes on to Lexical, which leaves it to
+        // the browser: cancelled, it would neither accept the keyboard's
+        // correction nor start the new line with a capital. With its Shift on,
+        // Lexical would break the line inside the paragraph on an iPad.
+        if (
+          shortcutPlatform() === 'mac' &&
+          !event.shiftKey &&
+          isSoftwareKeyboardEnter(event)
+        )
+          return false
         // A list item or prose: the paragraph command. ListPlugin starts the
         // next item or leaves the list; prose gets a paragraph of its own
         // (RichTextPlugin's line break would stay in the same one, where no

@@ -157,6 +157,86 @@ describe('AssistantMessage', () => {
   })
 })
 
+describe('sharing a reply', () => {
+  /** The labels in the reply's "More" menu, and a way to pick one. */
+  async function openMenu(message: AssistantMessage) {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => root.render(<Message message={message} />))
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[data-message-action="more"]')
+        ?.click(),
+    )
+    const items = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ]
+    return {
+      labels: items.map((item) => item.textContent),
+      pick: (label: string) =>
+        act(async () =>
+          items.find((item) => item.textContent === label)?.click(),
+        ),
+      close: async () => {
+        await act(async () => root.unmount())
+        container.remove()
+      },
+    }
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'share')
+    vi.restoreAllMocks()
+  })
+
+  function shareSheet(share: (data: ShareData) => Promise<void>) {
+    Object.defineProperty(navigator, 'share', {
+      value: share,
+      configurable: true,
+    })
+  }
+
+  it('hands its text to the share sheet', async () => {
+    const share = vi.fn(async () => {})
+    shareSheet(share)
+    const menu = await openMenu(assistantMessage)
+    await menu.pick('Share…')
+    expect(share).toHaveBeenCalledExactlyOnceWith({ text: 'Done.' })
+    await menu.close()
+  })
+
+  it('is quiet when the sheet is closed without picking an app', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const share = vi.fn(async () => {
+      throw new DOMException('Share canceled', 'AbortError')
+    })
+    shareSheet(share)
+    const menu = await openMenu(assistantMessage)
+    await menu.pick('Share…')
+    expect(share).toHaveBeenCalledOnce()
+    expect(logged).not.toHaveBeenCalled()
+    await menu.close()
+
+    share.mockRejectedValueOnce(new DOMException('No', 'NotAllowedError'))
+    const again = await openMenu(assistantMessage)
+    await again.pick('Share…')
+    expect(logged).toHaveBeenCalledOnce()
+    await again.close()
+  })
+
+  it('is not offered where the browser has no share sheet, or without words', async () => {
+    const without = await openMenu(assistantMessage)
+    expect(without.labels).toEqual(['Download as Markdown'])
+    await without.close()
+
+    shareSheet(async () => {})
+    const silent = await openMenu({ ...assistantMessage, content: '' })
+    expect(silent.labels).not.toContain('Share…')
+    await silent.close()
+  })
+})
+
 describe('SpawnTaskMessage', () => {
   it('uses the shared card recipe and current sub-agent identity', () => {
     const html = renderToStaticMarkup(

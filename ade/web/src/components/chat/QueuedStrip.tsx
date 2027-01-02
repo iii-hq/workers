@@ -207,7 +207,7 @@ export function QueuedStrip({
             })}
           </ul>
           {hint ? (
-            <div className="flex min-h-10 items-center gap-1.5 px-3 text-xs text-ink-faint max-sm:hidden">
+            <div className="flex min-h-10 items-center gap-1.5 px-3 text-xs text-ink-faint max-sm:hidden pointer-coarse:hidden">
               {hint === 'editing' ? (
                 <>
                   <Kbd>↑</Kbd>

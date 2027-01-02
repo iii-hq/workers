@@ -51,6 +51,8 @@ let root: Root
 
 const MAC_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'
+const ANDROID_UA =
+  'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36'
 const WINDOWS_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
 
@@ -177,6 +179,17 @@ async function settle() {
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
     })
   }
+}
+
+/** A bullet list with these items. */
+function $bulletList(...items: string[]) {
+  const list = $createListNode('bullet')
+  for (const text of items) {
+    const item = $createListItemNode()
+    if (text.length > 0) item.append($createTextNode(text))
+    list.append(item)
+  }
+  $getRoot().append(list)
 }
 
 /** What a submit would send: the editor as composer markdown. */
@@ -326,18 +339,99 @@ describe('composer keyboard submission', () => {
   )
 })
 
+// An on-screen keyboard's Shift is for capitals, so its Return is the new line
+// under every send key; only the button sends.
+describe('an on-screen keyboard', () => {
+  /** Touch is the main pointer, as on a phone or tablet. */
+  function touchFirst() {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+  }
+
+  /** iOS: the keyboard covers the page and shrinks the visual viewport only. */
+  function coveredBy(keyboard: number, scale = 1) {
+    vi.stubGlobal('innerHeight', 800)
+    vi.stubGlobal('visualViewport', {
+      height: (800 - keyboard) / scale,
+      scale,
+    })
+  }
+
+  it.each(['enter', 'mod-enter', 'alt-enter', 'shift-enter'] as const)(
+    'breaks the line on Android while %s sends',
+    async (sendKey) => {
+      touchFirst()
+      setUserAgent(ANDROID_UA)
+      saveSendKey(sendKey)
+      const { editor, editable, onSubmit } = await renderComposer()
+      await pressEnter(editable, { code: '' })
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(markdown(editor)).toBe('hello\n')
+    },
+  )
+
+  it.each([
+    ['at rest', {}],
+    ['with its Shift on', { shiftKey: true }],
+  ] as const)('breaks the line on iOS (%s)', async (_, modifiers) => {
+    touchFirst()
+    coveredBy(336)
+    const { editor, editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, modifiers)
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toBe('hello\n')
+  })
+
+  it('starts the next item of a list', async () => {
+    touchFirst()
+    const { editor, editable, onSubmit } = await renderComposer({
+      content: () => $bulletList('one'),
+    })
+    await pressEnter(editable, { code: '' })
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    editor.getEditorState().read(() => {
+      const list = $getRoot().getFirstChild()
+      expect($isListNode(list) && list.getChildrenSize()).toBe(2)
+    })
+  })
+
+  it('leaves Enter to send from a keyboard attached to a tablet', async () => {
+    touchFirst()
+    // Its shortcut bar still covers a strip of the page.
+    coveredBy(55)
+    const { editor, editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, {})
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(markdown(editor)).toBe('hello')
+  })
+
+  it('leaves Enter to send from dictation and macro tools on a computer', async () => {
+    const { editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, { code: '' })
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves Enter to send on a page zoomed in with two fingers', async () => {
+    coveredBy(0, 2)
+    const { editable, onSubmit } = await renderComposer()
+    await pressEnter(editable, {})
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+})
+
 // The Settings send key: with ⌘↵ or Shift+Enter chosen, a bare Enter breaks
 // the line (structure included) and only the chosen chord sends; ⌘↵ sends
 // under every choice.
 describe('composer send key preference', () => {
-  function $bulletList(text: string) {
-    const list = $createListNode('bullet')
-    const item = $createListItemNode()
-    item.append($createTextNode(text))
-    list.append(item)
-    $getRoot().append(list)
-  }
-
   describe('Cmd/Ctrl + Enter', () => {
     beforeEach(() => saveSendKey('mod-enter'))
 
@@ -791,16 +885,6 @@ describe('arrow down out of a trailing code block', () => {
 // The WYSIWYG blocks: what the editor holds is what the message will render.
 // Shift+Enter inside them is structure; Enter sends from them too.
 describe('composer markdown blocks', () => {
-  function $bulletList(...items: string[]) {
-    const list = $createListNode('bullet')
-    for (const text of items) {
-      const item = $createListItemNode()
-      if (text.length > 0) item.append($createTextNode(text))
-      list.append(item)
-    }
-    $getRoot().append(list)
-  }
-
   it('reports the draft as composer markdown on change', async () => {
     const { editor, onChange } = await renderComposer({ content: () => {} })
     await act(async () =>

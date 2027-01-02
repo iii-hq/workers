@@ -58,6 +58,7 @@ import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { usePullHidesKeyboard } from '@/hooks/use-pull-hides-keyboard'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
@@ -587,6 +588,7 @@ export function MessageList({
   onShowObservers,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
+  const pullsKeyboardAway = usePullHidesKeyboard(containerRef)
   const contentRef = useRef<HTMLDivElement>(null)
   const topSentinelRef = useRef<HTMLDivElement>(null)
   const didInitialScrollRef = useRef(false)
@@ -1231,7 +1233,13 @@ export function MessageList({
       const growth = Math.max(0, target - previousTarget)
       previousTarget = target
       noteOpeningLayout()
-      if (tailStateRef.current === 'paused') return
+      if (tailStateRef.current === 'paused') {
+        // All in view once the keyboard is gone: no scroll event will say so.
+        if (target <= TAIL_REARM_DISTANCE_PX && pullsKeyboardAway()) {
+          transitionTailState('following')
+        }
+        return
+      }
       if (!didInitialScrollRef.current || openingRef.current) {
         // Hydration and the veiled settle include late layout (images, rich
         // cards, fonts). Keep the tail pinned with direct writes: nothing
@@ -1259,6 +1267,7 @@ export function MessageList({
   }, [
     hasScrollableContent,
     noteOpeningLayout,
+    pullsKeyboardAway,
     scheduleTailFollow,
     transitionTailState,
     writeScrollTop,
@@ -1399,12 +1408,21 @@ export function MessageList({
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
-      const nextState = tailStateAfterScroll(
+      let nextState = tailStateAfterScroll(
         tailStateRef.current,
         lastScrollTopRef.current,
         container,
         mouseHeldRef.current,
       )
+      // The keyboard's room brought the end here, not the reader. With all of
+      // the chat in view there is no scroll left that could follow again.
+      if (
+        tailStateRef.current === 'paused' &&
+        pullsKeyboardAway() &&
+        tailScrollTarget(container) > TAIL_REARM_DISTANCE_PX
+      ) {
+        nextState = 'paused'
+      }
       if (nextState === 'paused') cancelTailAnimation()
       transitionTailState(nextState)
       lastScrollTopRef.current = currentScrollTop
@@ -1418,6 +1436,7 @@ export function MessageList({
       recordScrollMetrics,
       transitionTailState,
       checkQuestions,
+      pullsKeyboardAway,
     ],
   )
 

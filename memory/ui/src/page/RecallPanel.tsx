@@ -104,6 +104,8 @@ export function RecallPanel({ host, bank, memories, tags }: RecallPanelProps) {
           onChange={setQuery}
           preserveCase
           placeholder="ask like a chat user would — e.g. when do I publish?"
+          autoCapitalize="sentences"
+          autoCorrect="on"
           aria-label="turn preview query"
           className="mem-ui-flex1"
         />

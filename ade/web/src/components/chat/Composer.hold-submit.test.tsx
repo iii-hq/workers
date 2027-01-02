@@ -156,6 +156,23 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(onSubmit).toHaveBeenCalledOnce()
   })
 
+  it('is held for a tap on the button too, a phone has no other way', async () => {
+    const onSubmit = vi.fn()
+    const button = () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="send message"]')
+    await render(onSubmit, { submitBlocked: true })
+    expect(button()?.disabled).toBe(true)
+
+    await render(onSubmit, { submitBlocked: true, holdSubmit: true })
+    await act(async () => button()?.click())
+    expect(onSubmit).not.toHaveBeenCalled()
+    await render(onSubmit)
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text: PROMPT,
+      attachments: [],
+    })
+  })
+
   it('is still ignored when the block is not one to wait out', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, { submitBlocked: true })

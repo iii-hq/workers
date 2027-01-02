@@ -328,13 +328,14 @@ export function NewChatDialog({
               type="button"
               onClick={create}
               disabled={!ready}
-              className="ml-1 pr-1.5"
+              className="ml-1 pointer-fine:pr-1.5"
             >
               Create
-              {/* The send-key cap rides on the primary fill in its own ink. */}
+              {/* The send-key cap rides on the primary fill in its own ink. An
+                  on-screen keyboard has no such key. */}
               <span
                 aria-hidden
-                className="inline-flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-md bg-primary-foreground/15 px-0.5 text-xs text-primary-foreground/80"
+                className="hidden h-5 min-w-5 items-center justify-center gap-0.5 rounded-md pointer-fine:inline-flex bg-primary-foreground/15 px-0.5 text-xs text-primary-foreground/80"
               >
                 {sendModifiers.map((cap) => (
                   <span key={cap}>{cap}</span>

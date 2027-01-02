@@ -1,11 +1,13 @@
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import type * as React from 'react'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
-  return <PopoverPrimitive.Root data-slot="popover" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return <PopoverPrimitive.Root data-slot="popover" {...props} {...back} />
 }
 
 function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {

@@ -32,6 +32,10 @@
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
   on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
+- **On an Android phone, Back closes what is open.** The topmost picture, dialog, sheet, menu or
+  sidebar drawer goes first, and the page stays; Back left the page before. Settings keeps its own
+  steps back. The traces page's menus and dialogs don't do it yet, nor do the message box's `/` and
+  `@` menus.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
@@ -74,6 +78,12 @@
   In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
+- **On a phone, Return starts a new line, and the send button sends.** With the default
+  send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
+  still follows the send key chosen in Settings.
+- **A phone's keyboard leaves names, commands and addresses as typed.** The one-line field
+  the console and the worker pages share no longer starts with a capital or gets corrected: `npx`
+  became `Npx`, and the command failed. Answers, notes and other sentences keep both.
 - **An ACP agent's requests follow the permission mode in the composer.** With an acp-client
   that follows it, Manual, Auto and Full count for the requests Codex and the other ACP agents send. Codex in its
   default mode, Auto review, sends none. Where
@@ -100,6 +110,8 @@
   iii app does, for every agent that says it reads it (`attachment_mentions`); for others a file goes
   between the words. Before, the pictures came last, without a name, in the order you added them, and
   with two screenshots the agent often took the wrong one.
+- **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
+  wanted to read back. The draft stays.
 - **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
@@ -144,6 +156,12 @@
   back), and works as one that began in the console. A session still open in a terminal shows in the
   chat as it goes; type `/bg` there to go on with that same session from the chat. Turn the box off
   to import a copy, as before.
+- **Share a reply from the phone.** "Share…" in a reply's menu hands its text to the system's share
+  sheet, so it goes to any app without copying. It shows where the browser has one, which needs https.
+- **Share into iii from an Android phone.** The installed console is in the system's share sheet: a
+  picture, a link, text or files wait above the message box, where you add them to a message or
+  discard them. Nothing is sent by itself. A share is kept for a day after you added it, in case the
+  message is lost. It needs https; iPhones offer this to native apps only.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
@@ -168,6 +186,10 @@
   The X on its row discards it, with five seconds to undo.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked.
+- **Shortcuts on the installed console's icon.** Hold the icon on an Android phone, or right-click it on
+  a computer: "New chat" starts one, as New chat in the list does, and "Find a chat" opens the search
+  over the chats. An app that is installed already gets them once the browser looks at its manifest again,
+  within a day or so.
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its

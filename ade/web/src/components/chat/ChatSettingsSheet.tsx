@@ -16,6 +16,7 @@ import {
   SheetPage,
   useSheetNavigation,
 } from '@/components/ui/SheetNavigation'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
@@ -184,6 +185,21 @@ export function ChatSettingsSheet({
     setConfigurationProvider(providerId)
     navigation.push('provider-config')
   }
+
+  const closeProviderConfiguration = () =>
+    configurationGuard.tryNavigate(() => {
+      navigation.back()
+      setConfigurationProvider(null)
+    })
+  // Android's Back goes back a page first, as the page's own arrow does.
+  useCloseOnBack(
+    open && navigation.canGoBack,
+    () => {
+      if (navigation.page === 'provider-config') closeProviderConfiguration()
+      else navigation.back()
+    },
+    navigation.page,
+  )
 
   function handleOpenChange(next: boolean) {
     if (next) {
@@ -369,12 +385,7 @@ export function ChatSettingsSheet({
               configurationProvider
             }
             description="Credentials and provider-specific settings."
-            onBack={() =>
-              configurationGuard.tryNavigate(() => {
-                navigation.back()
-                setConfigurationProvider(null)
-              })
-            }
+            onBack={closeProviderConfiguration}
             backLabel="Back to models"
             contentClassName="overflow-hidden"
           >

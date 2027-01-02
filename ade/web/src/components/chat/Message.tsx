@@ -10,6 +10,7 @@ import {
   FileText,
   MessageSquareQuote,
   MessagesSquare,
+  Share,
   Sparkles,
   Trash2,
 } from '@iii-workers/icons'
@@ -54,6 +55,7 @@ import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
+import { canShareText, shareText } from '@/lib/share-text'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
 import {
@@ -1214,6 +1216,12 @@ function ReplyFooter({
             >
               <MessageSquareQuote aria-hidden />
               Ask about this in side chat
+            </ChatMenuItem>
+          ) : null}
+          {message.content && canShareText() ? (
+            <ChatMenuItem onClick={() => void shareText(message.content)}>
+              <Share aria-hidden />
+              Share…
             </ChatMenuItem>
           ) : null}
           <ChatMenuItem onClick={() => downloadReply(message)}>
