@@ -929,6 +929,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         written_at: None,
         turn_opts: None,
         voice: None,
+        time_zone: None,
         carry_on: false,
         carry_on_at: None,
         queued_at: AgentMessage::now_ms(),
@@ -981,7 +982,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                     carry_on: false,
                     news: false,
                     carry_on_at: None,
-                    ..prior.options.clone()
+                    ..crate::today::carried(prior.options.clone())
                 },
                 Some(prior),
                 super::send::Opening {

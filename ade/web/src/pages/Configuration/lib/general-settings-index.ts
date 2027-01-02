@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  timeZone: 'settings-general-time-zone',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -126,6 +127,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'time-zone',
+    label: 'Tell agents your time zone',
+    trail: ['Chat'],
+    description:
+      'Sent with your messages, so that the agent knows which day it is for you.',
+    keywords: ['time zone', 'timezone', 'date', 'day', 'today', 'privacy'],
+    anchor: A.timeZone,
   },
 ]
 

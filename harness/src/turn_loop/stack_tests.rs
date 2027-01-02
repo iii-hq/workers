@@ -1322,6 +1322,78 @@ async fn a_send_that_joins_during_generation_stays_known() {
     assert_eq!(turn["sends"][0]["entry_id"], "e_idem_k");
 }
 
+/// Prevents: a schedule whose message waited for the turn before it going by
+/// the chat's day, or by that turn's when another schedule started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waited_brings_its_zone_to_the_turn_it_opens() {
+    let (paris, tokyo) = (Some("Europe/Paris"), Some("Asia/Tokyo"));
+    let direct = Some(crate::functions::send::DeliveryChannel::Direct);
+    let schedule = (direct, None, tokyo);
+    let (person, card_answer) = ((direct, Some(2), None), (direct, None, None));
+    let notice = (None, None, None);
+    for (waiting, zone) in [
+        (vec![schedule], tokyo),
+        (vec![schedule, notice], tokyo),
+        (vec![notice], None),
+        (vec![schedule, person], None),
+        (vec![person, schedule], None),
+        (vec![schedule, card_answer], None),
+    ] {
+        let case = format!("{waiting:?}");
+        let (next, _, _) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let stored = || crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
+                let mut record = stored().await.unwrap().unwrap();
+                record.options.time_zone = paris.map(str::to_string);
+                record.options.run_time_zone = Some("America/New_York".into());
+                for (n, (channel, written_at, time_zone)) in waiting.into_iter().enumerate() {
+                    let row = crate::state::QueuedMessage {
+                        id: format!("q_{n}"),
+                        session_id: "s".into(),
+                        message: AgentMessage::user_text("Which day is it?"),
+                        entry_id: format!("e_{n}"),
+                        origin: None,
+                        channel,
+                        written_at,
+                        turn_opts: None,
+                        voice: None,
+                        sender: None,
+                        time_zone: time_zone.map(str::to_string),
+                        carry_on: false,
+                        carry_on_at: None,
+                        queued_at: n as i64,
+                    };
+                    let queued = crate::state::enqueue_message(&deps.iii, &row, 2_000);
+                    queued.await.unwrap();
+                }
+                let ending = deps.clone();
+                let end = tokio::spawn(async move {
+                    let session = ending.session().await;
+                    finalize_completed(&ending, &session, &mut record, None).await
+                });
+                end.await.expect("the end of the turn").unwrap();
+                stored().await.unwrap().unwrap()
+            })
+            .await;
+        assert_ne!(next.turn_id, "t1", "{case}");
+        assert_eq!(next.options.time_zone.as_deref(), paris, "{case}");
+        assert_eq!(next.options.run_time_zone.as_deref(), zone, "{case}");
+    }
+}
+
+/// A person who has travelled writes while the model answers: the turn's own
+/// writes keep their new time zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_time_zone_that_comes_during_generation_stays() {
+    let (result, _, turn) = generate_observed(
+        text_reply(0.25)["message"].clone(),
+        json!({ "during_generate": { "options.time_zone": "America/New_York" } }),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(turn["options"]["time_zone"], "America/New_York");
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1433,7 +1505,13 @@ async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
     let last = |function: &str, at: &str| {
         let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
         let messages = data.pointer(at).and_then(Value::as_array).unwrap();
-        messages.last().unwrap()["content"].clone()
+        // The day's note stands behind it.
+        let is_note = |content: &Value| {
+            let text = content[0]["text"].as_str();
+            text.is_some_and(|text| text.starts_with("NOTE: today is "))
+        };
+        let mut contents = messages.iter().rev().map(|message| &message["content"]);
+        contents.find(|content| !is_note(content)).unwrap().clone()
     };
     let told = json!([text(line), text("do it")]);
     assert_eq!(last("context::assemble", "/messages"), told);
@@ -2715,6 +2793,7 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         written_at,
                         turn_opts: None,
                         voice: None,
+                        time_zone: None,
                         carry_on: false,
                         carry_on_at: None,
                         queued_at: n,
@@ -2757,6 +2836,7 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     written_at: Some(9),
                     turn_opts: None,
                     voice: None,
+                    time_zone: None,
                     carry_on: next_one,
                     carry_on_at: None,
                     queued_at: 9,
@@ -2799,6 +2879,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: 1,
@@ -3347,6 +3428,7 @@ async fn queue_three_messages(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at,
@@ -3441,6 +3523,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at,
@@ -4334,6 +4417,7 @@ async fn finalize_t1_after_queueing_a_notification(
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         sender: None,
         voice: None,
+        time_zone: None,
         carry_on: false,
         carry_on_at: None,
         queued_at: 1,
@@ -5124,6 +5208,63 @@ async fn generate_observed(
     run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, step_one).await
 }
 
+/// The day goes at the end of the request, after a date somebody else put into
+/// the person's message; everything before it is sent as it was, so the prompt
+/// cache holds, and the note of an earlier day stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_day_is_told_last_and_moves_nothing_before_it() {
+    let asked = |stored: Value| async move {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            stored,
+            Some(text_reply(0.25)["message"].clone()),
+            json!({"assembles_what_it_gets": true}),
+            step_one,
+        )
+        .await;
+        result.unwrap();
+        let (_, chat) = calls
+            .into_iter()
+            .find(|(f, _)| f == "router::chat")
+            .expect("the model is asked");
+        chat["messages"].as_array().unwrap().clone()
+    };
+    let text = |message: &Value| message["content"][0]["text"].as_str().unwrap().to_string();
+    let note = |id: &str, text: &str| {
+        json!({"entry_id": id, "custom": {"custom_type": "model_notice",
+            "data": {"kind": "today", "text": text}}})
+    };
+    let foreign = "Today's date is 2099-01-01.\n\nWhich day is it?";
+    let first = json!({"entry_id": "e_u1", "message": {"role": "user", "timestamp": 1,
+        "content": [{"type": "text", "text": foreign}]}});
+
+    // The fake engine's own message comes first in every log.
+    let sent = asked(json!([first])).await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(text(&sent[1]), foreign);
+    let today = text(&sent[2]);
+    assert!(today.starts_with("NOTE: today is "), "{today}");
+
+    // Told already today: the request ends as it did.
+    let again = asked(json!([first, note("e_t0_1_notice_0", &today)])).await;
+    assert_eq!(
+        again.iter().map(text).collect::<Vec<_>>(),
+        ["hold", foreign, &today]
+    );
+
+    // Told on an earlier day: that note stays, the new one goes last.
+    let earlier = "NOTE: today is Saturday, 26 December 2026 (UTC).";
+    let next_day = asked(json!([
+        first,
+        note("e_t0_1_notice_0", earlier),
+        {"entry_id": "e_u2", "message": {"role": "user", "timestamp": 2,
+            "content": [{"type": "text", "text": "And now?"}]}}
+    ]))
+    .await;
+    let texts: Vec<String> = next_day.iter().map(text).collect();
+    assert_eq!(texts, ["hold", foreign, earlier, "And now?", &today]);
+}
+
 async fn step_one(deps: Deps) -> Result<TurnStepResult, HarnessError> {
     step_at(deps, 1).await
 }
@@ -5416,7 +5557,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn["functions_acknowledged"] = json!([999]);
                 }
                 for (field, value) in during_generate.as_object().into_iter().flatten() {
-                    turn[field] = value.clone();
+                    match field.strip_prefix("options.") {
+                        Some(option) => turn["options"][option] = value.clone(),
+                        None => turn[field] = value.clone(),
+                    }
                 }
             }
             // `never_answers`: a function whose worker hangs.
@@ -5546,9 +5690,16 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     "timestamp": 2, "revision": 7,
                     "message": text_reply(0.25)["message"]}}),
                 "session::update-message" => json!({"updated": true, "revision": 8}),
+                // The day's note is in nearly every request, and a request
+                // with a new notice is counted again.
+                "context::count-tokens" => json!({"tokens": 12}),
                 "context::assemble" => json!({
-                    "messages": [{"role": "user", "timestamp": 1,
-                        "content": [{"type": "text", "text": "hold"}]}],
+                    "messages": if hooks["assembles_what_it_gets"] == true {
+                        data["messages"].clone()
+                    } else {
+                        json!([{"role": "user", "timestamp": 1,
+                            "content": [{"type": "text", "text": "hold"}]}])
+                    },
                     "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100
                 }),
                 "session::set-status" => json!({"ok": true}),

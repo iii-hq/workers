@@ -991,6 +991,13 @@
           "session_id": {
             "type": "string"
           },
+          "time_zone": {
+            "description": "The time zone a worker's message named (a schedule's), for the turn it starts if none takes it in ([`crate::today`]).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "turn_opts": {
             "anyOf": [
               {

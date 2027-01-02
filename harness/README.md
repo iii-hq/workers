@@ -478,6 +478,23 @@ child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
+`options.time_zone` is the person's time zone, an IANA name such as
+`Europe/Paris`. A model does not know the date, so each conversation of the iii
+harness is told once a day, in a `today` notice: "NOTE: today is Sunday, 27
+December 2026 (Europe/Paris)." It says that it counts over any other date in the
+request. The day comes from the harness's clock, never from the client. A
+person's message sets the zone for the conversation and the sub-agents it
+starts; a worker's message sets it for the turn it starts and that turn's
+sub-agents, and changes nothing in a turn that already runs. One that waited
+until that turn was over has its zone for the next, unless another message that
+waited goes by the conversation's, as a person's does. Without a zone, or with a
+name nobody knows, the conversation keeps the one it has; if it has none, the
+day is UTC's and the notice says so; the answer to the send gives back a name
+nobody knows as `unknown_time_zone`. It is a notice and not part of the system
+prompt, and leaves out the time of day, so the prompt cache holds. The ADE sends
+the browser's zone (Settings › Chat › "Tell agents your time zone") and does not
+show the notice.
+
 `options.carry_on: true` says that nobody sits in front of the message: its turn
 runs again by itself after a usage limit, a provider that was away or an expired
 sign-in ([A message nobody sits in front of](#a-message-nobody-sits-in-front-of)).

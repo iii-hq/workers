@@ -750,7 +750,10 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
         "model_notice" => {
             let note = field("text").trim_start();
             let hidden = note.is_empty()
-                || data.get("kind").and_then(Value::as_str) == Some("registry-changed")
+                || matches!(
+                    data.get("kind").and_then(Value::as_str),
+                    Some("registry-changed" | "today")
+                )
                 || note.starts_with("<mention_providers>")
                 || note.starts_with("<mentions>");
             if hidden {

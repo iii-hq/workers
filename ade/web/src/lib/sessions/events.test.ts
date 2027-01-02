@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { forgetHostTimeForTests, hostNow } from '@/lib/host-clock'
 import type { ObserveSource } from '@/lib/iii-client'
 import { subscribeSessionTranscript } from './events'
 import type { MessageAddedEvent } from './types'
@@ -89,6 +90,29 @@ describe('subscribeSessionTranscript', () => {
       expect(cleanup).toHaveBeenCalledOnce()
     }
   })
+})
+
+it('learns the host’s clock from an event', () => {
+  let deliver: (payload: unknown) => void = () => {}
+  const client = {
+    browserId: 'browser-1',
+    on: (_id: string, handler: (payload: unknown) => void) => {
+      deliver = handler
+      return () => {}
+    },
+    observe: () => () => {},
+  } as unknown as Parameters<typeof subscribeSessionTranscript>[0]
+  const onMessageUpdated = vi.fn()
+  subscribeSessionTranscript(client, 'session-a', {
+    onMessageAdded: vi.fn(),
+    onMessageUpdated,
+  })
+  const now = Date.now()
+  deliver({ session_id: 'session-a', timestamp: now + 180_000 })
+  expect(onMessageUpdated).toHaveBeenCalledOnce()
+  expect(hostNow(now) - now).toBeGreaterThan(179_000)
+  forgetHostTimeForTests()
+  expect(hostNow(now)).toBe(now)
 })
 
 describe('transcript setup rollback', () => {

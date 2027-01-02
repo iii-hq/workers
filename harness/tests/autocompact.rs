@@ -1484,7 +1484,16 @@ async fn the_messages_a_compaction_keeps_are_sent_as_before() {
     for inline in [true, false] {
         let [compacted, next, old] = around_a_compaction(inline).await;
         assert_eq!(compacted.len(), 3);
-        assert_eq!(next, compacted[2..], "inline: {inline}");
+        // Only the day's note may stand behind them.
+        let is_day = |message: &Value| {
+            let text = message["content"][0]["text"].as_str();
+            text.is_some_and(|text| text.starts_with("NOTE: today is "))
+        };
+        let kept = match next.split_last() {
+            Some((last, kept)) if is_day(last) => kept,
+            _ => &next[..],
+        };
+        assert_eq!(kept, &compacted[2..], "inline: {inline}");
         assert_eq!(
             next[0]["content"][0]["text"],
             r#"Fix image.png (a_u2) as in image.png (@attachment(id="a_u1"))"#

@@ -14,6 +14,7 @@ use serde_json::json;
 use super::ScenarioDriver;
 use super::dsl::{Generation, Message, Model, Request, Response, Scenario, Send};
 use crate::fixtures::ScenarioFixture;
+use crate::scripted_router::without_today;
 
 const ID: &str = "INT-080";
 const FIRST: &str = "Ready?";
@@ -100,11 +101,12 @@ pub(super) fn scenario() -> ScenarioFixture {
         run.expect_no_duplicate_messages()?;
         run.expect_request_fingerprints()?;
         let requests = run.step_zero_requests();
-        let (before, after) = (&requests[1]["messages"], &requests[2]["messages"]);
+        let (before, after) = (
+            without_today(&requests[1]["messages"]),
+            without_today(&requests[2]["messages"]),
+        );
         let texts: Vec<&str> = after
-            .as_array()
-            .into_iter()
-            .flatten()
+            .iter()
             .filter_map(|message| message["content"][0]["text"].as_str())
             .collect();
         anyhow::ensure!(

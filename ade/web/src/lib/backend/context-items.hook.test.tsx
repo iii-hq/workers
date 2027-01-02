@@ -22,6 +22,7 @@ vi.mock('@/lib/iii-client', () => ({
     }),
 }))
 
+import { forgetHostTimeForTests, hostNow } from '@/lib/host-clock'
 import {
   MESSAGE_DEBOUNCE_MS,
   PR_REFRESH_MS,
@@ -89,6 +90,19 @@ describe('useContextItems refresh rules (§1.2.4)', () => {
       session_id: 's1',
     })
     expect(hook.current.items).not.toBeNull()
+    hook.unmount()
+  })
+
+  it('learns the host’s clock from the answer', async () => {
+    const now = Date.now()
+    mocks.call.mockResolvedValue({
+      session_id: 's1',
+      generated_at_ms: now + 180_000,
+    })
+    const hook = mount()
+    await flush()
+    expect(hostNow(now)).toBe(now + 180_000)
+    forgetHostTimeForTests()
     hook.unmount()
   })
 

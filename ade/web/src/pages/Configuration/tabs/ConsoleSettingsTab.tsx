@@ -60,6 +60,7 @@ import {
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
+import { setTimeZoneTold, useTimeZoneTold } from '@/lib/time-zone'
 import {
   loadUiSoundsEnabled,
   playUiSound,
@@ -171,6 +172,7 @@ export function ConsoleSettingsTab({
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
   const sendKey = useSendKey()
+  const timeZoneTold = useTimeZoneTold()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
   // Deployment defaults from the approval-gate configuration entry (single source).
@@ -556,6 +558,19 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.timeZone}
+            label="Tell agents your time zone"
+            description="This browser's time zone, a rough location, goes with your messages, so that the agent knows which day it is for you. When off, it goes by UTC."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Tell agents your time zone"
+                checked={timeZoneTold}
+                onCheckedChange={setTimeZoneTold}
+              />
             }
           />
         </SettingsList>

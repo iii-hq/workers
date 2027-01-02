@@ -1012,6 +1012,7 @@ pub async fn send(
                 written_at: None,
                 turn_opts: Some(opts),
                 voice,
+                time_zone: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: AgentMessage::now_ms(),
@@ -1309,6 +1310,7 @@ pub(crate) async fn delegate(
             written_at: None,
             turn_opts: Some(opts),
             voice: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at: AgentMessage::now_ms(),
@@ -1362,6 +1364,7 @@ async fn queue_notification(
         written_at: None,
         turn_opts: None,
         voice: None,
+        time_zone: None,
         carry_on: false,
         carry_on_at: None,
         queued_at: AgentMessage::now_ms(),
@@ -1431,6 +1434,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         deduplicated: None,
         reasoning: None,
         compaction: None,
+        unknown_time_zone: None,
     }
 }
 

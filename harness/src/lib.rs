@@ -86,6 +86,7 @@ pub mod tell;
 pub mod text;
 pub mod timer;
 pub mod titles;
+pub mod today;
 pub mod todo;
 pub(crate) mod trace_tags;
 pub mod turn_compaction;

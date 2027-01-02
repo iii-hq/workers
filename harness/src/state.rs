@@ -1202,6 +1202,10 @@ pub struct QueuedMessage {
     /// The person said it aloud, in a side chat: what its send said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// The time zone a worker's message named (a schedule's), for the turn it
+    /// starts if none takes it in ([`crate::today`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// `options.carry_on` of its send, in iii's own loop; another harness's is
     /// in `turn_opts`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1932,6 +1936,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: at,

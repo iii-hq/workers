@@ -215,6 +215,9 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **The agent knows which day it is.** Once a day a conversation is told the date in the person's
+  time zone (`options.time_zone` on `harness::send`; UTC without one), as a notice, so the prompt
+  cache holds.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

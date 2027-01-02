@@ -1205,7 +1205,9 @@ async fn generate_step(
     } else {
         None
     };
+    let today = crate::today::notice(&record, &entries, &window, chrono::Utc::now());
     let step_notices: Vec<(&'static str, Value)> = [
+        (crate::today::NOTICE_KIND, today),
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
@@ -2103,7 +2105,7 @@ async fn generate_step(
 
     // Re-acquire the lock before any further turn-record write, then refresh
     // the durable fields allowed to change while generation held no lock:
-    // abort, function policy, an explicit skill filter from a raced send, and a
+    // abort, function policy, the person's time zone, an explicit skill filter from a raced send, and a
     // notification merged into this turn. The frozen skill baseline remains the one used for this
     // generation.
     let _guard = deps.locks.guard(&payload.session_id).await;
@@ -2120,6 +2122,7 @@ async fn generate_step(
         record.written_at = record.written_at.max(durable.written_at);
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
+        record.options.time_zone = durable.options.time_zone.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
     }
     crate::skills::refresh_filter(
@@ -3847,6 +3850,7 @@ async fn drain_queued_best_effort(
     record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
     record.options.news &= record.options.carry_on;
     note_delivered(record, &rows);
+    crate::today::note_waited(record, &rows);
     // Nobody sits in front of a turn that only news starts.
     let news = |row: &crate::state::QueuedMessage| {
         row.channel == Some(crate::functions::send::DeliveryChannel::Notification)
@@ -3913,7 +3917,7 @@ async fn reseed_after_finalize_drain(
         deps,
         &cfg,
         &record.session_id,
-        record.options.clone(),
+        crate::today::after(record),
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
@@ -9433,6 +9437,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at: 0,

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { forgetHostTimeForTests, noteHostTime } from '@/lib/host-clock'
 import type {
   Attachment,
   FunctionCallMessage,
@@ -1425,6 +1426,21 @@ describe('entrySegments', () => {
           data: {
             text: 'NOTE: the function registry changed.',
             kind: 'registry-changed',
+          },
+        },
+      }),
+    ).toEqual([])
+  })
+
+  it('hides the day the model is told from the chat', () => {
+    expect(
+      entrySegments({
+        entry_id: 'e_t1_notice_0',
+        custom: {
+          custom_type: 'model_notice',
+          data: {
+            text: 'NOTE: today is Sunday, 27 December 2026 (UTC).',
+            kind: 'today',
           },
         },
       }),
@@ -3152,8 +3168,12 @@ describe('queuedRowText', () => {
    watches stream. An assistant entry's timestamp is when the model call
    began, which is when a thought that opens the reply began too. */
 describe('thought timing', () => {
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    forgetHostTimeForTests()
+  })
 
+  const HOST = 1_800_000_000_000
   const thinking = { type: 'thinking' as const, text: 'pondering' }
   const text = { type: 'text' as const, text: 'first, a word' }
   const call = {
@@ -3223,6 +3243,37 @@ describe('thought timing', () => {
     expect(thoughtOf(ahead)?.startedAt).toBe(10_000)
     const stale = applyEntryUpsert([], reply([thinking], -3_600_000), live)
     expect(thoughtOf(stale)?.startedAt).toBe(10_000)
+  })
+
+  it.each([3 * 60_000, -3 * 60_000])(
+    'times it right on a device that is %i ms off',
+    (off) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(HOST + off)
+      noteHostTime(HOST)
+      const calledAt = HOST - 1_000
+      let messages = applyEntryUpsert([], reply([thinking], calledAt), live)
+      expect(thoughtOf(messages)?.startedAt).toBe(calledAt)
+      vi.setSystemTime(HOST + off + 4_500)
+      messages = applyEntryUpsert(
+        messages,
+        reply([thinking, call], calledAt),
+        live,
+      )
+      expect(thoughtOf(messages)?.durationMs).toBe(5_500)
+    },
+  )
+
+  it('adds nothing to a later thought when the host clock is known better', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(HOST)
+    // The first event came half a minute late.
+    noteHostTime(HOST - 30_000)
+    let messages = applyEntryUpsert([], reply([text, thinking]), live)
+    vi.setSystemTime(HOST + 4_500)
+    noteHostTime(HOST + 4_500)
+    messages = applyEntryUpsert(messages, reply([text, thinking, call]), live)
+    expect(thoughtOf(messages)?.durationMs).toBe(4_500)
   })
 
   it('leaves a thought it never saw stream without a duration', () => {

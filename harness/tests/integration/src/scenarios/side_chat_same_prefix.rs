@@ -111,15 +111,23 @@ pub(super) fn verify_side_chat(run: &RunEvidence) -> anyhow::Result<()> {
         side["model"],
         side["provider"]
     );
-    let texts = |request: &Value| -> Vec<String> {
-        request["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
+    // Notices for the model, the day above all, stand between the messages: the
+    // side chat carries them along, or its request would not start the same.
+    let messages = |request: &Value| request["messages"].as_array().cloned().unwrap_or_default();
+    let texts = |messages: &[Value]| -> Vec<String> {
+        messages
+            .iter()
             .map(crate::evidence_data::message_text)
             .collect()
     };
-    let side_texts = texts(side);
+    let (main_texts, mut side_messages) = (texts(&messages(main)), messages(side));
+    anyhow::ensure!(
+        texts(&side_messages).starts_with(&main_texts),
+        "the side chat's request does not start with the conversation's: {main_texts:?} / {:?}",
+        texts(&side_messages)
+    );
+    side_messages.retain(|message| !crate::scripted_router::is_advisory_message(message));
+    let side_texts = texts(&side_messages);
     anyhow::ensure!(
         side_texts.first().map(String::as_str) == Some(MESSAGE)
             && side_texts.get(1).map(String::as_str) == Some(REPLY)

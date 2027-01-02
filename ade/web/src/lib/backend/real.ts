@@ -26,6 +26,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { timeZoneOption } from '@/lib/time-zone'
 import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
@@ -301,14 +302,15 @@ async function buildSendRequest(
       ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...timeZoneOption(),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
     },
   }
 }
 
 /**
- * A side chat's send on an engine with side chats: the message and the
- * tracing ids only. Everything the lock holds is left out, so the harness
+ * A side chat's send on an engine with side chats: the message, the time
+ * zone and the tracing ids only. Everything the lock holds is left out, so the harness
  * fills it from the lock (and the first request reads the conversation's
  * prompt cache).
  */
@@ -330,6 +332,7 @@ export function buildLockedSendRequest(
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
     options: {
+      ...timeZoneOption(),
       metadata: { session_id: sessionId, message_id: messageId },
     },
   }

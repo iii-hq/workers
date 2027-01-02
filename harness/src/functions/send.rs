@@ -151,6 +151,13 @@ pub struct SendOptions {
     /// question of the agent: that takes a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// The person's time zone, an IANA name such as `Europe/Paris`, so that
+    /// the agent knows which day it is for them. The day itself comes from
+    /// the harness's clock. A person's message sets it for the chat; one from
+    /// a worker for that turn. An unknown name counts as none, and the answer
+    /// says so (`unknown_time_zone`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
     /// Only in a side chat of another harness's conversation: the person's
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +341,11 @@ pub struct SendResponse {
     /// `harness::on-compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionStarted>,
+    /// The `options.time_zone` of this send, when it is no IANA name this
+    /// harness knows. The message was taken in without it, so the day is that
+    /// of the chat's zone, or UTC's. Send a name such as `Europe/Paris`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_time_zone: Option<String>,
 }
 
 /// What a `/compact` send started.
@@ -675,6 +687,8 @@ async fn handle_with_delivery_lock(
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
     }
+    let zone = req.options.as_ref().and_then(|o| o.time_zone.as_deref());
+    let unknown_time_zone = crate::today::unknown(zone);
     let out = boxed(|| {
         start_with_delivery_lock(
             deps,
@@ -699,6 +713,7 @@ async fn handle_with_delivery_lock(
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
+        unknown_time_zone,
     })
 }
 
@@ -878,6 +893,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            unknown_time_zone: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -925,6 +941,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            unknown_time_zone: None,
         });
     }
     let request = crate::compaction::Request {
@@ -996,6 +1013,7 @@ async fn start_compaction(
             compaction_id,
             entry_id,
         }),
+        unknown_time_zone: None,
     })
 }
 
@@ -1362,6 +1380,14 @@ async fn start_with_delivery_lock(
     })
     .await?;
 
+    // A queued message says for itself whether a person wrote it: who calls
+    // here then is the queue.
+    let by_a_person = written_at.is_some()
+        || (matches!(channel, DeliveryChannel::Direct)
+            && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req));
+    let sent_zone = req.options.as_ref().and_then(|o| o.time_zone.as_deref());
+    crate::today::take_in(&mut options, sent_zone, by_a_person);
+
     // Normalise the incoming message and validate its role.
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
@@ -1703,7 +1729,7 @@ pub(crate) async fn inject_from(
             carry_on: false,
             news: false,
             carry_on_at: None,
-            ..rec.options
+            ..crate::today::without_zone(rec.options)
         })
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
@@ -2097,6 +2123,7 @@ async fn try_enqueue(
         written_at: None,
         turn_opts: None,
         voice: d.voice.cloned(),
+        time_zone: options.run_time_zone.clone(),
         carry_on: options.carry_on,
         carry_on_at: options.carry_on_at,
         queued_at: AgentMessage::now_ms(),
@@ -2226,10 +2253,12 @@ fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions)
 }
 
 /// Whether a queued steer must still reach the running record: a new working
-/// directory, or a response language the running turn has not pinned yet.
+/// directory, a response language the running turn has not pinned yet, or the
+/// person's new time zone.
 fn merge_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
     filesystem_root_refresh_needed(current, incoming)
         || (current.response_language.is_none() && incoming.response_language.is_some())
+        || crate::today::moves(current, incoming)
 }
 
 async fn seed_or_merge_queued(
@@ -2696,6 +2725,8 @@ fn build_options(
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
+        time_zone: None,
+        run_time_zone: None,
     }
 }
 
@@ -2733,6 +2764,9 @@ pub(crate) async fn next_turn_options(
     boxed(|| prepare_skill_context(deps, &mut options, Some(&prev.options), None, true)).await?;
     options.response_language = prev.options.response_language.clone();
     options.composer_args = prev.options.composer_args.clone();
+    crate::today::inherit(&mut options, &prev.options);
+    // It runs again, a schedule's still by the schedule's day.
+    options.run_time_zone = prev.options.run_time_zone.clone();
     options.output = prev.options.output.clone();
     crate::budget::prepare_root(deps, &prev.session_id, &mut options, Some(prev), None).await?;
     if let Some(provider_options) = options.provider_options.as_mut() {
@@ -3482,6 +3516,7 @@ async fn seed_or_merge(
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
+                        | crate::today::adopt(&mut r.options, &options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
                         | (!queued && r.options.carry_on_with(options.carry_on_at))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
@@ -3704,6 +3739,7 @@ pub(crate) async fn seed_new(
         if options.response_language.is_none() {
             options.response_language = prior.options.response_language.clone();
         }
+        crate::today::inherit(&mut options, &prior.options);
         // So does a run ledger: a parentless spawn that re-tasks the session
         // names none, and an in-turn one keeps the target's, not its parent's.
         if prior.options.budget_ledger.is_some() {
@@ -3754,6 +3790,7 @@ pub(crate) async fn seed_new(
         reseed_queue_id: prior
             .filter(|r| r.continues)
             .and_then(|r| r.reseed_queue_id.clone()),
+        next_day: None,
         fired_observers: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
@@ -4313,10 +4350,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_retried_turn_keeps_its_composer_args() {
+    async fn a_retried_turn_keeps_its_composer_args_and_its_day() {
         let deps = crate::functions::observe::tests::disconnected_deps();
         let mut prev = crate::types::turn::tests::record();
         prev.options.composer_args = Some("approve=on".into());
+        prev.options.time_zone = Some("Europe/Paris".into());
+        prev.options.run_time_zone = Some("Asia/Tokyo".into());
         let options = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             next_turn_options(&deps, &WorkerConfig::default(), &prev),
@@ -4325,6 +4364,8 @@ mod tests {
         .expect("no engine call")
         .unwrap();
         assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
+        assert_eq!(options.time_zone, prev.options.time_zone);
+        assert_eq!(options.run_time_zone, prev.options.run_time_zone);
     }
 
     #[test]
@@ -4756,6 +4797,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: 0,
@@ -4781,6 +4823,7 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                time_zone: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: at,
@@ -4827,6 +4870,7 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at: 4242,
@@ -4926,6 +4970,8 @@ mod tests {
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
+            time_zone: None,
+            run_time_zone: None,
             carry_on: false,
             news: false,
             carry_on_at: None,
@@ -4948,6 +4994,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            next_day: None,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

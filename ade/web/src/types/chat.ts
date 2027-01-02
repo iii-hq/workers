@@ -260,8 +260,9 @@ export interface ThoughtMessage extends BaseMessage {
   durationMs: number
   streaming?: boolean
   /**
-   * Client clock when this window first saw the thought stream. Held only
-   * while it streams; settling turns it into `durationMs`.
+   * When it began: `createdAt` for one that opens its reply, else this
+   * device's clock when the window first saw it. Held only while it streams;
+   * settling turns it into `durationMs`.
    */
   startedAt?: number
 }

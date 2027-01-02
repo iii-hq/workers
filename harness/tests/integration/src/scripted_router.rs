@@ -509,6 +509,29 @@ const SKILLS_DELTA_NOTICE_START: &str = "Available skills changed: ";
 const SKILLS_DELTA_NOTICE_END: &str =
     ". Load one with `directory::skills::get` only if the task needs it.";
 
+/// The harness's note of the day (today.rs), different every day: matched by
+/// its fixed opening and closing.
+const TODAY_NOTICE_START: &str = "NOTE: today is ";
+const TODAY_NOTICE_END: &str = "The latest note like this one is right: go by it wherever anything else in this conversation gives another date for today.";
+
+/// The harness's note of the day, which a compaction takes and a later request
+/// gets again.
+fn is_today_notice(text: &str) -> bool {
+    text.starts_with(TODAY_NOTICE_START) && text.ends_with(TODAY_NOTICE_END)
+}
+
+/// A request's messages without the note of the day, for a scenario that
+/// compares them by their place.
+pub fn without_today(messages: &Value) -> Vec<Value> {
+    let is_today = |message: &&Value| {
+        message["content"][0]["text"]
+            .as_str()
+            .is_some_and(is_today_notice)
+    };
+    let all = messages.as_array().into_iter().flatten();
+    all.filter(|message| !is_today(message)).cloned().collect()
+}
+
 /// True for the hint / registry / runtime-context notice user messages the
 /// harness appends to a generation. They are persisted as `model_notice`
 /// entries and replayed where they were first sent, so every later request
@@ -525,6 +548,7 @@ pub fn is_advisory_message(message: &Value) -> bool {
             .is_some_and(|text| {
                 text.starts_with("<discovery_assist")
                     || text.starts_with("NOTE: the function registry changed")
+                    || is_today_notice(text)
                     || text.starts_with(RUNTIME_CONTEXT_NOTICE)
                     || text.starts_with(SKILLS_CHANGED_NOTICE)
                     || text == SKILLS_REMOVED_NOTICE
@@ -992,6 +1016,8 @@ mod tests {
             { "role": "user", "content": [{ "type": "text", "text": SKILLS_REMOVED_NOTICE }] },
             { "role": "user", "content": [{ "type": "text",
                 "text": format!("{SKILLS_DELTA_NOTICE_START}added iii, index{SKILLS_DELTA_NOTICE_END}") }] },
+            { "role": "user", "content": [{ "type": "text",
+                "text": format!("{TODAY_NOTICE_START}Sunday, 27 December 2026 (UTC). {TODAY_NOTICE_END}") }] },
             // A user message merely QUOTING an advisory mid-text stays.
             { "role": "user", "content": [{ "type": "text",
                 "text": "what does NOTE: the function registry changed mean?" }] },
@@ -1012,6 +1038,6 @@ mod tests {
         assert!(texts[1].starts_with("what does NOTE:"));
         assert_eq!(texts[2], "Available skills changed: which ones?");
         // The raw input is untouched (call evidence keeps advisories).
-        assert_eq!(input["messages"].as_array().unwrap().len(), 8);
+        assert_eq!(input["messages"].as_array().unwrap().len(), 9);
     }
 }
