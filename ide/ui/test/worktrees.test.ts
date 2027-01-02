@@ -236,6 +236,38 @@ describe('worktrees', () => {
     )
   })
 
+  it('waits for the package copy before looking for files that would be lost', async () => {
+    const { list, path } = await withBranch('copying')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    const call: Host['iii']['call'] = async (fn, payload, options) => {
+      if (fn === 'shell::worktree::packages') {
+        expect(payload).toEqual({ path, wait_only: true })
+        await Promise.resolve()
+        writeFileSync(join(path, 'late.txt'), 'mine')
+      }
+      return host.iii.call(fn, payload, options)
+    }
+    const waiting = { ...host, iii: { ...host.iii, call } }
+    await expect(removeWorktree(waiting, list, wt)).rejects.toMatchObject({ dirty: true })
+    expect(readFileSync(join(path, 'late.txt'), 'utf8')).toBe('mine')
+  })
+
+  it('can still remove a worktree the package worker cannot use', async () => {
+    const { list, path } = await withBranch('unavailable')
+    const wt = list.worktrees.find((entry) => entry.path === path)!
+    let asked = false
+    const call: Host['iii']['call'] = (fn, payload, options) => {
+      if (fn === 'shell::worktree::packages') {
+        asked = true
+        return Promise.reject(new Error('not accessible'))
+      }
+      return host.iii.call(fn, payload, options)
+    }
+    await removeWorktree({ ...host, iii: { ...host.iii, call } }, list, wt)
+    expect(asked).toBe(true)
+    expect(existsSync(path)).toBe(false)
+  })
+
   it('deletes a squash-merged branch on remove but keeps an unmerged one', async () => {
     const merged = await withBranch('feat/d')
     commit(merged.path, 'd.txt', 'd\n', 'd')

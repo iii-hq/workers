@@ -617,6 +617,7 @@ async fn the_function_takes_a_folder_in_a_worktree_only() {
     let r = repo();
     let ask = |path: &Path| PackagesRequest {
         path: path.to_string_lossy().into_owned(),
+        wait_only: false,
     };
     let refused = packages(ask(&r.main.join("app")), Arc::new(cfg())).await;
     assert_eq!(refused.unwrap_err().code, "S223");
@@ -662,4 +663,25 @@ fn a_path_is_only_replaced_as_a_whole() {
     for other in ["/a/repo.y/m", "/a/repository", "/b/a/repo", "/a/rep", ""] {
         assert_eq!(own(other), None, "{other}");
     }
+}
+
+#[tokio::test]
+async fn waiting_for_packages_does_not_begin_another_copy() {
+    let r = repo();
+    let path = real(&r.worktree);
+    let held = hold(&path).await;
+    let req = PackagesRequest {
+        path: path.to_string_lossy().into_owned(),
+        wait_only: true,
+    };
+    let waiting = tokio::spawn(packages(req, Arc::new(cfg())));
+    super::super::git::somebody_waits(&path).await;
+    drop(held);
+    let answer = waiting.await.unwrap().unwrap();
+    assert_eq!((answer.ready, answer.copied), (false, 0));
+    assert_eq!(
+        answer.note.as_deref(),
+        Some("This worktree has no node_modules folder.")
+    );
+    assert_nothing_there(&r);
 }

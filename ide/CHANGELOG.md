@@ -89,7 +89,8 @@
   (APFS, Btrfs, XFS; other disks get none). No install runs; the first
   `pnpm install` there keeps them and runs the repository's own scripts.
   `shell::worktree::packages` waits for them and says why some are missing.
-  With `worktrees.packages: false`, `create` does not start it.
+  With `worktrees.packages: false`, `create` does not start it. The page
+  waits for a copy to finish before removing a worktree, with `wait_only`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

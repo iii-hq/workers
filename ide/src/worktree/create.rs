@@ -241,7 +241,7 @@ async fn make(
     // That folder is gone for now.
     let cwd: &Path = if from_inside { &main } else { &cwd };
     let folder = folder_for(repo.dir, &branch);
-    let Some(_one_at_a_time) = hold_for(&real(&folder), setup).await else {
+    let Some(one_at_a_time) = hold_for(&real(&folder), setup).await else {
         return Err(cancelled());
     };
     if folder.symlink_metadata().is_ok() {
@@ -378,8 +378,8 @@ async fn make(
         // `shell::worktree::packages`, which also says why there are none.
         let (main, folder, cfg) = (main.clone(), folder.clone(), cfg.clone());
         tokio::spawn(async move {
-            // It waits until this call lets go of the folder.
-            match packages::bring(&main, &folder, &cfg, clone_dir::clone).await {
+            match packages::bring_held(&main, &folder, &cfg, clone_dir::clone, one_at_a_time).await
+            {
                 Ok(answer) => tracing::debug!(?answer, "a new worktree's packages"),
                 Err(e) => tracing::warn!(error = %e.message, "a new worktree has no packages"),
             }
