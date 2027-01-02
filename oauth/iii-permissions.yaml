@@ -1,0 +1,22 @@
+# Agent permissions for the oauth worker.
+version: 1
+
+rules:
+  # An agent never gets a token, and never signs anybody in or out: a sign-in it started could connect a stranger's
+  # account. The worker refuses a call an agent's chat makes whatever stands here. A page of iii and the terminal call
+  # it directly and don't pass this gate.
+  - '!auth::get_token'
+  - '!auth::get_id_token'
+  - '!auth::sign_in_for'
+  - '!auth::sign_in_result'
+  - '!oauth::sign_in::start'
+  - '!oauth::sign_in::status'
+  - '!oauth::sign_in::cancel'
+  - '!oauth::tokens::list'
+  - '!oauth::tokens::remove'
+  # Called by the http worker, for a browser.
+  - '!oauth::pages::start'
+  - '!oauth::pages::callback'
+  # The worker's own event, and its settings.
+  - '!oauth::on-changed'
+  - '!oauth::on-config-change'

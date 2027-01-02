@@ -2269,6 +2269,18 @@ workers:
       binary: secrets
       targets: *id001
     publish: true
+  oauth:
+    source:
+      path: oauth
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: oauth
+      targets: *id001
+    publish: true
   # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   security-scan:
     source:

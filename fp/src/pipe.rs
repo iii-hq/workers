@@ -657,7 +657,14 @@ fn forbidden_unprefixed_step(
         || function_id.ends_with("::accounts::credential")
         || matches!(
             function_id,
-            "email::config-status"
+            // A token for the worker that asks, and pipes ask in this one's
+            // name. Other `auth::` functions can be anybody's own.
+            "auth::get_token"
+                | "auth::set_token"
+                | "auth::get_id_token"
+                | "auth::sign_in_for"
+                | "auth::sign_in_result"
+                | "email::config-status"
                 | "claude::auth::status"
                 | "pi::auth::status"
                 | "storage::getBucket"
@@ -1647,6 +1654,9 @@ pub(crate) mod tests {
             ("approval::resolve", "worker"),
             ("configuration::get", "credential"),
             ("oauth::anthropic::login", "credential"),
+            ("auth::get_token", "credential"),
+            ("auth::set_token", "credential"),
+            ("laptop::auth::get_token", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
             ("identity::member::invite", "for a person to say"),
@@ -2065,6 +2075,10 @@ pub(crate) mod tests {
             "approval::resolve",
             "configuration::get",
             "oauth::anthropic::login",
+            "auth::get_token",
+            "auth::get_id_token",
+            "auth::sign_in_for",
+            "auth::sign_in_result",
             "secrets::resolve",
             "secrets::access",
             "secrets::set",
@@ -2294,6 +2308,8 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(forbidden_step("my-identity::join", true), None);
+        // An app's own, as iii's guides name them.
+        assert_eq!(forbidden_step("auth::session", true), None);
     }
 
     #[test]

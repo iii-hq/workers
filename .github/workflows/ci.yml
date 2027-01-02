@@ -563,6 +563,34 @@ jobs:
           of_it dashboard e2e::
           of_it widgets off_the_dashboard
 
+      # oauth: its tests on a real engine, and a sign-in through the real secrets
+      # and http of this checkout. Without them the suite above skips both.
+      - name: Install pinned iii engine and build secrets and http (oauth)
+        if: matrix.worker == 'oauth'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          for worker in secrets http; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker" --target-dir "$RUNNER_TEMP/workers"
+          done
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_WORKERS_BIN=$RUNNER_TEMP/workers/debug"
+          } >> "$GITHUB_ENV"
+
+      - name: End to end (oauth)
+        if: matrix.worker == 'oauth'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test on_an_engine --test end_to_end
+
       # identity, chat-client: several machines against engines the tests start
       # themselves, with real workers next to them. Without those the suite above
       # skips.

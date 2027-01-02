@@ -1,0 +1,52 @@
+[workspace]
+
+[package]
+name = "oauth"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+description = "Signs in to OAuth providers, keeps the tokens fresh, and hands a short-lived access token to the workers a token names."
+
+[lib]
+name = "oauth"
+path = "src/lib.rs"
+
+[[bin]]
+name = "oauth"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+# The protocol. Requests go through this worker's own client (src/provider.rs), so none of its HTTP clients.
+oauth2 = { version = "5", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+url = "2"
+async-trait = "0.1"
+futures-util = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Names the setting that cannot be read, never its value.
+serde_path_to_error = "0.1"
+schemars = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
+wiremock = "0.6"
+tempfile = "3"
+tokio = { version = "1", features = ["process"] }
+
+[profile.release]
+opt-level = "z"
+strip = true
+lto = "fat"
+codegen-units = 1

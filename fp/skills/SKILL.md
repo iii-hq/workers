@@ -44,7 +44,7 @@ for small values).
   (`engine::observers::dispose`; observe through `harness::observe`), `engine::workers::register`, nested pipes, `fp::batch` as a step (a batch is not a pipe step),
   and the agent-policy hard-denied classes (session writes/`approval::*`,
   credentials via `configuration::*`/`oauth::*`/`secrets::*` (but
-  `secrets::list`/`get`/`status`/`detect`), who is on a team via `identity::*`
+  `secrets::list`/`get`/`status`/`detect`) and `auth::get_token` and its like, who is on a team via `identity::*`
   (but `identity::team::get` and `identity::servers::list`), the team chat via
   `chat-client::*`/`chat-server::*` (but `chat-client::status`/`person::list` and
   `chat-server::status`), model spend via

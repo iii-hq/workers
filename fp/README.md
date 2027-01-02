@@ -174,7 +174,8 @@ fp::batch { calls: [
   fp another name, and workers go by who calls them), nested pipes, and every class the
   agent policy hard-denies — session writes and `session::store::*`,
   `approval::*`, `configuration::*`/`oauth::*` and `secrets::*` except the
-  metadata reads `list`/`get`/`status`/`detect` (credentials), `identity::*`
+  metadata reads `list`/`get`/`status`/`detect`, and `auth::get_token`/`set_token`/
+  `get_id_token`/`sign_in_for`/`sign_in_result` (credentials), `identity::*`
   except `team::get` and `servers::list` (who is on a team is a person's to say),
   `chat-client::*` except `status` and `person::list` and `chat-server::*` except
   `status` (the team would read an agent's message as the person's),

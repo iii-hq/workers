@@ -1,0 +1,33 @@
+iii: v1
+name: oauth
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: oauth
+tags: [oauth, tokens, sign-in, credentials, security]
+description: Signs in to OAuth providers such as Google, Microsoft and Tailscale and keeps the tokens fresh. auth::get_token hands a short-lived access token to the workers each token names, and to nobody else; the renewal token and the app's secret never leave the worker.
+
+runtime:
+  kind: rust
+
+# How a supervisor starts this worker from a source checkout.
+scripts:
+  install: cargo build
+  start: cargo run --bin oauth
+
+config:
+  # Where a browser reaches iii's http worker, e.g. https://iii.example.com.
+  # Empty: on this machine, at the http worker's port.
+  public_url: ""
+  # Whom to sign in to, and the tokens to keep (README, "Quickstart").
+  providers: {}
+  tokens: {}
+
+dependencies:
+  configuration: "latest"
+  # Keeps the tokens and the app's secrets.
+  secrets: "latest"
+  # Serves the sign-in link and the way back.
+  http: "latest"
