@@ -1,130 +1,86 @@
 // Command Code: one key for models of many makers. Claude's are asked in Anthropic's format and all others in OpenAI's.
+// `provider-base` speaks both.
 
-/// Every machine, unless the environment names some: `api.commandcode.ai:443, gateway.example.com:443`. Where a call goes the
-/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_COMMAND_CODE_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_COMMAND_CODE_HOSTS", "*")
+import { chat, join, stop, refuse, look, offer, ChatRequest, Access, Declaration, Dialect, Header, Look, Offered } from provider-base
 
 const PROVIDER = "command-code"
-const NAME = "Command Code"
 const API = "https://api.commandcode.ai/provider/v1"
-const KEY_NAME = "COMMAND_CODE_API_KEY"
-fn own_key(): String? = env("COMMAND_CODE_API_KEY")
 const MOST_TOKENS = 8192
+fn own(): Access = { url: "${API}/chat/completions", key: env("COMMAND_CODE_API_KEY").or("").trim(), max_tokens: MOST_TOKENS, is_base: true }
 
-fn ways(): Ways = {
-  thinks_in: ["reasoning", "reasoning_content"],
-  text_first: false,
-  order: OneOfEach,
-  most_calls: 256,
-  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
-  missed_in: [],
-  written_in: [],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
-  wants_something: false,
-  ping_every: 2000,
-  waits_for_ever: false,
-  remembers: true,
-  looks_first: true,
-  secret_stands: true,
-}
-fn own_event(mut a: Answering, e: Json): Frame[]? = if is_claude(a.model) { Some(on_claude(mut a, e)) } else { None }
-fn limit_reached(model: String, status: Int, body: String): Frame? = None
-fn other_try(mut q: Ask, status: Int, body: String): Bool = false
-
-// ── which model, and where it is asked
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
+  id: PROVIDER,
+  display_name: "Command Code",
+  credential_env_var: "COMMAND_CODE_API_KEY",
+  defaults: { api_url: API, max_tokens: MOST_TOKENS },
+  worker_id: "provider-command-code",
+  icon_svg: embed("icon.svg"),
+} })
 
 /// The catalog says `command-code/<id>`, so that no id is the same as one of the maker's own provider.
 const IN_FRONT = "command-code/"
 fn own_id(model: String): String = if model.starts_with(IN_FRONT) { model.slice(IN_FRONT.len(), model.len()) } else { model }
 fn is_claude(model: String): Bool = own_id(model).split("/").last().or("").starts_with("claude-")
 
-fn without_slash(text: String): String = text.trim().replace_match(r"/+$", "")
-/// The address that the routes are under. Somebody can have pasted the one of a route.
-fn base_of(text: String): Url? {
-  const u = url_of(without_slash(text))?
-  const path = without_slash(u.path)
-  const end = ["/chat/completions", "/messages", "/models"].find(e => path.ends_with(e)).or("")
-  return Some(Url { ..u, path: without_slash(path.slice(0, path.len() - end.len())) })
+enum Unclear {
+  BadZdr { value: String } says "CMD_ZDR has invalid value \"${value}\"; use 1/true to require ZDR or 0/false to disable it"
 }
-fn route(base: Url, name: String): Url = { ..base, path: "${base.path}/${name}" }
-
 /// Whether only makers that keep nothing may see what is asked (zero data retention). A word that is neither yes nor no is
 /// refused: taking it for a no would send it to all of them.
-fn wants_zdr(said: String?): Bool throws NoAccess = said.or("").trim() ?> {
+fn wants_zdr(said: String?): Bool throws Unclear = said.or("").trim() ?> {
   "" | "0" | "false" | "FALSE" | "False" => false
   "1" | "true" | "TRUE" | "True" => true
   value => throw BadZdr { value }
 }
-fn bearer(key: String): Header = { name: "authorization", value: "Bearer ${key}" }
-fn headers_for(a: Access): Header[] {
-  const zdr = wants_zdr(env("CMD_ZDR")) ?> { Ok(z) => z, Err(_) => true }
-  return [bearer(a.secret), { name: "content-type", value: "application/json" }].concat(if zdr { [{ name: "x-cmd-zdr", value: "1" }] } else { [] })
+
+/// Stream a Command Code completion using the model's required native dialect and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true } {
+  const zdr = wants_zdr(env("CMD_ZDR")) ?> { Ok(z) => z, Err(e) => { return refuse({ provider: PROVIDER, request, kind: Permanent, why: e.message }) } }
+  const claude = is_claude(request.model)
+  return chat({
+    provider: PROVIDER,
+    request,
+    own: own(),
+    headers: if zdr { [Header { name: "x-cmd-zdr", value: "1" }] } else { [] },
+    warnings: [
+      if request.thinking_level == None { None } else { Some("thinking_level ignored: the Command Code catalog does not report a portable reasoning-control capability") },
+      if claude && request.response_format != None { Some("response_format ignored: Command Code's /messages route uses the native Anthropic schema") } else { None },
+    ].compact(),
+    more: { model: own_id(request.model) },
+    // A 403 is not about the key here.
+    dialect: Dialect { speaks: if claude { Messages } else { Completions }, name: "Command Code", forbidden: Permanent },
+  })
+}
+/// Cancel the in-flight Command Code upstream stream for a request_id.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
+type Model = { id: String, provider: String, display_name: String?, context_window: Int, max_output_tokens: Int }
+fn model_of(row: Json): Model? {
+  const id = row.get("id").then(i => i.string()).filter(i => i != "")?
+  const window = row.get("context_length").then(n => n.int()).filter(n => n > 0)?
+  return Some({ id: "${IN_FRONT}${id}", provider: PROVIDER, display_name: row.get("name").then(n => n.string()).filter(n => n != ""), context_window: window, max_output_tokens: min(MOST_TOKENS, window) })
+}
+fn models_of(list: Json): Model[] = list.get("data").or(null).items().map(model_of).compact()
+/// Refresh the namespaced Command Code catalog from its live public model listing.
+export fn refresh_models(): Offered metadata { internal: true } {
+  const found = look({ provider: PROVIDER, own: own() })
+  const models = models_of(found.list.or(null))
+  // A list without one usable model says nothing, and the last good one stays.
+  const odd = models.is_empty() && [Success, Empty].contains(found.outcome)
+  return offer({ provider: PROVIDER, look: if odd { Look { ..found, outcome: InvalidResponse } } else { found }, models })
 }
 
-// ── being there
-
-type Declaration = {
-  id: String,
-  display_name: String,
-  credential_env_var: String,
-  defaults: { api_url: String, max_tokens: Int },
-  supports_model_listing: Bool,
-  worker_id: String,
-  icon_svg: String,
-  token: String?,
-}
-fn declaration(): Declaration = {
-  id: PROVIDER,
-  display_name: NAME,
-  credential_env_var: KEY_NAME,
-  defaults: { api_url: API, max_tokens: MOST_TOKENS },
-  supports_model_listing: true,
-  worker_id: "provider-command-code",
-  icon_svg: embed("icon.svg"),
-  token: token(),
-}
-fn start() {
-  spawn declare_and_list()
-}
-
-// ── how it goes wrong
-
-const LONGER_THAN_IT_TAKES = ["context length", "context window", "too many tokens", "maximum context"]
-/// What the error says in its `type` or its `code` counts before the status.
-fn kind_of_error(status: Int?, body: String): ErrorKind {
-  const e = json_of(body).then(j => j.get("error")).or(null)
-  const words_ = [dig_text(e, "type"), dig_text(e, "code")].compact()
-  if has_one(words_, ["authentication_error", "invalid_api_key"]) { return AuthExpired }
-  if has_one(words_, ["rate_limit_error", "rate_limit_exceeded"]) { return RateLimited }
-  if has_one(words_, ["server_error", "api_error", "overloaded_error"]) { return Transient }
-  const refused_ = words_.contains("invalid_request_error")
-  if words_.contains("context_length_exceeded") || refused_ && says_one_of(dig_text(e, "message").or(""), LONGER_THAN_IT_TAKES) { return ContextOverflow }
-  if refused_ || has_one(words_, ["cmd_zdr_no_providers", "upgrade_required"]) { return Permanent }
-  // A 403 is not about the key here.
-  return status ?> {
-    None => Transient
-    Some(401) => AuthExpired
-    Some(413) => ContextOverflow
-    Some(429) => RateLimited
-    Some(s) => if s >= 500 { Transient } else if says_one_of(body, LONGER_THAN_IT_TAKES) { ContextOverflow } else { Permanent }
-  }
-}
-fn has_one(all: String[], of: String[]): Bool = all.any(w => of.contains(w))
-
-test "an error says by its type or its code what it is, and then by the status" {
-  expect kind_of_error(Some(422), "{\"error\":{\"code\":\"cmd_zdr_no_providers\"}}") == Permanent
-  expect kind_of_error(Some(400), "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"over the Context Window\"}}") == ContextOverflow
-  expect kind_of_error(None, "{\"error\":{\"type\":\"overloaded_error\"}}") == Transient
-  expect kind_of_error(Some(401), "") == AuthExpired && kind_of_error(Some(403), "no") == Permanent && kind_of_error(Some(502), "") == Transient
-}
-test "an address of a route is the address above it" {
-  for end in ["", "/", "/messages", "/chat/completions/", "/models"] { expect base_of(" ${API}${end} ").map(b => text(route(b, "messages"))) == Some("${API}/messages") }
-  expect base_of("ftp://a.b") == None && base_of("api.commandcode.ai") == None
+test "each model is asked in the format of its maker" {
   expect is_claude("command-code/anthropic/claude-x") && is_claude("claude-x") && !is_claude("command-code/gpt-claude-x")
+  expect own_id("command-code/anthropic/claude-x") == "anthropic/claude-x" && own_id("gpt") == "gpt"
 }
 test "nobody is asked without a clear word on what is kept" {
   expect !wants_zdr(None) && !wants_zdr(Some(" ")) && !wants_zdr(Some("False")) && wants_zdr(Some(" 1 "))
   expect wants_zdr(Some("yes")) throws BadZdr
+}
+test "only rows with a window are models" {
+  const m = models_of({ data: [{ id: "gpt", name: "GPT", context_length: 4000 }, { id: "a/claude-x", context_length: 200000 }, { id: "x" }, { id: "y", context_length: 0 }] })
+  expect m.map(x => x.id) == ["command-code/gpt", "command-code/a/claude-x"] && m.map(x => x.max_output_tokens) == [4000, 8192] && m[1].display_name == None
 }

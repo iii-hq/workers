@@ -90,7 +90,7 @@ export fn chat(
     return { ok: true }
   }
   const c = call_of(request, dialect, to, more, headers, mut a)
-  if c.body.get("messages").map(m => m.items().is_empty()).or(false) {
+  if request.messages.is_empty() || c.body.get("messages").map(m => m.items().is_empty()).or(false) {
     out.send(broke(a, Permanent, "refusing to call ${provider} with an empty messages array (messages: at least one message is required)"))
     return { ok: true }
   }
@@ -153,7 +153,7 @@ fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[]
   // What the provider says counts more: OpenRouter has its own names for models.
   more ?> { Object(all) => { for e in all.entries() { body.set(e.key, e.value) } }, _ => {} }
   const which = d.session_header.then(name => session.map(value => Header { name, value }))
-  const c = Call { out: r.writer_ref, url: speaks ?> { Completions => to.url, Responses => beside(to.url, "responses").or(to.url), Messages => beside(to.url, "messages").or(to.url) }, to, headers: headers.concat([which].compact()), betas: if a.fast == None { ways.betas } else { ways.betas.concat([ways.fast_beta].compact()) }, body, local_only: r.local_only.or(false) }
+  const c = Call { out: r.writer_ref, url: speaks ?> { Completions => beside(to.url, "chat/completions").or(to.url), Responses => beside(to.url, "responses").or(to.url), Messages => beside(to.url, "messages").or(to.url) }, to, headers: headers.concat([which].compact()), betas: if a.fast == None { ways.betas } else { ways.betas.concat([ways.fast_beta].compact()) }, body, local_only: r.local_only.or(false) }
   return if d.holds_back { in_window(c, r.model_meta.then(k => k.context_window)) } else { c }
 }
 fn rows_body(r: ChatRequest, d: Dialect, most: Int?, mut a: Answering): Map<String, Json> {

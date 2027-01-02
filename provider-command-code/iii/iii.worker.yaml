@@ -10,5 +10,5 @@ scripts:
   build: iiic build .
   start: ./build/provider-command-code
 dependencies:
-  state: "latest"
   llm-router: "latest"
+  provider-base: "latest"

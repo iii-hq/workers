@@ -1614,6 +1614,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-command-code"
+version = "0.2.10"
+dependencies = [
+ "clap",
+ "futures",
+ "iii-sdk",
+ "llm-router",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "provider-tests"
 version = "0.0.0"
 dependencies = [
@@ -1624,6 +1641,7 @@ dependencies = [
  "parking_lot",
  "provider-anthropic",
  "provider-claude-code",
+ "provider-command-code",
  "reqwest",
  "serde",
  "serde_json",

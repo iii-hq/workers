@@ -469,7 +469,60 @@ fn sent(r: &mut Rng, status: &str, headers: &str, body: &[u8], lost: bool) -> Re
         then_waits: Duration::ZERO,
     }
 }
-fn an_answer(r: &mut Rng) -> Reply {
+/// The same in the way of OpenAI, for the models that are asked so: what it thinks, then what it says, and then its calls. Text
+/// after a call is a part of its own here, and goes to the first text there.
+fn chat_events(r: &mut Rng) -> Vec<String> {
+    let mut all = vec![];
+    let chunk = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]}).to_string();
+    let mut calls = 0;
+    for kind in [r.n(2), 2 + r.n(2), 4 + r.n(3), 4 + r.n(3)] {
+        match kind {
+            0 => {
+                let field = *r.of(&["reasoning", "reasoning_content"]);
+                all.extend(
+                    r.many(3, word)
+                        .into_iter()
+                        .map(|w| chunk(json!({ field: w }))),
+                );
+            }
+            2 => all.extend(
+                r.many(4, word)
+                    .into_iter()
+                    .map(|w| chunk(json!({"content": w}))),
+            ),
+            1 | 3 | 4 => {}
+            _ => {
+                let args = any_object(r, 2).to_string();
+                let cut = (0..=r.n(args.len() as u64 + 1) as usize)
+                    .rev()
+                    .find(|i| args.is_char_boundary(*i))
+                    .unwrap();
+                all.push(chunk(json!({"tool_calls": [{"index": calls, "id": format!("call_{calls}"), "type": "function", "function": {"name": r.of(NAMES).replace("::", "__"), "arguments": ""}}]})));
+                for part in [&args[..cut], &args[cut..]] {
+                    if !part.is_empty() {
+                        all.push(chunk(json!({"tool_calls": [{"index": calls, "function": {"arguments": part}}]})));
+                    }
+                }
+                calls += 1;
+            }
+        }
+    }
+    if r.one_in(12) {
+        all.push(json!({"error": {"message": r.of(&["Overloaded", "context length"]), "type": r.of(&["server_error", "overloaded_error", "rate_limit_exceeded"])}}).to_string());
+    }
+    if !r.one_in(9) {
+        all.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": r.of(&["stop", "length", "tool_calls", "odd"])}]}).to_string());
+    }
+    if !r.one_in(4) {
+        let read = r.n(900);
+        all.push(json!({"choices": [], "usage": {"prompt_tokens": read, "completion_tokens": r.n(900), "prompt_tokens_details": {"cached_tokens": r.n(read + 1)}}}).to_string());
+    }
+    if !r.one_in(9) {
+        all.push("[DONE]".into());
+    }
+    all
+}
+fn an_answer(r: &mut Rng, who: &str, chat: bool) -> Reply {
     if r.one_in(8) {
         let bodies = [
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too high"}}"#,
@@ -492,6 +545,12 @@ fn an_answer(r: &mut Rng) -> Reply {
             "529 ",
             "301 Moved Permanently",
         ]);
+        // What is said to be wrong with the request comes with a 400. The Rust worker of Command Code looks at no other status then.
+        let status = if who == "command-code" && body.contains("invalid_request_error") {
+            "400 Bad Request"
+        } else {
+            status
+        };
         let mut headers = "content-type: application/json\r\n".to_string();
         if r.one_in(2) {
             headers += &format!(
@@ -514,8 +573,24 @@ fn an_answer(r: &mut Rng) -> Reply {
     }
     let line = if r.one_in(5) { "\r\n" } else { "\n" };
     let mut body = String::new();
-    for (name, e) in events(r) {
-        if !r.one_in(9) {
+    let all: Vec<(Option<String>, String)> = if chat {
+        chat_events(r).into_iter().map(|e| (None, e)).collect()
+    } else {
+        events(r)
+            .into_iter()
+            .map(|(name, mut e)| {
+                // Thinking that only Anthropic can read goes missing in the Rust worker of Command Code.
+                if who == "command-code" && e["content_block"]["type"] == "redacted_thinking" {
+                    e["content_block"] = json!({"type": "thinking", "thinking": ""});
+                }
+                (Some(name.to_string()), e.to_string())
+            })
+            .collect()
+    };
+    for (name, e) in all {
+        if let Some(name) = name
+            && !r.one_in(9)
+        {
             body += &format!("event: {name}{line}");
         }
         body += &format!("data: {e}{line}{line}");
@@ -555,6 +630,7 @@ async fn start_rust(who: &str, url: &str) {
     match who {
         "anthropic" => real_anthropic::register::register_provider(iii).await,
         "claude-code" => real_claude_code::register::register_provider(iii).await,
+        "command-code" => real_command_code::register::register_provider(iii).await,
         _ => unreachable!("{who}"),
     }
     .unwrap();
@@ -890,7 +966,7 @@ fn in_our_way(v: &mut Value) {
             }
             // One way to say that an answer was cut off, for all that end with an event.
             if let Some(e) = o.get("error_message").and_then(|e| e.as_str()) {
-                let same = e.replace(
+                let same = e.replace("Command Code http", "command-code http").replace(
                     "its last event [phase=sse-decode reason=no_completion]",
                     "the completion event [phase=sse-decode reason=no_terminator]",
                 );
@@ -906,7 +982,7 @@ fn in_our_way(v: &mut Value) {
                 } else {
                     same
                 };
-                if same == "prompt is too long: 9" {
+                if same.contains("prompt is too long") {
                     o.insert("error_kind".into(), json!("context_overflow"));
                 }
                 o.insert("error_message".into(), json!(same));
@@ -928,14 +1004,16 @@ fn in_our_way(v: &mut Value) {
                             || w.contains("was requested but Anthropic served")
                     })
                 });
-                // The Rust worker of Claude Code keeps it to itself that thinking was left out, and a model is called here as it was asked for.
+                // The Rust workers of Claude Code and Command Code keep it to itself that thinking was left out, and a model is called here as it was asked for.
                 w.retain(|w| {
-                    !w.as_str()
-                        .is_some_and(|w| w.starts_with("claude-code dropped replayed thinking"))
+                    !w.as_str().is_some_and(|w| {
+                        w.contains("dropped replayed thinking") && !w.starts_with("anthropic")
+                    })
                 });
                 w.iter_mut().for_each(|w| {
-                    *w = json!(w.as_str().unwrap_or("").replace("for claude-code/", "for "))
+                    *w = json!(w.as_str().unwrap_or("").replace("for claude-code/", "for ").replace("Anthropic Messages does not support assistant prefill", "assistant prefill is not supported (conversation must end with a user message)"))
                 });
+                w.sort_by_key(|w| w.to_string());
                 if w.is_empty() {
                     o.remove("warnings");
                 }
@@ -982,7 +1060,12 @@ fn in_our_way(v: &mut Value) {
                 let mut out: Vec<Value> = vec![];
                 for t in turns.drain(..) {
                     match out.last_mut() {
-                        Some(l) if l["role"] == "user" && t["role"] == "user" => {
+                        Some(l)
+                            if l["role"] == "user"
+                                && t["role"] == "user"
+                                && l["content"].is_array()
+                                && t["content"].is_array() =>
+                        {
                             let more = t["content"].as_array().unwrap().clone();
                             l["content"].as_array_mut().unwrap().extend(more);
                         }
@@ -990,6 +1073,25 @@ fn in_our_way(v: &mut Value) {
                     }
                 }
                 *turns = out;
+            }
+            // The Rust worker of Command Code sends Anthropic's format without its version, and names no model of its choice.
+            if let Some(Value::Array(h)) = o.get_mut("headers") {
+                h.retain(|h| h != "anthropic-version: 2023-06-01");
+            }
+            if o.get("default_models") == Some(&json!([])) {
+                o.remove("default_models");
+            }
+            // An empty piece of a call is not told here.
+            if let Some(Value::Array(f)) = o.get_mut("frames") {
+                f.retain(|f| f["type"] != "functioncall_delta" || f["delta"] != "");
+                // A usage without a number is not told by the Rust worker of Command Code. What counts is in the last frame.
+                if f.iter().any(|f| f["partial"]["provider"] == "command-code") {
+                    f.retain(|f| f["type"] != "usage");
+                }
+            }
+            // A call stands in what there is so far from its start on here, and there from its end on.
+            if let Some(Value::Array(c)) = o.get_mut("partial").and_then(|p| p.get_mut("content")) {
+                c.retain(|b| b["type"] != "function_call");
             }
             // What has no body says all the same what it would be.
             if o.get("line")
@@ -1189,7 +1291,33 @@ fn as_asked_of(who: &str, r: &mut Rng, mut call: Value, accounts: bool) -> Value
             call["provider_options"]["account"] = json!(r.of(&["main", "global", " "]));
         }
     }
+    if who == "command-code" {
+        // It takes none of these two, and here they get a word of their own.
+        call.as_object_mut().unwrap().remove("provider_options");
+        call.as_object_mut().unwrap().remove("system_sections");
+        let id = if r.one_in(3) {
+            call["model"].as_str().unwrap().replace("anthropic/", "")
+        } else {
+            r.of(&["gpt-6", "moonshotai/kimi-k3", "glm-5", "x/gpt-claude-x"])
+                .to_string()
+        };
+        call["model"] = json!(format!("command-code/{id}"));
+    }
     call
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn same_command_code() {
+    let worlds = [
+        (
+            key(json!({"type": "api_key", "key": "sk-1"})),
+            "/provider/v1",
+        ),
+        (
+            key(json!({"type": "api_key", "key": " sk-2 "})),
+            "/gateway/messages/",
+        ),
+    ];
+    both_ask_and_say_the_same("command-code", &worlds).await
 }
 
 async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) {
@@ -1213,7 +1341,17 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
             Side::new(who, &e2.url, resolved, path).await,
         );
         // What they list when they start.
-        let none = sent(&mut Rng(3), "200 OK", "", b"{\"data\":[]}", false);
+        let none = sent(
+            &mut Rng(3),
+            "200 OK",
+            "",
+            if who == "command-code" {
+                br#"{"data":[{"id":"gpt-6","context_length":4000}]}"#
+            } else {
+                b"{\"data\":[]}"
+            },
+            false,
+        );
         rust.set(&[none.clone()]);
         ours.set(&[none]);
         start_rust(who, &e1.url).await;
@@ -1237,7 +1375,9 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
         for i in 0..n {
             let input = a_call(&mut r, i);
             let input = as_asked_of(who, &mut r, input, w == 0);
-            let replies = [an_answer(&mut r), an_answer(&mut r)];
+            let chat =
+                who == "command-code" && !input["model"].as_str().unwrap().contains("/claude-");
+            let replies = [an_answer(&mut r, who, chat), an_answer(&mut r, who, chat)];
             rust.set(&replies);
             ours.set(&replies);
             let (mut a, b) = tokio::join!(rust.stream(&input), ours.stream(&input));
@@ -1269,7 +1409,7 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
                         .collect::<String>()
                 ));
             }
-            if i % 4 == 0 {
+            if i % 4 == 0 && who != "command-code" {
                 let mut count = json!({});
                 for name in [
                     "model",
@@ -1319,7 +1459,22 @@ async fn both_ask_and_say_the_same(who: &'static str, worlds: &[(Value, &str)]) 
                 }
             }
             if i % 4 == 1 {
-                let list = a_list(&mut r);
+                let mut list = a_list(&mut r);
+                if who == "command-code" {
+                    list["data"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .for_each(|m| {
+                            m["name"] = m["display_name"].take();
+                            m["context_length"] = m["max_input_tokens"].take();
+                        });
+                    // Without one usable model the last list stays, which is told in another way here.
+                    list["data"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id": "gpt-6", "context_length": 4000}));
+                }
                 // What a refusal means for the catalog is told in another way here: the tests of `provider-base` have it.
                 let reply = [sent(
                     &mut r,

@@ -10,17 +10,12 @@ iiic test .     # its own tests
 
 Nothing is missing.
 
+`provider-base` speaks with Command Code. Only its models, its two formats, its address and its setting for zero data retention are here.
+
 What differs:
 
-- `PROVIDER_COMMAND_CODE_HOSTS` (default: every host) limits which machines it may connect to, for example
-  `api.commandcode.ai:443`. A proxy or a gateway has to be in it too.
-- The texts of a broken connection and of JSON that cannot be read are its own, and not those of the Rust libraries.
-- It speaks HTTP/1.1 only.
-- It has no `--manifest` and no `--config`.
-- It follows no redirects.
-- With `"reasoning": null` in a piece of an answer it looks at `reasoning_content` too.
-- A piece of arguments that is empty is not told to the router.
+- A key that is refused leaves the last list of models as it is, and the router shows why. The Rust worker empties the list.
+- The machines that it may reach are set at `http-client`, with `HTTP_CLIENT_REACHES`.
+- It has no `--manifest` and no `--config`, and it follows no redirects.
 
-`chat`, `http`, `rows` and `salvage` in `src` are copies of the files of `provider-openai/iii`. `line`, `router` and `reading`
-are changed copies: this provider has its own name in its texts, its own scope for the token, the setting for zero data
-retention, and a second format of answers, Claude's.
+Compared with the Rust worker by random calls on two engines, in `provider-base/iii/tests/rust/tests/messages.rs`.

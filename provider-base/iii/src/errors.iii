@@ -17,9 +17,9 @@ enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", Context
 fn kind_of_word(word: String): ErrorKind? = word ?> {
   "context_length_exceeded" => Some(ContextOverflow)
   // A bill, and not a limit that passes: trying again helps nobody. `1113` is how Z.AI says it.
-  "insufficient_quota" | "insufficient_balance" | "insufficient_credits" | "exceeded_current_quota_error" | "credit_balance_exhausted" | "1113" => Some(Permanent)
+  "insufficient_quota" | "insufficient_balance" | "insufficient_credits" | "exceeded_current_quota_error" | "credit_balance_exhausted" | "cmd_zdr_no_providers" | "upgrade_required" | "1113" => Some(Permanent)
   "invalid_api_key" | "authentication_error" | "invalid_authentication_error" | "account_deactivated" | "permission_error" | "permission_denied_error" => Some(AuthExpired)
-  "rate_limit_error" | "rate_limit_reached_error" => Some(RateLimited)
+  "rate_limit_error" | "rate_limit_exceeded" | "rate_limit_reached_error" => Some(RateLimited)
   "engine_overloaded_error" | "overloaded_error" | "server_error" | "api_error" | "internal_server_error" => Some(Transient)
   _ => None
 }
@@ -49,7 +49,7 @@ fn kind_of_error(status: Int?, body: String, d: Dialect): ErrorKind {
   if word != None { return word.or(Permanent) }
   // Anthropic says this only of what was asked, whatever the status.
   if d.speaks == Some(Messages) && dig_text(e, "type") == Some("invalid_request_error") { return if at == Some(413) || is_too_long(said) { ContextOverflow } else { Permanent } }
-  if at.map(s => s < 500 && ![401, 403, 429].contains(s)).or(true) && is_too_long(said) { return ContextOverflow }
+  if at.map(s => s < 500 && s != 401 && s != 429 && (s != 403 || d.forbidden != AuthExpired)).or(true) && is_too_long(said) { return ContextOverflow }
   return at ?> { Some(403) => d.forbidden, Some(s) => kind_of_status(s), None => Transient }
 }
 

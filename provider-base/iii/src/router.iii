@@ -87,6 +87,8 @@ type Access = {
   key_header: String?,
   /// The header that takes the key in the place of `authorization`. A sign-in goes in `authorization` all the same.
   key_in: String?,
+  /// The router has the address that the routes are under, and not that of one.
+  is_base: Bool = false,
   /// The provider signs in itself, and what the router has for it is no key.
   signs_in: Bool = false,
 }
@@ -112,7 +114,7 @@ fn access_from(r: Resolved, own: Access): Access {
   }
   const signed_in = given ?> { Some(Oauth) => true, _ => false }
   const url = r.api_url.map(u => u.trim()).filter(u => u != "")
-  return { ..own, key_in: own.key_in.filter(_ => !signed_in), url: url.map(u => whole_url(u, own.url)).or(own.url), key: Secret(key.trim()), max_tokens: if r.max_tokens == None { own.max_tokens } else { r.max_tokens } }
+  return { ..own, key_in: own.key_in.filter(_ => !signed_in), url: url.map(u => if own.is_base { under(u) } else { whole_url(u, own.url) }).or(own.url), key: Secret(key.trim()), max_tokens: if r.max_tokens == None { own.max_tokens } else { r.max_tokens } }
 }
 fn access_to(provider: String, own: Access): Access throws Refusal = access_from(resolved(provider), own)
 fn can_ask(a: Access): Bool = a.key != "" || a.keyless
@@ -180,11 +182,14 @@ fn whole_url(said: String, own: String): String {
   if path == "" { return "${m.machine}${known}" }
   return if path.ends_with("/v1") && known.contains("/v1/") { "${m.machine}${path}/${known.after("/v1/")}" } else { said }
 }
+const ROUTES = ["/chat/completions", "/responses", "/messages", "/models"]
+/// The route for chats under this address, which can also be the pasted one of another route.
+fn under(said: String): String = beside(said, "chat/completions").or("${said.replace_match(r"/+$", "")}/chat/completions")
 /// It never names another host: the key goes with it. What is asked of the address stays at its end.
 fn beside(url: String, route: String): String? {
   const path = url.before("?").replace_match(r"/+$", "")
   const query = if url.contains("?") { "?${url.after("?")}" } else { "" }
-  const end = ["/chat/completions", "/responses", "/messages"].find(e => path.ends_with(e))?
+  const end = ROUTES.find(e => path.ends_with(e))?
   const base = path.slice(0, path.len() - end.len())
   return Some(if route.starts_with("/") { "${base.replace_match(r"/v\d+$", "")}${route}${query}" } else { "${base}/${route}${query}" })
 }
@@ -208,4 +213,5 @@ test "another route is beside the one for chats" {
   expect beside("https://a.b/v1/chat/completions/?x=1", "models") == Some("https://a.b/v1/models?x=1")
   expect beside("https://a.b/gw/v1/chat/completions", "/props") == Some("https://a.b/gw/props")
   expect beside("https://a.b/other", "models") == None
+  for end in ["", "/", "/messages", "/chat/completions/", "/models"] { expect under("https://a.b/gw/v1${end}") == "https://a.b/gw/v1/chat/completions" }
 }
