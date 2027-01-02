@@ -1920,13 +1920,16 @@ impl Worker {
             });
         }
         // First: a message that is taken back leaves them owed again.
+        let mut waited = self.with(id, waited_for_dialog) == Some(true);
         if let Some(pane) = self.pane(id) {
             let stopped = || !self.turn_runs(id, &turn_id);
-            let waited = self.with(id, waited_for_dialog) == Some(true);
             self.clear_prompt(id, &pane, waited, stopped).await;
             if stopped() {
                 return;
             }
+            // Words that kept it stay known. What was taken back can still be drawn,
+            // and is not the person's.
+            waited = false;
         }
         let earlier = self.earlier_for(id, &prompt, entry.as_deref()).await;
         if !self.turn_runs(id, &turn_id) {
@@ -1941,7 +1944,6 @@ impl Worker {
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let waited = self.with(id, waited_for_dialog) == Some(true);
                 let clear = self.clear_prompt(id, &pane, waited, stopped).await;
                 if stopped() {
                     Ok(Entered::Stopped)
