@@ -5,8 +5,10 @@ import {
   type CSSProperties,
   Fragment,
   forwardRef,
+  lazy,
   type ReactNode,
   type Ref,
+  Suspense,
   type SyntheticEvent,
   type TouchEvent,
   type UIEvent,
@@ -108,7 +110,7 @@ import {
   useTailReturn,
 } from './reader-scroll'
 import { createRowHeights } from './row-heights'
-import { type StepToTurn, TranscriptMinimap } from './TranscriptMinimap'
+import type { StepToTurn } from './TranscriptMinimap'
 import {
   isAtTail,
   nextTailScrollTop,
@@ -149,6 +151,14 @@ import { type StepToMessage, useMessageSteps } from './use-message-steps'
 import { useReadingPlace, useRememberedRow } from './use-reading-place'
 import './chat-motion.css'
 import './tool-group.css'
+
+/* Only a longer chat has a line map: it loads with the first one. */
+const TranscriptMinimap = lazy(() =>
+  import('./TranscriptMinimap').then(
+    (module) => ({ default: module.TranscriptMinimap }),
+    () => ({ default: () => null }),
+  ),
+)
 
 interface MessageListProps {
   messages: MessageType[]
@@ -2241,14 +2251,16 @@ export function MessageList({
         onTouchCancel={clearTouchPosition}
       >
         {windowed && !opening && !sideChat ? (
-          <TranscriptMinimap
-            stepRef={turnStepRef}
-            containerRef={containerRef}
-            contentRef={contentRef}
-            virtualizer={virtualizer}
-            rows={flatRows}
-            onJump={jumpToRow}
-          />
+          <Suspense fallback={null}>
+            <TranscriptMinimap
+              stepRef={turnStepRef}
+              containerRef={containerRef}
+              contentRef={contentRef}
+              virtualizer={virtualizer}
+              rows={flatRows}
+              onJump={jumpToRow}
+            />
+          </Suspense>
         ) : null}
         <div
           ref={contentRef}
