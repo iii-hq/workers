@@ -461,7 +461,7 @@ Errors carry `{ code, message }`:
 |-------|---------|
 | `path` | Any folder in the repository, or in one of its worktrees. |
 | `branch` | An existing branch is checked out; a new name becomes a new branch. Left out: a new `chat-<id>`. |
-| `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists and has no worktree yet; one that has a worktree is given back as it is, and `base` is not looked at. |
+| `base` | Where a new branch starts: a branch, tag or commit. Left out: the last commit if `remove` or `sweep` took that branch, otherwise the default branch. Refused for a branch that exists and has no worktree yet; one that has a worktree is given back as it is, and `base` is not looked at. |
 | `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. The new branch has no upstream then: it is one of its own, and a plain `git push` must not aim at the base. `false` starts from what is here. |
 | `setup` | An id of the caller's choice, new for every worktree, to follow the call by: see below. |
 
@@ -551,7 +551,7 @@ With `dry_run: true` both give the same answer and change nothing. A removal tha
 2. **`remove` or `sweep` took it.** Before they drop the branch they leave a ref, `refs/iii/worktrees/<folder>/<branch>`, at its last commit; without one the branch stays. The worktree comes back on the branch it was on, at that branch's newest commit. A branch that went too is made again at the kept commit, and belongs to the worker as before. A worktree on no branch leaves no ref.
 3. **Exactly one branch fits the folder's name,** after a `git worktree remove` by hand.
 
-The ref goes when the worktree is back and has that commit, or when `create` makes another one in the same place. There is one for each place: the next removal there takes it over. It keeps the commit from git's own clean-up, for as long as it is there. No branch list shows it, and a plain push or fetch leaves it alone, but `git push --mirror` takes it along, and `git fetch --prune` in a mirror clone deletes it. To drop all of them: `git for-each-ref --format='delete %(refname)' refs/iii/worktrees | git update-ref --stdin`.
+As with `restore`, `create` without a base brings a removed branch back at the kept commit. If an explicit base or a branch made again by hand leaves that commit out, `note` names it and the ref stays. The ref goes when the worktree is back and has that commit, or when `create` makes one for a different branch in the same place. Then `note` names the previous branch and commit. There is one for each place: the next removal there takes it over. It keeps the commit from git's own clean-up, for as long as it is there. No branch list shows it, and a plain push or fetch leaves it alone, but `git push --mirror` takes it along, and `git fetch --prune` in a mirror clone deletes it. To drop all of them: `git for-each-ref --format='delete %(refname)' refs/iii/worktrees | git update-ref --stdin`.
 
 `S223` means nothing is known of a worktree there. `S210` means it can't come back right now: its branch is checked out somewhere else, it was on no branch, it is locked, or its folder is there. Ignored files such as `node_modules` don't come back. With `dry_run: true` nothing is made.
 

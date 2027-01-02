@@ -64,6 +64,40 @@ async fn a_removed_worktree_comes_back_with_its_branch_at_its_last_commit() {
     assert_eq!(goes(&folder).await.branch.as_deref(), Some("feat/a"));
 }
 
+#[tokio::test]
+async fn create_brings_a_removed_branch_back_unless_given_a_base() {
+    let r = repos();
+    let (folder, tip) = worked_in(&r, "feat/a").await;
+    goes(&folder).await;
+    sh(&r.remote, &["branch", "-D", "feat/a"]);
+    sh(&r.repo, &["fetch", "-q", "--prune"]);
+    let made = create(ask(&r.repo, Some("feat/a")), cfg(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(made.commit.as_ref(), Some(&tip));
+    assert_eq!(sh(&folder, &["rev-parse", "HEAD"]), tip);
+    assert!(made.note.unwrap().contains("last commit"));
+    assert_eq!(sh(&r.repo, &["for-each-ref", "refs/iii"]), "");
+
+    sh(&folder, &["push", "-q", "origin", "feat/a"]);
+    goes(&folder).await;
+    let mut req = ask(&r.repo, Some("feat/a"));
+    req.base = Some("main".into());
+    let made = create(req, cfg(), None, None).await.unwrap();
+    assert_eq!(
+        sh(&folder, &["rev-parse", "HEAD"]),
+        sh(&r.repo, &["rev-parse", "main"])
+    );
+    assert!(made.note.unwrap().contains(&tip));
+    assert_eq!(
+        sh(
+            &r.repo,
+            &["rev-parse", "refs/iii/worktrees/repo%2Efeat-a/feat%2Fa"]
+        ),
+        tip
+    );
+}
+
 /// The agent took another branch in there, so the folder's name says nothing.
 #[tokio::test]
 async fn it_comes_back_on_the_branch_it_was_on_and_not_the_one_in_its_name() {
@@ -186,9 +220,14 @@ async fn what_a_new_branch_of_that_name_does_not_have_stays_noted() {
 #[tokio::test]
 async fn a_newer_worktree_in_that_place_replaces_the_note() {
     let r = repos();
-    let (folder, _) = worked_in(&r, "feat/a").await;
+    let (folder, tip) = worked_in(&r, "feat/a").await;
     goes(&folder).await;
-    assert_eq!(made(&r, "feat-a").await, folder);
+    let made = create(ask(&r.repo, Some("feat-a")), cfg(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(PathBuf::from(made.path), folder);
+    let note = made.note.unwrap();
+    assert!(note.contains("feat/a") && note.contains(&tip), "{note}");
     let path = folder.to_string_lossy().into_owned();
     sh(&r.repo, &["worktree", "remove", &path]);
     assert_eq!(comes_back(&folder).await.branch, "feat-a");

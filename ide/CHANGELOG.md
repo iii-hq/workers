@@ -38,7 +38,9 @@
   also when that branch went with it: `remove` and `sweep` now leave a ref
   under `refs/iii/worktrees` at its last commit. A folder that was deleted by
   hand is filled again with what was staged. `dry_run` only says whether it
-  can.
+  can. With no base, `create` brings a removed branch back at the same
+  commit too. With another base, it keeps the old tip and names it in `note`.
+  A different branch taking its place names the previous branch and tip.
 - **The worker removes worktrees it made: `shell::worktree::remove` and
   `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
   and only a worktree with this worker's own mark is ever removed, with its

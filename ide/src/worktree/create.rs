@@ -269,6 +269,24 @@ async fn make(
         }
         step(FETCH, Status::Skipped, Some("the branch is there already"));
         None
+    } else if req.base.is_none()
+        && let Some(last) = kept::of(repo, &folder)
+            .await?
+            .filter(|last| last.branch == branch)
+    {
+        step(FETCH, Status::Skipped, Some("the branch is coming back"));
+        if let Some(setup) = setup {
+            setup.starts_from(&branch);
+        }
+        Some(Start {
+            rev: last.commit.clone(),
+            name: branch.clone(),
+            commit: last.commit,
+            note: Some(format!(
+                "Started {branch} at its last commit before removal."
+            )),
+            remote: Remote::NotAsked,
+        })
     } else {
         if req.from_remote {
             step(FETCH, Status::Running, None);
@@ -311,11 +329,13 @@ async fn make(
     let remotes = elsewhere::digests(repo).await.unwrap_or_default();
     let made = Mark::new(branch.clone(), made_at, remotes);
     mark::write(at(&folder), &made).await;
-    // What was there before is not what would come back from now on.
-    if let Err(error) = kept::forget(repo, &folder).await {
-        let error = error.message;
-        tracing::warn!(%error, "the note of an older worktree is still there");
-    }
+    let kept_note = match kept::after_create(repo, at(&folder), &branch).await {
+        Ok(note) => note,
+        Err(error) => {
+            tracing::warn!(error = %error.message, "the note of an older worktree is still there");
+            Some("Git could not check the last commit of the previous worktree.".into())
+        }
+    };
     let bytes = match shared {
         Some(own) => Some(own),
         None => disk::checkout_bytes(at(&folder)).await,
@@ -350,6 +370,7 @@ async fn make(
         }
         None => (None, None),
     };
+    notes.extend(kept_note);
     notes.extend(room_note);
     notes.extend(hook_note);
     if cfg.worktrees.packages {
