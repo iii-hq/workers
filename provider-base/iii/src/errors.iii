@@ -3,6 +3,7 @@
 enum Refusal {
   InvalidRequest "provider/invalid_request" { why: String } says "${why}"
   NotLocal "provider/not_local" says "the call is local_only and this provider's endpoint is not on this machine"
+  NoKey "provider/not_configured" { provider: String } says "${provider} has no key on this engine"
   /// The list of models stays as it was.
   UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
   /// The router said something that is no answer.

@@ -4,6 +4,8 @@ import { events, cancel } from http-client
 
 /// How a service takes a chat completion. What it says nothing of, it does as most do.
 type Dialect = {
+  /// What its address ends in says it, unless it is said here.
+  speaks: Speech?,
   /// What stands for a picture where it takes only text.
   picture_as: String?,
   /// A message with calls goes back with its thinking.
@@ -28,7 +30,12 @@ type Dialect = {
   session_header: String?,
   /// It holds back what the longest answer would cost, so `max_tokens` has to fit the window and the credits.
   holds_back: Bool = false,
+  /// In Responses, its cache takes marks in the system prompt.
+  marks_cache: Bool = false,
+  /// What the caller reads in the place of an error with this code.
+  explains: { code: String, why: String }[] = [],
 }
+enum Speech { Completions "chat_completions", Responses "responses" }
 /// What a service makes of a reply that has to be JSON: it keeps to a schema, it takes the schema as llama.cpp does, or it only promises some object.
 enum JsonMode { Schema "schema", PlainSchema "plain_schema", Object "object" }
 
@@ -70,6 +77,14 @@ export fn chat(
   relay(run, mut a, call_of(request, dialect, to, more, headers, mut a), dialect) ?> { Some(f) => { out.send(f) }, None => {} }
   return { ok: true }
 }
+/// Ends an answer before it began, for a provider that cannot ask its service.
+export fn refuse(provider: String, request: ChatRequest, kind: ErrorKind, why: String): { ok: Bool } execution { unobservable } {
+  using o = request.writer_ref then o.close()
+  request.writer_ref.send(broke(answering(provider, request.model, []), kind, why))
+  return { ok: true }
+}
+/// A service refused an answer. `code`: its own word for why. Nothing else of what it said is told.
+export event on_refused(provider: String, model: String, kind: ErrorKind, code: String?) for (provider: String?) if asked.provider == None || asked.provider == Some(provider)
 /// Ends the answer that the router calls by this name, at once. The service hears that nobody reads on, and bills no more.
 export fn stop(
   /// The `resolution_key` of its request.
@@ -104,14 +119,10 @@ fn is_stopped(r: Run): Bool = Runs.get(r.key).map(x => x.stopped || x.id != r.id
 type Call = { out: Sink<Frame>, url: String, headers: Header[], body: Json, local_only: Bool, lowered: Int = 0 }
 fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[], mut a: Answering): Call {
   const most = if r.max_output_tokens == None { to.max_tokens } else { r.max_output_tokens }
-  let body: Map<String, Json> = map()
+  const in_items = d.speaks.map(s => s == Responses).or(to.url.before("?").replace_match(r"/+$", "").ends_with("/responses"))
+  let body = if in_items { items_body(r, d, most, mut a) } else { rows_body(r, d, most, mut a) }
   body.set("model", r.model)
-  most ?> { Some(n) => { body.set(d.most_in, n) }, None => {} }
-  body.set("messages", rows_of(r.messages, r.system_prompt.or(""), d))
   body.set("stream", true)
-  if d.counts_tokens { body.set("stream_options", { include_usage: true }) }
-  tools_of(r.tools.or([])) ?> { Some(t) => { body.set("tools", t) }, None => {} }
-  format_of(r.response_format, d.json, mut a) ?> { Some(f) => { body.set("response_format", f) }, None => {} }
   if a.fast != None { body.set("service_tier", "priority") }
   d.cache_key_in ?> { Some(f) => { cache_key(r, f) ?> { Some(k) => { body.set(f, k) }, None => {} } }, None => {} }
   const session = r.session_id.then(affinity)
@@ -119,8 +130,17 @@ fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[]
   // What the provider says counts more: OpenRouter has its own names for models.
   more ?> { Object(all) => { for e in all.entries() { body.set(e.key, e.value) } }, _ => {} }
   const which = d.session_header.then(name => session.map(value => Header { name, value }))
-  const c = Call { out: r.writer_ref, url: to.url, headers: headers_with(to, headers.concat([which].compact())), body, local_only: r.local_only.or(false) }
+  const c = Call { out: r.writer_ref, url: if in_items { beside(to.url, "responses").or(to.url) } else { to.url }, headers: headers_with(to, headers.concat([which].compact())), body, local_only: r.local_only.or(false) }
   return if d.holds_back { in_window(c, r.model_meta.then(k => k.context_window)) } else { c }
+}
+fn rows_body(r: ChatRequest, d: Dialect, most: Int?, mut a: Answering): Map<String, Json> {
+  let body: Map<String, Json> = map()
+  most ?> { Some(n) => { body.set(d.most_in, n) }, None => {} }
+  body.set("messages", rows_of(r.messages, r.system_prompt.or(""), d))
+  if d.counts_tokens { body.set("stream_options", { include_usage: true }) }
+  tools_of(r.tools.or([])) ?> { Some(t) => { body.set("tools", t) }, None => {} }
+  format_of(r.response_format, d.json, mut a) ?> { Some(f) => { body.set("response_format", f) }, None => {} }
+  return body
 }
 /// What the caller says itself.
 fn own_word(r: ChatRequest, option: String): String? = dig_text(r.provider_options.or(null), option).filter(w => w.trim() != "")
@@ -187,7 +207,12 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
         shorter ?> { Some(c) => { return relay(run, mut a, c, d) }, None => {} }
         const status = a.native_stop.or("")
         a.native_stop = None
-        [limit_reached(a, refused.or(0), text).or(broke(a, kind_of_error(refused, text, d), if text == "" { "${a.provider} http ${status}" } else { text }))]
+        const code = json_of(text).then(j => dig_text(j, "error.code"))
+        const kind = kind_of_error(refused, text, d)
+        on_refused(a.provider, a.model, kind, code)
+        // A gateway can answer with a whole page.
+        const why = if text == "" { "${a.provider} http ${status}" } else if text.len() > 2000 { "${text.take(2000)}…" } else { text }
+        [limit_reached(a, refused.or(0), text).or(broke(a, kind, d.explains.find(x => Some(x.code) == code).map(x => x.why).or(why)))]
       }
       Silence { ms } => if ms >= silence() && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [Ping] }
       Over { rest } => on_rest(mut a, rest, d)

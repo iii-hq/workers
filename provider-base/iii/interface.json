@@ -4,14 +4,16 @@
   "source": {
     "iii.worker.yaml": "sha256:0d2bd735f4c114d38cfbbdfe5d9a05f936a47031feea11651db4a2eb37e2593c",
     "src/budget.iii": "sha256:06d84815cc916ea9a33d3b7f014de93e39d42cd0983b878cfdbef19f45135ff1",
-    "src/chat.iii": "sha256:fc5cf4f00ab5672ec3bb6fd0520ee31bec907d288771931d97fc61dbdac19163",
-    "src/discovery.iii": "sha256:2cc137dc43c920beb4140362d24b9083999686b71bfde937080d739bffc453fa",
-    "src/errors.iii": "sha256:e1a806a02dce2ee0f46b51b56d5fc1f1fd47054737ff4182b4bdb0f5863928f4",
-    "src/reading.iii": "sha256:4f6662d6c8cfefa007d0ae53194a8ee156456c49cfbd64d6d8d46587a4b320ce",
+    "src/chat.iii": "sha256:2e1727eb5f20f613d3307f9f07bf2e84f41c96864c7485a7e0a39c358b684cd3",
+    "src/discovery.iii": "sha256:dd4d9f50162bc49c008325402b1ebfccd1fae7109003e6460905590e84bdd585",
+    "src/errors.iii": "sha256:5d7fcc809a86a5fea1c55b1982088b9a996464e38c4b5a37fd7e72011cb5f707",
+    "src/reading.iii": "sha256:e14c23ba73da99708a943f87c1e785143a1ab69a7b56553ed820a8f100656769",
     "src/request.iii": "sha256:a1f6292b6b46d8ab5ed764d8a947f9e2043cda15bb84ab83b93a2a4b90285197",
-    "src/router.iii": "sha256:6df3c2d69e5af8d53cba82403c1fa11ebf900757b5387b00b9d113b9344e62fe",
-    "src/rows.iii": "sha256:e139a66ae950ae04b80d2630e0b30e93846fd079252689617a47c735719bdb7c",
-    "src/salvage.iii": "sha256:c4fd0f668e22ae1ce6952f69d695b08c56aacedeff9bcebed0cabeefc7fe7607"
+    "src/responses.iii": "sha256:4c2232828237c587c4df9e49bb71df742f47be9e379cc624597dc958cf99759d",
+    "src/router.iii": "sha256:b9c2da3d0c919f9400326e6d0987a69afaa8fd289f4bcf23dcf1e0543f269863",
+    "src/rows.iii": "sha256:0142f42bb1c2f723e8cb4618da48dc334a4a0e6cfc9709c8c40e36fe792a56f3",
+    "src/salvage.iii": "sha256:c4fd0f668e22ae1ce6952f69d695b08c56aacedeff9bcebed0cabeefc7fe7607",
+    "src/vectors.iii": "sha256:d0022e9a29666dc12de5835cd7256b18ebf595d203ef62b961316568ded9a31f"
   },
   "functions": [
     {
@@ -636,6 +638,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {
@@ -1477,6 +1493,15 @@
           "dialect": {
             "type": "object",
             "properties": {
+              "speaks": {
+                "title": "Speech",
+                "type": "string",
+                "enum": [
+                  "chat_completions",
+                  "responses"
+                ],
+                "description": "What its address ends in says it, unless it is said here."
+              },
               "picture_as": {
                 "type": "string",
                 "description": "What stands for a picture where it takes only text."
@@ -1548,6 +1573,31 @@
                 "type": "boolean",
                 "description": "It holds back what the longest answer would cost, so `max_tokens` has to fit the window and the credits.",
                 "default": false
+              },
+              "marks_cache": {
+                "type": "boolean",
+                "description": "In Responses, its cache takes marks in the system prompt.",
+                "default": false
+              },
+              "explains": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "why": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "why"
+                  ]
+                },
+                "description": "What the caller reads in the place of an error with this code.",
+                "default": []
               }
             },
             "required": [],
@@ -2182,6 +2232,11 @@
           }
         },
         {
+          "kind": "call",
+          "function": "provider-base::on_refused",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
           "place": {
@@ -2227,6 +2282,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {
@@ -2339,7 +2408,6 @@
             "required": [
               "id",
               "display_name",
-              "credential_env_var",
               "defaults",
               "worker_id",
               "icon_svg"
@@ -2691,6 +2759,837 @@
       ]
     },
     {
+      "id": "provider-base::live",
+      "description": "Opens a WebSocket beside the address of a provider, with its key. What comes is as `http-client::socket` tells it, and `http-client::tell` and `cancel` take its `id`.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "own": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string",
+                "title": "Secret",
+                "writeOnly": true,
+                "description": "An empty key is none."
+              },
+              "max_tokens": {
+                "type": "integer"
+              },
+              "keyless": {
+                "type": "boolean",
+                "description": "It answers without a key.",
+                "default": false
+              },
+              "key_header": {
+                "type": "string",
+                "description": "A header that takes the key too."
+              }
+            },
+            "required": [
+              "url",
+              "key"
+            ],
+            "title": "Access"
+          },
+          "id": {
+            "type": "string"
+          },
+          "quiet_ms": {
+            "type": "integer",
+            "description": "2000 when it is left out"
+          }
+        },
+        "required": [
+          "provider",
+          "route",
+          "own",
+          "id"
+        ],
+        "title": "live input",
+        "x-iii-args": [
+          "provider",
+          "route",
+          "own",
+          "id",
+          "quiet_ms"
+        ]
+      },
+      "response": {
+        "title": "InputStream",
+        "type": "object",
+        "required": [
+          "channel_id",
+          "access_key",
+          "direction"
+        ],
+        "x-iii-items": {
+          "title": "Heard",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "opened"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "text"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "type": "string",
+                  "contentEncoding": "base64"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "data"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "ms": {
+                  "type": "integer"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "silence"
+                }
+              },
+              "required": [
+                "type",
+                "ms"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "integer"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "refused"
+                }
+              },
+              "required": [
+                "type",
+                "status",
+                "body"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "unasked"
+                }
+              },
+              "required": [
+                "type",
+                "code",
+                "why"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "integer"
+                },
+                "why": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "closed"
+                }
+              },
+              "required": [
+                "type",
+                "code",
+                "why"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "why": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "cut_off"
+                }
+              },
+              "required": [
+                "type",
+                "why"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "access_key": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "read"
+            ]
+          }
+        }
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http-client::socket",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::socket",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "provider/invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
+          "code": "provider/upstream_unavailable",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/bad_resolve_response",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ],
+      "observable": false
+    },
+    {
       "id": "provider-base::look",
       "description": "Looks at the list of models that the service of a provider has. What goes wrong is in `outcome`, for `offer`.",
       "request": {
@@ -2734,6 +3633,25 @@
             ],
             "title": "Access"
           },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "value"
+              ],
+              "title": "Header"
+            }
+          },
           "timeout_ms": {
             "type": "integer",
             "description": "60000 when it is left out"
@@ -2748,6 +3666,7 @@
           "provider",
           "route",
           "own",
+          "headers",
           "timeout_ms"
         ]
       },
@@ -3334,6 +4253,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -3903,6 +4836,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -3958,6 +4905,97 @@
       "laws": [],
       "effects": [],
       "observer_args": false
+    },
+    {
+      "id": "provider-base::on_refused",
+      "description": "A service refused an answer. `code`: its own word for why. Nothing else of what it said is told.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "kind": {
+            "title": "ErrorKind",
+            "type": "string",
+            "enum": [
+              "auth_expired",
+              "rate_limited",
+              "context_overflow",
+              "transient",
+              "permanent"
+            ]
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "kind"
+        ],
+        "title": "on_refused input",
+        "x-iii-args": [
+          "provider",
+          "model",
+          "kind",
+          "code"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "kind": {
+            "title": "ErrorKind",
+            "type": "string",
+            "enum": [
+              "auth_expired",
+              "rate_limited",
+              "context_overflow",
+              "transient",
+              "permanent"
+            ]
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "kind"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": []
+      },
+      "observer_args": true
     },
     {
       "id": "provider-base::on_router_ready",
@@ -4450,6 +5488,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {
@@ -5113,6 +6165,15 @@
           "dialect": {
             "type": "object",
             "properties": {
+              "speaks": {
+                "title": "Speech",
+                "type": "string",
+                "enum": [
+                  "chat_completions",
+                  "responses"
+                ],
+                "description": "What its address ends in says it, unless it is said here."
+              },
               "picture_as": {
                 "type": "string",
                 "description": "What stands for a picture where it takes only text."
@@ -5184,6 +6245,31 @@
                 "type": "boolean",
                 "description": "It holds back what the longest answer would cost, so `max_tokens` has to fit the window and the credits.",
                 "default": false
+              },
+              "marks_cache": {
+                "type": "boolean",
+                "description": "In Responses, its cache takes marks in the system prompt.",
+                "default": false
+              },
+              "explains": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "why": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "why"
+                  ]
+                },
+                "description": "What the caller reads in the place of an error with this code.",
+                "default": []
               }
             },
             "required": [],
@@ -5333,6 +6419,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -5361,6 +6461,1631 @@
           }
         }
       ],
+      "observable": false
+    },
+    {
+      "id": "provider-base::prompt_items",
+      "description": "The same conversation for Responses, for who counts its tokens: `input`, `tools` and `text` of a request.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "title": "Message",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "content": {
+                      "type": "array",
+                      "items": {
+                        "title": "Block",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "text"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mime": {
+                                "type": "string"
+                              },
+                              "data": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "image"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "mime",
+                              "data"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "file"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "audio"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "video"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "document"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "signature": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "thinking"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "data": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "redacted_thinking"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "data"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "function_id": {
+                                "type": "string"
+                              },
+                              "arguments": {},
+                              "type": {
+                                "type": "string",
+                                "const": "function_call"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id",
+                              "function_id",
+                              "arguments"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "function_call_id": {
+                                "type": "string"
+                              },
+                              "content": {
+                                "type": "array",
+                                "items": {
+                                  "title": "Block"
+                                }
+                              },
+                              "is_error": {
+                                "type": "boolean"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "function_result"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "function_call_id",
+                              "content"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "role": {
+                      "type": "string",
+                      "const": "user"
+                    }
+                  },
+                  "required": [
+                    "role",
+                    "content"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "content": {
+                      "type": "array",
+                      "items": {
+                        "title": "Block",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "text"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mime": {
+                                "type": "string"
+                              },
+                              "data": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "image"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "mime",
+                              "data"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "file"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "audio"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "video"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "document"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "signature": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "thinking"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "data": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "redacted_thinking"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "data"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "function_id": {
+                                "type": "string"
+                              },
+                              "arguments": {},
+                              "type": {
+                                "type": "string",
+                                "const": "function_call"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id",
+                              "function_id",
+                              "arguments"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "function_call_id": {
+                                "type": "string"
+                              },
+                              "content": {
+                                "type": "array",
+                                "items": {
+                                  "title": "Block"
+                                }
+                              },
+                              "is_error": {
+                                "type": "boolean"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "function_result"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "function_call_id",
+                              "content"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "type": "string",
+                      "const": "assistant"
+                    }
+                  },
+                  "required": [
+                    "role",
+                    "content",
+                    "provider"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "function_call_id": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "array",
+                      "items": {
+                        "title": "Block",
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "text"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "mime": {
+                                "type": "string"
+                              },
+                              "data": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "image"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "mime",
+                              "data"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "file"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "audio"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "video"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "const": "document"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string"
+                              },
+                              "signature": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "thinking"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "text"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "data": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "redacted_thinking"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "data"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "function_id": {
+                                "type": "string"
+                              },
+                              "arguments": {},
+                              "type": {
+                                "type": "string",
+                                "const": "function_call"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "id",
+                              "function_id",
+                              "arguments"
+                            ]
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "function_call_id": {
+                                "type": "string"
+                              },
+                              "content": {
+                                "type": "array",
+                                "items": {
+                                  "title": "Block"
+                                }
+                              },
+                              "is_error": {
+                                "type": "boolean"
+                              },
+                              "type": {
+                                "type": "string",
+                                "const": "function_result"
+                              }
+                            },
+                            "required": [
+                              "type",
+                              "function_call_id",
+                              "content"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "details": {},
+                    "is_error": {
+                      "type": "boolean"
+                    },
+                    "role": {
+                      "type": "string",
+                      "const": "function_result"
+                    }
+                  },
+                  "required": [
+                    "role",
+                    "function_call_id",
+                    "content",
+                    "is_error"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "role": {
+                      "type": "string",
+                      "const": "custom"
+                    }
+                  },
+                  "required": [
+                    "role"
+                  ]
+                }
+              ]
+            }
+          },
+          "system_prompt": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "parameters": {}
+              },
+              "required": [
+                "name",
+                "description",
+                "parameters"
+              ],
+              "title": "Callable"
+            }
+          },
+          "response_format": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "schema": {}
+            },
+            "required": [
+              "type"
+            ],
+            "title": "ReplyAs"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "title": "prompt_items input",
+        "x-iii-args": [
+          "messages",
+          "system_prompt",
+          "tools",
+          "response_format"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "input": {},
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "parameters": {},
+                "strict": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type",
+                "name",
+                "description",
+                "parameters",
+                "strict"
+              ],
+              "title": "Named"
+            }
+          },
+          "text": {}
+        },
+        "required": [
+          "input"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "provider/invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
+          "code": "provider/upstream_unavailable",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/bad_resolve_response",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ],
+      "observable": false
+    },
+    {
+      "id": "provider-base::refuse",
+      "description": "Ends an answer before it began, for a provider that cannot ask its service.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "request": {
+            "type": "object",
+            "properties": {
+              "writer_ref": {
+                "type": "object",
+                "properties": {
+                  "channel_id": {
+                    "type": "string",
+                    "description": "Which stream it is."
+                  },
+                  "access_key": {
+                    "type": "string",
+                    "description": "What lets this function write to it."
+                  },
+                  "direction": {
+                    "type": "string",
+                    "description": "`write`."
+                  }
+                },
+                "required": [
+                  "channel_id",
+                  "access_key",
+                  "direction"
+                ],
+                "title": "SinkOfFrame"
+              },
+              "session_id": {
+                "type": "string",
+                "description": "Stable conversation identity for provider cache affinity."
+              },
+              "system_prompt": {
+                "type": "string"
+              },
+              "system_sections": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "cache_boundary": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "title": "Section"
+                },
+                "description": "Ordered sections behind `system_prompt` (always forwarded alongside the flat string, which equals the sections joined with \"\\n\\n\")."
+              },
+              "cache_intent": {},
+              "model": {
+                "type": "string"
+              },
+              "messages": {
+                "type": "array",
+                "items": {
+                  "title": "Message",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "content": {
+                          "type": "array",
+                          "items": {
+                            "title": "Block",
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "text"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mime": {
+                                    "type": "string"
+                                  },
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "image"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "mime",
+                                  "data"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "file"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "audio"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "video"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "document"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "signature": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "thinking"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "redacted_thinking"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "data"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "function_id": {
+                                    "type": "string"
+                                  },
+                                  "arguments": {},
+                                  "type": {
+                                    "type": "string",
+                                    "const": "function_call"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "id",
+                                  "function_id",
+                                  "arguments"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "function_call_id": {
+                                    "type": "string"
+                                  },
+                                  "content": {
+                                    "type": "array",
+                                    "items": {
+                                      "title": "Block"
+                                    }
+                                  },
+                                  "is_error": {
+                                    "type": "boolean"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "function_result"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "function_call_id",
+                                  "content"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "role": {
+                          "type": "string",
+                          "const": "user"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "content"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "content": {
+                          "type": "array",
+                          "items": {
+                            "title": "Block",
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "text"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mime": {
+                                    "type": "string"
+                                  },
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "image"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "mime",
+                                  "data"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "file"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "audio"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "video"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "document"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "signature": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "thinking"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "redacted_thinking"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "data"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "function_id": {
+                                    "type": "string"
+                                  },
+                                  "arguments": {},
+                                  "type": {
+                                    "type": "string",
+                                    "const": "function_call"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "id",
+                                  "function_id",
+                                  "arguments"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "function_call_id": {
+                                    "type": "string"
+                                  },
+                                  "content": {
+                                    "type": "array",
+                                    "items": {
+                                      "title": "Block"
+                                    }
+                                  },
+                                  "is_error": {
+                                    "type": "boolean"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "function_result"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "function_call_id",
+                                  "content"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "provider": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string",
+                          "const": "assistant"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "content",
+                        "provider"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "function_call_id": {
+                          "type": "string"
+                        },
+                        "content": {
+                          "type": "array",
+                          "items": {
+                            "title": "Block",
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "text"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mime": {
+                                    "type": "string"
+                                  },
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "image"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "mime",
+                                  "data"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "file"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "audio"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "video"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "type": {
+                                    "type": "string",
+                                    "const": "document"
+                                  }
+                                },
+                                "required": [
+                                  "type"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "signature": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "thinking"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "text"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "redacted_thinking"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "data"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "function_id": {
+                                    "type": "string"
+                                  },
+                                  "arguments": {},
+                                  "type": {
+                                    "type": "string",
+                                    "const": "function_call"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "id",
+                                  "function_id",
+                                  "arguments"
+                                ]
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "function_call_id": {
+                                    "type": "string"
+                                  },
+                                  "content": {
+                                    "type": "array",
+                                    "items": {
+                                      "title": "Block"
+                                    }
+                                  },
+                                  "is_error": {
+                                    "type": "boolean"
+                                  },
+                                  "type": {
+                                    "type": "string",
+                                    "const": "function_result"
+                                  }
+                                },
+                                "required": [
+                                  "type",
+                                  "function_call_id",
+                                  "content"
+                                ]
+                              }
+                            ]
+                          }
+                        },
+                        "details": {},
+                        "is_error": {
+                          "type": "boolean"
+                        },
+                        "role": {
+                          "type": "string",
+                          "const": "function_result"
+                        }
+                      },
+                      "required": [
+                        "role",
+                        "function_call_id",
+                        "content",
+                        "is_error"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "role": {
+                          "type": "string",
+                          "const": "custom"
+                        }
+                      },
+                      "required": [
+                        "role"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "parameters": {}
+                  },
+                  "required": [
+                    "name",
+                    "description",
+                    "parameters"
+                  ],
+                  "title": "Callable"
+                }
+              },
+              "response_format": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "schema": {}
+                },
+                "required": [
+                  "type"
+                ],
+                "title": "ReplyAs"
+              },
+              "thinking_level": {
+                "title": "Level",
+                "type": "string",
+                "enum": [
+                  "off",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh"
+                ]
+              },
+              "max_output_tokens": {
+                "type": "integer"
+              },
+              "provider_options": {},
+              "model_meta": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "context_window": {
+                    "type": "integer"
+                  },
+                  "supports_thinking": {
+                    "type": "boolean"
+                  },
+                  "supports_xhigh": {
+                    "type": "boolean"
+                  },
+                  "supports_thinking_off": {
+                    "type": "boolean"
+                  },
+                  "supports_structured_output": {
+                    "type": "boolean"
+                  },
+                  "reasoning_efforts": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "effort": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "effort"
+                      ],
+                      "title": "Effort"
+                    }
+                  },
+                  "speeds": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "speed": {
+                          "type": "string"
+                        },
+                        "pricing": {
+                          "type": "object",
+                          "properties": {
+                            "input": {
+                              "type": "number"
+                            },
+                            "output": {
+                              "type": "number"
+                            },
+                            "cache_read": {
+                              "type": "number"
+                            },
+                            "cache_write": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [],
+                          "title": "Rates"
+                        }
+                      },
+                      "required": [
+                        "speed"
+                      ],
+                      "title": "Speed"
+                    }
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "title": "Known"
+              },
+              "resolution_key": {
+                "type": "string",
+                "description": "The router's name for this answer, which `abort` uses."
+              },
+              "local_only": {
+                "type": "boolean",
+                "description": "Send this call only to an endpoint on this machine, and fail it otherwise."
+              }
+            },
+            "required": [
+              "writer_ref",
+              "model",
+              "messages"
+            ],
+            "title": "ChatRequest"
+          },
+          "kind": {
+            "title": "ErrorKind",
+            "type": "string",
+            "enum": [
+              "auth_expired",
+              "rate_limited",
+              "context_overflow",
+              "transient",
+              "permanent"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "request",
+          "kind",
+          "why"
+        ],
+        "title": "refuse input",
+        "x-iii-args": [
+          "provider",
+          "request",
+          "kind",
+          "why"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
       "observable": false
     },
     {
@@ -6036,6 +8761,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -6130,6 +8869,17 @@
         },
         {
           "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "from": {
+            "function": "http-client::cancel",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
           "name": "http-client:Streams",
           "place": {
             "memory": "Streams"
@@ -6177,6 +8927,694 @@
           }
         }
       ]
+    },
+    {
+      "id": "provider-base::vectors",
+      "description": "Asks the service of a provider for the vectors of these texts, on its `embeddings` route. One for each text, in their order.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "own": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string",
+                "title": "Secret",
+                "writeOnly": true,
+                "description": "An empty key is none."
+              },
+              "max_tokens": {
+                "type": "integer"
+              },
+              "keyless": {
+                "type": "boolean",
+                "description": "It answers without a key.",
+                "default": false
+              },
+              "key_header": {
+                "type": "string",
+                "description": "A header that takes the key too."
+              }
+            },
+            "required": [
+              "url",
+              "key"
+            ],
+            "title": "Access"
+          },
+          "model": {
+            "type": "string",
+            "description": "None leaves it to the service."
+          },
+          "input": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "512 at most."
+          },
+          "local_only": {
+            "type": "boolean",
+            "description": "Refuse when the service is not on this machine.. false when it is left out"
+          },
+          "hint": {
+            "type": "string",
+            "description": "What a person should know when the service refuses."
+          }
+        },
+        "required": [
+          "provider",
+          "own",
+          "input"
+        ],
+        "title": "vectors input",
+        "x-iii-args": [
+          "provider",
+          "own",
+          "model",
+          "input",
+          "local_only",
+          "hint"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "embeddings": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "required": [
+          "model",
+          "embeddings"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "router::provider::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "provider/invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
+          "code": "provider/upstream_unavailable",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/bad_resolve_response",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/embed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ],
+      "observable": false
     }
   ],
   "life": {

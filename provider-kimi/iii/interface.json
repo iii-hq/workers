@@ -84,6 +84,17 @@
         },
         {
           "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
           "name": "http-client:Streams",
           "place": {
             "memory": "Streams"
@@ -1391,6 +1402,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -2461,6 +2486,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {
@@ -3871,6 +3910,14 @@
           }
         },
         {
+          "kind": "call",
+          "function": "provider-base::on_refused",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
           "place": {
@@ -3927,6 +3974,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {

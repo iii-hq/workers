@@ -2,25 +2,9 @@
 //
 // Check prices and limits against https://developers.openai.com/api/docs/models before a release.
 
-type Pricing = { input: Float, output: Float, cache_read: Float }
-type SpeedCard = { speed: String, description: String, pricing: Pricing? }
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String?,
-  context_window: Int,
-  max_output_tokens: Int,
-  input_limit: Int?,
-  supports_thinking: Bool?,
-  supports_xhigh: Bool?,
-  supports_thinking_off: Bool?,
-  supports_tools: Bool,
-  supports_vision: Bool?,
-  supports_cache: Bool,
-  supports_structured_output: Bool?,
-  pricing: Pricing?,
-  speeds: SpeedCard[]?,
-}
+import { look, offer, Offered } from provider-base
+import { Model, Pricing, SpeedTier } from router
+
 /// What is read from the cache costs a tenth, and what is written to it nothing more.
 fn price(input: Float, output: Float): Pricing = { input, output, cache_read: input * 0.1 }
 
@@ -67,8 +51,7 @@ fn fast_pricing(base: String): Pricing? = base ?> {
   "gpt-5-mini" => Some(price(0.45, 3.60))
   _ => None
 }
-fn fast_card(base: String): Rates? = fast_pricing(base).map(p => Rates { input: Some(p.input), output: Some(p.output), cache_read: Some(p.cache_read) })
-fn speeds_of(model: String): SpeedCard[]? = if has_fast(model) { Some([SpeedCard { speed: "fast", description: "Priority processing: faster responses at about 2x the token price", pricing: fast_pricing(base_of(model)) }]) } else { None }
+fn speeds_of(model: String): SpeedTier[]? = if has_fast(model) { Some([SpeedTier { speed: "fast", description: "Priority processing: faster responses at about 2x the token price", pricing: fast_pricing(base_of(model)) }]) } else { None }
 
 fn model_of(id: String): Model {
   const healthcare = base_of(id).ends_with("-healthcare")
@@ -101,37 +84,23 @@ fn model_of(id: String): Model {
 
 /// What the name of a model has that does not chat.
 const OTHER_KINDS = ["embed", "whisper", "tts", "audio", "dall-e", "image", "moderation", "realtime", "gpt-live", "transcribe", "search", "babbage", "davinci", "ada", "curie"]
-fn may_chat(id: String): Bool = !says_one_of(id, OTHER_KINDS)
+fn may_chat(id: String): Bool = !OTHER_KINDS.any(w => id.lower().contains(w))
 fn is_current(id: String): Bool = id.lower().matches(r"^(gpt-|chatgpt|o\d)") && !starts_like(base_of(id).lower(), ["gpt-3", "gpt-4", "chatgpt", "o1", "o3", "o4"])
 /// The models that chat, of this generation. Other servers that speak the same have names of their own: when none looks like
 /// OpenAI's, all count. Where a model is there without a day too, the ones with a day go.
-fn models_of(list: Json): Model[] {
-  const all = list.get("data").or(null).items().map(r => dig_text(r, "id")).compact()
+fn models_of(all: String[]): Model[] {
   const own = all.filter(id => is_current(id) && may_chat(id))
   const ids = if own.is_empty() { all.filter(may_chat) } else { own }
   return ids.filter(id => base_of(id) == id || !ids.contains(base_of(id))).map(model_of)
 }
 
 /// Refresh the OpenAI catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const a = access(resolve(), None) ?> {
-    Ok(a) => a
-    // Somebody took the key away, and its models go with it.
-    Err(NotConfigured) => { reconcile([]); return { ok: true, count: 0 } }
-    Err(e) => throw UpstreamUnavailable { why: NO_LIST }
-  }
-  const url = sibling(a.url, ["/chat/completions", "/responses"], "models") ?> { Some(u) => u, None => throw UpstreamUnavailable { why: NO_LIST } }
-  const all = models_at(url, a.secret).map(models_of).or([])
-  const models = if is_official(a.url) { all } else { all.map(m => Model { ..m, speeds: None }) }
-  reconcile(models)
-  return { ok: true, count: models.len() }
+export fn refresh_models(): Offered metadata { internal: true } {
+  const found = look({ provider: PROVIDER, own: own() })
+  const models = models_of(found.ids.or([]))
+  return offer({ provider: PROVIDER, look: found, models: if is_official(address()) { models } else { models.map(m => Model { ..m, speeds: None }) } })
 }
-const NO_LIST = "no models endpoint for the configured api_url: it must end in /responses or /chat/completions"
-
-fn listed(ids: String[]): String[] {
-  const data: Json = { data: ids.map(id => ({ id })) }
-  return models_of(data).map(m => m.id)
-}
+fn listed(ids: String[]): String[] = models_of(ids).map(m => m.id)
 test "the list has what chats, once, and of this generation" {
   expect listed(["gpt-5.1", "gpt-5.1-2025-11-13", "gpt-5.2-2026-01-01", "gpt-4o", "o3", "text-embedding-3-small", "gpt-live-1", "gpt-image-2.5-flare"]) == ["gpt-5.1", "gpt-5.2-2026-01-01"]
   // A server of somebody's own has names of its own.
@@ -139,7 +108,7 @@ test "the list has what chats, once, and of this generation" {
 }
 test "a model is described as far as it is known" {
   const m = model_of("gpt-5.1-2025-11-13")
-  expect m.display_name == Some("GPT-5.1") && m.pricing?.input == 1.25 && m.supports_thinking_off == Some(true)
+  expect m.display_name == Some("GPT-5.1") && m.pricing?.input == Some(1.25) && m.supports_thinking_off == Some(true)
   const h = model_of("gpt-6.2-sol-healthcare")
   expect h.display_name == Some("GPT-6.2 Sol (Healthcare)") && h.input_limit == Some(922000) && h.speeds != None
   expect model_of("qwen3-8b").context_window == 128000

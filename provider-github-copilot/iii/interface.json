@@ -2,20 +2,11 @@
   "schema": "iii.fx/1",
   "worker": "provider-github-copilot",
   "source": {
-    "iii.worker.yaml": "sha256:def2c1c0f48f2b5eecb4e8e8cb8d89923dddf8a50e01ecb3f4fa91cecf7b9cf8",
-    "src/account.iii": "sha256:6a339df9c4fd28d6a390384ecb82abeaad3948010e8a77c5563e093c22b04b5e",
-    "src/chat.iii": "sha256:010f9c12b3c3c763b07f7216caa5f2759c802e8035a03fd3945fc50da6abee07",
-    "src/counting.iii": "sha256:ef2eef0a0039c583d2fd0b7de2da91779030a6858446531277aa9653322e1123",
-    "src/http.iii": "sha256:b489b6730927d44c1fa3c7c26914b908b5c636bf18a6aacf2e02a9720dabad6b",
-    "src/line.iii": "sha256:48824ee3ef417724f13d77e14d762b2bebec2ede917db5097e2fb92e280dd659",
-    "src/login.iii": "sha256:22793c004e70c384048a2a7e4c6224960270e3815c8a327d65aae2e894c1fe56",
-    "src/models.iii": "sha256:5c1db960694c52660bc8c43de8f9170d72d8cdbebdd8ca71d28e0addfb07de0c",
-    "src/provider.iii": "sha256:114f0b00e0cdc6fe28b795e3f40c9840d915fc9ee726dff4fdce4456ec8a0a69",
-    "src/reading.iii": "sha256:b517a01991cd648329d9ace9c08b08b228d3c78bae63155d22455e0d0d89fe8e",
-    "src/router.iii": "sha256:260613040531367bf44ec7244926146f2a926e0d5a5316a394952380386bb31d",
-    "src/rows.iii": "sha256:ddbf403735f3678083bb4d07c52351297e3f3851489bc2187ca0f13f4e13917a",
-    "src/salvage.iii": "sha256:d5c71e18f53c9c1ab5b9d97eec7cbb709f99c155eca546a8ba863ffbe9d3ace7",
-    "src/stream.iii": "sha256:d554c5048366ba7e16ee33be0dd10d27f61fb2c88264271673db24edfeea60ea",
+    "iii.worker.yaml": "sha256:e2fe03dbf6cfa50366c5f0ca5faab39ffd86ab05c7987a913c3e8395d1807c20",
+    "src/account.iii": "sha256:3805c83607f86c815ea1391400df67bbff44d745cd3d69ee7f9014188a65bb95",
+    "src/login.iii": "sha256:7dae9836121ed8d330a44b144c89dce3851f0263b2ed83ccfad548da05956b3f",
+    "src/models.iii": "sha256:fa3adfce01ba0064afc3f2b8f21325943ef750d0370b59f4b66d575c9078c589",
+    "src/provider.iii": "sha256:afa4a0e62235c8f5e078d665b6d348bb63cc9896d817e8b87d553f1ad1c6ac29",
     "icon.svg": "sha256:d9bece8e36c172e7ae66d9b8d3f6e9fa498f8d41c4a6bedb41c72dce2beead50"
   },
   "functions": [
@@ -41,8 +32,7 @@
         "type": "object",
         "properties": {
           "aborted": {
-            "type": "boolean",
-            "description": "False when it was over, never there, or stopped before."
+            "type": "boolean"
           }
         },
         "required": [
@@ -53,135 +43,104 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
+        "gaps": [],
         "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "provider-base::stop",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
-          "name": "provider-github-copilot:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::cancel",
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Machines",
+          "name": "http-client:Machines",
           "place": {
             "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
+          "name": "http-client:PlainMachines",
           "place": {
             "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/login_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         }
       ]
@@ -225,14 +184,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -258,6 +213,28 @@
         },
         {
           "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
           "name": "provider-github-copilot:env.GITHUB_COPILOT_NO_LOCAL_IMPORT",
           "place": {
             "variable": "GITHUB_COPILOT_NO_LOCAL_IMPORT"
@@ -273,92 +250,156 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "http-client::request",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
+          "name": "http-client:env.NO_PROXY",
           "place": {
             "variable": "NO_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
+          "name": "http-client:env.no_proxy",
           "place": {
             "variable": "no_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
+          "name": "http-client:env.ALL_PROXY",
           "place": {
             "variable": "ALL_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
+          "name": "http-client:env.all_proxy",
           "place": {
             "variable": "all_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
+          "name": "http-client:env.HTTPS_PROXY",
           "place": {
             "variable": "HTTPS_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
+          "name": "http-client:env.https_proxy",
           "place": {
             "variable": "https_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
+          "name": "http-client:env.REQUEST_METHOD",
           "place": {
             "variable": "REQUEST_METHOD"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
+          "name": "http-client:env.HTTP_PROXY",
           "place": {
             "variable": "HTTP_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
+          "name": "http-client:env.http_proxy",
           "place": {
             "variable": "http_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -369,32 +410,370 @@
             "default": "data/provider-github-copilot/nowhere"
           },
           "evidence": "in code"
+        }
+      ],
+      "observable": false
+    },
+    {
+      "id": "provider::github-copilot::join_router",
+      "description": "Internal: registers this provider with the router, again each time that starts.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "join_router input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
         },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
+          "kind": "call",
+          "function": "provider-base::join",
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
           "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "*",
           "from": {
-            "function": "state::get",
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -447,12 +826,9 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       },
@@ -460,147 +836,653 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "provider-github-copilot:Devices",
-          "place": {
-            "memory": "Devices"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-github-copilot:Devices",
-          "place": {
-            "memory": "Devices"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
+          "name": "state:Owners",
           "place": {
-            "variable": "NO_PROXY"
+            "memory": "Owners"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
+          "name": "state:Iii_config",
           "place": {
-            "variable": "no_proxy"
+            "memory": "Iii_config"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
+          "name": "state:Open",
           "place": {
-            "variable": "ALL_PROXY"
+            "memory": "Open"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
+          "name": "state:State",
           "place": {
-            "variable": "all_proxy"
+            "memory": "State"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Idle",
+          "name": "state:State",
           "place": {
-            "memory": "Idle"
+            "memory": "State"
           },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider::github-copilot::refresh_models",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
           "evidence": "in code"
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.PROVIDER_READ_TIMEOUT_SECS",
+          "name": "http-client:env.NO_PROXY",
           "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
+            "variable": "NO_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::look",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::get",
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Token",
+          "name": "provider-base:Tokens",
           "place": {
-            "memory": "Token"
+            "memory": "Tokens"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "provider-github-copilot:LastTicket",
+          "place": {
+            "memory": "LastTicket"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::offer",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::reconcile",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -608,7 +1490,10 @@
           "place": {
             "variable": "GITHUB_COPILOT_TOKEN"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -616,7 +1501,10 @@
           "place": {
             "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -624,20 +1512,18 @@
           "place": {
             "memory": "LastTicket"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
+          "function": "provider-base::send",
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -645,7 +1531,10 @@
           "place": {
             "variable": "GITHUB_COPILOT_NO_LOCAL_IMPORT"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -653,7 +1542,10 @@
           "place": {
             "variable": "HOME"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
@@ -661,59 +1553,24 @@
           "place": {
             "memory": "LastTicket"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:HomeFolder",
-          "place": {
-            "folder": null,
-            "env": "HOME",
-            "default": "data/provider-github-copilot/nowhere"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider::github-copilot::refresh_models",
+            "grade": "declared"
+          }
         },
         {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -728,48 +1585,6 @@
       ],
       "error_codes": [
         {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
           "code": "provider/login_failed",
           "payload": {
             "type": "object",
@@ -782,36 +1597,9 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
-      ]
+      ],
+      "observable": false
     },
     {
       "id": "provider::github-copilot::login::start",
@@ -859,183 +1647,166 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Devices",
-          "place": {
-            "memory": "Devices"
-          },
+          "kind": "call",
+          "function": "http-client::request",
           "evidence": "in code"
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
+          "name": "http-client:env.NO_PROXY",
           "place": {
             "variable": "NO_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
+          "name": "http-client:env.no_proxy",
           "place": {
             "variable": "no_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
+          "name": "http-client:env.ALL_PROXY",
           "place": {
             "variable": "ALL_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
+          "name": "http-client:env.all_proxy",
           "place": {
             "variable": "all_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
+          "name": "http-client:env.HTTPS_PROXY",
           "place": {
             "variable": "HTTPS_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
+          "name": "http-client:env.https_proxy",
           "place": {
             "variable": "https_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
+          "name": "http-client:env.REQUEST_METHOD",
           "place": {
             "variable": "REQUEST_METHOD"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
+          "name": "http-client:env.HTTP_PROXY",
           "place": {
             "variable": "HTTP_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
+          "name": "http-client:env.http_proxy",
           "place": {
             "variable": "http_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Machines",
+          "name": "http-client:Machines",
           "place": {
             "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
+          "name": "http-client:PlainMachines",
           "place": {
             "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "http-client::request",
+            "grade": "declared"
+          }
         }
       ],
       "error_codes": [
-        {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
         {
           "code": "provider/login_failed",
           "payload": {
@@ -1049,70 +1820,25 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
-      ]
+      ],
+      "observable": false
     },
     {
-      "id": "provider::github-copilot::on_router_ready",
-      "description": "Internal: re-declares this provider and refreshes its catalog on every router::on-ready event.",
-      "request": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "title": "on_router_ready input",
-        "x-iii-args": []
-      },
+      "id": "provider::github-copilot::observer-2",
+      "description": "Runs after provider-base::on_refused",
+      "request": null,
       "response": {
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ]
+        "type": "null"
       },
       "earned_by": {
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       },
@@ -1121,28 +1847,10 @@
       "effects": [
         {
           "kind": "delete",
-          "name": "provider-github-copilot:Token",
+          "name": "provider-github-copilot:LastTicket",
           "place": {
-            "memory": "Token"
+            "memory": "LastTicket"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::provider::register",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::provider::resolve",
           "evidence": "in code"
         },
         {
@@ -1151,17 +1859,626 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Token",
+          "kind": "read",
+          "name": "state:Owners",
           "place": {
-            "memory": "Token"
+            "memory": "Owners"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::look",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::offer",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::models::reconcile",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1188,112 +2505,8 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
-          "function": "router::models::reconcile",
+          "function": "provider-base::send",
           "evidence": "in code"
         },
         {
@@ -1331,54 +2544,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::register",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -1393,7 +2570,71 @@
       ],
       "error_codes": [
         {
+          "code": "provider/upstream_unavailable",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
           "code": "provider/invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
+          "code": "provider/upstream_unavailable",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/bad_resolve_response",
           "payload": {
             "type": "object",
             "properties": {
@@ -1426,24 +2667,37 @@
           },
           "count": {
             "type": "integer"
+          },
+          "discovery": {
+            "title": "Outcome",
+            "type": "string",
+            "enum": [
+              "success",
+              "empty",
+              "not_configured",
+              "billing",
+              "authentication",
+              "permission",
+              "rate_limit",
+              "unavailable",
+              "invalid_response"
+            ]
           }
         },
         "required": [
           "ok",
           "count"
-        ]
+        ],
+        "title": "Offered"
       },
       "earned_by": {
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       },
@@ -1452,29 +2706,644 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::resolve",
+          "function": "provider-base::look",
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
-          "name": "provider-github-copilot:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "provider-github-copilot:LastTicket",
+          "place": {
+            "memory": "LastTicket"
           },
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "state::get",
+          "function": "provider-base::offer",
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Token",
+          "kind": "call",
+          "function": "router::models::reconcile",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
           "place": {
-            "memory": "Token"
+            "memory": "Slices"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -1501,117 +3370,8 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::reconcile",
+          "function": "provider-base::send",
           "evidence": "in code"
         },
         {
@@ -1649,46 +3409,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -1703,6 +3435,20 @@
       ],
       "error_codes": [
         {
+          "code": "provider/upstream_unavailable",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
           "code": "provider/invalid_request",
           "payload": {
             "type": "object",
@@ -1713,6 +3459,28 @@
             },
             "required": [
               "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
             ]
           }
         },
@@ -1732,48 +3500,6 @@
         },
         {
           "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/login_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
           "payload": {
             "type": "object",
             "properties": {
@@ -2571,11 +4297,12 @@
             "title": "Known"
           },
           "resolution_key": {
-            "type": "string"
+            "type": "string",
+            "description": "The router's name for this answer, which `abort` uses."
           },
           "local_only": {
             "type": "boolean",
-            "description": "Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`)."
+            "description": "Send this call only to an endpoint on this machine, and fail it otherwise."
           }
         },
         "required": [
@@ -2583,24 +4310,7 @@
           "model",
           "messages"
         ],
-        "title": "stream input",
-        "x-iii-args": [
-          "writer_ref",
-          "session_id",
-          "system_prompt",
-          "system_sections",
-          "cache_intent",
-          "model",
-          "messages",
-          "tools",
-          "response_format",
-          "thinking_level",
-          "max_output_tokens",
-          "provider_options",
-          "model_meta",
-          "resolution_key",
-          "local_only"
-        ]
+        "title": "ChatRequest"
       },
       "response": {
         "type": "object",
@@ -2618,13 +4328,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::list` does",
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -2632,91 +4337,583 @@
       "laws": [],
       "effects": [
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-github-copilot:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
+          "kind": "call",
+          "function": "provider-base::refuse",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "state::get",
+          "function": "provider-base::chat",
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "state::set",
-          "evidence": "in code"
+          "kind": "write",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::events",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::on_refused",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
+          "place": {
+            "variable": "PROVIDER_READ_TIMEOUT_SECS"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -2744,88 +4941,6 @@
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "provider-github-copilot:env.GITHUB_COPILOT_NO_LOCAL_IMPORT",
           "place": {
             "variable": "GITHUB_COPILOT_NO_LOCAL_IMPORT"
@@ -2838,6 +4953,11 @@
           "place": {
             "variable": "HOME"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
           "evidence": "in code"
         },
         {
@@ -2859,62 +4979,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-github-copilot:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::list",
+          "function": "*",
           "from": {
-            "function": "router::models::list",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::models::reconcile",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
@@ -2931,6 +5007,28 @@
             },
             "required": [
               "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
             ]
           }
         },
@@ -2961,48 +5059,6 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "provider/login_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
     }
@@ -3016,24 +5072,6 @@
         "default": "data/provider-github-copilot/nowhere"
       },
       "access": "read"
-    },
-    {
-      "name": "provider-github-copilot:Machines",
-      "place": {
-        "protocol": "tls",
-        "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
-    },
-    {
-      "name": "provider-github-copilot:PlainMachines",
-      "place": {
-        "protocol": "tcp",
-        "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
     }
   ],
   "life": {
@@ -3041,256 +5079,319 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::register",
+          "function": "provider-base::join",
           "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.GITHUB_COPILOT_TOKEN",
-          "place": {
-            "variable": "GITHUB_COPILOT_TOKEN"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.GITHUB_COPILOT_OAUTH_TOKEN",
-          "place": {
-            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-github-copilot:Idle",
+          "name": "provider-base:Tokens",
           "place": {
-            "memory": "Idle"
+            "memory": "Tokens"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-github-copilot:env.PROVIDER_READ_TIMEOUT_SECS",
+          "name": "state:Owners",
           "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
+            "memory": "Owners"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.GITHUB_COPILOT_NO_LOCAL_IMPORT",
-          "place": {
-            "variable": "GITHUB_COPILOT_NO_LOCAL_IMPORT"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:env.HOME",
-          "place": {
-            "variable": "HOME"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:LastTicket",
-          "place": {
-            "memory": "LastTicket"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-github-copilot:HomeFolder",
-          "place": {
-            "folder": null,
-            "env": "HOME",
-            "default": "data/provider-github-copilot/nowhere"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-github-copilot:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_GITHUB_COPILOT_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "state::on-changed",
           "from": {
-            "function": "router::models::reconcile",
-            "grade": "unknown"
+            "function": "provider-base::join",
+            "grade": "declared"
           }
         },
         {
-          "kind": "unknown",
-          "function": "router::provider::register",
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
           "from": {
-            "function": "router::provider::register",
-            "grade": "unknown"
+            "function": "provider-base::join",
+            "grade": "declared"
           }
         },
         {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
+          "kind": "call",
           "function": "state::get",
           "from": {
-            "function": "state::get",
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -3309,19 +5410,18 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       }
     }
   },
   "observes": [
-    "router::on-ready"
+    "provider-base::on_ready",
+    "provider-base::on_refused"
   ]
 }

@@ -114,8 +114,9 @@ export fn events(
   if !good { yield Body { text: all_of(text) } }
   yield Over { rest: if good { all_of(text).trim() } else { "" } }
 }
-/// Ends a request of `http-client::events` by its name, at once. The service hears that nobody reads on.
+/// Ends a request of `http-client::events` or a socket by its name, at once. The service hears that nobody reads on.
 export fn cancel(id: String): { cancelled: Bool } execution { unobservable } {
+  Sockets.get(id) ?> { Some(s) => { end_socket(s, 1000, ""); return { cancelled: true } }, None => {} }
   const c = Streams.get(id) ?> { Some(c) => c, None => { return { cancelled: false } } }
   Streams.delete(id)
   c.close()

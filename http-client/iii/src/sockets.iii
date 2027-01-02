@@ -1,12 +1,79 @@
-// WebSocket, for the side that asks. The same as `provider-elevenlabs/iii/src/sockets.iii`, but for the names of `Came` and `WireFrame`.
+// WebSocket to a service: what it says comes as a stream, and each message to it is a call.
+
+/// What comes of a socket, in this order.
+enum Heard by "type" {
+  /// It is open, and `tell` can begin.
+  Opened "opened"
+  Text "text" { text: String }
+  Data "data" { data: Bytes }
+  /// Nothing came for so long.
+  Quiet_ "silence" { ms: Int }
+  /// The service gave no socket.
+  Refused "refused" { status: Int, body: String }
+  /// Nothing was asked: what `request` throws, with the same `code`.
+  NotAsked "unasked" { code: String, why: String }
+  /// The service ended it. `code`: 1005 when it says none.
+  Closed "closed" { code: Int, why: String }
+  /// It broke off, or never opened.
+  Broke "cut_off" { why: String }
+}
+resource Sockets = memory<Socket>() aside
+const MESSAGE_MOST = 67108864
+
+/// Opens a WebSocket to a service and streams what the service says: `opened`, then `text` and `data`, then `closed` or `cut_off`; `silence` comes while nothing does. Send with `http-client::tell`. It ends with `http-client::cancel`, or when nobody reads the stream any more.
+export fn socket(
+  /// Absolute wss or ws URL.
+  url: String,
+  headers: Header[] = [],
+  /// The name for `http-client::tell` and `http-client::cancel`.
+  id: String,
+  /// Milliseconds of silence after which a `silence` piece is sent, again and again.
+  quiet_ms: Int = 2000,
+  /// Milliseconds for the service to open it.
+  timeout_ms: Int = 10000,
+): Stream<Heard> execution { unobservable } {
+  const r = request_to("GET", url.replace_match("^ws", "http"), headers, "".bytes(), false) ?> { Ok(r) => r, Err(e) => { yield NotAsked { code: e.code, why: e.message }; return } }
+  const until = uptime() + timeout_ms
+  const to = connection_to(r.url) ?> { Ok(to) => to, Err(e) => { yield Broke { why: e.message }; return } }
+  using c = to.c then c.close()
+  const s = ask_socket(c, r.url, r.headers, MESSAGE_MOST, left_until(until)) ?> {
+    Ok(Ready { s }) => s
+    Ok(Closed_ { status, body }) => { yield Refused { status, body }; return }
+    Err(e) => { yield Broke { why: e.message }; return }
+  }
+  using n = id then Sockets.delete(n)
+  Sockets.set(id, s)
+  yield Opened
+  let heard = uptime()
+  while true {
+    const m = next_message(s, quiet_ms) ?> {
+      Ok(m) => m
+      Err(Quiet) => { yield Quiet_ { ms: uptime() - heard }; continue }
+      Err(e) => { yield Broke { why: e.message }; return }
+    }
+    heard = uptime()
+    m ?> {
+      Says { text } => { yield Text { text } }
+      Raw { data } => { yield Data { data } }
+      Ended { code, why } => { yield Closed { code, why }; return }
+      _ => {}
+    }
+  }
+}
+/// Sends one message on a socket of `http-client::socket`, as a text or as bytes. Messages of one caller arrive in their order.
+export fn tell(id: String, text: String?, data: Bytes?): { told: Bool } execution { unobservable } {
+  const s = Sockets.get(id) ?> { Some(s) => s, None => { return { told: false } } }
+  return { told: data ?> { Some(d) => say_raw(s, d), None => say(s, text.or("")) } }
+}
+
+// ── the protocol
 
 /// `asks`: this side opened it. `most` and `most_frame`: of what it may hear at once, in bytes.
 type Socket = { c: Connection, asks: Bool, most: Int, most_frame: Int }
-const MESSAGE_MOST = 67108864
 const FRAME_MOST = 16777216
 
 enum Came {
-  Words { text: String }
+  Says { text: String }
   Raw { data: Bytes }
   /// It has its answer already.
   Ping { data: Bytes }
@@ -25,22 +92,22 @@ enum SocketError {
 
 fn key_answer(key: String): String = "${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".bytes().sha1().base64()
 /// A socket, or the answer that refused it.
-enum Opened { Ready { s: Socket }, Closed { status: Int, body: String } }
+enum Answered { Ready { s: Socket }, Closed_ { status: Int, body: String } }
 /// Asks for a socket on a connection that is there.
-fn ask_socket(c: Connection, u: Url, headers: Header[], most: Int, within: Int): Opened throws NetError | HttpError {
+fn ask_socket(c: Connection, u: Url, headers: Header[], most: Int, within: Int): Answered throws NetError | HttpError {
   const key = uuid().md5().base64()
   const until = uptime() + within
   const ours = [Header { name: "connection", value: "Upgrade" }, Header { name: "upgrade", value: "websocket" }, Header { name: "sec-websocket-version", value: "13" }, Header { name: "sec-websocket-key", value: key }]
-  send_to(c, { method: "GET", url: u, headers: ours.concat(headers), body: "" }, false)
+  send_to(c, { method: "GET", url: u, headers: ours.concat(headers), body: "".bytes() }, false)
   let a = begun(c, "", within)
   if a.head.status == 101 {
-    if header(a.head, "sec-websocket-accept") != Some(key_answer(key)) { throw NotHttp { why: "the answer is none to this question" } }
+    if head_value(a.head, "sec-websocket-accept") != Some(key_answer(key)) { throw NotHttp { why: "the answer is none to this question" } }
     return Ready { s: { c, asks: true, most, most_frame: most } }
   }
   let said: Bytes[] = []
   let came = 0
   while came < 65536 { next_piece(mut a, max(until - uptime(), 0)) ?> { Ok(Some(b)) => { came += b.len(); said.push(b) }, _ => break } }
-  return Closed { status: a.head.status, body: lossy(joined(said)) }
+  return Closed_ { status: a.head.status, body: lossy(joined(said)) }
 }
 
 // ── what comes
@@ -68,7 +135,7 @@ fn next_message(s: Socket, within: Int = -1): Came throws SocketError {
   }
   const data = joined(all)
   if kind == 2 { return Raw { data } }
-  return data.text() ?> { Some(text) => Words { text }, None => throw wrong(s, 1007, "a text that is none") }
+  return data.text() ?> { Some(text) => Says { text }, None => throw wrong(s, 1007, "a text that is none") }
 }
 fn next_frame(s: Socket, within: Int): WireFrame throws SocketError {
   const a = piece(s, 2, within)?
@@ -148,7 +215,6 @@ fn number_bytes(n: Int, count: Int): Bytes {
   for i in 0..count { out.push(u8(n >> 8 * (count - 1 - i) & 255)) }
   return out.bytes()
 }
-
 
 const STEP = 10000
 fn why_of(e: Failure): String = if e.code == "NO_ANSWER" { "timed out" } else { e.message }

@@ -2,21 +2,11 @@
   "schema": "iii.fx/1",
   "worker": "provider-xai",
   "source": {
-    "iii.worker.yaml": "sha256:7f75346ac588a34f13ca5d3b383ef536b64a6b9c364c34f1c777dfd739e61d0a",
-    "src/chat.iii": "sha256:010f9c12b3c3c763b07f7216caa5f2759c802e8035a03fd3945fc50da6abee07",
-    "src/count.iii": "sha256:8a46ee49c3d2fdbef022e14a52d4625aed62ed875e51f9ef71a54da291502870",
-    "src/counting.iii": "sha256:ef2eef0a0039c583d2fd0b7de2da91779030a6858446531277aa9653322e1123",
-    "src/http.iii": "sha256:b489b6730927d44c1fa3c7c26914b908b5c636bf18a6aacf2e02a9720dabad6b",
-    "src/line.iii": "sha256:48824ee3ef417724f13d77e14d762b2bebec2ede917db5097e2fb92e280dd659",
-    "src/models.iii": "sha256:604e8eb113a55329f2924c36d16aae9b3b69abc76d113993de8dc41f122f965a",
-    "src/provider.iii": "sha256:1b503bb65e63614232e72dfd0df8fcc38d93eb05ff513e2aab38fd9b76b7d96f",
-    "src/reading.iii": "sha256:b517a01991cd648329d9ace9c08b08b228d3c78bae63155d22455e0d0d89fe8e",
-    "src/reasoning.iii": "sha256:dd89af6fec5e2bf1b1e0e0e5180d86e7bf55af899d328ead43c3b8d6ac71203c",
-    "src/router.iii": "sha256:427f4bc6777ac86b026434ed9e2fa8a5363c360b97849f72616eae86b7817f19",
-    "src/rows.iii": "sha256:ddbf403735f3678083bb4d07c52351297e3f3851489bc2187ca0f13f4e13917a",
-    "src/salvage.iii": "sha256:d5c71e18f53c9c1ab5b9d97eec7cbb709f99c155eca546a8ba863ffbe9d3ace7",
-    "src/searches.iii": "sha256:89550849e3a67abdc275e2f67ff21843828d179059c7e8a4d64e6542100c1074",
-    "src/stream.iii": "sha256:9eb00cb9d60c7419f78147bc6ec8199ec1f2804b574eb61628bd21e52eb14e26",
+    "iii.worker.yaml": "sha256:a6c6322702b0548761e2b5ace4212632dc159c6734e3f6f2517817ca21535a4e",
+    "src/count.iii": "sha256:7eadfdcc171c44648ab6d059fc0ecba561c2397925e7965352ae4ed659665147",
+    "src/models.iii": "sha256:af7982e93bea3ab157c76219b9bab363e52afdbefe650e200e8e1ac4de9bcd49",
+    "src/provider.iii": "sha256:9857f4d890c95446cf68835b3bddafa7666d8699243966c59cc1a2fca426e98b",
+    "src/reasoning.iii": "sha256:af5fe26f89bd5c518654299437c2d9df09ebe21aedd711aece7d8d8314f3602e",
     "icon.svg": "sha256:ad1bc47c513eaecf2f16cae8aa33566f3a9ac5aeaec36ab046aa63e0462407cc"
   },
   "functions": [
@@ -42,8 +32,7 @@
         "type": "object",
         "properties": {
           "aborted": {
-            "type": "boolean",
-            "description": "False when it was over, never there, or stopped before."
+            "type": "boolean"
           }
         },
         "required": [
@@ -54,121 +43,104 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
+        "gaps": [],
         "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "provider-base::stop",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
-          "name": "provider-xai:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::cancel",
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Machines",
+          "name": "http-client:Machines",
           "place": {
             "protocol": "tls",
-            "env": "PROVIDER_XAI_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:PlainMachines",
+          "name": "http-client:PlainMachines",
           "place": {
             "protocol": "tcp",
-            "env": "PROVIDER_XAI_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         }
       ]
@@ -875,10 +847,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -887,52 +857,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.XAI_API_KEY",
-          "place": {
-            "variable": "XAI_API_KEY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
+          "function": "provider-base::prompt",
           "evidence": "in code"
         },
         {
@@ -944,131 +869,545 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "provider-base::send",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
-          "name": "provider-xai:env.NO_PROXY",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
           "place": {
             "variable": "NO_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.no_proxy",
+          "name": "http-client:env.no_proxy",
           "place": {
             "variable": "no_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.ALL_PROXY",
+          "name": "http-client:env.ALL_PROXY",
           "place": {
             "variable": "ALL_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.all_proxy",
+          "name": "http-client:env.all_proxy",
           "place": {
             "variable": "all_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.HTTPS_PROXY",
+          "name": "http-client:env.HTTPS_PROXY",
           "place": {
             "variable": "HTTPS_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.https_proxy",
+          "name": "http-client:env.https_proxy",
           "place": {
             "variable": "https_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.REQUEST_METHOD",
+          "name": "http-client:env.REQUEST_METHOD",
           "place": {
             "variable": "REQUEST_METHOD"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.HTTP_PROXY",
+          "name": "http-client:env.HTTP_PROXY",
           "place": {
             "variable": "HTTP_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:env.http_proxy",
+          "name": "http-client:env.http_proxy",
           "place": {
             "variable": "http_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Machines",
+          "name": "http-client:Machines",
           "place": {
             "protocol": "tls",
-            "env": "PROVIDER_XAI_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:PlainMachines",
+          "name": "http-client:PlainMachines",
           "place": {
             "protocol": "tcp",
-            "env": "PROVIDER_XAI_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-xai:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
           },
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "*",
           "from": {
-            "function": "router::provider::resolve",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "secrets::resolve",
           "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
       ],
       "error_codes": [
+        {
+          "code": "provider/count",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
         {
           "code": "provider/invalid_request",
           "payload": {
@@ -1080,6 +1419,28 @@
             },
             "required": [
               "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
             ]
           }
         },
@@ -1110,33 +1471,378 @@
               "why"
             ]
           }
+        }
+      ]
+    },
+    {
+      "id": "provider::xai::join_router",
+      "description": "Internal: registers this provider with the router, again each time that starts.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "join_router input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "provider-base::join",
+          "evidence": "in code"
         },
         {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
           }
         },
         {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "call",
+          "function": "router::provider::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-xai:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
           }
         }
       ]
@@ -1192,13 +1898,13 @@
       ]
     },
     {
-      "id": "provider::xai::on_router_ready",
-      "description": "Internal: re-declares this provider and refreshes its catalog on every router::on-ready event.",
+      "id": "provider::xai::refresh_models",
+      "description": "Refresh the xAI catalog slice from GET /v1/models and reconcile it through the router; returns ok, retained model count and safe discovery outcome.",
       "request": {
         "type": "object",
         "properties": {},
         "required": [],
-        "title": "on_router_ready input",
+        "title": "refresh_models input",
         "x-iii-args": []
       },
       "response": {
@@ -1206,24 +1912,40 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "discovery": {
+            "title": "Outcome",
+            "type": "string",
+            "enum": [
+              "success",
+              "empty",
+              "not_configured",
+              "billing",
+              "authentication",
+              "permission",
+              "rate_limit",
+              "unavailable",
+              "invalid_response"
+            ]
           }
         },
         "required": [
-          "ok"
-        ]
+          "ok",
+          "count"
+        ],
+        "title": "Offered"
       },
       "earned_by": {
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       },
@@ -1231,149 +1953,563 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "provider-xai:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-xai:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
-          "function": "router::provider::register",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:Token",
-          "place": {
-            "memory": "Token"
-          },
+          "function": "provider-base::look",
           "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::offer",
           "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "router::models::reconcile",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Token",
+          "name": "llm-router:Slices",
           "place": {
-            "memory": "Token"
+            "memory": "Slices"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1384,54 +2520,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-xai:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::register",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -1458,250 +2558,26 @@
               "why"
             ]
           }
-        }
-      ]
-    },
-    {
-      "id": "provider::xai::refresh_models",
-      "description": "Refresh the xAI catalog slice from GET /v1/models and reconcile it through the router; returns ok, retained model count and safe discovery outcome.",
-      "request": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "title": "refresh_models input",
-        "x-iii-args": []
-      },
-      "response": {
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "count": {
-            "type": "integer"
-          },
-          "discovery": {
-            "title": "Discovery",
-            "type": "string",
-            "enum": [
-              "success",
-              "empty",
-              "not_configured",
-              "billing",
-              "authentication",
-              "permission",
-              "rate_limit",
-              "unavailable",
-              "invalid_response"
-            ]
-          }
-        },
-        "required": [
-          "ok",
-          "count",
-          "discovery"
-        ]
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.XAI_API_KEY",
-          "place": {
-            "variable": "XAI_API_KEY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::reconcile",
-          "from": {
-            "function": "router::models::reconcile",
-            "grade": "unknown"
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
+          "code": "provider/not_configured",
           "payload": {
             "type": "object",
             "properties": {
-              "why": {
+              "provider": {
                 "type": "string"
               }
             },
             "required": [
-              "why"
+              "provider"
             ]
           }
         },
@@ -1732,40 +2608,12 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
     },
     {
       "id": "provider::xai::stream",
-      "description": "Stream an xAI chat completion: resolve credentials, call the upstream Chat Completions API, and relay AssistantMessageEvent frames to writer_ref.",
+      "description": "Stream an xAI chat completion to `writer_ref`.",
       "request": {
         "type": "object",
         "properties": {
@@ -2546,11 +3394,12 @@
             "title": "Known"
           },
           "resolution_key": {
-            "type": "string"
+            "type": "string",
+            "description": "The router's name for this answer, which `abort` uses."
           },
           "local_only": {
             "type": "boolean",
-            "description": "Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`)."
+            "description": "Send this call only to an endpoint on this machine, and fail it otherwise."
           }
         },
         "required": [
@@ -2558,24 +3407,7 @@
           "model",
           "messages"
         ],
-        "title": "stream input",
-        "x-iii-args": [
-          "writer_ref",
-          "session_id",
-          "system_prompt",
-          "system_sections",
-          "cache_intent",
-          "model",
-          "messages",
-          "tools",
-          "response_format",
-          "thinking_level",
-          "max_output_tokens",
-          "provider_options",
-          "model_meta",
-          "resolution_key",
-          "local_only"
-        ]
+        "title": "ChatRequest"
       },
       "response": {
         "type": "object",
@@ -2593,11 +3425,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::get` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -2605,84 +3434,584 @@
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "provider-base::chat",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
-          "name": "provider-xai:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "delete",
-          "name": "provider-xai:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-xai:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::get",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Token",
+          "name": "provider-base:Tokens",
           "place": {
-            "memory": "Token"
+            "memory": "Tokens"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::events",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::on_refused",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
+          "place": {
+            "variable": "PROVIDER_READ_TIMEOUT_SECS"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
           "name": "provider-xai:env.XAI_API_KEY",
           "place": {
             "variable": "XAI_API_KEY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:LastResolved",
-          "place": {
-            "memory": "LastResolved"
           },
           "evidence": "in code"
         },
@@ -2695,147 +4024,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::get",
+          "function": "*",
           "from": {
-            "function": "router::models::get",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
@@ -2852,6 +4052,28 @@
             },
             "required": [
               "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
             ]
           }
         },
@@ -2882,56 +4104,8 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
-    }
-  ],
-  "places": [
-    {
-      "name": "provider-xai:Machines",
-      "place": {
-        "protocol": "tls",
-        "env": "PROVIDER_XAI_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
-    },
-    {
-      "name": "provider-xai:PlainMachines",
-      "place": {
-        "protocol": "tcp",
-        "env": "PROVIDER_XAI_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
     }
   ],
   "life": {
@@ -2939,132 +4113,289 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::register",
+          "function": "provider-base::join",
           "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-xai:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-xai:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-xai:Idle",
+          "name": "provider-base:Tokens",
           "place": {
-            "memory": "Idle"
+            "memory": "Tokens"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -3075,54 +4406,34 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "provider-xai:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-xai:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_XAI_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "configuration::register",
           "from": {
-            "function": "router::provider::resolve",
+            "function": "configuration::register",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "configuration::set",
           "from": {
-            "function": "state::get",
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -3141,13 +4452,11 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       }
@@ -3155,6 +4464,6 @@
   },
   "observes": [
     "configuration::on-updated",
-    "router::on-ready"
+    "provider-base::on_ready"
   ]
 }

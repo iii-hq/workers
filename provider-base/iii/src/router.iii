@@ -1,6 +1,6 @@
 // The router: who a provider is, the key it may use, and its models.
 
-import { request, Part } from http-client
+import { request, socket, Heard, Part } from http-client
 
 /// The router asks others itself.
 const ROUTER_PATIENCE = 15000
@@ -9,7 +9,7 @@ const ROUTER_PATIENCE = 15000
 type Declaration = {
   id: String,
   display_name: String,
-  credential_env_var: String,
+  credential_env_var: String?,
   credential_optional: Bool?,
   defaults: { api_url: String?, max_tokens: Int },
   supports_model_listing: Bool = true,
@@ -138,7 +138,7 @@ export fn send(
 type Sent = { status: Int, json: Json?, text: String? }
 fn in_short(s: Sent): String = s.text.or(s.json.map(j => j.text()).or("")).chars().take(300).join("")
 fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false): Sent throws Refusal {
-  const url = beside(a.url, route) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no ${route} endpoint for the configured api_url: it must end in /chat/completions" } }
+  const url = route_of(a.url, route)
   const all = headers_with(a, headers).filter(h => form == None || h.name != "content-type")
   const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only }) ?> { Ok(s) => s, Err(e) if e.code == "http-client/not_local" => throw NotLocal, Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
   const json = json_of(said.body)
@@ -154,6 +154,13 @@ export fn ask(provider: String, route: String, body: Json?, own: Access, headers
 }
 fn is_good(s: Sent): Bool = s.status >= 200 && s.status < 300
 
+/// Opens a WebSocket beside the address of a provider, with its key. What comes is as `http-client::socket` tells it, and `http-client::tell` and `cancel` take its `id`.
+export fn live(provider: String, route: String, own: Access, id: String, quiet_ms: Int = 2000): Stream<Heard> execution { unobservable } throws Refusal {
+  const a = access_to(provider, own)
+  if !can_ask(a) { throw NoKey { provider } }
+  return socket({ url: route_of(a.url, route).replace_match("^http", "ws"), headers: headers_with(a, []).filter(h => h.name != "content-type"), id, quiet_ms })
+}
+
 /// The address as people write it: the machine alone, or with `/v1`, or all of it. Any other path is a gateway's own.
 fn whole_url(said: String, own: String): String {
   const m = said.find_match(r"^(?<machine>https?://[^/?#]+)(?<path>[^?#]*)$") ?> { Some(m) => m, None => { return said } }
@@ -162,13 +169,15 @@ fn whole_url(said: String, own: String): String {
   if path == "" { return "${m.machine}${known}" }
   return if path.ends_with("/v1") && known.contains("/v1/") { "${m.machine}${path}/${known.after("/v1/")}" } else { said }
 }
-/// It never names another host: the key goes with it.
+/// It never names another host: the key goes with it. What is asked of the address stays at its end.
 fn beside(url: String, route: String): String? {
   const path = url.before("?").replace_match(r"/+$", "")
+  const query = if url.contains("?") { "?${url.after("?")}" } else { "" }
   const end = ["/chat/completions", "/responses"].find(e => path.ends_with(e))?
   const base = path.slice(0, path.len() - end.len())
-  return Some(if route.starts_with("/") { "${base.replace_match(r"/v\d+$", "")}${route}" } else { "${base}/${route}" })
+  return Some(if route.starts_with("/") { "${base.replace_match(r"/v\d+$", "")}${route}${query}" } else { "${base}/${route}${query}" })
 }
+fn route_of(url: String, route: String): String throws Refusal = beside(url, route) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no ${route} endpoint for the configured api_url: it must end in /chat/completions or /responses" } }
 type Header = { name: String, value: String }
 fn headers_with(a: Access, more: Header[]): Header[] {
   let all: Header[] = [{ name: "content-type", value: "application/json" }]
@@ -185,7 +194,7 @@ test "an address can be written in three ways" {
   for a in ["https://gw.example/own/route", "http://box:8080/v1?x=1", "box"] { expect whole_url(a, own) == a }
 }
 test "another route is beside the one for chats" {
-  expect beside("https://a.b/v1/chat/completions/?x=1", "models") == Some("https://a.b/v1/models")
+  expect beside("https://a.b/v1/chat/completions/?x=1", "models") == Some("https://a.b/v1/models?x=1")
   expect beside("https://a.b/gw/v1/chat/completions", "/props") == Some("https://a.b/gw/props")
   expect beside("https://a.b/other", "models") == None
 }

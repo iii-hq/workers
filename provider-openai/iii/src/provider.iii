@@ -1,81 +1,71 @@
-// OpenAI: where it is, how it speaks, and what its errors mean. The files that other providers copy take all of that from here.
+// OpenAI behind the router, in Responses, or in chat completions for a gateway that has not learned Responses: the end of its
+// address says which. `provider-base` speaks with it; what is OpenAI's own is here.
 
-/// Every machine, unless the environment names some: `api.openai.com:443, gateway.example.com:443`. Where a call goes the
-/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_OPENAI_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_OPENAI_HOSTS", "*")
+import { chat, join, place_of, stop, ChatRequest, Access, Declaration, Dialect, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::openai::..` and in the router's configuration.
 const PROVIDER = "openai"
-const API = "https://api.openai.com/v1/responses"
-const KEY_NAME = "OPENAI_API_KEY"
-fn own_key(): String? = env("OPENAI_API_KEY")
+fn own(): Access = { url: "https://api.openai.com/v1/responses", key: env("OPENAI_API_KEY").or(""), max_tokens: 8192 }
 
-fn ways(): Ways = {
-  thinks_in: [],
-  text_first: true,
-  order: TextAmongCalls,
-  most_calls: 256,
-  filters_as: Some("openai"),
-  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
-  missed_in: [],
-  written_in: ["input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens"],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens", "output_tokens_details.reasoning_tokens"],
-  wants_something: false,
-  ping_every: 2000,
-  waits_for_ever: false,
-  remembers: true,
-  looks_first: true,
-  secret_stands: true,
+fn start() {
+  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
 }
-fn headers_for(a: Access): Header[] = [bearer(a.secret), AS_JSON, { name: "accept", value: "text/event-stream" }]
-fn own_event(mut a: Answering, e: Json): Frame[]? = if e.get("type").then(t => t.string()) == None { None } else { Some(on_response_event(mut a, e)) }
-
-fn declaration(): Declaration = {
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
   id: PROVIDER,
   display_name: "OpenAI",
-  credential_env_var: KEY_NAME,
-  defaults: { api_url: API, max_tokens: 8192 },
-  supports_model_listing: true,
+  credential_env_var: "OPENAI_API_KEY",
+  defaults: { api_url: own().url, max_tokens: 8192 },
   default_models: ["terra", "sol", "astra", "luna"].flat_map(kind => ["6.1", "6", "5.6"].map(v => "gpt-${v}-${kind}")),
-  default_thinking_level: Some(Minimal),
+  default_thinking_level: Minimal,
   worker_id: "provider-openai",
   icon_svg: embed("icon.svg"),
-  token: token(),
+} })
+
+/// Stream an OpenAI response: call the configured Responses or Chat Completions endpoint, and relay AssistantMessageEvent frames to writer_ref.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "chat_completions", kind: "text", transport: "inline" }, { route: "chat_completions", kind: "image", transport: "inline" }, { route: "responses", kind: "text", transport: "inline" }, { route: "responses", kind: "image", transport: "inline" }] } {
+  const at = address()
+  const model = request.model
+  let warnings: String[] = []
+  const effort = with_functions(request, at, reasoning_for(request.thinking_level, model, request.model_meta, mut warnings), mut warnings)
+  const prompt_cache_retention = if keeps_a_day(model, at) { retention() } else { None }
+  const more: Json = if is_responses(at) { { prompt_cache_retention, reasoning: effort.map(effort => ({ effort })) } } else { { prompt_cache_retention, reasoning_effort: effort } }
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more, dialect: Dialect { most_in: "max_completion_tokens", cache_key_in: "prompt_cache_key", marks_cache: takes_marks(model, at) } })
 }
-fn start() {
-  spawn declare_and_list()
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
+// ── what the address knows
+
+/// Where the router has it. When it does not say, neither does it for the call itself, which then tells why.
+fn address(): String = place_of({ provider: PROVIDER, own: own() }) ?> { Ok(p) => p.url, Err(_) => own().url }
+fn is_responses(url: String): Bool = url.before("?").replace_match(r"/+$", "").ends_with("/responses")
+/// OpenAI's own machine. What only it knows a gateway may refuse.
+fn is_official(url: String): Bool = url.starts_with("https://api.openai.com/")
+/// Keeps what is in the cache for a day, where a model can. `in_memory` is the short way, and `off` says nothing of it.
+fn retention(): String? = env("PROVIDER_OPENAI_CACHE_RETENTION") ?> { Some("off") => None, Some("in_memory") => Some("in_memory"), _ => Some("24h") }
+const KEEPS_A_DAY = ["gpt-5.5", "gpt-5.5-pro", "gpt-5.4", "gpt-5.2", "gpt-5.1-codex-max", "gpt-5.1", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1-chat-latest", "gpt-5", "gpt-5-codex", "gpt-4.1"]
+fn keeps_a_day(model: String, url: String): Bool = is_official(url) && KEEPS_A_DAY.contains(base_of(model))
+/// The name without its day: `gpt-5.1-2025-11-13` is `gpt-5.1`.
+fn base_of(model: String): String = model.replace_match(r"^(.+)-\d{4}-\d{2}-\d{2}$", m => m.text.slice(0, m.text.len() - 11))
+/// Marks in the prompt came with GPT-5.6.
+fn takes_marks(model: String, url: String): Bool {
+  const m = model.find_match(r"^gpt-(?<major>\d+)(\.(?<minor>\d+))?(\.[^-]*)?(-.*)?$") ?> { Some(m) => m, None => { return false } }
+  const major = m.major.int().or(0)
+  return is_official(url) && (major > 5 || major == 5 && m.minor.then(n => n.int()).or(0) >= 6)
+}
+/// Luna takes no functions while it thinks, in a chat completion.
+fn with_functions(r: ChatRequest, url: String, effort: String?, mut warnings: String[]): String? {
+  if is_responses(url) || r.tools.or([]).is_empty() || !r.model.lower().contains("luna") || effort == Some("none") { return effort }
+  warnings.push("reasoning effort disabled: ${r.model} does not support function tools with reasoning_effort on Chat Completions")
+  return Some("none")
 }
 
-// ── how it goes wrong
-
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  // A bill, and not a limit that passes: trying again helps nobody.
-  "insufficient_quota" | "credit_balance_exhausted" => Some(Permanent)
-  "invalid_api_key" | "account_deactivated" => Some(AuthExpired)
-  _ => None
+test "only what the model and the machine know is sent" {
+  const other = "https://gateway.example.com/v1/chat/completions"
+  expect is_responses(own().url) && !is_responses(other)
+  expect takes_marks("gpt-5.6-sol", own().url) && takes_marks("gpt-6-astra", own().url) && takes_marks("gpt-5.10", own().url)
+  expect !takes_marks("gpt-5.5", own().url) && !takes_marks("gpt-4o", own().url) && !takes_marks("gpt-6-astra", other)
+  expect keeps_a_day("gpt-5.1-2025-11-13", own().url) && !keeps_a_day("gpt-5.6", own().url) && !keeps_a_day("gpt-5.1", other)
 }
-fn type_means(type: String): ErrorKind? = type ?> {
-  "authentication_error" | "permission_error" => Some(AuthExpired)
-  "rate_limit_error" => Some(RateLimited)
-  "insufficient_quota" => Some(Permanent)
-  "server_error" => Some(Transient)
-  _ => None
-}
-fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, _ => None, TOO_LONG)
-/// Its fast and its standard traffic have one limit, so a 429 is not tried again.
-fn other_try(mut q: Ask, status: Int, body: String): Bool = without_priority(mut q, status, body)
-
-/// The plan of a subscription is used up, as the ChatGPT backend behind a gateway says it. Trying again helps only when it
-/// starts again.
-fn limit_reached(model: String, status: Int, body: String): Frame? {
-  const e = json_of(body).then(j => j.get("error")).or(null)
-  if status != 429 || e.get("type") != Some("usage_limit_reached") { return None }
-  const at = in_ms(e.get("resets_at"))
-  const resets_at_ms = if at != None { at } else { in_ms(e.get("resets_in_seconds")).map(after => now() + after) }
-  const reason = dig_text(e, "message").map(r => " (${r})").or("")
-  return Some(broke(answering(model, []), RateLimited, "This OpenAI account has reached its usage limit.${reason}", Some(ErrorDetails { usage_limit: true, resets_at_ms })))
-}
-fn in_ms(seconds: Json?): Int? = seconds.then(s => s.float()).filter(s => s > 0.0).map(s => int((s * 1000.0).round()))

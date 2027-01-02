@@ -1,5 +1,7 @@
 // Pictures from words. The file is what counts: the answer names it, and holds the picture only when asked to.
 
+import { send } from provider-base
+
 /// The project, which has the pictures in `data/provider-openai/images`.
 resource Project = folder(env "III_COMPOSE_DIR", ".")
 const PICTURES = "data/provider-openai/images"
@@ -54,10 +56,11 @@ type ReadDetails = {
   preview: PreviewDetails?,
 }
 
+enum PictureError { NotDone "invocation_failed" { why: String } says "handler error: ${why}" }
 fn quoted(s: String): String { const j: Json = s; return j.text() }
-fn bad(why: String): Refusal = NotDone { why: "invalid_input: ${why}" }
+fn bad(why: String): PictureError = NotDone { why: "invalid_input: ${why}" }
 /// One of these words, however it is written, or None when nothing is said.
-fn one_of(field: String, value: String?, allowed: String[]): String? throws Refusal {
+fn one_of(field: String, value: String?, allowed: String[]): String? throws PictureError {
   const v = value.map(v => v.trim().lower()).filter(v => v != "")?
   if !allowed.contains(v) { throw bad("${field} must be one of ${allowed.join(", ")}; got ${quoted(value.or(""))}") }
   return Some(v)
@@ -96,17 +99,16 @@ export fn generate_image as "image::generate"(
   /// `[image block, text line]` (`[text line]` with `inline: none`) — render `content` and the picture shows.
   content: Shows[],
   details: PictureDetails,
-} throws Refusal misread (why) => Unreadable { why } {
+} {
   const w = wanted({ model, prompt, size, quality, output_format, background, file_name, inline })
-  const a = key_for_work()
-  const p = drawn(a, w)
+  const p = drawn(w)
   const file = keep_picture(p.bytes, w.stem, w.format) ?> { Ok(f) => f, Err(e) => throw NotDone { why: "provider/persist: write ${pictures().path}: ${e.message}" } }
   return shown_as(w, p, file.path)
 }
 type Order_ = { model: String, prompt: String, size: String?, quality: String?, output_format: String?, background: String?, file_name: String?, inline: String? }
 /// An order that was looked at.
 type Wanted = { model: String, prompt: String, size: String?, quality: String?, format: String, background: String?, stem: String, inline: String }
-fn wanted(o: Order_): Wanted throws Refusal {
+fn wanted(o: Order_): Wanted throws PictureError {
   const model = o.model.trim()
   if !IMAGE_MODELS.contains(model) { throw bad("model must be one of ${IMAGE_MODELS.join(", ")}; got ${quoted(o.model)}") }
   const prompt = o.prompt.trim()
@@ -123,15 +125,13 @@ fn wanted(o: Order_): Wanted throws Refusal {
 /// What is not said is left to the model. The format always is, so that it is known.
 type PictureBody = { model: String, prompt: String, n: Int, output_format: String, size: String?, quality: String?, background: String? }
 type Picture_ = { bytes: Bytes, revised_prompt: String?, usage: PictureUsage? }
-fn drawn(a: Access, w: Wanted): Picture_ throws Refusal {
-  const body: Json = PictureBody { model: w.model, prompt: w.prompt, n: 1, output_format: w.format, size: w.size, quality: w.quality, background: w.background }
-  const r = Request { method: "POST", url: at_side(a.url, "images/generations"), headers: [bearer(a.secret), AS_JSON], body: body.text() }
-  const said = ask(r, PICTURE_PATIENCE) ?> { Ok(s) => s, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
-  if !is_good(said.head) { throw NotDone { why: "provider/upstream_status: ${status(said.head)} [${kind_name(kind_of_error(Some(said.head.status), said.body))}]: ${start_of(said.body, 400)}" } }
-  const reply = json_of(said.body) ?> { Some(j) => j, None => throw NotDone { why: "provider/bad_response: it is not JSON" } }
+fn drawn(w: Wanted): Picture_ throws PictureError {
+  const body = PictureBody { model: w.model, prompt: w.prompt, n: 1, output_format: w.format, size: w.size, quality: w.quality, background: w.background }
+  const said = send({ provider: PROVIDER, route: "images/generations", body, own: own(), timeout_ms: PICTURE_PATIENCE }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotDone { why: "provider/not_configured: no api_key in the llm-router entry for openai" }, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
+  const reply = said.json.or(null)
+  if said.status != 200 { throw NotDone { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(400)}" } }
   return picture_in(reply) ?> { Ok(p) => p, Err(e) => throw NotDone { why: "provider/bad_response: ${e.message}" } }
 }
-fn kind_name(k: ErrorKind): String = k ?> { ContextOverflow => "ContextOverflow", AuthExpired => "AuthExpired", RateLimited => "RateLimited", Transient => "Transient", Permanent => "Permanent" }
 enum NoPicture { NoPicture { why: String } says "${why}" }
 fn picture_in(reply: Json): Picture_ throws NoPicture {
   const first = reply.get("data").then(d => d.at(0)) ?> { Some(f) => f, None => throw NoPicture { why: "response has no data[0]" } }
@@ -140,8 +140,9 @@ fn picture_in(reply: Json): Picture_ throws NoPicture {
   if bytes.len() == 0 { throw NoPicture { why: "decoded image is empty" } }
   return { bytes, revised_prompt: first.get("revised_prompt").then(r => r.string()), usage: usage_in(reply.get("usage").or(null)) }
 }
+fn count_in(u: Json, field: String): Int? = u.get(field).then(n => n.int())
 fn usage_in(u: Json): PictureUsage? {
-  const n = PictureUsage { input_tokens: dig_count(u, "input_tokens"), output_tokens: dig_count(u, "output_tokens"), total_tokens: dig_count(u, "total_tokens") }
+  const n = PictureUsage { input_tokens: count_in(u, "input_tokens"), output_tokens: count_in(u, "output_tokens"), total_tokens: count_in(u, "total_tokens") }
   return if n.input_tokens == None && n.output_tokens == None && n.total_tokens == None { None } else { Some(n) }
 }
 /// The names sort by time.
@@ -182,8 +183,35 @@ fn shown_as(w: Wanted, p: Picture_, path: String): { content: Shows[], details: 
 /// A smaller JPEG of it: at most 512 pixels at its longer side and 80 KB, with white where it is transparent.
 type Preview = { bytes: Bytes, width: Int, height: Int }
 fn details_of(p: Preview): PreviewDetails = { mime: "image/jpeg", width: p.width, height: p.height, bytes: p.bytes.len() }
-/// Not there yet: the library reads and writes no pictures.
-fn preview_of(full: Bytes): Preview throws NoPicture { throw NoPicture { why: "pictures can not be made smaller here yet; ask for `full`" } }
+/// Made by `image-resize`, when it is there.
+fn preview_of(full: Bytes): Preview throws NoPicture {
+  const picture: Channel<Bytes> = channel()
+  const small: Channel<Smaller> = channel()
+  send_all(picture.writer, full) with { wait: false }
+  const asked = spawn shrunk(picture.reader, small.writer)
+  let bytes = "".bytes()
+  for s in small.reader.stream() { s ?> { Part(b) => { bytes = bytes.concat(b) }, _ => {} } }
+  const m = asked.join()
+  return { bytes, width: m.get("width").then(n => n.int()).or(0), height: m.get("height").then(n => n.int()).or(0) }
+}
+fn shrunk(picture: Source<Bytes>, small: Sink<Smaller>): Json throws NoPicture {
+  const metadata: Json = { output_format: "jpeg", quality: 80, strategy: "scale-to-fit", target_width: 512, target_height: 512, max_bytes: 81920 }
+  return call("image_resize::resize", { input_channel: picture, output_channel: small, metadata }) ?> {
+    Ok(m) => m
+    Err(e) => {
+      // Nobody else ends it now, for who reads it.
+      small.close()
+      throw NoPicture { why: e.message }
+    }
+  }
+}
+/// It says what it made, and then gives it.
+enum Smaller by fields { Part(Bytes), Made { format: String, width: Int, height: Int } }
+fn send_all(to: Sink<Bytes>, all: Bytes) {
+  let at = 0
+  while at < all.len() && to.send_bytes(all.slice(at, min(at + 65536, all.len()))) { at += 65536 }
+  to.close()
+}
 
 /// Read back an image saved by image::generate (its details.path or bare file name under data/provider-openai/images/) as viewable content blocks: a JPEG preview (default, fits the harness result cap) or the full bytes. Refuses any path outside that folder.
 export fn read_image as "image::read"(
@@ -196,7 +224,7 @@ export fn read_image as "image::read"(
   /// `[image block, text line]` — the same viewable envelope as generate.
   content: Shows[],
   details: ReadDetails,
-} throws Refusal misread (why) => Unreadable { why } {
+} {
   const how = one_of("variant", variant, ["preview", "full"]).or("preview")
   const f = own_picture(path)
   const b = f.read() ?> { Ok(b) => b, Err(e) => throw NotDone { why: "provider/read: ${f.path}: ${e.message}" } }
@@ -211,7 +239,7 @@ export fn read_image as "image::read"(
   return { content, details: { path: f.path, mime, bytes: b.len(), width: m.map(m => m.width), height: m.map(m => m.height), variant: how, preview: small.map(details_of) } }
 }
 /// A file of the folder, and nothing else: `..` and links that lead out of it are refused.
-fn own_picture(said: String): File throws Refusal {
+fn own_picture(said: String): File throws PictureError {
   const path = said.trim()
   if path == "" { throw bad("path must not be empty") }
   const all = pictures().real() ?> { Ok(f) => f, Err(_) => throw bad("no generated images yet (${pictures().path} does not exist)") }

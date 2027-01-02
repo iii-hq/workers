@@ -1,27 +1,23 @@
 # provider-openai in iii
 
-The same functions, with the same fields, errors and limits, as the worker in Rust beside it. It keeps the registration token
-in `state` at the same place, so it can take its place.
+The functions of the worker in Rust beside it, with the same fields, errors, limits and registration token, so it can take its
+place. What all providers share is in [`provider-base`](../../provider-base/iii), which it calls. What is here is this
+provider's own: its models and prices, its words for a level of thinking, live
+talk, pictures, vectors, and its page in the console.
 
-## Files that other providers copy
-
-Chat completions are spoken by many. These files take all that is a provider's own from its `provider.iii`, and are copied
-unchanged: `http.iii`, `chat.iii`, `salvage.iii`, `reading.iii`, `line.iii`, `rows.iii`, `router.iii`, `counting.iii`.
-Change them here, and copy them again. `sockets.iii` is the one of `provider-elevenlabs`.
+The integration tests of the Rust worker run against this one, and with them `openai_talks.rs`, for talk, pictures and vectors:
+see `provider-base/iii/tests/rust`.
 
 ## What differs
 
-- `PROVIDER_OPENAI_HOSTS` can name the machines it may reach. Without it every one is allowed, as before.
-- Redirects are not followed.
+- It connects to nothing itself. `HTTP_CLIENT_REACHES` of `http-client` can name the machines that all providers may reach.
+- Redirects are not followed, and the service is asked with HTTP/1.1.
 - Pictures are in `data/provider-openai/images` of `III_COMPOSE_DIR`, and the worker may reach the whole folder of that project.
+- `image-resize` makes the previews of pictures. Without it, `inline: "preview"` says in its line that there is none.
 - The size of a picture is read from its first bytes. The rest of it is not looked at.
 - A path of `image::read` that is outside of the folder is refused as such, whether there is a file or not.
-- `talk` names its two streams as records, without `x-iii-stream` in the schema. Who reads the voice slowly holds the talk back,
-  and the talk ends when one message takes more than ten seconds.
 
 ## Not there yet
 
 - `count_tokens` counts only through OpenAI's own route. On a Chat Completions endpoint, or when that route fails, it says
-  `provider/not_supported`: the vocabularies for a count here are missing. It gives no estimate.
-- A preview of a picture. `image::read` without `variant: "full"` says `provider/bad_image`, so the card in the console shows no
-  picture, and `inline: "preview"` says in its line that there is none.
+  so: the vocabularies for a count here are missing. It gives no estimate.

@@ -4,7 +4,7 @@ language: iii
 edition: 1
 license: Apache-2.0
 tags: [http, https, client, sse]
-description: HTTP and HTTPS to services, for other workers. Gives one whole answer, or the events of an answer as they arrive.
+description: HTTP, HTTPS and WebSockets to services for other workers. request gives one whole answer, events an SSE answer as it arrives, and socket what comes on a WebSocket.
 scripts:
   build: iiic build .
   start: ./build/http-client

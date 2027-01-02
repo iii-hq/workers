@@ -4,12 +4,13 @@
   "source": {
     "iii.worker.yaml": "sha256:c25a7a8fb7cc4f5288e422cc537d26b54495ed1d685e79d6aee6bd5db5a8e53d",
     "src/client.iii": "sha256:4d357a7f2ac766dfde8e8ae362d014631c1c7e49e6832a6d4f65d74c379c179d",
-    "src/requests.iii": "sha256:7b506dc44bf23f11fb102a412cf6dff3b3490f3049608a4674511433d912e591"
+    "src/requests.iii": "sha256:9af0f2eb2ac5447cd1c27019f89f1e1277f05f4d4457b549c2ec636e97971f70",
+    "src/sockets.iii": "sha256:d69d2d1a2667b39abcf4d331aabdc9823ee340ca89736f89cce0dc9ce38ee928"
   },
   "functions": [
     {
       "id": "http-client::cancel",
-      "description": "Ends a request of `http-client::events` by its name, at once. The service hears that nobody reads on.",
+      "description": "Ends a request of `http-client::events` or a socket by its name, at once. The service hears that nobody reads on.",
       "request": {
         "type": "object",
         "properties": {
@@ -49,6 +50,14 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "http-client:Streams",
@@ -784,6 +793,448 @@
               "ms"
             ]
           }
+        }
+      ],
+      "observable": false
+    },
+    {
+      "id": "http-client::socket",
+      "description": "Opens a WebSocket to a service and streams what the service says: `opened`, then `text` and `data`, then `closed` or `cut_off`; `silence` comes while nothing does. Send with `http-client::tell`. It ends with `http-client::cancel`, or when nobody reads the stream any more.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Absolute wss or ws URL."
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "value"
+              ],
+              "title": "Header"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "The name for `http-client::tell` and `http-client::cancel`."
+          },
+          "quiet_ms": {
+            "type": "integer",
+            "description": "Milliseconds of silence after which a `silence` piece is sent, again and again.. 2000 when it is left out"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "description": "Milliseconds for the service to open it.. 10000 when it is left out"
+          }
+        },
+        "required": [
+          "url",
+          "id"
+        ],
+        "title": "socket input",
+        "x-iii-args": [
+          "url",
+          "headers",
+          "id",
+          "quiet_ms",
+          "timeout_ms"
+        ]
+      },
+      "response": {
+        "title": "InputStream",
+        "type": "object",
+        "required": [
+          "channel_id",
+          "access_key",
+          "direction"
+        ],
+        "x-iii-items": {
+          "title": "Heard",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "opened"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "text"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "data": {
+                  "type": "string",
+                  "contentEncoding": "base64"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "data"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "ms": {
+                  "type": "integer"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "silence"
+                }
+              },
+              "required": [
+                "type",
+                "ms"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "integer"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "refused"
+                }
+              },
+              "required": [
+                "type",
+                "status",
+                "body"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "unasked"
+                }
+              },
+              "required": [
+                "type",
+                "code",
+                "why"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "integer"
+                },
+                "why": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "closed"
+                }
+              },
+              "required": [
+                "type",
+                "code",
+                "why"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "why": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "cut_off"
+                }
+              },
+              "required": [
+                "type",
+                "why"
+              ]
+            }
+          ]
+        },
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "access_key": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "read"
+            ]
+          }
+        }
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "`Machines` is every machine",
+          "`PlainMachines` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "observable": false
+    },
+    {
+      "id": "http-client::tell",
+      "description": "Sends one message on a socket of `http-client::socket`, as a text or as bytes. Messages of one caller arrive in their order.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string",
+            "contentEncoding": "base64"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "tell input",
+        "x-iii-args": [
+          "id",
+          "text",
+          "data"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "told": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "told"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "`Machines` is every machine",
+          "`PlainMachines` is every machine"
+        ],
+        "varies": false
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "evidence": "in code"
         }
       ],
       "observable": false

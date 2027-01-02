@@ -1,0 +1,39 @@
+// Texts as vectors, for who searches by meaning.
+
+type Embedded = { index: Int, embedding: Float[], .. }
+type EmbedReply = { data: Embedded[], model: String?, .. }
+
+/// Asks the service of a provider for the vectors of these texts, on its `embeddings` route. One for each text, in their order.
+export fn vectors(
+  provider: String,
+  own: Access,
+  /// None leaves it to the service.
+  model: String?,
+  /// 512 at most.
+  input: String[],
+  /// Refuse when the service is not on this machine.
+  local_only: Bool = false,
+  /// What a person should know when the service refuses.
+  hint: String?,
+): { model: String, embeddings: Float[][] } execution { unobservable } throws Refusal | NoVectors {
+  if input.is_empty() || input.len() > 512 { throw NotDone { why: "invalid_input: input must contain 1..=512 texts" } }
+  const named = model.filter(m => m.trim() != "")
+  const said = send({ provider, route: "embeddings", body: EmbedAsk { model: named, input }, own, timeout_ms: 20000, local_only })? ?> { Some(s) => s, None => throw NoKey { provider } }
+  const reply = said.json.or(null)
+  if said.status != 200 { throw NotDone { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(300)}${hint.map(h => " (${h})").or("")}" } }
+  const r = reply.read<EmbedReply>() ?> { Some(r) => r, None => throw NotDone { why: "provider/bad_response: ${reply.misread<EmbedReply>().or("")}" } }
+  return { model: r.model.or(named.or("default")), embeddings: in_order(r.data, input.len()) }
+}
+type EmbedAsk = { model: String?, input: String[] }
+enum NoVectors { NotDone "provider/embed" { why: String } says "${why}" }
+/// One for each text. A gap that nobody sees would give a text the vector of another one.
+fn in_order(all: Embedded[], expected: Int): Float[][] throws NoVectors {
+  if all.len() != expected { throw NotDone { why: "provider/bad_response: ${all.len()} embeddings for ${expected} inputs" } }
+  const sorted = all.sorted_by(d => d.index)
+  if sorted.indexed().any(d => d.value.index != d.index) { throw NotDone { why: "provider/bad_response: duplicate or out-of-range embedding indices" } }
+  return sorted.map(d => d.embedding)
+}
+test "each text has its own vector" {
+  expect in_order([{ index: 1, embedding: [0.3] }, { index: 0, embedding: [0.1] }], 2) == [[0.1], [0.3]]
+  expect in_order([{ index: 0, embedding: [] }, { index: 0, embedding: [] }], 2) throws NotDone
+}

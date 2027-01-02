@@ -10,5 +10,7 @@ scripts:
   build: iiic build .
   start: ./build/provider-github-copilot
 dependencies:
-  state: "latest"
+  http-client: "latest"
   llm-router: "latest"
+  provider-base: "latest"
+  state: "latest"

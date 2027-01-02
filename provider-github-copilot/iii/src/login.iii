@@ -1,9 +1,7 @@
 // Signing in to GitHub with a code that a person types on a page.
 
 const CLIENT = "Iv1.b507a08c87ecfe98"
-/// What GitHub calls the sign-in, which whoever has it can turn into the token. Every function can be observed here, so it stays
-/// in this worker, and the caller gets a name for it.
-resource Devices = memory<{ code: String, until: Int }>() aside
+enum NoLogin { LoginFailed "provider/login_failed" { why: String } says "${why}" }
 
 /// Begin the GitHub device-flow sign-in: returns the user_code to enter at the verification URL plus the device_code for login::poll. Operator-only.
 export fn login_start as "login::start"(): {
@@ -17,16 +15,13 @@ export fn login_start as "login::start"(): {
   interval: Int,
   /// Seconds until the device code expires.
   expires_in: Int,
-} throws Refusal {
+} execution { unobservable } throws NoLogin {
   const j = posted_form("https://github.com/login/device/code", "scope=read%3Auser", "device code")
   const user_code = j.get("user_code").then(c => c.string())
   const verification_uri = j.get("verification_uri").then(c => c.string())
   const code = j.get("device_code").then(c => c.string())
   if user_code == None || verification_uri == None || code == None { throw LoginFailed { why: "unexpected device code reply (keys: ${keys_of(j)})" } }
-  const expires_in = dig_count(j, "expires_in").or(900)
-  const device_code = uuid()
-  Devices.set(device_code, { code: code.or(""), until: now() + expires_in * 1000 })
-  return { user_code: user_code.or(""), verification_uri: verification_uri.or(""), device_code, interval: dig_count(j, "interval").or(5), expires_in }
+  return { user_code: user_code.or(""), verification_uri: verification_uri.or(""), device_code: code.or(""), interval: j.get("interval").then(n => n.int()).or(5), expires_in: j.get("expires_in").then(n => n.int()).or(900) }
 }
 
 /// Outcome of one poll. `SlowDown` is kept distinct from `Pending` because GitHub asks callers to lengthen their interval when it appears; the requested wait rides along in `retry_after_seconds`.
@@ -51,22 +46,18 @@ export fn login_poll as "login::poll"(
   status: LoginStatus,
   /// Seconds to add to the poll interval; set when `status` is `slow_down`.
   retry_after_seconds: Int?,
-} throws Refusal {
-  for id in Devices.keys() { if Devices.get(id).map(d => d.until <= now()).or(false) { Devices.delete(id) } }
-  // One that a worker of before gave is gone with it.
-  const d = Devices.get(device_code) ?> { Some(d) => d, None => { return { status: CodeExpired } } }
-  const j = posted_form("https://github.com/login/oauth/access_token", "device_code=${d.code.url_encode()}&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code", "access token")
+} execution { unobservable } throws NoLogin {
+  const j = posted_form("https://github.com/login/oauth/access_token", "device_code=${device_code.url_encode()}&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code", "access token")
   const token = j.get("access_token").then(t => t.string())
   if token != None {
     call("state::set", { scope: SCOPE, key: OAUTH, value: token })
-    Devices.delete(device_code)
-    list_again() with { wait: false }
+    refresh_models() with { wait: false }
     return { status: LoggedIn }
   }
   const status = status_of(j)
   return { status, retry_after_seconds: if status == SlowDown { Some(5) } else { None } }
 }
-fn status_of(j: Json): LoginStatus throws Refusal = j.get("error").then(e => e.string()) ?> {
+fn status_of(j: Json): LoginStatus throws NoLogin = j.get("error").then(e => e.string()) ?> {
   Some("authorization_pending") => Pending
   Some("slow_down") => SlowDown
   Some("expired_token") => CodeExpired
@@ -80,9 +71,9 @@ fn keys_of(j: Json): String {
   return all.text().replace("\",\"", "\", \"")
 }
 /// GitHub says with 200 that something did not work, and with others too, so the status is not looked at.
-fn posted_form(to: String, more: String, what: String): Json throws Refusal {
+fn posted_form(to: String, more: String, what: String): Json throws NoLogin {
   const headers = [Header { name: "accept", value: "application/json" }, { name: "content-type", value: "application/x-www-form-urlencoded" }]
-  const said = ask({ method: "POST", url: known_url(to), headers, body: "client_id=${CLIENT}&${more}" }, silence()) ?> { Ok(s) => s, Err(e) => throw LoginFailed { why: "${what} request failed: ${e.message}" } }
+  const said = request({ method: "POST", url: to, headers, body: "client_id=${CLIENT}&${more}" }) ?> { Ok(s) => s, Err(e) => throw LoginFailed { why: "${what} request failed: ${e.message}" } }
   return json_of(said.body) ?> { Some(j) => j, None => throw LoginFailed { why: "${what} reply not json" } }
 }
 
@@ -91,5 +82,4 @@ test "what GitHub says while somebody types" {
   expect status_of({ error: "expired_token" }) == CodeExpired && status_of({ error: "access_denied" }) == Rejected
   expect status_of({ error: "odd" }) throws LoginFailed
   expect status_of({ token: "secret", a: 1 }) ?> { Err(e) => e.message == "unexpected access token reply (keys: [\"a\", \"token\"])", Ok(_) => false }
-  expect login_poll("from before").status == CodeExpired
 }

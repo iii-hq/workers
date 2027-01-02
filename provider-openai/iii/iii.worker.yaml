@@ -10,5 +10,7 @@ scripts:
   build: sh build.sh
   start: ./build/provider-openai
 dependencies:
-  state: "latest"
+  http-client: "latest"
+  image-resize: "latest"
   llm-router: "latest"
+  provider-base: "latest"

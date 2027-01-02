@@ -63,8 +63,10 @@ type Answering = {
   started: Bool,
   /// The provider said why it stopped.
   finished: Bool,
+  /// It speaks in events with names, and its last one says that it is done.
+  in_events: Bool,
 }
-fn answering(provider: String, model: String, warnings: String[], fast: Fast? = None): Answering = { provider, model, parts: [], open: None, usage: None, stop: End, warnings, fast, served_fast: false, started: false, finished: false }
+fn answering(provider: String, model: String, warnings: String[], fast: Fast? = None): Answering = { provider, model, parts: [], open: None, usage: None, stop: End, warnings, fast, served_fast: false, started: false, finished: false, in_events: false }
 
 // ── the parts
 
@@ -103,11 +105,11 @@ fn close_part(mut a: Answering): Frame[] {
 }
 /// Makes it what is being written, and ends what was. A call that started before goes on; text and thinking that come again are
 /// a new part, where they stand.
-fn open_part(mut a: Answering, kind: PartKind, index: Int): Frame[] {
+fn open_part(mut a: Answering, kind: PartKind, index: Int, id: String? = None, name: String? = None): Frame[] {
   if a.open.map(k => a.parts[k].kind == kind && a.parts[k].index == index).or(false) { return [] }
   const ended = close_part(mut a)
   const before = if kind == IsCall { a.parts.find_index(p => p.kind == kind && p.index == index) } else { None }
-  if before == None { a.parts.push({ kind, index, pieces: [], id: "", name: "" }) }
+  if before == None { a.parts.push({ kind, index, pieces: [], id: id.or(""), name: inside(name.or("")) }) }
   a.open = Some(before.or(a.parts.len() - 1))
   const partial = said(a)
   return ended.concat([kind ?> { IsText => TextStart { partial }, IsThought => ThinkingStart { partial }, IsCall => CallStart { partial } }])
@@ -135,6 +137,7 @@ fn on_data(mut a: Answering, data: String, d: Dialect): Frame[] {
     return close_part(mut a).concat([Stopped { stop_reason: a.stop }, Done { message: said(a) }])
   }
   const chunk = json_of(data) ?> { Some(j) => j, None => { return [] } }
+  if is_event(chunk) { return on_event(mut a, chunk, d) }
   // Some gateways tell in the middle of an answer that it broke.
   chunk.get("error").filter(e => e != null) ?> { Some(e) => { return [broke(a, kind_of_error(None, data, d), dig_text(e, "message").or("upstream error"))] }, None => {} }
   note_tier(mut a, chunk.get("service_tier"))
@@ -153,11 +156,15 @@ const MOST_CALLS = 256
 fn on_call(mut a: Answering, call: Json): Frame[] {
   const index = dig_count(call, "index").or(0)
   if index >= MOST_CALLS { return [] }
-  const started = open_part(mut a, IsCall, index)
+  return write_call(mut a, index, dig_text(call, "id"), dig_text(call, "function.name"), dig_text(call, "function.arguments"))
+}
+fn write_call(mut a: Answering, index: Int, id: String?, name: String?, arguments: String?): Frame[] {
+  const started = open_part(mut a, IsCall, index, id, name)
   const k = a.open ?> { Some(k) => k, None => { return started } }
-  dig_text(call, "id") ?> { Some(id) => { a.parts[k].id = id }, None => {} }
-  dig_text(call, "function.name") ?> { Some(name) => { a.parts[k].name = inside(name) }, None => {} }
-  const delta = dig_text(call, "function.arguments") ?> { Some(d) => d, None => { return started } }
+  // They can come after its first piece.
+  id ?> { Some(id) => { a.parts[k].id = id }, None => {} }
+  name ?> { Some(name) => { a.parts[k].name = inside(name) }, None => {} }
+  const delta = arguments ?> { Some(d) => d, None => { return started } }
   a.parts[k].pieces.push(delta)
   return started.concat([CallDelta { delta, id: a.parts[k].id }])
 }
@@ -235,6 +242,7 @@ fn cut_short(a: Answering, tail: String): String? {
   if tail != "" { return Some("the body ended inside an event frame (${tail.len()} undecoded bytes) [phase=sse-decode reason=partial_frame]") }
   const open_call = a.open.map(k => a.parts[k].kind == IsCall).or(false)
   if open_call || a.parts.any(p => p.kind == IsCall && is_unfinished(p.pieces.join(""))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
+  if a.in_events { return Some("the body ended before its last event [phase=sse-decode reason=no_completion]") }
   if a.parts.is_empty() { return Some("the body ended before any output [phase=sse-decode reason=empty]") }
   return None
 }

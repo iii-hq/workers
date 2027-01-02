@@ -15,6 +15,11 @@ pub mod register {
         let program = repo.join(worker).join("iii/build").join(worker);
         let mut command = Command::new(&program);
         command.env("III_URL", url).stdin(Stdio::null());
+        // Nothing of a test leaves this machine.
+        command.env("HTTP_CLIENT_REACHES", "127.0.0.1");
+        for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+            command.env_remove(name).env_remove(name.to_lowercase());
+        }
         // It ends with the thread that starts it, which is the one that a test runs on.
         // SAFETY: between fork and exec it makes only this one system call.
         unsafe {
@@ -38,9 +43,12 @@ pub mod register {
     }
 
     pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
-        for worker in ["http-client", "provider-base", &provider()] {
+        start_all(&iii, &provider());
+        Ok(())
+    }
+    pub fn start_all(iii: &IIIClient, provider: &str) {
+        for worker in ["http-client", "provider-base", provider] {
             start(worker, &iii.address());
         }
-        Ok(())
     }
 }

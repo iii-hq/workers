@@ -1,6 +1,10 @@
 // Who is signed in. GitHub gives a token that lasts, and for that one a bearer that lasts about 25 minutes and says which
 // address answers.
 
+import { request, Header } from http-client
+
+const SCOPE = "provider-github-copilot"
+
 enum Signed {
   /// It can be used as it is.
   Bearer { token: String }
@@ -35,7 +39,7 @@ fn of_an_editor(): String? {
 fn json_at(path: String): Json? = HomeFolder.at(path).read_text() ?> { Ok(t) => json_of(t), Err(_) => None }
 /// `{ "<client>:<user>": { "oauth_token": "gho_.." } }`
 fn in_apps(j: Json): String? = j ?> { Object(all) => all.keys().sorted().map(k => all.get(k).then(a => a.get("oauth_token")).then(t => t.string())).compact().first(), _ => None }
-fn in_pi(j: Json): String? = ["oauth_token", "access_token", "token", "refresh"].map(k => j.get("github-copilot").then(e => dig_text(e, k))).compact().first()
+fn in_pi(j: Json): String? = ["oauth_token", "access_token", "token", "refresh"].map(k => j.get("github-copilot").then(e => text_at(e, k))).compact().first()
 
 // ── the bearer
 
@@ -46,8 +50,6 @@ const EARLY = 120
 type Ticket = { token: String, expires_at: Int, api_url: String? }
 /// Never on the disk: another one costs little.
 resource LastTicket = memory<Ticket>() aside
-/// It was refused before its time. The next call gets another one.
-fn forget_resolved() { LastTicket.delete("") }
 
 enum NoTicket {
   /// The sign-in is revoked, or there is no Copilot on it.
@@ -61,10 +63,10 @@ fn ticket_for(s: Signed): Ticket throws NoTicket = s ?> {
 }
 fn is_fresh(t: Ticket): Bool = t.expires_at == 0 || t.expires_at > now() / 1000 + EARLY
 fn exchanged(oauth: String): Ticket throws NoTicket {
-  const said = ask(as_github(EXCHANGE, oauth, []), silence()) ?> { Ok(s) => s, Err(e) => throw NotNow { why: "token exchange failed: ${e.message}" } }
-  const code = said.head.status
-  if code == 401 || code == 403 { throw NotAllowed { why: "copilot token exchange rejected (http ${code}): ${start_of(said.body, 200)}" } }
-  if !is_good(said.head) { throw NotNow { why: "copilot token exchange http ${code}" } }
+  const said = request({ url: EXCHANGE, headers: as_github(oauth) }) ?> { Ok(s) => s, Err(e) => throw NotNow { why: "token exchange failed: ${e.message}" } }
+  const code = said.status
+  if code == 401 || code == 403 { throw NotAllowed { why: "copilot token exchange rejected (http ${code}): ${said.body.take(200)}" } }
+  if code != 200 { throw NotNow { why: "copilot token exchange http ${code}" } }
   const t = json_of(said.body).then(ticket_in) ?> { Some(t) => t, None => throw NotNow { why: "token exchange reply not json" } }
   LastTicket.set("", t)
   return t
@@ -72,11 +74,11 @@ fn exchanged(oauth: String): Ticket throws NoTicket {
 fn ticket_in(j: Json): Ticket? = Some({
   token: j.get("token").then(t => t.string())?,
   expires_at: j.get("expires_at").then(e => e.int()).or(0),
-  api_url: dig_text(j, "endpoints.api").map(u => "${u.replace_match(r"/+$", "")}/chat/completions"),
+  api_url: text_at(j, "endpoints.api").map(u => "${u.replace_match(r"/+$", "")}/chat/completions"),
 })
-fn as_github(url: String, oauth: String, more: Header[]): Request = { method: "GET", url: known_url(url), headers: [Header { name: "authorization", value: "token ${oauth}" }].concat(more).concat(client_headers()), body: "" }
-/// For those that stand in this source.
-fn known_url(u: String): Url = url_of(u).or({ tls: true, host: "invalid", port: 443, path: "/" })
+fn as_github(oauth: String): Header[] = [Header { name: "authorization", value: "token ${oauth}" }, { name: "accept", value: "application/json" }].concat(client_headers())
+fn json_of(text: String): Json? = text.json()
+fn text_at(j: Json, path: String): String? = j.dig(path).then(t => t.string()).map(t => t.trim()).filter(t => t != "")
 
 // ── who that is
 
@@ -93,7 +95,7 @@ type AuthState = {
   plan: String?,
 }
 /// Who is signed in to GitHub Copilot: signed_in, the GitHub login, its public email and the Copilot plan. Never returns a token.
-export fn auth_status as "auth::status"(): AuthState metadata { internal: true } = signed_in() ?> {
+export fn auth_status as "auth::status"(): AuthState metadata { internal: true } execution { unobservable } = signed_in() ?> {
   None => { signed_in: false }
   // GitHub does not know it, so there is nothing to ask.
   Some(Bearer) => { signed_in: true }
@@ -104,15 +106,13 @@ fn who_is(oauth: String): AuthState {
   const copilot = spawn looked_up("https://api.github.com/copilot_internal/user", oauth)
   return state_from(user.join(), copilot.join())
 }
-fn looked_up(url: String, oauth: String): Json = ask(as_github(url, oauth, [{ name: "accept", value: "application/json" }]), LOOK_PATIENCE) ?> { Ok(s) => if is_good(s.head) { json_of(s.body).or(null) } else { null }, Err(_) => null }
+fn looked_up(url: String, oauth: String): Json = request({ url, headers: as_github(oauth), timeout_ms: LOOK_PATIENCE }) ?> { Ok(s) => if s.status == 200 { json_of(s.body).or(null) } else { null }, Err(_) => null }
 fn state_from(user: Json, copilot: Json): AuthState = {
   signed_in: true,
-  login: [trimmed(user, "login"), trimmed(copilot, "login")].compact().first(),
-  email: trimmed(user, "email"),
-  plan: [trimmed(copilot, "copilot_plan"), trimmed(copilot, "access_type_sku")].compact().first(),
+  login: [text_at(user, "login"), text_at(copilot, "login")].compact().first(),
+  email: text_at(user, "email"),
+  plan: [text_at(copilot, "copilot_plan"), text_at(copilot, "access_type_sku")].compact().first(),
 }
-fn trimmed(j: Json, key: String): String? = dig_text(j, key).map(t => t.trim()).filter(t => t != "")
-
 test "a ticket says where to go, and is not used to its very end" {
   const t = ticket_in({ token: "t", expires_at: 9, endpoints: { api: "https://api.business.githubcopilot.com/" } })?
   expect t.api_url == Some("https://api.business.githubcopilot.com/chat/completions")

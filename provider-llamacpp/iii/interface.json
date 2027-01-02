@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:825b34acba1f8bee66233809f876b5808de02d16009fc76d1b2f8f0e967b1ff2",
     "src/count.iii": "sha256:b99fc73f49dcf676dc1bbe0e2d138d0602f43e0677bfee69c8bae83d4d03b9ec",
-    "src/embed.iii": "sha256:92af4c8608dee8014dcca3cb71c3c6332a852fd41173370bbf3aaa6609dc2ffd",
+    "src/embed.iii": "sha256:3171d22d112c7106c2fd46b2d712c5f880a8af0bb0bed7b2d14d9efb3cdc40fe",
     "src/models.iii": "sha256:4aaf9e94d371514a6cecf02009e62076c662550837a7bfdc74d73e5ae5602023",
     "src/provider.iii": "sha256:9956cac12acb9a827766e0f976a588f0ffb5dee633b5f029a2197647cc649e79",
     "icon.svg": "sha256:8c4c3ca7c0a4ef0238e79dd9f9f8845861934bc5cf388cf6e29fa1ad28a317bb"
@@ -79,6 +79,17 @@
         {
           "kind": "call",
           "function": "http-client::cancel",
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Sockets",
+          "place": {
+            "memory": "Sockets"
+          },
           "from": {
             "function": "provider-base::stop",
             "grade": "confirmed"
@@ -1434,6 +1445,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -1532,14 +1557,14 @@
       "effects": [
         {
           "kind": "call",
-          "function": "provider-base::send",
+          "function": "provider-base::vectors",
           "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1550,7 +1575,7 @@
             "memory": "Records"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1561,7 +1586,7 @@
             "memory": "Current"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1572,7 +1597,7 @@
             "memory": "Secrets"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1583,7 +1608,7 @@
             "memory": "Records"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1591,7 +1616,7 @@
           "kind": "call",
           "function": "secrets::resolve",
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1602,7 +1627,7 @@
             "memory": "Secrets"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1613,7 +1638,7 @@
             "variable": "ANTHROPIC_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1624,7 +1649,7 @@
             "variable": "COMMAND_CODE_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1635,7 +1660,7 @@
             "variable": "DEEPSEEK_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1646,7 +1671,7 @@
             "variable": "ELEVENLABS_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1657,7 +1682,7 @@
             "variable": "GEMINI_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1668,7 +1693,7 @@
             "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1679,7 +1704,7 @@
             "variable": "LLAMACPP_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1690,7 +1715,7 @@
             "variable": "MOONSHOT_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1701,7 +1726,7 @@
             "variable": "OPENAI_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1712,7 +1737,7 @@
             "variable": "OPENCODE_GO_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1723,7 +1748,7 @@
             "variable": "OPENROUTER_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1734,7 +1759,7 @@
             "variable": "SARVAM_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1745,7 +1770,7 @@
             "variable": "XAI_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1756,7 +1781,7 @@
             "variable": "ZAI_API_KEY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1767,7 +1792,7 @@
             "memory": "Due"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1778,7 +1803,7 @@
             "memory": "Due"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1789,7 +1814,7 @@
             "memory": "Asked"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1800,7 +1825,7 @@
             "memory": "Asked"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1811,7 +1836,7 @@
             "memory": "Due"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1819,7 +1844,7 @@
           "kind": "call",
           "function": "*",
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1830,7 +1855,7 @@
             "memory": "Tokens"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1838,7 +1863,7 @@
           "kind": "call",
           "function": "state::get",
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1849,7 +1874,7 @@
             "memory": "Owners"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1860,7 +1885,7 @@
             "memory": "State"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1871,7 +1896,7 @@
             "memory": "Tokens"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1879,7 +1904,7 @@
           "kind": "call",
           "function": "http-client::request",
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1890,7 +1915,7 @@
             "variable": "NO_PROXY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1901,7 +1926,7 @@
             "variable": "no_proxy"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1912,7 +1937,7 @@
             "variable": "ALL_PROXY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1923,7 +1948,7 @@
             "variable": "all_proxy"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1934,7 +1959,7 @@
             "variable": "HTTPS_PROXY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1945,7 +1970,7 @@
             "variable": "https_proxy"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1956,7 +1981,7 @@
             "variable": "REQUEST_METHOD"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1967,7 +1992,7 @@
             "variable": "HTTP_PROXY"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1978,7 +2003,7 @@
             "variable": "http_proxy"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -1989,7 +2014,7 @@
             "memory": "Idle"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -2000,7 +2025,7 @@
             "memory": "Idle"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -2013,7 +2038,7 @@
             "default": "*"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -2026,7 +2051,7 @@
             "default": "*"
           },
           "from": {
-            "function": "provider-base::send",
+            "function": "provider-base::vectors",
             "grade": "declared"
           }
         },
@@ -2065,20 +2090,6 @@
       ],
       "error_codes": [
         {
-          "code": "provider/embed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
           "code": "provider/invalid_request",
           "payload": {
             "type": "object",
@@ -2101,6 +2112,20 @@
           }
         },
         {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -2116,6 +2141,20 @@
         },
         {
           "code": "provider/bad_resolve_response",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "provider/embed",
           "payload": {
             "type": "object",
             "properties": {
@@ -3398,6 +3437,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {
@@ -4808,6 +4861,14 @@
           }
         },
         {
+          "kind": "call",
+          "function": "provider-base::on_refused",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
           "place": {
@@ -4872,6 +4933,20 @@
             "type": "object",
             "properties": {},
             "required": []
+          }
+        },
+        {
+          "code": "provider/not_configured",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ]
           }
         },
         {

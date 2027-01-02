@@ -20,10 +20,10 @@ fn effort_for(level: Level?, model: String): String? {
 }
 /// What the catalog says counts more than the name.
 fn does_think(model: String, known: Known?): Bool = known.then(k => k.supports_thinking).or(starts_like(model.lower(), ["grok-4", "grok-3-mini"]) || model.lower().contains("code-fast"))
-fn effort_or_warning(x: Asked, known: Known?, mut warnings: String[]): String? {
-  const thinks = does_think(x.model, known)
-  const effort = if thinks { effort_for(x.level, x.model) } else { None }
-  if x.level != None && effort == None { warnings.push("thinking_level ignored: ${x.model} ${if thinks { "does not accept reasoning_effort" } else { "is not a reasoning model" }}") }
+fn effort_or_warning(r: ChatRequest, mut warnings: String[]): String? {
+  const thinks = does_think(r.model, r.model_meta)
+  const effort = if thinks { effort_for(r.thinking_level, r.model) } else { None }
+  if r.thinking_level != None && effort == None { warnings.push("thinking_level ignored: ${r.model} ${if thinks { "does not accept reasoning_effort" } else { "is not a reasoning model" }}") }
   return effort
 }
 test "a level becomes a step that the model has" {

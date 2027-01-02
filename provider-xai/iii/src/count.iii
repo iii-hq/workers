@@ -4,6 +4,8 @@
 // Nobody publishes those numbers. They were measured on 2026-10-27 against `prompt_tokens` of grok-build-0.1, grok-4.3,
 // grok-4.20, grok-4.5, grok-4.6 and grok-4.7.
 
+import { prompt, send, Message, ReplyAs, Row, Tool } from provider-base
+
 const COUNTING = 20000
 /// Each row, with the line break after it.
 const PER_ROW = 4
@@ -41,18 +43,20 @@ export fn count_tokens(
   tokens: Int,
   /// Always `tokenizer`: a real vocabulary produced the count, but the upstream metered the text rather than the request.
   estimator: String,
-} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
-  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
-  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
-  const a = access(resolved()?, None) ?> { Ok(a) => a, Err(e) => throw NotDone { why: e.message } }
+} metadata { internal: true } {
+  if messages.is_empty() { throw NotCounted { why: "invalid_input: messages must not be empty" } }
+  const p = prompt({ messages, system_prompt, tools: tools.or([]) })
   const searching = if searches(tools.or([])) { config.tool_sources } else { [] }
-  const p = written(model, rows_of(messages, system_prompt.or(""), as_it_is()), tools_of(tools.or([])).or([]), response_format, thinking_level, searching)
-  return { model, tokens: p.fixed + tokens_in(a, model, p.text.join("\n")), estimator: "tokenizer" }
+  const w = written(model, p.messages, p.tools.or([]), response_format, thinking_level, searching)
+  return { model, tokens: w.fixed + tokens_in(model, w.text.join("\n")), estimator: "tokenizer" }
 }
-fn tokens_in(a: Access, model: String, text: String): Int throws Refusal {
+enum NoCount { NotCounted "provider/count" { why: String } says "${why}" }
+fn tokens_in(model: String, text: String): Int throws NoCount {
   if text == "" { return 0 }
-  const reply = posted(beside(a.url, ["/chat/completions"], "tokenize-text"), headers_for(a), { model, text }, COUNTING)
-  return reply.get("token_ids") ?> { Some(List(all)) => all.len(), _ => throw no_count_in(reply) }
+  const said = send({ provider: PROVIDER, route: "tokenize-text", body: { model, text }, own: own(), timeout_ms: COUNTING }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotCounted { why: "provider/not_configured: no usable credential" }, Err(e) => throw NotCounted { why: e.message } }
+  const reply = said.json.or(null)
+  if said.status != 200 { throw NotCounted { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(300)}" } }
+  return reply.get("token_ids") ?> { Some(List(all)) => all.len(), _ => throw NotCounted { why: "provider/bad_response: counting reply carried no token count: ${reply.text().take(300)}" } }
 }
 
 /// What is turned into tokens, and what is on the bill besides.
@@ -69,7 +73,7 @@ fn texts_in(row: Row): String[] {
   const own = row.content ?> { Some(Text(t)) => [t], Some(List(parts)) => parts.map(p => p.get("text").then(t => t.string())).compact(), _ => [] }
   return own.concat(row.tool_calls.or([]).flat_map(c => [c.function.name, c.function.arguments]))
 }
-fn pictures_in(row: Row): Int = row.content.or(null).items().map(p => dig_text(p, "image_url.url")).compact().map(u => picture_cost(if u.contains(",") { u.after(",") } else { u }) + PER_PICTURE).sum()
+fn pictures_in(row: Row): Int = row.content.or(null).items().map(p => p.dig("image_url.url").then(u => u.string())).compact().map(u => picture_cost(if u.contains(",") { u.after(",") } else { u }) + PER_PICTURE).sum()
 
 /// What xAI puts in front of every prompt: the bill for "hi" without its one token and its row.
 fn preamble(model: String, effort: String?): Int {
@@ -128,7 +132,7 @@ fn quoted(text: String): String {
   return j.text()
 }
 
-fn hi(model: String, level: Level? = None, tools: Tool[] = [], searching: ToolSource[] = []): Prompt = written(model, rows_of(user_says([{ type: "text", text: "hi" }]), "", as_it_is()), tools, None, level, searching)
+fn hi(model: String, level: Level? = None, tools: Tool[] = [], searching: ToolSource[] = []): Prompt = written(model, [{ role: "user", content: Some("hi") }], tools, None, level, searching)
 test "a word costs what xAI billed for it" {
   for c in [
     { model: "grok-build-0.1", bill: 187 }, { model: "grok-4.20-0309-reasoning", bill: 187 }, { model: "grok-4.3", bill: 193 }, { model: "grok-4.5", bill: 495 }, { model: "grok-4.6", bill: 637 }, { model: "grok-4.7", bill: 1243 },
@@ -137,7 +141,7 @@ test "a word costs what xAI billed for it" {
   expect [Off, Minimal, Low, High].map(l => hi("grok-4.3", Some(l)).fixed + 1) == [185, 185, 193, 187]
 }
 test "functions are counted as Python writes them" {
-  const t = tools_of([{ name: "docs::read", description: "Read one segment.", parameters: { type: "object", properties: { segment: { type: "integer" } } } }])?
+  const t: Tool[] = [{ type: "function", function: { name: "docs__read", description: "Read one segment.", parameters: { type: "object", properties: { segment: { type: "integer" } } } } }]
   const p = hi("grok-build-0.1", None, t)
   expect p.text == ["hi", "{\"description\": \"Read one segment.\", \"name\": \"docs__read\", \"parameters\": {\"properties\": {\"segment\": {\"type\": \"integer\"}}, \"type\": \"object\"}}"]
   expect p.fixed - hi("grok-build-0.1").fixed == 30

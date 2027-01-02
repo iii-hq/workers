@@ -1,10 +1,11 @@
 # http-client
 
-HTTP and HTTPS to services, for other workers. `http` and `web` answer requests, and this one sends them.
+HTTP, HTTPS and WebSockets to services, for other workers. `http` and `web` answer requests, and this one sends them.
 
 - `request`: one whole answer. A text or a multipart `form` goes along
 - `events`: the events of an answer (SSE) as they arrive, as a stream
-- `cancel`: ends a request by its `id`
+- `socket`: a WebSocket, as the stream of what comes. `tell` sends on it, a text or bytes
+- `cancel`: ends a request or a socket by its `id`
 
 `local_only` refuses what is not on this machine. Connections are kept for the next request. `HTTP_CLIENT_REACHES` can name the
 machines it may reach, for example `api.openai.com:443,api.deepseek.com:443`. Without it every one is allowed.

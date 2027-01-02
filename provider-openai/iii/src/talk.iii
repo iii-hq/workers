@@ -1,9 +1,12 @@
 // Somebody talks with GPT-Live. The sound goes in while it is said, and the voice comes out while it speaks, over one
-// WebSocket, with the key that the router has: no other worker, app, log or trace sees it.
+// WebSocket, with the key that the router has.
 //
 // What GPT-Live cannot answer it hands over: the caller gets an id, does the work and tells the answer. Every minute that the
 // link is open is billed, silence too, so it closes with the caller: at the end of its stream, when that is given up, and
 // when nobody reads what comes out.
+
+import { live } from provider-base
+import { tell, cancel } from http-client
 
 const TALKER = "gpt-live-1.2"
 const VOICE = "marin"
@@ -11,8 +14,7 @@ const VOICE = "marin"
 const DOLLARS_A_MINUTE = 0.05
 /// 500 tokens of a text that is told later. The caller cuts by sentence, and this only cuts what cannot fit.
 const MOST_TOLD = 4000
-const MOST_MESSAGE = 4194304
-/// Until they say that the session began, and for one message to leave.
+/// Until they say that the session began.
 const SOON = 10000
 /// From our goodbye to theirs, which has the final time.
 const GOODBYE = 15000
@@ -22,8 +24,21 @@ const WHOLE = 3600000
 enum TalkRole { Developer "developer", User "user", Assistant "assistant" }
 /// One message of what a talk knows when it starts.
 type TalkMessage = { role: TalkRole, text: String }
-/// One end of an engine pipe. It has sound beside messages, which the language's own streams have not.
-type PipeEnd = { channel_id: String, access_key: String, direction: String }
+/// What the caller sends: sound, and messages between it.
+enum FromCaller by fields {
+  Sound(Bytes)
+  Message { type: String, id: String?, how: String?, for: String?, text: String? }
+}
+/// What the caller gets beside the voice, which comes as bytes.
+enum ToCaller by "type" {
+  Started "started" { expires_at: Json? }
+  Heard "heard" { text: String, start_ms: Json?, end_ms: Json? }
+  Spoken "spoken" { text: String, start_ms: Json?, end_ms: Json? }
+  Asks "asks" { id: String }
+  Told "told" { id: String }
+  Used "usage" { seconds: Float, context: Json? }
+  Note "note" { code: String, message: String }
+}
 
 /// Talk with GPT-Live over one WebSocket: {model?, voice?, instructions, history?, sample_rate?, input, output}. input is a stream of mono pcm16 and messages to read, output one of the voice and events to write; the reply {model, seconds, reason, confirmed} comes when it ends. What it cannot answer it hands to the caller. OpenAI bills every minute it is open, silence too.
 export fn talk(
@@ -38,9 +53,9 @@ export fn talk(
   /// Samples a second of the sound both ways: 16000 or 24000 (default).
   sample_rate: Int?,
   /// Bytes: what the person says, 16-bit little-endian mono PCM. Messages: `{type: "tell", id, how: "answer" | "progress" | "instruct", for?, text}` (`answer` is spoken, `progress` is only known, `for` is the `id` of an `asks`), `{type: "mute"}` and `{type: "unmute"}`. Its end ends the talk.
-  input: PipeEnd,
+  input: Stream<FromCaller>,
   /// Bytes: the voice, in the same form. Messages: `{type: "started", expires_at?}`, `{type: "heard" | "spoken", text, start_ms?, end_ms?}`, `{type: "asks", id}` (it needs something looked up or done), `{type: "told", id}`, `{type: "usage", seconds, context?}` and `{type: "note", code, message}`. Read it to its end: a reader that leaves ends the talk.
-  output: PipeEnd,
+  output: Sink<ToCaller>,
   ..
 ): {
   model: String,
@@ -50,39 +65,32 @@ export fn talk(
   reason: String,
   /// The service said that the talk closed: `seconds` is final.
   confirmed: Bool,
-} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+} metadata { internal: true } {
   // Before anything is refused: whoever reads it gets its end.
-  const out = open_pipe(output, "write")
-  using whole = out then end_socket(whole, 1000, "")
+  using o = output then o.close()
   const s = session_of({ model, voice, instructions, history: history.or([]), rate: sample_rate.or(24000) })
-  const ended = talked(s, input, out)
-  if ended.why.map(why => why.contains("provider/auth_expired")).or(false) { forget_resolved() }
-  ended.why ?> { Some(why) => throw NotDone { why }, None => {} }
-  return { model: s.model, seconds: ended.seconds, reason: ended.reason, confirmed: ended.confirmed }
+  const id = new_talk()
+  using socket = id then cancel(socket)
+  // However it ends, the caller is not heard any longer.
+  using heard = spawn hear(id, input) then { Talks.delete(id); input.close(); heard.join() }
+  const reason = converse(id, s, output)
+  const t = Talks.get(id).or(fresh())
+  t.failed ?> { Some(why) => throw TalkError { why }, None => {} }
+  return { model: s.model, seconds: t.seconds, reason, confirmed: t.closed != None }
 }
-/// How it ended. `why`: it failed.
-type TalkEnd = { seconds: Float, reason: String, confirmed: Bool, why: String? }
-fn no_talk(why: String): TalkEnd = { seconds: 0.0, reason: "", confirmed: false, why: Some(why) }
-fn talked(s: Session, input: PipeEnd, out: Socket): TalkEnd {
-  const a = key_to_talk() ?> { Ok(a) => a, Err(e) => { return no_talk(e.message.replace_match(r"^handler error: ", "")) } }
-  const u = sessions_of(a.url) ?> { Some(u) => u, None => { return no_talk("provider/config: the configured api_url has no Live sessions beside it") } }
-  const began = open_talk(u, a.secret, s) ?> { Ok(b) => b, Err(e) => { return no_talk(e.message) } }
-  say(out, one({ type: "started", expires_at: began.expires_at }))
-  return converse(a.secret, began.them, input, out)
-}
-fn one(j: Json): String = j.text()
+enum TalkError { TalkError "invocation_failed" { why: String } says "handler error: ${why}" }
 
 // ── what it starts with
 
 type SessionAsk = { model: String?, voice: String?, instructions: String, history: TalkMessage[], rate: Int }
 type Session = { model: String, start: Json }
-fn wrong_ask(what: String): Refusal = NotDone { why: "provider/invalid_input: ${what}" }
-fn named(name: String?, otherwise: String): String throws Refusal {
+fn wrong_ask(what: String): TalkError = TalkError { why: "provider/invalid_input: ${what}" }
+fn named(name: String?, otherwise: String): String throws TalkError {
   const n = name.map(n => n.trim()).filter(n => n != "").or(otherwise)
   if !n.matches(r"^[A-Za-z0-9_.-]+$") { throw wrong_ask("`${n}` is no name of a model or a voice") }
   return n
 }
-fn session_of(x: SessionAsk): Session throws Refusal {
+fn session_of(x: SessionAsk): Session throws TalkError {
   const model = named(x.model, TALKER)
   const voice = named(x.voice, VOICE)
   if x.rate != 16000 && x.rate != 24000 { throw wrong_ask("sample_rate ${x.rate} is not one of [16000, 24000]") }
@@ -92,218 +100,136 @@ fn session_of(x: SessionAsk): Session throws Refusal {
   return { model, start: { model, instructions: x.instructions, input, audio: { format: { type: "audio/pcm", rate: x.rate }, output: { voice } }, delegation: { type: "client" }, store: false } }
 }
 fn known_before(m: TalkMessage): Json = { type: "message", role: m.role, content: [{ type: if m.role == Assistant { "output_text" } else { "input_text" }, text: m.text }] }
-fn sessions_of(u: Url): Url? = sibling(u, ENDPOINTS, "live/sessions")
-fn key_to_talk(): Access throws Refusal = access(resolved()?, None) ?> {
-  Ok(a) => a
-  Err(NotConfigured) => throw NotDone { why: "provider/not_configured: OpenAI has no key on this engine" }
-  Err(e) => throw NotDone { why: "provider/config: ${e.message}" }
-}
 
-// ── what goes wrong
+// ── a talk while it goes on
 
-/// Said to the caller as it is.
-enum TalkError { TalkError { why: String } says "${why}" }
-fn late(what: String): TalkError = TalkError { why: "provider/upstream_transient: ${what}" }
-const NOBODY_HEARS = "provider/cancelled: nobody hears the talk"
-/// Their words, for an error: without the key, and not many.
-fn their_words(text: String, key: String): String = start_of(if key == "" { text } else { text.replace(key, "[key]") }, 300)
-/// What an error of theirs means, by its code, its type and the status it came with.
-fn refusal_of(status: Int?, error: Json, key: String): TalkError {
-  const code = dig_text(error, "code").or("")
-  const type = dig_text(error, "type").or("")
-  const s = status.or(0)
-  const kind = if ["insufficient_quota", "credit_balance_exhausted"].contains(code) || type == "insufficient_quota" { "quota_exceeded" }
-    else if code == "model_not_found" { "model_not_found" }
-    else if ["invalid_api_key", "account_deactivated"].contains(code) || type == "authentication_error" || s == 401 { "auth_expired" }
-    else if type == "permission_error" || s == 403 { "permission_denied" }
-    else if s == 404 { "model_not_found" }
-    else if type == "rate_limit_error" || s == 429 { "rate_limited" }
-    else if type == "server_error" || s >= 500 { "upstream_transient" }
-    else if type == "invalid_request_error" { "invalid_input" }
-    else { "upstream_status" }
-  const said = dig_text(error, "message").or("")
-  return TalkError { why: "provider/${kind}: ${if said == "" && status != None { "HTTP ${s}" } else { their_words(said, key) }}" }
-}
-
-// ── the link
-
-type Began = { them: Socket, expires_at: Json }
-/// Nothing that the person says leaves before they accept the session.
-fn open_talk(u: Url, key: String, s: Session): Began throws TalkError {
-  const until = uptime() + SOON
-  const to = connection_to(u) ?> { Ok(to) => to, Err(NoAnswer) => throw late("no answer in time"), Err(e) => throw late(their_words(e.message, key)) }
-  return begin_talk(to.c, u, key, s, until) ?> { Ok(b) => b, Err(e) => { to.c.close(); throw e } }
-}
-fn begin_talk(c: Connection, u: Url, key: String, s: Session, until: Int): Began throws TalkError {
-  const them = ask_socket(c, u, [bearer(key)], MOST_MESSAGE, max(until - uptime(), 0)) ?> {
-    Ok(Ready { s }) => s
-    Ok(Closed { status, body }) => throw refusal_of(Some(status), json_of(body).then(b => b.get("error")).or(null), key)
-    Err(NoAnswer) => throw late("no answer in time")
-    Err(e) => throw late(their_words(e.message, key))
-  }
-  say(them, one({ type: "session.start", event_id: "start", session: s.start }))
-  while true {
-    const m = next_message(them, max(until - uptime(), 0)) ?> { Ok(m) => m, Err(Quiet) => throw late("no answer in time"), Err(e) => throw late(their_words(e.message, key)) }
-    const e = m ?> { Words { text } => json_of(text).or(null), Ended => throw late("the service closed before it began"), _ => null }
-    dig_text(e, "type").or("") ?> {
-      "session.started" => { return { them, expires_at: e.get("session").then(s => s.get("expires_at")).or(null) } }
-      "error" => throw refusal_of(None, e.get("error").or(null), key)
-      "session.closed" => throw late("the service closed before it began")
-      _ => {}
-    }
-  }
-}
-
-/// A talk while it goes on. `closing`: since when we said goodbye, and `why` the call fails after it. `closed`: their reason.
-type Talking = { them: Socket, closing: Int?, why: String?, closed: String?, seconds: Float }
+/// `closing`: since when we said goodbye. `closed`: their reason. `failed`: why the call fails.
+type Talking = { began: Bool, closing: Int?, closed: String?, failed: String?, seconds: Float }
 resource Talks = memory<Talking>() aside
-/// Says goodbye, once. Their time goes on until they hear it.
-fn goodbye(id: String, why: String?) {
-  const t = Talks.get(id).filter(t => t.closing == None && t.closed == None) ?> { Some(t) => t, None => { return } }
-  Talks.set(id, Talking { ..t, closing: Some(uptime()), why })
-  if !say(t.them, one({ type: "session.close", event_id: "close" })) { t.them.c.close() }
-}
-fn new_talk(them: Socket): String {
+fn fresh(): Talking = { began: false, seconds: 0.0 }
+fn new_talk(): String {
   const id = uuid()
-  Talks.set(id, { them, seconds: 0.0 })
+  Talks.set(id, fresh())
   return id
 }
-/// Holds the talk until one side ends it.
-fn converse(key: String, them: Socket, input: PipeEnd, out: Socket): TalkEnd {
-  using id = new_talk(them) then Talks.delete(id)
-  const fresh = Talking { them, seconds: 0.0 }
-  hear(id, input) with { wait: false }
-  watch_reader(id, out) with { wait: false }
-  const over = uptime() + WHOLE
-  while true {
-    const t = Talks.get(id).or(fresh)
+fn is_on(id: String): Bool = Talks.get(id).map(t => t.closing == None && t.closed == None).or(false)
+fn say(id: String, what: Json): Bool = tell({ id, text: what.text() }).told
+/// Says goodbye, once. Their time goes on until they hear it.
+fn goodbye(id: String, failed: String?) {
+  const t = Talks.get(id).filter(t => t.closing == None && t.closed == None) ?> { Some(t) => t, None => { return } }
+  Talks.set(id, Talking { ..t, closing: Some(uptime()), failed })
+  if !say(id, { type: "session.close", event_id: "close" }) { cancel(id) }
+}
+const NOBODY_HEARS = "provider/cancelled: nobody hears the talk"
+fn is_late(t: Talking, start: Int): Bool = uptime() >= t.closing.map(at => at + GOODBYE).or(start + if t.began { WHOLE } else { SOON })
+/// Holds the talk until one side ends it, and gives why it did.
+fn converse(id: String, s: Session, out: Sink<ToCaller>): String throws TalkError {
+  const start = uptime()
+  const said = live({ provider: PROVIDER, route: "live/sessions", own: own(), id, quiet_ms: 500 }) ?> { Ok(all) => all, Err(e) => throw TalkError { why: if e.code == "provider/not_configured" { "provider/not_configured: OpenAI has no key on this engine" } else { "provider/config: ${e.message}" } } }
+  for p in said {
+    p ?> {
+      // Nothing that the person says leaves before they accept the session.
+      Opened => { say(id, { type: "session.start", event_id: "start", session: s.start }) }
+      Text { text } => { on_message(id, json_of(text).or(null), out)? }
+      Refused { status, body } => throw refusal_of(Some(status), json_of(body).then(b => b.get("error")).or(null))
+      Silence => {}
+      _ => break
+    }
+    const t = Talks.get(id).or(fresh())
     if t.closed != None { break }
-    const until = t.closing.map(at => at + GOODBYE).or(over)
-    if uptime() >= until {
-      if t.closing != None { break }
+    if is_late(t, start) {
+      if t.closing != None || !t.began { break }
       goodbye(id, None)
-      continue
     }
-    // A goodbye can be said meanwhile, so not for long.
-    const m = next_message(them, min(until - uptime(), 500)) ?> { Ok(m) => m, Err(Quiet) => continue, Err(_) => break }
-    m ?> {
-      Words { text } => { if !tell_caller(id, json_of(text).or(null), key, out) { goodbye(id, Some(NOBODY_HEARS)) } }
-      Ended => break
-      _ => {}
-    }
+    if t.began && !out.open() { goodbye(id, Some(NOBODY_HEARS)) }
   }
-  end_socket(them, 1000, "")
-  const t = Talks.get(id).or(fresh)
-  return { seconds: t.seconds, reason: t.closed.or(if t.closing != None { "close_requested" } else { "connection_lost" }), confirmed: t.closed != None, why: t.why }
+  const t = Talks.get(id).or(fresh())
+  if !t.began { throw late("the service closed before it began") }
+  return t.closed.or(if t.closing != None { "close_requested" } else { "connection_lost" })
 }
+fn late(what: String): TalkError = TalkError { why: "provider/upstream_transient: ${what}" }
+fn json_of(text: String): Json? = text.json()
 /// Takes what the caller says to them, to its end.
-fn hear(id: String, input: PipeEnd) {
-  const from = open_pipe(input, "read") ?> { Ok(s) => s, Err(_) => { goodbye(id, None); return } }
-  using heard = from then heard.c.close()
-  while true {
-    const t = Talks.get(id).filter(t => t.closing == None && t.closed == None) ?> { Some(t) => t, None => break }
-    const m = next_message(from, 500) ?> { Ok(m) => m, Err(Quiet) => continue, Err(_) => { goodbye(id, None); return } }
-    const line = m ?> {
-      Raw { data } => if data.len() == 0 { None } else { Some(one({ type: "session.input_audio.append", audio: data.base64() })) }
-      Words { text } => said_by_caller(text) ?> { Ok(s) => Some(s), Err(e) => { goodbye(id, Some(e.message)); return } }
-      Ended => { goodbye(id, None); return }
-      _ => None
+fn hear(id: String, input: Stream<FromCaller>) {
+  while Talks.get(id).map(t => !t.began).or(false) { sleep(20) }
+  for m in input {
+    if !is_on(id) { return }
+    const what: Json = m ?> {
+      Sound(data) => { type: "session.input_audio.append", audio: data.base64() }
+      Message { type, id: of, how, for: asked, text } => said_by_caller(type, of, how, asked, text.or("")) ?> { Ok(j) => j, Err(e) => { goodbye(id, Some(e.message.after("handler error: "))); return } }
     }
-    line ?> { Some(l) => { if !say(t.them, l) { goodbye(id, Some("provider/upstream_transient: the service stopped taking the sound")); return } }, None => {} }
+    if !say(id, what) { goodbye(id, Some("provider/upstream_transient: the service stopped taking the sound")) }
   }
+  goodbye(id, None)
 }
-/// Nothing comes back from who reads the voice, but that they left.
-fn watch_reader(id: String, out: Socket) {
-  while Talks.get(id).map(t => t.closing == None && t.closed == None).or(false) {
-    next_message(out, 500) ?> { Ok(Ended) => { goodbye(id, Some(NOBODY_HEARS)); return }, Ok(_) => {}, Err(Quiet) => {}, Err(_) => { goodbye(id, Some(NOBODY_HEARS)); return } }
-  }
-}
-
-// ── what the caller says
-
-enum CallerSays by "type" {
-  Tell "tell" { id: String, how: How, text: String, .. }
-  Mute "mute"
-  Unmute "unmute"
-}
-enum How { Spoken "answer", Progress "progress", Instruct "instruct" }
-fn said_by_caller(text: String): String throws TalkError {
-  const j = json_of(text) ?> { Some(j) => j, None => throw TalkError { why: "provider/invalid_input: a message of `input`: it is not JSON" } }
-  const said = j.read<CallerSays>() ?> { Some(s) => s, None => throw TalkError { why: "provider/invalid_input: a message of `input`: ${j.misread<CallerSays>().or("")}" } }
-  return said ?> {
-    Mute => one({ type: "session.input_audio.mute" })
-    Unmute => one({ type: "session.input_audio.unmute" })
-    Tell { id, how, text } => {
-      const kind = how ?> { Spoken => "commentary", Progress => "thinking", Instruct => "instructions" }
-      if text.chars().len() > MOST_TOLD { log.warn("a text told is longer than 500 tokens and was cut") }
-      one({ type: "session.${kind}.append", event_id: id, delegation_id: j.get("for").or(null), content: start_of(text, MOST_TOLD) })
-    }
-  }
+fn said_by_caller(type: String, id: String?, how: String?, asked: String?, text: String): Json throws TalkError {
+  if type == "mute" || type == "unmute" { return { type: "session.input_audio.${type}" } }
+  const kind = how.filter(_ => type == "tell") ?> { Some("answer") => "commentary", Some("progress") => "thinking", Some("instruct") => "instructions", _ => throw wrong_ask("a message of `input` is neither `mute`, `unmute` nor a `tell` with `how`") }
+  if text.chars().len() > MOST_TOLD { log.warn("a text told is longer than 500 tokens and was cut") }
+  return { type: "session.${kind}.append", event_id: id, delegation_id: asked, content: text.chars().take(MOST_TOLD).join("") }
 }
 
 // ── what they say
 
-/// What the caller gets of one event of theirs.
-enum Out { Nothing, Sound { data: Bytes }, Event { j: Json }, Counted_ { seconds: Float, context: Json }, Closed { reason: String } }
-fn heard_from(e: Json, key: String): Out {
-  return dig_text(e, "type").or("") ?> {
-    "session.output_audio.delta" => dig_text(e, "delta").then(d => d.from_base64()).filter(b => b.len() > 0) ?> { Some(data) => Sound { data }, None => Nothing }
-    "session.input_transcript.delta" => Event { j: words_event("heard", e) }
-    "session.output_transcript.delta" => Event { j: words_event("spoken", e) }
-    "session.delegation.created" => Event { j: { type: "asks", id: field(field(e, "delegation"), "id") } }
-    "session.commentary.appended" | "session.thinking.appended" | "session.instructions.appended" => Event { j: { type: "told", id: field(e, "client_event_id") } }
-    "session.usage.updated" => Counted_ { seconds: seconds_in(e), context: field(field(e, "context_window"), "usage_ratio") }
-    "session.closed" => Closed { reason: dig_text(e, "reason").filter(r => r != "").or("remote_hangup") }
-    // Theirs may end a phrase and not the session, which says so.
-    "error" => Event { j: note_of(field(e, "error"), key) }
-    "info" => Event { j: note_of(e, key) }
-    _ => Nothing
+fn text_at(j: Json, path: String): String? = j.dig(path).then(t => t.string()).filter(t => t != "")
+fn on_message(id: String, e: Json, out: Sink<ToCaller>) throws TalkError {
+  const t = Talks.get(id).or(fresh())
+  const type = text_at(e, "type").or("")
+  if !t.began {
+    type ?> {
+      "session.started" => {
+        Talks.set(id, Talking { ..t, began: true })
+        out.send(Started { expires_at: e.dig("session.expires_at") })
+      }
+      "error" => throw refusal_of(None, e.get("error").or(null))
+      "session.closed" => throw late("the service closed before it began")
+      _ => {}
+    }
+    return
   }
-}
-fn field(j: Json, name: String): Json = j.get(name).or(null)
-fn seconds_in(e: Json): Float = field(field(e, "usage"), "seconds").float().or(0.0)
-fn words_event(kind: String, e: Json): Json = { type: kind, text: field(e, "delta"), start_ms: field(e, "start_ms"), end_ms: field(e, "end_ms") }
-fn note_of(what: Json, key: String): Json {
-  const code = dig_text(what, "code") ?> { Some(c) => c, None => dig_text(what, "type").or("error") }
-  return { type: "note", code, message: their_words(dig_text(what, "message").or(""), key) }
-}
-/// Tells the caller. False when nobody reads it.
-fn tell_caller(id: String, e: Json, key: String, out: Socket): Bool {
-  const t = Talks.get(id) ?> { Some(t) => t, None => { return true } }
   // It only grows: an older one that comes late takes nothing.
-  const seconds = max(t.seconds, seconds_in(e))
-  return heard_from(e, key) ?> {
-    Nothing => true
-    Sound { data } => say_raw(out, data)
-    Event { j } => say(out, j.text())
-    Counted_ { context } => {
-      Talks.set(id, Talking { ..t, seconds })
-      say(out, one({ type: "usage", seconds, context }))
-    }
-    Closed { reason } => {
-      Talks.set(id, Talking { ..t, seconds, closed: Some(reason) })
-      true
-    }
+  const seconds = max(t.seconds, e.dig("usage.seconds").then(s => s.float()).or(0.0))
+  if type == "session.output_audio.delta" {
+    text_at(e, "delta").then(d => d.from_base64()) ?> { Some(voice) => { out.send_bytes(voice) }, None => {} }
+  } else if type == "session.closed" {
+    Talks.set(id, Talking { ..t, seconds, closed: Some(text_at(e, "reason").or("remote_hangup")) })
+  } else {
+    if type == "session.usage.updated" { Talks.set(id, Talking { ..t, seconds }) }
+    told_of(type, e, seconds) ?> { Some(x) => { out.send(x) }, None => {} }
   }
 }
-
-// ── the caller's streams
-
-/// The engine, where the pipes are. What is said there is the key of the pipe, which goes nowhere else.
-resource Engine = tcp(env "III_URL", "ws://127.0.0.1:49134")
-fn open_pipe(end: PipeEnd, dir: String): Socket throws Refusal {
-  const at = Engine.at.find_match(r"^(?<scheme>wss?)://([^/?#@]*@)?(?<host>[^/?#]+)") ?> { Some(m) => m, None => throw NotDone { why: "the engine has no address" } }
-  const u = url_of("${if at.scheme == "wss" { "https" } else { "http" }}://${at.host}/ws/channels/${end.channel_id.url_encode()}?key=${end.access_key.url_encode()}&dir=${dir}") ?> { Some(u) => u, None => throw NotDone { why: "the engine has no address" } }
-  const c = Engine.connect() ?> { Ok(c) => c, Err(e) => throw NotDone { why: "the engine can not be reached: ${e.message}" } }
-  return pipe_on(c, u) ?> { Ok(s) => s, Err(e) => { c.close(); throw e } }
+/// What the caller gets of one event of theirs.
+fn told_of(type: String, e: Json, seconds: Float): ToCaller? = type ?> {
+  "session.input_transcript.delta" => Some(Heard { text: text_at(e, "delta").or(""), start_ms: e.get("start_ms"), end_ms: e.get("end_ms") })
+  "session.output_transcript.delta" => Some(Spoken { text: text_at(e, "delta").or(""), start_ms: e.get("start_ms"), end_ms: e.get("end_ms") })
+  "session.delegation.created" => Some(Asks { id: text_at(e, "delegation.id").or("") })
+  "session.commentary.appended" | "session.thinking.appended" | "session.instructions.appended" => Some(Told { id: text_at(e, "client_event_id").or("") })
+  "session.usage.updated" => Some(Used { seconds, context: e.dig("context_window.usage_ratio") })
+  // Theirs may end a phrase and not the session, which says so.
+  "error" => Some(note_of(e.get("error").or(null)))
+  "info" => Some(note_of(e))
+  _ => None
 }
-fn pipe_on(c: Connection, u: Url): Socket throws Refusal {
-  if u.tls { c.secure(u.host.replace("[", "").replace("]", "")) ?> { Ok(_) => {}, Err(e) => throw NotDone { why: "the engine can not be reached: ${e.message}" } } }
-  return ask_socket(c, u, [], MESSAGE_MOST, SOON) ?> {
-    Ok(Ready { s }) => s
-    Ok(Closed { status }) => throw NotDone { why: "the engine gives no stream: HTTP ${status}" }
-    Err(e) => throw NotDone { why: "the engine gives no stream: ${e.message}" }
-  }
+fn note_of(what: Json): ToCaller = Note { code: text_at(what, "code").or(text_at(what, "type").or("error")), message: their_words(what) }
+/// Not many of them.
+fn their_words(what: Json): String = text_at(what, "message").or("").chars().take(300).join("")
+/// What an error of theirs means, by its code, its type and the status it came with.
+fn refusal_of(status: Int?, error: Json): TalkError = TalkError { why: meant(status, error) }
+fn meant(status: Int?, error: Json): String {
+  const code = text_at(error, "code").or("")
+  const type = text_at(error, "type").or("")
+  const s = status.or(0)
+  const kind = if ["insufficient_quota", "credit_balance_exhausted"].contains(code) || type == "insufficient_quota" { "quota_exceeded" }
+  else if code == "model_not_found" { "model_not_found" }
+  else if ["invalid_api_key", "account_deactivated"].contains(code) || type == "authentication_error" || s == 401 { "auth_expired" }
+  else if type == "permission_error" || s == 403 { "permission_denied" }
+  else if s == 404 { "model_not_found" }
+  else if type == "rate_limit_error" || s == 429 { "rate_limited" }
+  else if type == "server_error" || s >= 500 { "upstream_transient" }
+  else if type == "invalid_request_error" { "invalid_input" }
+  else { "upstream_status" }
+  const said = their_words(error)
+  return "provider/${kind}: ${if said == "" && status != None { "HTTP ${s}" } else { said }}"
 }
 
 // ── what there is to talk with
@@ -358,49 +284,37 @@ export fn talk_options(
   models: TalkModel[],
   voice: String,
   voices: TalkVoice[],
-} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+} metadata { internal: true } {
   const chosen = model.filter(m => talkers().any(t => t.id == m)).or(TALKER)
-  // Who asks may have typed the key a moment ago.
-  forget_resolved()
-  const l = key_to_talk() ?> {
-    Ok(a) => can_talk(a, chosen)
-    Err(e) if e.message.starts_with("handler error: provider/not_configured") => { state: NoKey }
-    Err(e) => throw e
-  }
-  return { name: "OpenAI", state: l.state, detail: l.detail, key_name: Some(KEY_NAME), model: chosen, models: talkers(), voice: VOICE, voices: voices() }
+  const l = can_talk(chosen)
+  return { name: "OpenAI", state: l.state, detail: l.detail, key_name: Some("OPENAI_API_KEY"), model: chosen, models: talkers(), voice: VOICE, voices: voices() }
 }
 type KeyState = { state: TalkState, detail: String? }
 /// Whether the key has the model.
-fn can_talk(a: Access, model: String): KeyState {
-  const url = sibling(a.url, ENDPOINTS, "models/${model}") ?> { Some(u) => u, None => { return { state: NoModel } } }
-  const said = ask({ method: "GET", url, headers: [bearer(a.secret)], body: "" }, 8000) ?> { Ok(s) => s, Err(e) => { return { state: Unknown, detail: Some(their_words(e.message, a.secret)) } } }
-  if is_good(said.head) { return { state: Ready } }
-  const state = said.head.status ?> { 401 => KeyRefused, 403 | 404 => NoModel, _ => Unknown }
-  return { state, detail: json_of(said.body).then(b => dig_text(b, "error.message")).map(m => their_words(m, a.secret)) }
+fn can_talk(model: String): { state: TalkState, detail: String? } {
+  const said = provider-base::send({ provider: PROVIDER, route: "models/${model}", own: own(), timeout_ms: 8000 }) ?> { Ok(Some(s)) => s, Ok(None) => { return { state: NoKey } }, Err(e) => { return { state: Unknown, detail: Some(e.message) } } }
+  if said.status == 200 { return { state: Ready } }
+  return { state: said.status ?> { 401 => KeyRefused, 403 | 404 => NoModel, _ => Unknown }, detail: said.json.then(j => j.get("error")).map(their_words).filter(w => w != "") }
 }
 
 fn asks_for(rate: Int, history: TalkMessage[]): SessionAsk = { voice: Some("cedar"), instructions: "Be brief.", history, rate }
 test "a talk starts as their reference says" {
   const s = session_of(asks_for(16000, [{ role: Developer, text: "a" }, { role: Assistant, text: "b" }, { role: User, text: "  " }]))
-  expect s.model == "gpt-live-1.2" && dig_text(s.start, "audio.output.voice") == Some("cedar")
+  expect s.model == "gpt-live-1.2" && text_at(s.start, "audio.output.voice") == Some("cedar")
   const input: Json = [{ type: "message", role: "developer", content: [{ type: "input_text", text: "a" }] }, { type: "message", role: "assistant", content: [{ type: "output_text", text: "b" }] }]
   expect s.start.get("input") == Some(input) && s.start.get("store") == Some(false)
-  expect session_of(asks_for(44100, [])) throws NotDone
-  expect session_of({ ..asks_for(24000, []), voice: Some("a b") }) throws NotDone
+  expect session_of(asks_for(44100, [])) throws TalkError
+  expect session_of({ ..asks_for(24000, []), voice: Some("a b") }) throws TalkError
 }
-fn why_of_talk(e: TalkError): String = e ?> { TalkError { why } => why }
-test "a refusal keeps its meaning and not the key" {
-  expect why_of_talk(refusal_of(Some(401), { code: "invalid_api_key", type: "invalid_request_error", message: "Incorrect API key provided: test-key." }, "test-key")) == "provider/auth_expired: Incorrect API key provided: [key]."
-  expect why_of_talk(refusal_of(Some(403), null, "k")) == "provider/permission_denied: HTTP 403"
-  expect why_of_talk(refusal_of(Some(429), { type: "insufficient_quota" }, "k")).starts_with("provider/quota_exceeded")
-  expect why_of_talk(refusal_of(None, { type: "invalid_request_error", code: "model_not_found", message: "No access" }, "k")) == "provider/model_not_found: No access"
+test "a refusal keeps its meaning" {
+  expect meant(Some(401), { code: "invalid_api_key", type: "invalid_request_error", message: "Incorrect API key." }) == "provider/auth_expired: Incorrect API key."
+  expect meant(Some(403), null).ends_with("provider/permission_denied: HTTP 403")
+  expect meant(Some(429), { type: "insufficient_quota" }).contains("provider/quota_exceeded")
+  expect meant(None, { type: "invalid_request_error", code: "model_not_found", message: "No access" }).ends_with("provider/model_not_found: No access")
 }
 test "what the caller says and what they say" {
-  const t = json_of(said_by_caller("{\"type\":\"tell\",\"id\":\"1\",\"how\":\"answer\",\"for\":\"d1\",\"text\":\"Noon.\"}"))?
-  expect dig_text(t, "type") == Some("session.commentary.append") && dig_text(t, "delegation_id") == Some("d1") && dig_text(t, "content") == Some("Noon.")
-  expect said_by_caller("{\"type\":\"shout\"}") throws TalkError
-  expect heard_from({ type: "session.output_audio.delta", delta: "AAE=" }, "k") == Sound { data: [0, 1].map(b => u8(b)).bytes() }
-  expect heard_from({ type: "error", error: { code: "x", message: "no k" } }, "k") == Event { j: { type: "note", code: "x", message: "no [key]" } }
-  expect heard_from({ type: "session.closed" }, "k") == Closed { reason: "remote_hangup" }
-  expect text(sessions_of(url_of("https://gw.example/openai/v1/responses?v=1")?)?) == "https://gw.example/openai/v1/live/sessions"
+  const t = said_by_caller("tell", Some("1"), Some("answer"), Some("d1"), "Noon.")
+  expect text_at(t, "type") == Some("session.commentary.append") && text_at(t, "delegation_id") == Some("d1") && text_at(t, "content") == Some("Noon.")
+  expect said_by_caller("shout", None, None, None, "") throws TalkError
+  expect told_of("error", { error: { code: "x", message: "no" } }, 0.0) == Some(Note { code: "x", message: "no" })
 }

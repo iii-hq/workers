@@ -1,0 +1,172 @@
+// The other way to ask: OpenAI's Responses. The conversation goes as items, and the answer comes as events with names.
+
+// ── what is sent
+
+fn message_item(role: String, parts: Json[]): Json = { role, content: parts }
+fn said_part(text: String): Json = { type: "input_text", text }
+fn shown_part(url: String): Json = { type: "input_image", image_url: url }
+fn items_of(all: Message[], prompt: String, how: Dialect): Json[] {
+  let out: Json[] = if prompt == "" { [] } else { [message_item("system", [said_part(prompt)])] }
+  for t in turns_of(all, how) {
+    t ?> {
+      Asks { content } => {
+        const text = texts(content, how)
+        const urls = pictures_in(content, how)
+        // A message has to have something in it.
+        out.push(message_item("user", (if text == "" && !urls.is_empty() { [] } else { [said_part(text)] }).concat(urls.map(shown_part))))
+      }
+      Answers { content, given } => {
+        const text = texts(content, how)
+        if text != "" { out.push(message_item("assistant", [{ type: "output_text", text }])) }
+        for b in content { b ?> { Calls { id, function_id, arguments } => { out.push({ type: "function_call", call_id: id, name: outside(function_id), arguments: arguments.text() }) }, _ => {} } }
+        for g in given { out.push({ type: "function_call_output", call_id: g.id, output: g.text }) }
+        shown(given, said_part, shown_part) ?> { Some(parts) => { out.push(message_item("user", parts)) }, None => {} }
+      }
+    }
+  }
+  return out
+}
+/// The system prompt in its sections, each a message of its own, with a mark where other conversations have the same up to
+/// there: the cache is only looked up at the end of a message. Three marks at most, which leaves one for the conversation.
+fn marked_sections(all: Section[]): Json[] {
+  let marks = 0
+  let out: Json[] = []
+  for s in all {
+    if s.text == "" { continue }
+    const marked = s.cache_boundary.or(false) && marks < 3
+    if marked { marks += 1 }
+    const part: Json = { type: "input_text", text: s.text, prompt_cache_breakpoint: if marked { Some({ mode: "explicit" }) } else { None } }
+    out.push(message_item("developer", [part]))
+  }
+  return out
+}
+type Named = { type: String, name: String, description: String, parameters: Json, strict: Bool }
+/// The functions take ordinary JSON Schema, with arguments that can be left out, which `strict` forbids.
+fn named_tools(all: Callable[]): Named[]? = tools_of(all).map(ts => ts.map(t => Named { ..t.function, type: "function", strict: false }))
+/// The same conversation for Responses, for who counts its tokens: `input`, `tools` and `text` of a request.
+export fn prompt_items(messages: Message[], system_prompt: String?, tools: Callable[] = [], response_format: ReplyAs?): { input: Json, tools: Named[]?, text: Json? } execution { unobservable } throws Refusal {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  let a = answering("", "", [])
+  return { input: items_of(messages, system_prompt.or(""), {}), tools: named_tools(tools), text: text_format(response_format, Schema, mut a) }
+}
+/// What is under the name of the schema in a chat completion stands beside the type here.
+fn text_format(as: ReplyAs?, mode: JsonMode, mut a: Answering): Json? = format_of(as, mode, mut a).map(f => ({ format: f.get("json_schema").or({}).over(without(f, "json_schema")) }))
+fn items_body(r: ChatRequest, d: Dialect, most: Int?, mut a: Answering): Map<String, Json> {
+  const sections = r.system_sections.filter(_ => d.marks_cache).or([])
+  let body: Map<String, Json> = map()
+  body.set("input", if sections.is_empty() { items_of(r.messages, r.system_prompt.or(""), d) } else { marked_sections(sections).concat(items_of(r.messages, "", d)) })
+  // It keeps no copy.
+  body.set("store", false)
+  most ?> { Some(n) => { body.set("max_output_tokens", n) }, None => {} }
+  named_tools(r.tools.or([])) ?> { Some(t) => { body.set("tools", t) }, None => {} }
+  text_format(r.response_format, d.json, mut a) ?> { Some(f) => { body.set("text", f) }, None => {} }
+  return body
+}
+
+// ── what comes back
+
+fn is_event(chunk: Json): Bool = dig_text(chunk, "type").map(t => t == "error" || t.starts_with("response.")).or(false)
+/// What an event changes, and what the router hears of it.
+fn on_event(mut a: Answering, e: Json, d: Dialect): Frame[] {
+  a.in_events = true
+  const r = e.get("response").or(null)
+  note_tier(mut a, r.get("service_tier"))
+  const used = count_usage(mut a, r.get("usage"))
+  return dig_text(e, "type").or("") ?> {
+    "response.output_text.delta" => dig_text(e, "delta").map(t => write_part(mut a, IsText, t)).or([])
+    "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => dig_text(e, "delta").map(t => write_part(mut a, IsThought, t)).or([])
+    "response.output_item.added" => on_item(mut a, e, e.get("item").or(null))
+    "response.function_call_arguments.delta" => on_arguments(mut a, e)
+    "response.output_item.done" => on_item_done(mut a, e, e.get("item").or(null))
+    // What it searched with and what it cites has no place of its own in an answer.
+    "response.custom_tool_call_input.done" => noted(mut a, "tools used: ", dig_text(e, "name").map(inside))
+    "response.output_text.annotation.added" => noted(mut a, "citations: ", dig_text(e, "annotation.url"))
+    "response.completed" => used.concat(ended_as(mut a, if calls_in(a) == 0 { End } else { FunctionCall }, None))
+    "response.incomplete" => {
+      const why = dig_text(r, "incomplete_details.reason").or("incomplete")
+      const message = "${a.provider} response incomplete: ${why}"
+      if why == "max_output_tokens" { used.concat(ended_as(mut a, Length, Some(why))) } else { [broke(a, kind_of_error(None, message, d), message)] }
+    }
+    "error" | "response.failed" => {
+      const error = [r.get("error"), e.get("error")].compact().find(x => x != null).or(e)
+      const why = dig_text(error, "message").or(error.string().or("${a.provider} response failed"))
+      [broke(a, kind_of_error(None, in_error(error), d), why)]
+    }
+    _ => used
+  }
+}
+fn in_error(error: Json): String {
+  const j: Json = { error }
+  return j.text()
+}
+fn ended_as(mut a: Answering, stop: Stop, native: String?): Frame[] {
+  a.finished = true
+  a.stop = stop
+  a.native_stop = native
+  return close_part(mut a).concat([Stopped { stop_reason: stop }, Done { message: said(a) }])
+}
+fn calls_in(a: Answering): Int = a.parts.count(p => p.kind == IsCall)
+/// Which call an event is about: this one when it does not say.
+fn call_index(e: Json, otherwise: Int): Int? = Some(dig_count(e, "output_index").or(otherwise)).filter(i => i < MOST_CALLS)
+/// A call starts here, and nothing else does.
+fn on_item(mut a: Answering, e: Json, item: Json): Frame[] {
+  const index = call_index(e, calls_in(a)).filter(_ => item.get("type") == Some("function_call")) ?> { Some(i) => i, None => { return [] } }
+  const id = ["call_id", "id"].map(f => dig_text(item, f)).compact().first()
+  return open_part(mut a, IsCall, index, id, dig_text(item, "name"))
+}
+fn on_arguments(mut a: Answering, e: Json): Frame[] {
+  const delta = dig_text(e, "delta") ?> { Some(d) => d, None => { return [] } }
+  const index = call_index(e, max(calls_in(a) - 1, 0)) ?> { Some(i) => i, None => { return [] } }
+  return write_call(mut a, index, None, None, Some(delta))
+}
+/// What stands in an item that is done counts more than what came of it in pieces.
+fn on_item_done(mut a: Answering, e: Json, item: Json): Frame[] {
+  const kind = if item.get("type") == Some("message") { IsText } else if item.get("type") == Some("function_call") { IsCall } else { return [] }
+  const whole = if kind == IsCall { dig_text(item, "arguments").or("") } else { item.get("content").or(null).items().map(p => dig_text(p, "text")).compact().join("") }
+  const index = dig_count(e, "output_index")
+  const at = a.parts.indexed().filter(p => p.value.kind == kind && (kind == IsText || index == None || index == Some(p.value.index))).last().map(p => p.index) ?> { Some(i) => i, None => { return [] } }
+  if whole != "" { a.parts[at].pieces = [whole] }
+  return if a.open == Some(at) { close_part(mut a) } else { [] }
+}
+/// Goes with the warnings, in one line for each `label`.
+fn noted(mut a: Answering, label: String, what: String?): Frame[] {
+  const w = what ?> { Some(w) => w, None => { return [] } }
+  a.warnings.find_index(w => w.starts_with(label)) ?> { Some(i) => { a.warnings[i] = "${a.warnings[i]}, ${w}" }, None => { a.warnings.push("${label}${w}") } }
+  return []
+}
+
+fn heard(events: Json[]): { frames: String[], a: Answering } {
+  let a = answering("p", "m", [])
+  let frames: String[] = []
+  for e in events { for f in on_data(mut a, e.text(), {}) { const j: Json = f; frames.push(dig_text(j, "type").or("")) } }
+  return { frames, a }
+}
+test "thinking, a search, a text that cites, a call, and the end" {
+  const h = heard([
+    { type: "response.reasoning_summary_text.delta", delta: "hm" },
+    { type: "response.custom_tool_call_input.done", name: "x_search" },
+    { type: "response.output_text.delta", delta: "Wor" },
+    { type: "response.output_text.annotation.added", annotation: { url: "https://x.com/1" } },
+    { type: "response.custom_tool_call_input.done", name: "web_search" },
+    { type: "response.output_item.done", item: { type: "message", content: [{ type: "output_text", text: "World" }] } },
+    { type: "response.output_item.added", output_index: 2, item: { type: "function_call", call_id: "c", name: "state__get" } },
+    { type: "response.function_call_arguments.delta", output_index: 2, delta: "{}" },
+    { type: "response.completed", response: { usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 6 }, output_tokens: 4, output_tokens_details: { reasoning_tokens: 2 } } } },
+  ])
+  expect h.frames == ["thinking_start", "thinking_delta", "thinking_end", "text_start", "text_delta", "text_end", "functioncall_start", "functioncall_delta", "usage", "functioncall_end", "stop", "done"]
+  expect h.a.warnings == ["tools used: x_search, web_search", "citations: https://x.com/1"]
+  expect content(h.a) == [Thought { text: "hm" }, Words { text: "World" }, Calls { id: "c", function_id: "state::get", arguments: {} }]
+  expect h.a.usage == Some(Usage { input: Some(4), cache_read: Some(6), output: Some(4), reasoning: Some(2) }) && h.a.stop == FunctionCall
+}
+test "what is cut by the budget is an answer, and by anything else is none" {
+  expect heard([{ type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }]).a.stop == Length
+  expect heard([{ type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } }]).frames == ["error"]
+  expect cut_short(heard([{ type: "response.output_text.delta", delta: "Hi" }]).a, "")?.contains("reason=no_completion")
+  const lost = heard([{ type: "error", message: "failed", response: { usage: { input_tokens: 3 } } }])
+  expect lost.frames == ["error"] && lost.a.usage.then(u => u.input) == Some(3)
+}
+test "calls and results are items, and a prompt in sections is marked" {
+  expect items_of(talk_of([calls_it("c"), user_row("go")]), "be nice", {}).map(i => dig_text(i, "type").or(dig_text(i, "role").or(""))) == ["system", "function_call", "function_call_output", "user"]
+  const s = ["a", "", "b", "c", "d"].map(text => Section { text, cache_boundary: Some(true) })
+  expect marked_sections(s).map(i => i.get("content")?.at(0)?.get("prompt_cache_breakpoint") != None) == [true, true, true, false]
+}

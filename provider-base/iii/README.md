@@ -3,11 +3,14 @@
 What the model providers share, as a worker that they call. A provider says what is its own in a `Dialect` and hands over the
 writer of the router. One call answers a chat, and no token passes through the provider.
 
-- `chat`, `stop`: a chat in chat completions, streamed to the router's `writer_ref`
+- `chat`, `stop`: a chat in Chat Completions or in Responses, as the end of the address says, streamed to the router's `writer_ref`
 - `join`, `on_ready`: registers a provider with `llm-router`, again each time that the router starts
 - `look`, `offer`: what a service lists as its models, and the list that the router gets
 - `send`, `ask`: one request to the service, with the provider's key and address
-- `prompt`: the messages and tools as the service gets them, to count them
+- `prompt`, `prompt_items`: the messages and tools as Chat Completions and Responses get them, to count them
+- `vectors`: texts as vectors, on the `embeddings` route
+- `live`: a WebSocket beside the address, with the provider's key
+- `refuse`, `on_refused`: a chat that a provider ends itself, and the event of each one that a service refused
 - `place_of`: where the router's configuration says that the provider is
 
 All requests go through `http-client`.

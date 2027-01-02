@@ -1,68 +1,58 @@
-// xAI: Grok, in chats, and with searches of its own on the Responses route.
+// xAI behind the router: Grok, in chats, and with searches of its own. `provider-base` speaks with it; what is xAI's own is here.
 
-/// Every machine, unless the environment names some: `api.x.ai:443, gateway.example.com:443`. Where a call goes the
-/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_XAI_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_XAI_HOSTS", "*")
+import { chat, join, stop, ChatRequest, Access, Callable, Declaration, Dialect, Known, Level } from provider-base
 
+/// Its name with the router, in `provider::xai::..` and in the router's configuration.
 const PROVIDER = "xai"
-const API = "https://api.x.ai/v1/chat/completions"
-const KEY_NAME = "XAI_API_KEY"
-fn own_key(): String? = env("XAI_API_KEY")
-const MOST_TOKENS = 8192
+fn own(): Access = { url: "https://api.x.ai/v1/chat/completions", key: env("XAI_API_KEY").or(""), max_tokens: 8192 }
 
-fn ways(): Ways = {
-  thinks_in: ["reasoning_content"],
-  text_first: false,
-  order: OneOfEach,
-  most_calls: 256,
-  filters_as: Some("xai"),
-  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
-  missed_in: [],
-  written_in: [],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens", "output_tokens_details.reasoning_tokens"],
-  wants_something: false,
-  ping_every: 2000,
-  waits_for_ever: false,
-  remembers: true,
-  looks_first: true,
-  secret_stands: true,
+fn start() {
+  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
 }
-fn headers_for(a: Access): Header[] = [bearer(a.secret), AS_JSON]
-fn own_event(mut a: Answering, e: Json): Frame[]? = dig_text(e, "type").filter(t => t == "error" || t.starts_with("response.")).map(t => on_search_event(mut a, t, e))
-fn limit_reached(model: String, status: Int, body: String): Frame? = None
-/// Its fast and its standard traffic have one limit, so a 429 is not tried again.
-fn other_try(mut q: Ask, status: Int, body: String): Bool = without_priority(mut q, status, body)
-
-fn declaration(): Declaration = {
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
   id: PROVIDER,
   display_name: "xAI",
-  credential_env_var: KEY_NAME,
-  defaults: { api_url: API, max_tokens: MOST_TOKENS },
-  supports_model_listing: true,
+  credential_env_var: "XAI_API_KEY",
+  defaults: { api_url: own().url, max_tokens: 8192 },
   default_models: ["grok-4.3"],
-  default_thinking_level: Some(Minimal),
+  default_thinking_level: Minimal,
   worker_id: "provider-xai",
   icon_svg: embed("icon.svg"),
-  token: token(),
-}
-fn start() {
-  spawn declare_and_list()
-}
+} })
 
-// ── how it goes wrong
+/// Stream an xAI chat completion to `writer_ref`.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "chat_completions", kind: "text", transport: "inline" }, { route: "chat_completions", kind: "image", transport: "inline" }, { route: "responses", kind: "text", transport: "inline" }] } {
+  if searches(request.tools.or([])) { return with_searches(request) }
+  let warnings: String[] = []
+  const reasoning_effort = effort_or_warning(request, mut warnings)
+  // The same conversation goes to the same machine, where its start is in the cache.
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { most_in: "max_completion_tokens", session_header: "x-grok-conv-id" } })
+}
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
 
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  "insufficient_quota" => Some(Permanent)
-  "invalid_api_key" | "account_deactivated" => Some(AuthExpired)
-  _ => None
+// ── searches: the tools that xAI runs itself. They are on the Responses route only, and functions of the caller stay in chats, so
+// a call that has some does not come here.
+
+/// A tool that xAI runs.
+enum ToolSource { XSearch "x_search", WebSearch "web_search", CodeInterpreter "code_interpreter", CollectionsSearch "collections_search" }
+
+/// Search options for Grok. Keys live in LLM Router.
+config "xAI Provider" metadata { ui_form: "provider-xai" } {
+  /// Enable xAI Agent Tools (live X / web search via the /v1/responses API). Off = the provider is a plain Chat Completions inference wrapper.
+  tools_enabled: Bool = false,
+  /// Server-side tools offered when enabled.
+  tool_sources: ToolSource[] = [XSearch, WebSearch],
 }
-fn type_means(type: String): ErrorKind? = type ?> {
-  "authentication_error" | "permission_error" => Some(AuthExpired)
-  "rate_limit_error" => Some(RateLimited)
-  "server_error" => Some(Transient)
-  _ => None
+fn searches(tools: Callable[]): Bool = config.tools_enabled && !config.tool_sources.is_empty() && tools.is_empty()
+fn tool_name(t: ToolSource): String = t ?> { XSearch => "x_search", WebSearch => "web_search", CodeInterpreter => "code_interpreter", CollectionsSearch => "collections_search" }
+
+fn with_searches(r: ChatRequest): { ok: Bool } {
+  const fast = r.provider_options.then(o => o.get("speed")) == Some("fast")
+  const left_out = [{ it: "response_format is", was: r.response_format != None }, { it: "thinking_level is", was: r.thinking_level != None }, { it: "speed \"fast\" is", was: fast }]
+  const warnings = left_out.filter(l => l.was).map(l => "${l.it} not applied on the xAI Agent Tools path")
+  const tools = config.tool_sources.map(t => ({ type: tool_name(t) }))
+  return chat({ provider: PROVIDER, request: { ..r, response_format: None, provider_options: None }, own: own(), warnings, more: { tools }, dialect: Dialect { speaks: Responses, cache_key_in: "prompt_cache_key" } })
 }
-fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, _ => None, TOO_LONG.concat(["maximum prompt length", "prompt is too long"]))
