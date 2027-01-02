@@ -67,6 +67,18 @@
 - **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
   when you go on writing here what you began in the iii app. Before, they moved to the front, and
   so did those of a queued message when you opened it to edit it.
+- **Without a connection the console can still be read.** A note says that it is reconnecting, in
+  place of the card that covered the whole page. What you write stays in the message box, and
+  nothing goes out by itself. A click that needs the engine fails at once instead of being done
+  minutes later, and a chat's name and model can't be changed. Tabs and splits are saved once the
+  connection is back.
+- **A break in the connection no longer reloads the console.** After a network change or a sleeping
+  laptop the page stays, with what was written, the open dialog and the place in the chat, and
+  reads again what it may have missed; workers' pages open anew after a break of a second or more.
+  It reloads as before when the engine or the ADE was started anew, on a saved engine, and when
+  something is unsaved, so the browser asks.
+  A draft that another device sent meanwhile leaves the message box, and what was written on both
+  is joined.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

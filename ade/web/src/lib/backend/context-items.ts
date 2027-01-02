@@ -12,6 +12,7 @@
  * visible (pull request states; the engine caches each for 120 s).
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 export const CONTEXT_ITEMS_FUNCTION_ID = 'harness::context-items'
@@ -366,6 +367,7 @@ export function useContextItems(
         if (cancelled) return
         const localFnId = `ade::context-items-turn::${instanceId}`
         off.push(client.on(localFnId, () => refreshRef.current()))
+        off.push(onEngineReturned(() => refreshRef.current()))
         off.push(
           client.observe(
             {

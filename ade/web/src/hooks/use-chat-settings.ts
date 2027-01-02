@@ -24,6 +24,7 @@ import {
   type ClaudeAutoCompact,
   parseClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type ClaudeCodeSettings,
@@ -41,14 +42,22 @@ let active = false
 let off: (() => void)[] = []
 const listeners = new Set<() => void>()
 
+/** Counts every change, so that a read knows when it is overtaken. */
+let revision = 0
+
 function set(settings: ChatSettings | null): void {
+  revision++
   state = { settings }
   for (const listener of listeners) listener()
 }
 
 async function read(): Promise<void> {
+  const before = revision
   try {
-    set(await getChatSettings())
+    const settings = await getChatSettings()
+    if (before === revision) set(settings)
+    // A change that was taken back counts too: what holds now is asked again.
+    else if (active) await read()
   } catch {
     // keep the last answer
   }
@@ -63,6 +72,7 @@ function start(): void {
       const client = await getIiiClient()
       if (!active) return
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
+      off.push(onEngineReturned(() => void read()))
       off.push(
         client.on(localFnId, (payload: unknown) => {
           const settings = (payload as { settings?: unknown } | null)?.settings
@@ -148,9 +158,12 @@ async function setClaudeCode(
       if (state.settings && was !== undefined) {
         set(withClaudeCode(state.settings, key, was))
       }
+      const before = revision
       void getChatSettings().then(
         (settings) => {
-          if (latest()) set(settings)
+          if (!latest()) return
+          if (before === revision) set(settings)
+          else void read()
         },
         () => {
           // keep the rolled-back value

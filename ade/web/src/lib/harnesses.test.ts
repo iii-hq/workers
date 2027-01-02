@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { engineReturned } from './engine-return'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_CATALOG,
@@ -281,6 +282,14 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     mocks.call.mockRejectedValueOnce(new Error('timeout'))
     await refreshHarnessCatalog()
     expect(getHarnessCatalog().harnesses).toHaveLength(5)
+  })
+
+  it('reads again after a break, also when the first read lost its answer', async () => {
+    mocks.call.mockRejectedValueOnce(new Error('lost'))
+    await refreshHarnessCatalog()
+    mocks.call.mockResolvedValueOnce({ ...LIST, default: 'beta' })
+    engineReturned()
+    await vi.waitFor(() => expect(getHarnessCatalog().default).toBe('beta'))
   })
 
   it('shares the read in flight, or with `fresh` reads again after it', async () => {

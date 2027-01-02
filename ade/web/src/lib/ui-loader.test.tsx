@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { act, useEffect } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as decisionHost from '@/components/chat/decision/host'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { PageHeader } from '@/components/ui/PageChrome'
+import { ExtPage } from '@/pages/Ext'
 import type {
   ConfigFormProps,
   ConsoleApi,
@@ -17,9 +20,12 @@ import {
   onComposerInsert,
   registerComposer,
 } from './composer-insert'
+import { engineReturned } from './engine-return'
 import type { EngineConnectionInfo, IiiClient } from './iii-client'
+import { getPageCommands } from './page-commands'
 import {
   getPanelContext,
+  requestPanelOpen,
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
@@ -846,6 +852,278 @@ describe('injectable UI script updates', () => {
     expect(warn).not.toHaveBeenCalled()
 
     harness.stop()
+  })
+
+  it('sets a script up anew after a break, without loading it again', async () => {
+    const teardown = vi.fn()
+    let visit = 0
+    const importModule = vi.fn(async () => ({
+      default(host: Parameters<SetupFn>[0]) {
+        const label = `visit ${++visit}`
+        host.pages.register({ id: 'voice', title: 'Voice', render: () => null })
+        host.pages.register({
+          id: 'ide',
+          title: 'IDE',
+          render: function Editor({ panelContext, setPanelContextPending }) {
+            useEffect(() => {
+              if (panelContext)
+                setPanelContextPending?.(panelContext, label === 'visit 1')
+            }, [panelContext, setPanelContextPending])
+            return null
+          },
+        })
+        host.pages.register({ id: 'other', title: 'Other', render: () => null })
+        host.configForms.register('llm-router', () => <p>{label}</p>)
+        return () => teardown(label)
+      },
+    }))
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 1'))
+
+    // A blink leaves the page and what was typed into it alone.
+    engineReturned(true)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(renderCurrentForm()).toContain('visit 1')
+
+    // What a page was opened with it has done: "start dictation", "new tab".
+    requestPanelOpen({ pageId: 'voice', context: { dictate: true } })
+    const file = requestPanelOpen({
+      pageId: 'ide',
+      context: { type: 'file', path: '/a' },
+    })
+    const other = requestPanelOpen({ pageId: 'other' })
+    const showPages = async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+      const root = createRoot(document.createElement('div'))
+      await act(async () =>
+        root.render(
+          <>
+            <ExtPage pageId="voice" />
+            <ExtPage pageId="ide" />
+          </>,
+        ),
+      )
+      await act(async () => root.unmount())
+      vi.unstubAllGlobals()
+    }
+    await showPages()
+    engineReturned()
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 2'))
+    expect(getPanelContext('voice')).toBeUndefined()
+    expect(getPanelContext('ide')).toBe(file)
+    expect(getPanelContext('other')).toBe(other)
+    expect(importModule).toHaveBeenCalledOnce()
+    expect(teardown).toHaveBeenCalledExactlyOnceWith('visit 1')
+    await showPages()
+    engineReturned()
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 3'))
+    expect(getPanelContext('ide')).toBeUndefined()
+
+    harness.stop()
+    engineReturned()
+    await Promise.resolve()
+    expect(visit).toBe(3)
+  })
+
+  it('takes no page away that somebody began to write in meanwhile', async () => {
+    vi.useFakeTimers()
+    const unsaved = (event: Event) => event.preventDefault()
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let slow = deferred<void>()
+      slow.resolve()
+      let ownWorker = slow
+      let visits = 0
+      const scripts: Record<string, SetupFn> = {
+        // Asks its worker first, which is slow right after a break.
+        'a/slow.js': async () => slow.promise,
+        'b/ide.js': (host) => {
+          const label = `visit ${++visits}`
+          host.configForms.register('llm-router', () => <p>{label}</p>)
+        },
+        'c/late.js': async (host) => {
+          await ownWorker.promise
+          host.pages.register({ id: 'late', title: 'Late', render: () => null })
+        },
+      }
+      const harness = createHarness({
+        importModule: vi.fn(async (url: string) => ({
+          default: Object.entries(scripts).find(([path]) =>
+            url.includes(path),
+          )?.[1] as SetupFn,
+        })),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: Object.keys(scripts).map((path) => ({
+          path,
+          kind: 'script' as const,
+          hash: 'one',
+        })),
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 1')
+      const late = getExtPage('late')
+
+      slow = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      // The page is in use again while the first worker is waited for.
+      window.addEventListener('beforeunload', unsaved)
+      slow.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(renderCurrentForm()).toContain('visit 1')
+      expect(getExtPage('late')).toBe(late)
+
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(renderCurrentForm()).toContain('visit 2')
+      const second = getExtPage('late')
+      expect(second).not.toBe(late)
+
+      // The same while the page's own worker is waited for.
+      ownWorker = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 3')
+      window.addEventListener('beforeunload', unsaved)
+      ownWorker.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('late')).toBe(second)
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('late')).not.toBe(second)
+      harness.stop()
+    } finally {
+      window.removeEventListener('beforeunload', unsaved)
+      vi.useRealTimers()
+    }
+  })
+
+  it('puts the pages of one script on screen together, or none of them', async () => {
+    vi.useFakeTimers()
+    const unsaved = (event: Event) => event.preventDefault()
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let between = deferred<void>()
+      between.resolve()
+      const page = (id: string) => ({ id, title: id, render: () => null })
+      const ended = vi.fn()
+      const commands = () =>
+        getPageCommands().filter(({ pageId }) => pageId === 'one')
+      const harness = createHarness({
+        importModule: vi.fn(async () => ({
+          async default(host: Parameters<SetupFn>[0]) {
+            host.pages.register(page('one'))
+            host.commands.register('one', [
+              { id: 'open', title: 'Open one', run: () => {} },
+            ])
+            await between.promise
+            host.pages.register(page('two'))
+            const off = host.pages.register(page('never'))
+            off()
+            return ended
+          },
+        })),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'a/two.js', kind: 'script', hash: 'one' }],
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      const shown = () => [getExtPage('one'), getExtPage('two')]
+      const [one, two] = shown()
+      expect(one && two).toBeTruthy()
+
+      between = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      // The first of them is not on screen before the second one.
+      expect(shown()).toEqual([one, two])
+      // Somebody writes in the second one while its worker is waited for.
+      window.addEventListener('beforeunload', unsaved)
+      between.resolve()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('one')).toBe(one)
+      expect(getExtPage('two')).toBe(two)
+      expect(commands()).toHaveLength(1)
+
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(getExtPage('one')).not.toBe(one)
+      expect(getExtPage('two')).not.toBe(two)
+      expect(getExtPage('never')).toBeUndefined()
+      expect(commands()).toHaveLength(1)
+
+      // The loader stops while it is set up once more.
+      between = deferred<void>()
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      ended.mockClear()
+      harness.stop()
+      between.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(shown()).toEqual([undefined, undefined])
+      expect(commands()).toEqual([])
+      // The one on screen, and the one that came too late.
+      expect(ended).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener('beforeunload', unsaved)
+      vi.useRealTimers()
+    }
+  })
+
+  it('tries a setup that failed after a break again, until it works', async () => {
+    vi.useFakeTimers()
+    try {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let visit = 0
+      const harness = createHarness({
+        importModule: vi.fn(async () => ({
+          async default(host: Parameters<SetupFn>[0]) {
+            visit += 1
+            if (visit === 2 || visit === 3) throw new Error('worker is slow')
+            const label = `visit ${visit}`
+            host.configForms.register('llm-router', () => <p>{label}</p>)
+          },
+        })),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'one' }],
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 1')
+
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(visit).toBe(2)
+      expect(renderCurrentForm()).toContain('visit 1')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(visit).toBe(3)
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(visit).toBe(3)
+      // Somebody writes in the page from before: it isn't taken away.
+      const unsaved = (event: Event) => event.preventDefault()
+      window.addEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(visit).toBe(3)
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(renderCurrentForm()).toContain('visit 4')
+      expect(error).toHaveBeenCalledTimes(2)
+
+      // It works again: nothing more to try.
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(visit).toBe(4)
+      harness.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('retains the last good form when a replacement fails', async () => {

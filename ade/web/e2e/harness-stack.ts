@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, watch } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Page } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
 import { test as base, expect } from '@playwright/test'
 import { type ISdk, registerWorker } from 'iii-browser-sdk'
 
@@ -77,6 +77,8 @@ export interface HarnessStack {
 interface FixtureValues {
   scenario: string
   stack: HarnessStack
+  /** Another engine with workers of its own, started when a test asks for it. */
+  secondStack: HarnessStack
 }
 
 function required(name: string): string {
@@ -191,121 +193,124 @@ function armCompletion(
   })
 }
 
-export const test = base.extend<FixtureValues>({
-  scenario: ['', { option: true }],
-  stack: async ({ scenario }, use, testInfo) => {
-    if (!scenario) throw new Error('test.use({ scenario }) is required')
-    const artifactsRoot = path.resolve(
-      process.env.CONSOLE_E2E_ARTIFACTS_DIR ??
-        path.join(testInfo.project.outputDir, '..'),
-    )
-    await mkdir(artifactsRoot, { recursive: true })
-    const controlDir = await mkdtemp(path.join(artifactsRoot, 'runner-'))
-    const readyFile = path.join(controlDir, 'ready.json')
-    const args = [
-      'playground',
-      '--scenario',
-      scenario,
-      '--engine-bin',
-      required('III_BIN'),
-      '--harness-bin',
-      required('HARNESS_BIN'),
-      '--console-bin',
-      required('CONSOLE_BIN'),
-      '--artifacts-dir',
-      artifactsRoot,
-      '--ready-file',
-      readyFile,
-      ...workerArgs(),
-    ]
-    const child = spawn(required('HARNESS_INTEGRATION_BIN'), args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+async function startStack(
+  { scenario }: Pick<FixtureValues, 'scenario'>,
+  use: (stack: HarnessStack) => Promise<void>,
+  testInfo: TestInfo,
+): Promise<void> {
+  if (!scenario) throw new Error('test.use({ scenario }) is required')
+  const artifactsRoot = path.resolve(
+    process.env.CONSOLE_E2E_ARTIFACTS_DIR ??
+      path.join(testInfo.project.outputDir, '..'),
+  )
+  await mkdir(artifactsRoot, { recursive: true })
+  const controlDir = await mkdtemp(path.join(artifactsRoot, 'runner-'))
+  const readyFile = path.join(controlDir, 'ready.json')
+  const args = [
+    'playground',
+    '--scenario',
+    scenario,
+    '--engine-bin',
+    required('III_BIN'),
+    '--harness-bin',
+    required('HARNESS_BIN'),
+    '--console-bin',
+    required('CONSOLE_BIN'),
+    '--artifacts-dir',
+    artifactsRoot,
+    '--ready-file',
+    readyFile,
+    ...workerArgs(),
+  ]
+  const child = spawn(required('HARNESS_INTEGRATION_BIN'), args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const exit = childExit(child)
+  const stdout: Buffer[] = []
+  const stderr: Buffer[] = []
+  child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
+  child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
+
+  let sdk: ISdk | undefined
+  let ready: ReadyManifest | undefined
+  let finalized: Promise<PlaygroundResult> | undefined
+  const attachLogs = async () => {
+    await testInfo.attach('harness-integration.stdout', {
+      body: Buffer.concat(stdout),
+      contentType: 'text/plain',
     })
-    const exit = childExit(child)
-    const stdout: Buffer[] = []
-    const stderr: Buffer[] = []
-    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
-
-    let sdk: ISdk | undefined
-    let ready: ReadyManifest | undefined
-    let finalized: Promise<PlaygroundResult> | undefined
-    const attachLogs = async () => {
-      await testInfo.attach('harness-integration.stdout', {
-        body: Buffer.concat(stdout),
-        contentType: 'text/plain',
-      })
-      await testInfo.attach('harness-integration.stderr', {
-        body: Buffer.concat(stderr),
-        contentType: 'text/plain',
-      })
-    }
-    const finish = (): Promise<PlaygroundResult> => {
-      if (finalized) return finalized
-      finalized = (async () => {
-        if (!ready)
-          throw new Error('playground did not publish a ready manifest')
-        if (sdk) await sdk.shutdown().catch(() => undefined)
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill('SIGTERM')
-        }
-        // Let the runner finish its 30s evidence collection and 15s teardown.
-        const exited = await Promise.race([
-          exit,
-          delay(60_000).then(() => null),
-        ])
-        if (!exited) {
-          child.kill('SIGKILL')
-          await exit
-        }
-        await attachLogs()
-        if (!exited)
-          throw new Error(
-            'harness-integration did not finish shutdown within 60s',
-          )
-        const result = JSON.parse(
-          await readFile(ready.result_path, 'utf8'),
-        ) as PlaygroundResult
-        await testInfo.attach('playground-result', {
-          body: JSON.stringify(result, null, 2),
-          contentType: 'application/json',
-        })
-        return result
-      })()
-      return finalized
-    }
-
-    try {
-      ready = await waitForReady(readyFile, exit)
-      const manifest = ready
-      const connectedSdk = registerWorker(manifest.engine_url)
-      sdk = connectedSdk
-      const stack: HarnessStack = {
-        ready: manifest,
-        consoleUrl: manifest.console_url,
-        send: () =>
-          connectedSdk.call({
-            function_id: 'harness::send',
-            payload: manifest.send,
-          }),
-        invoke: (functionId, payload) =>
-          connectedSdk.call({ function_id: functionId, payload }),
-        waitForTurnCompleted: () => armCompletion(connectedSdk, manifest),
-        finish,
-      }
-      await use(stack)
-    } catch (error) {
+    await testInfo.attach('harness-integration.stderr', {
+      body: Buffer.concat(stderr),
+      contentType: 'text/plain',
+    })
+  }
+  const finish = (): Promise<PlaygroundResult> => {
+    if (finalized) return finalized
+    finalized = (async () => {
+      if (!ready) throw new Error('playground did not publish a ready manifest')
+      if (sdk) await sdk.shutdown().catch(() => undefined)
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGTERM')
       }
-      await exit.catch(() => undefined)
+      // Let the runner finish its 30s evidence collection and 15s teardown.
+      const exited = await Promise.race([exit, delay(60_000).then(() => null)])
+      if (!exited) {
+        child.kill('SIGKILL')
+        await exit
+      }
       await attachLogs()
-      throw error
-    } finally {
-      if (!finalized && ready) await finish().catch(() => undefined)
-      await rm(controlDir, { recursive: true, force: true })
+      if (!exited)
+        throw new Error(
+          'harness-integration did not finish shutdown within 60s',
+        )
+      const result = JSON.parse(
+        await readFile(ready.result_path, 'utf8'),
+      ) as PlaygroundResult
+      await testInfo.attach('playground-result', {
+        body: JSON.stringify(result, null, 2),
+        contentType: 'application/json',
+      })
+      return result
+    })()
+    return finalized
+  }
+
+  try {
+    ready = await waitForReady(readyFile, exit)
+    const manifest = ready
+    const connectedSdk = registerWorker(manifest.engine_url)
+    sdk = connectedSdk
+    const stack: HarnessStack = {
+      ready: manifest,
+      consoleUrl: manifest.console_url,
+      send: () =>
+        connectedSdk.call({
+          function_id: 'harness::send',
+          payload: manifest.send,
+        }),
+      invoke: (functionId, payload) =>
+        connectedSdk.call({ function_id: functionId, payload }),
+      waitForTurnCompleted: () => armCompletion(connectedSdk, manifest),
+      finish,
     }
-  },
+    await use(stack)
+  } catch (error) {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM')
+    }
+    await exit.catch(() => undefined)
+    await attachLogs()
+    throw error
+  } finally {
+    if (!finalized && ready) await finish().catch(() => undefined)
+    await rm(controlDir, { recursive: true, force: true })
+  }
+}
+
+export const test = base.extend<FixtureValues>({
+  scenario: ['', { option: true }],
+  stack: startStack,
+  secondStack: startStack,
 })
 
 export { expect }

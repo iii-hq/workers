@@ -4,6 +4,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { setConnectionGone } from '@/lib/engine-return'
 import { Composer } from './Composer'
 import { loadEditorText } from './LexicalShell'
 
@@ -40,11 +41,14 @@ async function render(
     | 'onReserveQueued'
     | 'onAbandonQueued'
     | 'initialText'
+    | 'heldSends'
   > = {},
+  key = 'first',
 ) {
   await act(async () =>
     root?.render(
       <Composer
+        key={key}
         model="anthropic::claude-sonnet-5-5"
         modelOptions={[]}
         permissionMode="manual"
@@ -165,6 +169,71 @@ describe('an Enter while the chat cannot send yet', () => {
   })
 
   const loading = { submitBlocked: true, holdSubmit: true }
+
+  it('is forgotten when the connection goes meanwhile', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, { submitBlocked: true, holdSubmit: true })
+    await pressEnter()
+    await act(async () => setConnectionGone(true))
+    await render(onSubmit)
+    await pressEnter()
+    await act(async () => setConnectionGone(false))
+    expect(onSubmit).not.toHaveBeenCalled()
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('an insert that sends itself stays in the box without a connection', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit)
+    await act(async () => setConnectionGone(true))
+    await act(async () => insertIntoComposer('And the peas', { submit: true }))
+    await act(async () => setConnectionGone(false))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('And the peas')
+  })
+
+  it('an insert over a break waits for the draft while a queued message is edited', async () => {
+    const onSubmit = vi.fn()
+    const queue = {
+      onEditQueued: vi.fn(),
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    await act(async () => setConnectionGone(true))
+    await act(async () => insertIntoComposer('And the peas', { submit: true }))
+    expect(document.body.textContent).not.toContain('And the peas')
+    await act(async () => setConnectionGone(false))
+    await render(onSubmit, queue)
+    // The queued message goes to the agent, and its copy leaves the box.
+    await render(onSubmit, { ...queue, queuedForEdit: [] })
+    expect(document.body.textContent).not.toContain('the queued one')
+    expect(document.body.textContent).toContain('And the peas')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('such an insert goes into the draft of a composer that takes its place, too', async () => {
+    const onSubmit = vi.fn()
+    const queue = {
+      onEditQueued: vi.fn(),
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+      heldSends: { current: [] },
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    await act(async () => setConnectionGone(true))
+    await act(async () => insertIntoComposer('And the peas', { submit: true }))
+    await act(async () => setConnectionGone(false))
+    // The draft of another device was taken over: the composer starts anew.
+    await render(onSubmit, { ...queue, initialText: 'mine' }, 'second')
+    await act(async () => {})
+    expect(document.body.textContent).toContain('And the peas')
+    expect(document.body.textContent).toContain('mine')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 
   it('an edit of a queued message goes back to the queue', async () => {
     const onSubmit = vi.fn()

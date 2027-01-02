@@ -17,6 +17,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { agentNames } from '@/lib/conversation-import'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -340,6 +341,8 @@ export function harnessStateLabel(
 
 let current: HarnessCatalog = BUILT_IN_CATALOG
 let read = false
+/** Somebody wants it, whether or not a read has succeeded. */
+let asked = false
 let frozen = false
 let readSeq = 0
 let inflight: Promise<HarnessCatalog> | null = null
@@ -362,6 +365,7 @@ function set(next: HarnessCatalog): void {
  */
 export function refreshHarnessCatalog(fresh = false): Promise<HarnessCatalog> {
   if (frozen) return Promise.resolve(current)
+  asked = true
   if (inflight)
     return fresh ? inflight.then(() => refreshHarnessCatalog()) : inflight
   const seq = ++readSeq
@@ -383,6 +387,12 @@ export function refreshHarnessCatalog(fresh = false): Promise<HarnessCatalog> {
 export function getHarnessCatalog(): HarnessCatalog {
   return current
 }
+
+// Signing in or out elsewhere changes it, and nothing says so.
+onEngineReturned(() => {
+  // After one that lost its answer, too.
+  if (asked) void refreshHarnessCatalog(true)
+})
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { connectionLostError, engineReturned } from '@/lib/engine-return'
 import type { Accepted, OperationSnapshot } from './compose-api'
 import {
   followOperation,
@@ -117,6 +118,80 @@ describe('followOperation', () => {
     ])
   })
 
+  it('finds an operation that ended while the connection was gone', async () => {
+    const { iii, handlers } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const start = async (id: string) => accepted(id)
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    engineReturned()
+    await flush()
+    expect(handlers.size).toBe(1)
+    read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+    engineReturned()
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+    expect(handlers.size).toBe(0)
+  })
+
+  it('retries a timed out recovery read without starting the operation again', async () => {
+    const { iii } = bus()
+    const start = vi.fn(async (id: string) => accepted(id))
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    vi.useFakeTimers()
+    try {
+      read.mockRejectedValueOnce({ code: 'TIMEOUT' })
+      read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(read).toHaveBeenCalledTimes(3)
+      await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+      expect(start).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a refusal on return and releases the observer', async () => {
+    const { iii, observers } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const done = followOperation({
+      iii,
+      start: async (id) => accepted(id),
+      read,
+    })
+    await flush()
+    read.mockRejectedValueOnce({ code: 'FORBIDDEN' })
+    engineReturned()
+    await expect(done).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    expect(observers.size).toBe(0)
+  })
+
+  it('takes the end it finds on return while the final read still waits', async () => {
+    const { iii, emit } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const start = async (id: string) => accepted(id)
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    read.mockReturnValueOnce(new Promise(() => {}))
+    emit({ operation_id: 'compose:a', sequence: 9, terminal: true })
+    read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+    engineReturned()
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+  })
+
+  it('follows an operation whose start was answered to the lost connection', async () => {
+    const { iii, emit } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    const start = () => Promise.reject(connectionLostError())
+    const done = followOperation({ iii, start, read, operationId: 'compose:a' })
+    await flush()
+    read.mockResolvedValue(snapshot('compose:a', { status: 'succeeded' }))
+    emit({ operation_id: 'compose:a', sequence: 9, terminal: true })
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+  })
+
   it('settles from the catch-up read when the operation ended before the observer was active', async () => {
     const { iii, observers, handlers } = bus()
     const read = vi.fn(async (id: string) =>
@@ -181,6 +256,32 @@ describe('followOperation', () => {
       terminal: true,
     })
     await expect(done).resolves.toMatchObject({ status: 'cancelled' })
+  })
+
+  it('ignores a late refusal for the requested id after rebinding', async () => {
+    const { iii, emit } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    let reject!: (error: unknown) => void
+    read.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail
+      }),
+    )
+    const done = followOperation({
+      iii,
+      start: async () => accepted('compose:daemon'),
+      read,
+      operationId: 'compose:mine',
+    }).catch(() => null)
+    engineReturned()
+    await flush()
+    reject({ code: 'NOT_FOUND' })
+    await flush()
+    read.mockResolvedValueOnce(
+      snapshot('compose:daemon', { status: 'succeeded' }),
+    )
+    emit({ operation_id: 'compose:daemon', sequence: 5, terminal: true })
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
   })
 
   it('follows the id the daemon ran it under when it differs', async () => {

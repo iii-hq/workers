@@ -20,6 +20,7 @@ import { LayoutTemplate, PackagePlus, Plus } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { unwrapEnvelope } from '../lib/envelope'
 import { ErrorDisplayView } from '../lib/errors'
+import { askTwice } from '../lib/lost-answer'
 import {
   composeOperations,
   entryFile,
@@ -201,7 +202,7 @@ function useFollowStart(
     const controller = new AbortController()
     let phase: StackPhase = 'installing'
     const call: CallFunction = <T,>(functionId: string, payload: Record<string, unknown>) =>
-      closed ? Promise.reject<T>(new Error('the card closed')) : host.iii.call<T>(functionId, payload)
+      closed ? Promise.reject<T>(new Error('the card closed')) : askTwice(() => host.iii.call<T>(functionId, payload))
     void followStart(
       call,
       composeOperations(host.iii),
@@ -246,7 +247,7 @@ function useWorkerFunctions(host: Host, name: string | null): FunctionEntry[] | 
   useEffect(() => {
     if (name === null || asked.current === name) return
     asked.current = name
-    host.iii.call<{ functions: FunctionEntry[] }>('engine::functions::list', {}).then(
+    askTwice(() => host.iii.call<{ functions: FunctionEntry[] }>('engine::functions::list', {})).then(
       ({ functions: all }) => setFunctions(workerFunctions(all, name)),
       () => setFunctions([]),
     )

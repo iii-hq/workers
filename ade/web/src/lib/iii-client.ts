@@ -30,6 +30,13 @@ import {
 } from 'iii-browser-sdk'
 import { cloudConsoleBase } from '@/lib/cloud'
 import {
+  connectionLostError,
+  isConnectionGone,
+  notConnectedError,
+  onEngineReturned,
+  watchConnectionGone,
+} from '@/lib/engine-return'
+import {
   activeSavedEngine,
   engineSocketUrl,
   redactEngineUrl,
@@ -80,6 +87,9 @@ export interface ObserverOptions {
 }
 
 export interface CallOptions {
+  /** Also while the connection counts as gone (`isConnectionGone`): only for
+   *  the question whether the engine is back. */
+  evenIfGone?: boolean
   timeoutMs?: number
   namespace?: string
 }
@@ -165,7 +175,13 @@ export interface IiiClient {
     target: string,
     options?: ObserverOptions,
   ): () => void
+  /** `connected` only once the engine answers again, after a break of a second
+   *  or more (`isConnectionGone`). */
   addConnectionStateListener(
+    handler: (state: IIIConnectionState) => void,
+  ): () => void
+  /** The socket's own state: open does not say that the engine is behind it. */
+  addSocketStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void
   dispose(): Promise<void>
@@ -326,6 +342,8 @@ export function wrapSdk(
   }
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
+  /** How long a call waits for a connection that has just gone. */
+  const HELD_AT_MOST_MS = 10_000
 
   // Corrected once from the engine's answer when a `compose::*` call misses
   // (an ADE worker too old to report it, or a daemon that moved).
@@ -336,17 +354,91 @@ export function wrapSdk(
     return controlPlaneNamespace(functionId)
   }
 
-  function sdkCall<T>(
+  // The engine answers on the connection a call came in on. When that one is
+  // gone the answer is too, and the SDK waits for it until the timeout, five
+  // minutes by default. Calls made in a blink are sent after it. In a longer
+  // break they fail: the SDK would keep them and send them on return, however
+  // late that is.
+  type Waiting = { sent: boolean; giveUp: (error: Error) => void }
+  const waiting = new Set<Waiting>()
+  const unanswerable = new Set<Waiting>()
+  let connected = false
+  let hasConnected = false
+  type Held = { send: () => void; fail: (error: Error) => void }
+  const held = new Set<Held>()
+  const release = (go: (call: Held) => void) => {
+    const calls = [...held]
+    held.clear()
+    for (const call of calls) go(call)
+  }
+  // Refused for good, the SDK has its own word for it.
+  let failed = false
+  /** A socket can be open before anybody is behind it: while the connection
+   *  counts as gone only the question whether it is back goes out. */
+  const settleHeld = () => {
+    if (isConnectionGone()) release(({ fail }) => fail(notConnectedError()))
+    else if (failed || connected) release(({ send }) => send())
+  }
+  const offGone = watchConnectionGone(settleHeld)
+  sdk.addConnectionStateListener?.((state) => {
+    connected = state === 'connected'
+    failed = state === 'failed'
+    if (connected) hasConnected = true
+    settleHeld()
+    if (connected) for (const call of waiting) call.sent = true
+    else for (const call of waiting) if (call.sent) unanswerable.add(call)
+  })
+  const giveUpLost = () => {
+    const lost = [...unanswerable]
+    unanswerable.clear()
+    for (const { giveUp } of lost) giveUp(connectionLostError())
+  }
+  const offReturned = onEngineReturned(giveUpLost)
+  // Also before a reload, which waits for what is still being saved.
+  const offLost = watchConnectionGone(() => {
+    if (!isConnectionGone()) giveUpLost()
+  })
+
+  async function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
+    evenIfGone = false,
   ): Promise<T> {
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs,
-      ...(namespace === undefined ? {} : { namespace }),
+    // Again when it breaks once more in the same moment.
+    while (!evenIfGone) {
+      if (isConnectionGone()) throw notConnectedError()
+      if (!hasConnected || failed || connected) break
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await new Promise<void>((send, fail) => {
+        const call: Held = { send, fail }
+        held.add(call)
+        // A page without the note never hears that it is gone.
+        timer = setTimeout(
+          () => {
+            held.delete(call)
+            fail(notConnectedError())
+          },
+          Math.min(timeoutMs, HELD_AT_MOST_MS),
+        )
+      }).finally(() => clearTimeout(timer))
+    }
+    return new Promise<T>((resolve, reject) => {
+      const call: Waiting = { sent: connected, giveUp: reject }
+      waiting.add(call)
+      sdk
+        .call<unknown, T>({
+          function_id: functionId,
+          payload,
+          timeoutMs,
+          ...(namespace === undefined ? {} : { namespace }),
+        })
+        .then(resolve, reject)
+        .finally(() => {
+          waiting.delete(call)
+          unanswerable.delete(call)
+        })
     })
   }
 
@@ -364,11 +456,23 @@ export function wrapSdk(
       payload = { file: connection.composeFile, ...payload }
     }
     if (options?.namespace !== undefined) {
-      return sdkCall<T>(functionId, payload, timeoutMs, options.namespace)
+      return sdkCall<T>(
+        functionId,
+        payload,
+        timeoutMs,
+        options.namespace,
+        options.evenIfGone,
+      )
     }
     const namespace = routedNamespace(functionId)
     try {
-      return await sdkCall<T>(functionId, payload, timeoutMs, namespace)
+      return await sdkCall<T>(
+        functionId,
+        payload,
+        timeoutMs,
+        namespace,
+        options?.evenIfGone,
+      )
     } catch (error) {
       // Compose serves `compose::*` only in its daemon's namespace. When the
       // engine names it, follow it: otherwise every install fails with
@@ -503,13 +607,40 @@ export function wrapSdk(
     return disposeObserver
   }
 
-  function addConnectionStateListener(
+  function addSocketStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void {
     return sdk.addConnectionStateListener(handler)
   }
 
+  function addConnectionStateListener(
+    handler: (state: IIIConnectionState) => void,
+  ): () => void {
+    let socket: IIIConnectionState = 'connecting'
+    let told: IIIConnectionState | undefined
+    const tell = () => {
+      const state =
+        socket === 'connected' && isConnectionGone() ? 'reconnecting' : socket
+      if (state === told) return
+      told = state
+      handler(state)
+    }
+    const offSocket = sdk.addConnectionStateListener((state) => {
+      socket = state
+      tell()
+    })
+    const offWatch = watchConnectionGone(tell)
+    return () => {
+      offSocket()
+      offWatch()
+    }
+  }
+
   async function dispose(): Promise<void> {
+    offReturned()
+    offLost()
+    offGone()
+    release(({ fail }) => fail(notConnectedError()))
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }
@@ -527,6 +658,7 @@ export function wrapSdk(
     on,
     observe,
     addConnectionStateListener,
+    addSocketStateListener,
     dispose,
   }
 }

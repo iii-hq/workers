@@ -147,17 +147,33 @@ export function startApprovalEventsSubscription(
 /**
  * Catch-up read of the pending inbox for one session — the reconnect path.
  * Returns the held calls (ordered by `pending_at` ascending); empty when the
- * gate is absent or unreachable (best-effort).
+ * gate is absent or unreachable (best-effort). `onPage` gets each page as it
+ * arrives, so that one that fails takes none before it along.
  */
 export async function listPendingApprovals(
   client: Pick<IiiClient, 'call'>,
   sessionId?: string,
+  onPage?: (records: PendingApprovalRecord[]) => void,
 ): Promise<PendingApprovalRecord[]> {
-  const res = await client.call<{ pending?: PendingApprovalRecord[] }>(
-    'approval::list-pending',
-    sessionId ? { session_id: sessionId } : { limit: 500 },
-  )
-  return Array.isArray(res?.pending) ? res.pending : []
+  const pending: PendingApprovalRecord[] = []
+  let cursor: string | undefined
+  do {
+    const page = await client.call<{
+      pending?: PendingApprovalRecord[]
+      next_cursor?: string | null
+    }>('approval::list-pending', {
+      ...(sessionId ? { session_id: sessionId } : { limit: 500 }),
+      ...(cursor ? { cursor } : {}),
+    })
+    if (Array.isArray(page?.pending)) {
+      pending.push(...page.pending)
+      onPage?.(page.pending)
+    }
+    // The same one again would never end.
+    const next = page?.next_cursor || undefined
+    cursor = next === cursor ? undefined : next
+  } while (cursor)
+  return pending
 }
 
 /**

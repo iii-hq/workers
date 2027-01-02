@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConsoleConfigValue } from '@/lib/console-config'
+import { notConnectedError, setConnectionGone } from '@/lib/engine-return'
 import { SerializedConfigWriter } from './serialized-config-writer'
 
 function deferred<T>() {
@@ -211,5 +212,45 @@ describe('SerializedConfigWriter', () => {
 
     expect(failures).toBe(1)
     await expect(writer.readForQuery()).resolves.toMatchObject({ count: 0 })
+  })
+
+  it('keeps what was changed without a connection, and writes it on return', async () => {
+    let cache: ConsoleConfigValue = { count: 0 }
+    let remote: ConsoleConfigValue = { count: 0 }
+    let gone = true
+    setConnectionGone(true)
+    const ask = () => {
+      if (gone) throw notConnectedError()
+    }
+    const writer = new SerializedConfigWriter({
+      readRemote: async () => {
+        ask()
+        return remote
+      },
+      writeRemote: async (value) => {
+        ask()
+        remote = value
+      },
+      readCached: () => cache,
+      publish: (value) => {
+        cache = value
+      },
+    })
+    const add = (value: ConsoleConfigValue) => ({
+      ...value,
+      count: numeric(value, 'count') + 1,
+    })
+    cache = writer.enqueue(add)
+    cache = writer.enqueue(add)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(remote).toMatchObject({ count: 0 })
+
+    gone = false
+    // Everything is read again now, and must not undo it.
+    const read = writer.readForQuery()
+    setConnectionGone(false)
+    await writer.whenIdle()
+    expect(remote).toMatchObject({ count: 2 })
+    expect(await read).toMatchObject({ count: 2 })
   })
 })

@@ -24,13 +24,18 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
+import { hasUnsavedWork, onEngineReturned } from '@/lib/engine-return'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
-import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import {
+  forgetPanelContext,
+  requestPanelOpen,
+  requestScreenOpen,
+} from '@/lib/panel-context'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -76,6 +81,8 @@ import type {
 /** The per-tab push handler id; `client.on` namespaces it `::<browserId>`.
  *  The `iii::` prefix keeps rebuild-loop pushes span-suppressed. */
 export const UI_ASSETS_FN = 'iii::console::ui-assets'
+/** The first wait before a page whose setup failed after a break tries again. */
+const SETUP_AGAIN_MS = 5_000
 /** The console worker's feed of asset changes this tab observes. */
 export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
@@ -104,8 +111,13 @@ interface LoadedScript {
   kind: 'script'
   path: string
   hash: string
+  /** The script's own, to run again after a break in the connection. */
+  setup: SetupFn
   /** Set before any teardown, so callbacks cannot reacquire a screen lease. */
   screenDisposed: boolean
+  /** While it is set up again, what it registers waits here: it takes the
+   *  place of what is there all at once, when nobody writes in a page. */
+  waiting?: Array<() => void>
   /** Every host registration + any setup() teardown, run LIFO on dispose. */
   cleanups: Array<() => void>
 }
@@ -220,6 +232,23 @@ function makeHost(
     cleanups.push(off)
     return off
   }
+  /** Register something, now or with the rest of its script. */
+  const show = (register: () => () => void, pageId?: string): (() => void) => {
+    const { waiting } = entry
+    if (!waiting) return track(register())
+    let isOff = false
+    let off: (() => void) | undefined
+    waiting.push(() => {
+      if (isOff) return
+      // Leave a request that the old page could not take for its replacement.
+      if (pageId !== undefined) forgetPanelContext(pageId)
+      off = register()
+    })
+    return track(() => {
+      isOff = true
+      off?.()
+    })
+  }
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
     pending: Promise<T>,
@@ -251,25 +280,29 @@ function makeHost(
     pages: {
       register(page) {
         const Body = page.render
-        return track(
-          registerExtPage({
-            ...page,
-            scope,
-            path,
-            render: (renderProps) => (
-              <PaneConfigurationProvider configurationId={page.configurationId}>
-                <ScopedExtension scope={scope} path={path}>
-                  <Body {...renderProps} />
-                </ScopedExtension>
-              </PaneConfigurationProvider>
-            ),
-          }),
+        return show(
+          () =>
+            registerExtPage({
+              ...page,
+              scope,
+              path,
+              render: (renderProps) => (
+                <PaneConfigurationProvider
+                  configurationId={page.configurationId}
+                >
+                  <ScopedExtension scope={scope} path={path}>
+                    <Body {...renderProps} />
+                  </ScopedExtension>
+                </PaneConfigurationProvider>
+              ),
+            }),
+          page.id,
         )
       },
     },
     commands: {
       register(pageId, commands) {
-        return track(
+        return show(() =>
           registerPageCommands({ pageId, source: 'worker', commands }),
         )
       },
@@ -294,7 +327,7 @@ function makeHost(
     },
     palette: {
       registerSource(source) {
-        return track(registerPaletteSource(scope, source))
+        return show(() => registerPaletteSource(scope, source))
       },
       open(options) {
         requestPaletteOpen(options)
@@ -302,12 +335,12 @@ function makeHost(
     },
     functionCalls: {
       register(renderer) {
-        return track(registerExtRenderer({ renderer, scope, path }))
+        return show(() => registerExtRenderer({ renderer, scope, path }))
       },
     },
     observerRenderers: {
       register(renderer) {
-        return track(
+        return show(() =>
           registerExtObserverActivityRenderer({ renderer, scope, path }),
         )
       },
@@ -369,7 +402,7 @@ function makeHost(
     overlays: {
       register(overlay) {
         const Overlay = overlay.render
-        return track(
+        return show(() =>
           registerExtOverlay({
             ...overlay,
             scope,
@@ -386,7 +419,7 @@ function makeHost(
     configForms: {
       register(configurationId, component, options) {
         const Form = component
-        return track(
+        return show(() =>
           registerExtConfigForm({
             configurationId,
             layout: options?.layout ?? 'contained',
@@ -404,7 +437,7 @@ function makeHost(
     providerConfigForms: {
       register(providerId, component) {
         const Form = component
-        return track(
+        return show(() =>
           registerExtProviderConfigForm({
             providerId,
             scope,
@@ -429,7 +462,7 @@ function makeHost(
             'mentions.registerRenderer: provider and Preview are required',
           )
         }
-        return track(
+        return show(() =>
           registerExtMentionRenderer({
             provider: renderer.provider,
             Preview: renderer.Preview,
@@ -453,7 +486,7 @@ function makeHost(
       },
       registerSessionChip(chip) {
         const Chip = chip.render
-        return track(
+        return show(() =>
           registerExtSessionChip({
             ...chip,
             scope,
@@ -468,7 +501,7 @@ function makeHost(
       },
       registerTurnSummary(summary) {
         const Summary = summary.render
-        return track(
+        return show(() =>
           registerExtSessionTurnSummary({
             ...summary,
             scope,
@@ -483,7 +516,7 @@ function makeHost(
       },
       registerContextSection(section) {
         const Body = section.render
-        return track(
+        return show(() =>
           registerExtContextSection({
             ...section,
             scope,
@@ -507,7 +540,7 @@ function makeHost(
           )
         }
         const Block = renderer.render
-        return track(
+        return show(() =>
           registerExtMessageBlockRenderer({
             tag: renderer.tag,
             scope,
@@ -522,7 +555,7 @@ function makeHost(
       },
       registerComposerAction(action) {
         const Action = action.render
-        return track(
+        return show(() =>
           registerExtComposerAction({
             ...action,
             scope,
@@ -537,7 +570,7 @@ function makeHost(
       },
       registerComposerControl(control) {
         const Control = control.render
-        return track(
+        return show(() =>
           registerExtComposerControl({
             ...control,
             scope,
@@ -761,30 +794,63 @@ export function startUiLoader(
   }
 
   async function applyScript(path: string, hash: string) {
+    let setup: SetupFn
+    try {
+      const mod = await importModule(await assetHref(path, hash))
+      if (typeof mod.default !== 'function') {
+        throw new Error('no default setup() export')
+      }
+      setup = mod.default
+    } catch (err) {
+      console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return
+    }
+    await setUp(path, hash, setup)
+  }
+
+  /** Whether the script is set up; the one before it stays when not. */
+  async function setUp(
+    path: string,
+    hash: string,
+    setup: SetupFn,
+    isAgain = false,
+  ): Promise<boolean> {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
       kind: 'script',
       path,
       hash,
+      setup,
       cleanups,
       screenDisposed: false,
+      ...(isAgain ? { waiting: [] } : {}),
     }
     try {
-      const mod = await importModule(await assetHref(path, hash))
-      if (typeof mod.default !== 'function') {
-        throw new Error('no default setup() export')
-      }
       const host = makeHost(api, conversationAdapter, path, entry, importAsset)
-      const teardown = await mod.default(host)
+      const teardown = await setup(host)
       if (typeof teardown === 'function') cleanups.push(teardown)
+      // The loader stopped while this was set up.
+      if (!active) {
+        disposeEntry(entry)
+        return false
+      }
+      const { waiting = [] } = entry
+      // The workspace is in use while the scripts are set up again one after
+      // another, and a setup may wait for its worker.
+      if (waiting.length > 0 && hasUnsavedWork())
+        throw new Error('unsaved work: set up again later')
+      entry.waiting = undefined
+      for (const put of waiting) put()
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
+      return true
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return false
     }
   }
 
@@ -932,6 +998,46 @@ export function startUiLoader(
     })
   })
 
+  let againTimer: ReturnType<typeof setTimeout> | undefined
+  // A setup may ask its worker, which can be slow right after a break. The
+  // page from before it stays until then, so it has to be tried again.
+  const setUpAgain = async (entries: Loaded[], wait: number) => {
+    const failed: Loaded[] = []
+    for (const entry of entries) {
+      if (!active) return
+      if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
+      const isDone =
+        !hasUnsavedWork() &&
+        (await setUp(entry.path, entry.hash, entry.setup, true))
+      if (!isDone) failed.push(entry)
+    }
+    if (!active || failed.length === 0) return
+    clearTimeout(againTimer)
+    const tryAgain = () => {
+      // The page from before works meanwhile: nothing begun in it is lost.
+      if (hasUnsavedWork()) {
+        againTimer = setTimeout(tryAgain, wait)
+        return
+      }
+      enqueue(() => setUpAgain(failed, Math.min(wait * 2, 60_000)))
+    }
+    againTimer = setTimeout(tryAgain, wait)
+  }
+  // What the workers' pages, chips and overlays know may be old after a
+  // break. Set up anew they read it again, as they do after a reload, and none
+  // of them has to notice the break itself.
+  const offReturned = onEngineReturned((briefly) => {
+    // Set up anew a page loses what was typed into it and not saved, and a
+    // dictation ends: too much for a blink of the connection.
+    if (briefly) return
+    enqueue(() => {
+      // Also a try that the run before this one still ordered: this one
+      // covers every page.
+      clearTimeout(againTimer)
+      return setUpAgain([...loaded.values()], SETUP_AGAIN_MS)
+    })
+  })
+
   // One event at a time, in the order the ADE's asset queue sends them: a
   // `sync` applied after a newer `set` would dispose that asset.
   const offObserver = client.observe(
@@ -966,6 +1072,8 @@ export function startUiLoader(
 
   return () => {
     active = false
+    clearTimeout(againTimer)
+    offReturned()
     offObserver()
     offHandler()
     for (const path of [...loaded.keys()]) dispose(path)

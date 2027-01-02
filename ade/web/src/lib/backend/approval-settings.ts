@@ -21,6 +21,7 @@ export interface ApprovalSettings {
   mode: PermissionMode
   always_allow: AlwaysAllowEntry[]
   approved_always: AlwaysAllowEntry[]
+  source?: 'defaults' | 'stored'
   mode_set_at: number
 }
 
@@ -78,7 +79,16 @@ export async function getApprovalSettings(
   const raw = await client.call('approval::get-settings', {
     session_id: sessionId,
   })
-  return coerceSettings(raw)
+  const settings = coerceSettings(raw)
+  const reply = raw as {
+    source?: unknown
+    settings?: Partial<ApprovalSettings>
+  } | null
+  // A missing timestamp also displays as zero, but cannot authorize seeding.
+  if (reply?.source === 'stored') return { ...settings, source: 'stored' }
+  if (reply?.source === 'defaults' && reply.settings?.mode_set_at === 0)
+    return { ...settings, source: 'defaults' }
+  return settings
 }
 
 export async function setApprovalMode(

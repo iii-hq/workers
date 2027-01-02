@@ -150,7 +150,17 @@ import {
   effectiveProvider,
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
+import {
+  CONNECTION_LOST,
+  connectionBreaks,
+  isConnectionGone,
+  isConnectionLost,
+  isNotConnected,
+  onEngineReturned,
+  useConnectionGone,
+} from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
@@ -175,7 +185,6 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
-import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -300,6 +309,7 @@ import {
   type ComposerSubmitPayload,
   composerControlNodes,
   type HeldDropReason,
+  type HeldSend,
 } from './Composer'
 import { ContextUsage } from './ContextUsage'
 import {
@@ -381,6 +391,9 @@ function isAbortError(err: unknown): boolean {
     (err.name === 'AbortError' || err.code === DOMException.ABORT_ERR)
   )
 }
+
+const STOP_NOT_SENT =
+  'Stop could not go out without a connection. Press it again once it is back.'
 
 function makeSystemNotice(
   content: string,
@@ -524,6 +537,9 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  * it waits, also when the person left the chat and came back meanwhile.
  */
 const stops = new Map<string, number>()
+
+const NOT_SENT_OVER_A_BREAK =
+  'The connection was lost while your message was being prepared, so it was not sent. It is back in the composer.'
 
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
@@ -1135,8 +1151,17 @@ export function ChatView({
     draft: conversation.draft,
     hydrated: conversation.hydrated,
   })
+  // After a break in the connection, until it is known that no other device
+  // sent this chat's draft meanwhile.
+  const draftUnclear = useDraftUnclear(conversation.id)
+  const connectionGone = useConnectionGone()
   const executionBlocked =
-    readOnly || harnessBlocked || sessionHydrating || workingDirResolving
+    readOnly ||
+    harnessBlocked ||
+    sessionHydrating ||
+    draftUnclear ||
+    connectionGone ||
+    workingDirResolving
   const submitBlocked =
     executionBlocked || checkingImportedTurn || importNeedsSetup
   const submitBlockedRef = useRef(executionBlocked)
@@ -1348,7 +1373,7 @@ export function ChatView({
   }, [conversation.id])
   // Answers waiting until the chat can send (`Composer`). One that still
   // waits when the chat closes stays in its draft.
-  const heldSendsRef = useRef<string[]>([])
+  const heldSendsRef = useRef<HeldSend[]>([])
   const draftsRef = useRef(conversationsCtx)
   draftsRef.current = conversationsCtx
   useEffect(
@@ -1358,7 +1383,9 @@ export function ChatView({
       const typed = draftsRef.current?.getDraftText(conversation.id)?.trim()
       draftsRef.current?.setDraftText(
         conversation.id,
-        [...(typed ? [typed] : []), ...held].join('\n\n'),
+        [...(typed ? [typed] : []), ...held.map(({ text }) => text)].join(
+          '\n\n',
+        ),
       )
       // Another view of the chat shows it too, or its next letter would save
       // over it. One that opens in this same moment is there a turn later.
@@ -2522,6 +2549,7 @@ export function ChatView({
   useEffect(() => {
     if (!workingDirEnabled || !harnessReady || !prefillWorkingDir) return
     if (!conversation.draft || conversation.workingDir != null) return
+    if (connectionGone) return
     let cancelled = false
     void fetchNewChatWorkingDir().then((dir) => {
       if (!cancelled && dir) prefillWorkingDir(conversation.id, dir)
@@ -2534,6 +2562,7 @@ export function ChatView({
     harnessReady,
     harnessFolders,
     prefillWorkingDir,
+    connectionGone,
     conversation.draft,
     conversation.workingDir,
     conversation.id,
@@ -2795,6 +2824,7 @@ export function ChatView({
     ?.filter(needsHydration)
     .map((a) => a.id)
     .join(' ')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a composer that starts over may have new chips.
   useEffect(() => {
     if (backend.id !== 'real' || !getDraftAttachments || !setDraftAttachments)
       return
@@ -2821,6 +2851,7 @@ export function ChatView({
   }, [
     backend.id,
     conversation.id,
+    composerGeneration,
     unfetched,
     getDraftAttachments,
     setDraftAttachments,
@@ -2875,6 +2906,8 @@ export function ChatView({
       const handedOver = handedOverRef.current
       handedOverRef.current = () => {}
       const conversationId = conversation.id
+      // Before anything waits: reading a file back can take as long as a break.
+      const breaksBefore = connectionBreaks()
       let payload = submitted
       // Before anything waits: the composer empties itself next, which is not
       // the person throwing the unsent chat and its files away.
@@ -3409,6 +3442,22 @@ export function ChatView({
         })
       }
 
+      // Files take a while, and the connection can break off meanwhile. By now
+      // the chat may have gone on elsewhere, or this very draft was sent there:
+      // the message goes back into the box, and the person decides.
+      if (connectionBreaks() !== breaksBefore) {
+        conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
+          keepRow: false,
+        })
+        restoreDraft(payload)
+        backInComposer.add(userMsg.id)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(NOT_SENT_OVER_A_BREAK, 'warn'),
+        )
+        return
+      }
+
       // Mid-stream send (MOT-3837): a turn is already streaming, so the
       // harness queues the message and delivers it when the stream ends. No
       // second stream loop — the live one keeps rendering. The draft chip
@@ -3458,13 +3507,16 @@ export function ChatView({
             )
           } else {
             markQuoteSent()
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `your message arrived, but the harness reported an error — ${errText(err)}`,
-                'warn',
-              ),
-            )
+            // Only its answer was lost: nothing has gone wrong.
+            if (!isConnectionLost(err)) {
+              onAppendMessage(
+                conversationId,
+                makeSystemNotice(
+                  `your message arrived, but the harness reported an error — ${errText(err)}`,
+                  'warn',
+                ),
+              )
+            }
           }
         } finally {
           setPendingQueueIds((ids) => {
@@ -3742,13 +3794,13 @@ export function ChatView({
               // said so by returning to Send, and a card restating it under
               // the partial reply is noise.
               if (event.reason === 'aborted' && stopSeenRef.current) break
-              if (
-                event.message?.startsWith(KICKOFF_FAILED_PREFIX) &&
-                (await notSent(
+              if (event.message?.startsWith(KICKOFF_FAILED_PREFIX)) {
+                const unsent = await notSent(
                   `could not send the message${event.message.slice(KICKOFF_FAILED_PREFIX.length)}`,
-                ))
-              ) {
-                break
+                )
+                // It arrived, and only the answer to the send was lost: the
+                // turn runs, and nothing has failed.
+                if (unsent || event.code === CONNECTION_LOST) break
               }
               let noticeContent = formatStopReason(event.reason, event.message)
               if (event.partialResultAvailable) {
@@ -3987,6 +4039,10 @@ export function ChatView({
     if (readOnly || stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
     if (isStopGoingOut(conversation.id)) return
+    if (isConnectionGone()) {
+      onAppendMessage(conversation.id, makeSystemNotice(STOP_NOT_SENT, 'warn'))
+      return
+    }
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
@@ -4001,7 +4057,7 @@ export function ChatView({
     if (held.length > 0) {
       putBack(
         conversation.id,
-        held.map((text, i) => ({ id: `held-${i}`, text })),
+        held.map(({ text }, i) => ({ id: `held-${i}`, text })),
       )
       setComposerGeneration((generation) => generation + 1)
     }
@@ -4009,7 +4065,12 @@ export function ChatView({
     // reports working — otherwise `stopping` never clears (the reset
     // effect waits on the indicator) and the user can't retry.
     const stopServer = () => {
-      const stopped = backend.abortRun?.(sessionId).catch(() => {
+      const stopped = backend.abortRun?.(sessionId).catch((error: unknown) => {
+        if (isNotConnected(error))
+          onAppendMessage(
+            conversation.id,
+            makeSystemNotice(STOP_NOT_SENT, 'warn'),
+          )
         stopRequestedRef.current = false
         setStopping(false)
         setStopRequested(false)
@@ -4038,6 +4099,13 @@ export function ChatView({
     const taking: typeof queued = []
     const takeBack = async (rows: typeof queued) => {
       await online
+      // Over a break another device may have written on: saved before that is
+      // clear, this would go over it.
+      if (rows.length > 0)
+        await Promise.race([
+          conversationsCtx.draftSettled(conversationId),
+          new Promise((resolve) => setTimeout(resolve, STOP_SAVES_DRAFT_MS)),
+        ])
       // Saved first, then taken out: from there on they are in no queue, and
       // the page can go away at any moment. After an outage it reloads.
       taking.push(
@@ -4497,6 +4565,7 @@ export function ChatView({
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
+  useEffect(() => onEngineReturned(() => setWorktreeRefresh((t) => t + 1)), [])
   const worktreeInfo = useWorktreeBinding(
     conversation.workingDir ?? null,
     worktreeEnabled && workingDirEnabled,
@@ -5772,14 +5841,17 @@ export function ChatView({
                 // Blocks that end by themselves: an Enter meanwhile waits for
                 // it instead of doing nothing. The folder is checked after
                 // every turn.
+                // Not over a lost connection: the chat may go on elsewhere.
                 holdSubmit={
-                  sessionHydrating ||
-                  workingDirResolving ||
-                  (checkingImportedTurn && !importTurnError) ||
-                  switching ||
-                  startingModelComing ||
-                  preparing > 0 ||
-                  stopGoingOut
+                  !connectionGone &&
+                  (sessionHydrating ||
+                    draftUnclear ||
+                    workingDirResolving ||
+                    (checkingImportedTurn && !importTurnError) ||
+                    switching ||
+                    startingModelComing ||
+                    preparing > 0 ||
+                    stopGoingOut)
                 }
                 insertsWait={preparing > 0}
                 dropHeld={failedSwitches}

@@ -61,6 +61,7 @@ let api: ConversationsApi
 let root: Root
 let host: HTMLDivElement
 let handlers: SessionDirectoryHandlers
+let connection: (state: string) => void
 
 function Probe() {
   api = useConversations(undefined, false, true)
@@ -80,7 +81,8 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   vi.mocked(getIiiClient).mockResolvedValue({
-    addConnectionStateListener: (listener: (state: string) => void) => {
+    addConnectionStateListener: (listener: typeof connection) => {
+      connection = listener
       listener('connected')
       return () => {}
     },
@@ -1000,5 +1002,26 @@ describe('opening a conversation from a link (chat-archive §7)', () => {
     expect(openInPanel).not.toHaveBeenCalled()
     expect(api.activeId).toBe(id)
     release()
+  })
+})
+
+describe('back after a lost connection', () => {
+  // A move to a project leaves the session's own date alone.
+  it('shows a chat moved meanwhile where it is now', async () => {
+    const moved = (project_id: string) => ({
+      ...meta,
+      metadata: { ...meta.metadata, project_id },
+    })
+    const project = () =>
+      api.conversations.find((c) => c.id === id)?.sessionMetadata?.project_id
+    await act(async () =>
+      handlers.onMetaUpdated?.({ ...moved('one'), timestamp: 5_000 }),
+    )
+    expect(project()).toBe('one')
+    vi.mocked(listSessions).mockResolvedValue([moved('two')])
+    vi.mocked(getSession).mockResolvedValue(moved('two'))
+    await act(async () => connection('disconnected'))
+    await act(async () => connection('connected'))
+    expect(project()).toBe('two')
   })
 })

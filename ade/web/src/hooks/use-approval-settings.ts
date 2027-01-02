@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
+  type AlwaysAllowEntry,
   type ApprovalSettings,
   DEFAULT_APPROVAL_SETTINGS,
   getApprovalSettings,
@@ -10,6 +11,11 @@ import {
   removeAlwaysAllow as rpcRemoveAlwaysAllow,
   setApprovalMode,
 } from '@/lib/backend/approval-settings'
+import {
+  isConnectionLost,
+  isNotConnected,
+  onEngineReturned,
+} from '@/lib/engine-return'
 
 interface UseApprovalSettingsResult {
   settings: ApprovalSettings
@@ -36,55 +42,140 @@ export function useApprovalSettings(
   const [settings, setSettings] = useState<ApprovalSettings>(
     DEFAULT_APPROVAL_SETTINGS,
   )
-  const [loaded, setLoaded] = useState(!enabled)
+  const [loaded, showLoaded] = useState(!enabled)
+  const isLoaded = useRef(!enabled)
+  const setLoaded = useCallback((now: boolean) => {
+    isLoaded.current = now
+    showLoaded(now)
+  }, [])
+  /** What the gate said last: a change that fails goes back to it. */
+  const said = useRef(DEFAULT_APPROVAL_SETTINGS)
+  const take = useCallback((next: ApprovalSettings) => {
+    said.current = next
+    setSettings(next)
+  }, [])
+  /** Counts the picked modes: only the last one's failure changes the page. */
+  const picks = useRef(0)
   const activeRef = useRef(sessionId)
+  const [reads, setReads] = useState(0)
+  const retryDefaults = useRef(false)
+  const loadedSession = useRef<string | null>(null)
+  // A read that crosses a change made here can answer with what was before it.
+  const changes = useRef({ begun: 0, open: 0, owesRead: false })
+  /** The defaults being written right now. The gate writes the whole record each
+   *  time, so what the person picks waits for that: the last one counts. */
+  const seeding = useRef<Promise<unknown>>(Promise.resolve())
+  const change = useCallback(async (write: () => Promise<ApprovalSettings>) => {
+    const now = changes.current
+    retryDefaults.current = false
+    // It ends a first read that is still under way: another one finishes it.
+    if (!isLoaded.current) {
+      loadedSession.current = activeRef.current
+      now.owesRead = true
+    }
+    now.begun++
+    now.open++
+    try {
+      await seeding.current
+      return await write()
+    } finally {
+      now.open--
+      if (now.open === 0 && now.owesRead) {
+        now.owesRead = false
+        setReads((n) => n + 1)
+      }
+    }
+  }, [])
+  useEffect(() => {
+    if (enabled) return onEngineReturned(() => setReads((n) => n + 1))
+  }, [enabled])
 
   useEffect(() => {
     activeRef.current = sessionId
     if (!enabled) {
+      loadedSession.current = null
       setSettings(DEFAULT_APPROVAL_SETTINGS)
       setLoaded(true)
       return
     }
-    setLoaded(false)
+    void reads
+    // Only an unfinished lookup can make a refresh eligible to seed.
+    const refresh = loadedSession.current === sessionId
+    if (!refresh) {
+      retryDefaults.current = false
+      loadedSession.current = null
+      said.current = DEFAULT_APPROVAL_SETTINGS
+      setLoaded(false)
+    }
     let cancelled = false
+    const now = changes.current
+    const { begun, open } = now
     void (async () => {
       try {
         const fetched = await getApprovalSettings(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
-        // First-touch initialization: when the backend has no persisted
-        // settings for this session (mode_set_at === 0), seed both the
-        // user-level default mode AND the user-level allowlist from
-        // localStorage. Applies to NEW conversations only — existing
-        // sessions return a non-zero mode_set_at and skip this branch
-        // entirely so the user's later edits don't retroactively touch
-        // conversations already in flight.
-        const isFirstTouch = fetched.mode_set_at === 0
-        if (isFirstTouch) {
+        if (open > 0 || now.begun !== begun) {
+          if (now.open > 0) now.owesRead = true
+          else setReads((n) => n + 1)
+          return
+        }
+        // A stored chat can have a zero timestamp after an allowlist edit.
+        const untouched = (value: ApprovalSettings) =>
+          value.source === 'defaults' && value.mode_set_at === 0
+        const first = !refresh || retryDefaults.current
+        retryDefaults.current = false
+        if (first && untouched(fetched)) {
           let next = fetched
+          let hasBegun = false
+          const seed = (write: Promise<ApprovalSettings>) => {
+            hasBegun = true
+            seeding.current = write.catch(() => undefined)
+            return write
+          }
+          retryDefaults.current = true
           try {
             const deployment = await loadApprovalGateDefaults()
-            if (deployment.defaultMode !== 'manual') {
-              next = await setApprovalMode(sessionId, deployment.defaultMode)
-              if (cancelled || activeRef.current !== sessionId) return
-            }
-            for (const functionId of deployment.allowlist) {
-              next = await rpcAddAlwaysAllow(sessionId, functionId)
-              if (cancelled || activeRef.current !== sessionId) return
+            if (cancelled || now.begun !== begun) return
+            next = await getApprovalSettings(sessionId)
+            if (cancelled || now.begun !== begun) return
+            retryDefaults.current = false
+            if (untouched(next)) {
+              // Never replay a write whose answer may have been lost.
+              loadedSession.current = sessionId
+              if (deployment.defaultMode !== 'manual') {
+                next = await seed(
+                  setApprovalMode(sessionId, deployment.defaultMode),
+                )
+                if (cancelled || now.begun !== begun) return
+              }
+              for (const functionId of deployment.allowlist) {
+                next = await seed(rpcAddAlwaysAllow(sessionId, functionId))
+                if (cancelled || now.begun !== begun) return
+              }
             }
           } catch (err) {
-            console.error(
-              '[approval-settings] deployment defaults unavailable; seeding manual mode',
-              err,
-            )
+            if (cancelled || now.begun !== begun) return
+            console.error('[approval-settings] initialization failed', err)
+            if (hasBegun) {
+              // The gate can have taken it: only the answer may be lost.
+              const held = await getApprovalSettings(sessionId).catch(
+                () => null,
+              )
+              if (cancelled || now.begun !== begun) return
+              next = held ?? next
+            }
           }
-          setSettings(next)
+          take(next)
         } else {
-          setSettings(fetched)
+          take(fetched)
         }
+        loadedSession.current = sessionId
         setLoaded(true)
       } catch (err) {
         if (cancelled) return
+        // Never asked, or the answer is lost and the connection is back.
+        if (isConnectionLost(err)) setReads((n) => n + 1)
+        if (refresh || isNotConnected(err) || isConnectionLost(err)) return
         console.error(
           '[approval-settings] load failed — is approval-gate running with the new handlers? mode picker will default to "manual" and writes will fail.',
           err,
@@ -96,124 +187,117 @@ export function useApprovalSettings(
     return () => {
       cancelled = true
     }
-  }, [sessionId, enabled])
+  }, [sessionId, enabled, reads, setLoaded, take])
 
   const setMode = useCallback(
     async (mode: PermissionMode) => {
       // Optimistic — flip the UI now so the click feels responsive even
       // when the backend round-trip is slow. Revert on failure.
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        return { ...s, mode, mode_set_at: Date.now() }
-      })
+      picks.current += 1
+      const pick = picks.current
+      setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       try {
-        const next = await setApprovalMode(sessionId, mode)
-        if (activeRef.current === sessionId) setSettings(next)
+        const next = await change(() => setApprovalMode(sessionId, mode))
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
+        if (activeRef.current === sessionId && picks.current === pick) {
+          const { mode: held, mode_set_at } = said.current
+          setSettings((s) => ({ ...s, mode: held, mode_set_at }))
         }
       }
     },
-    [sessionId],
+    [sessionId, change, take],
   )
 
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        if (s.always_allow.some((e) => e.function_id === functionId)) return s
-        return {
-          ...s,
-          always_allow: [
-            ...s.always_allow,
-            {
-              function_id: functionId,
-              granted_at: Date.now(),
-              granted_by: 'user_click',
-            },
-          ],
-        }
-      })
+      const entry: AlwaysAllowEntry = {
+        function_id: functionId,
+        granted_at: Date.now(),
+        granted_by: 'user_click',
+      }
+      setSettings((s) =>
+        s.always_allow.some((e) => e.function_id === functionId)
+          ? s
+          : { ...s, always_allow: [...s.always_allow, entry] },
+      )
       try {
-        const next = await rpcAddAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(next)
+        const next = await change(() =>
+          rpcAddAlwaysAllow(sessionId, functionId),
+        )
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        if (activeRef.current === sessionId)
+          setSettings((s) => ({
+            ...s,
+            always_allow: s.always_allow.filter((e) => e !== entry),
+          }))
       }
     },
-    [sessionId],
+    [sessionId, change, take],
   )
 
   const removeAlwaysAllow = useCallback(
     async (functionId: string) => {
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        return {
-          ...s,
-          always_allow: s.always_allow.filter(
-            (e) => e.function_id !== functionId,
-          ),
-        }
-      })
+      const isIt = (e: AlwaysAllowEntry) => e.function_id === functionId
+      setSettings((s) => ({
+        ...s,
+        always_allow: s.always_allow.filter((e) => !isIt(e)),
+      }))
       try {
-        const next = await rpcRemoveAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(next)
+        const next = await change(() =>
+          rpcRemoveAlwaysAllow(sessionId, functionId),
+        )
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        const held = said.current.always_allow.filter(isIt)
+        if (activeRef.current === sessionId)
+          setSettings((s) =>
+            s.always_allow.some(isIt)
+              ? s
+              : { ...s, always_allow: [...s.always_allow, ...held] },
+          )
       }
     },
-    [sessionId],
+    [sessionId, change, take],
   )
 
   const approveAlways = useCallback(
     async (functionId: string, namespace?: string) => {
-      let previous: ApprovalSettings | null = null
-      setSettings((s) => {
-        previous = s
-        if (
-          s.approved_always.some(
-            (e) =>
-              (e.namespace ?? null) === (namespace ?? null) &&
-              e.function_id === functionId,
-          )
+      const entry: AlwaysAllowEntry = {
+        ...(namespace !== undefined ? { namespace } : {}),
+        function_id: functionId,
+        granted_at: Date.now(),
+        granted_by: 'user_click',
+      }
+      setSettings((s) =>
+        s.approved_always.some(
+          (e) =>
+            (e.namespace ?? null) === (namespace ?? null) &&
+            e.function_id === functionId,
         )
-          return s
-        return {
-          ...s,
-          approved_always: [
-            ...s.approved_always,
-            {
-              ...(namespace !== undefined ? { namespace } : {}),
-              function_id: functionId,
-              granted_at: Date.now(),
-              granted_by: 'user_click',
-            },
-          ],
-        }
-      })
+          ? s
+          : { ...s, approved_always: [...s.approved_always, entry] },
+      )
       try {
-        const next = await rpcApproveAlways(sessionId, functionId, namespace)
-        if (activeRef.current === sessionId) setSettings(next)
+        const next = await change(() =>
+          rpcApproveAlways(sessionId, functionId, namespace),
+        )
+        if (activeRef.current === sessionId) take(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
-        }
+        if (activeRef.current === sessionId)
+          setSettings((s) => ({
+            ...s,
+            approved_always: s.approved_always.filter((e) => e !== entry),
+          }))
         throw err
       }
     },
-    [sessionId],
+    [sessionId, change, take],
   )
 
   return {

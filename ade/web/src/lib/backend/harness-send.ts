@@ -349,16 +349,40 @@ export async function stopTurn(
   return Boolean(res?.stopping)
 }
 
+/** The session waits to be notified: its completed turn is not the end. */
+export const isObserving = (status: HarnessStatusReport): boolean =>
+  status.observing ?? status.expects_wake ?? false
+
+const waiting = new Map<string, ReadonlySet<string>>()
+/** Which reading `waiting` is from, by session: answers can overtake. */
+const readings = new Map<string, number>()
+let readingCount = 0
+
+/** The messages that waited in the session when it was last asked. */
+export const lastQueued = (sessionId: string): ReadonlySet<string> =>
+  waiting.get(sessionId) ?? new Set()
+
 /**
  * Call `harness::status`: a point-in-time read of the session's turn
  * record. Returns `null` when no turn has ever run for the session.
  */
-export function getTurnStatus(
+export async function getTurnStatus(
   client: Pick<IiiClient, 'call'>,
   sessionId: string,
+  options?: { timeoutMs: number },
 ): Promise<HarnessStatusReport | null> {
-  return client.call<HarnessStatusReport | null>('harness::status', {
-    session_id: sessionId,
-    verbose: true,
-  })
+  readingCount += 1
+  const reading = readingCount
+  const status = await client.call<HarnessStatusReport | null>(
+    'harness::status',
+    { session_id: sessionId, verbose: true },
+    ...(options ? [options] : []),
+  )
+  if ((readings.get(sessionId) ?? 0) > reading) return status
+  readings.set(sessionId, reading)
+  const queued = status?.queued ?? []
+  if (queued.length > 0)
+    waiting.set(sessionId, new Set(queued.map(({ entry_id: id }) => id)))
+  else waiting.delete(sessionId)
+  return status
 }

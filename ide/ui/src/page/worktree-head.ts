@@ -139,9 +139,12 @@ const lastHeads = new Map<string, Head | null>()
 /** As `useHead`, telling a folder not read yet (`undefined`) from one in no
     repository (`null`). */
 export function useHeadProbe(host: Host, dir: string | null, refreshKey: string): Head | null | undefined {
-  const [probe, setProbeState] = useState<{ dir: string; head: Head | null } | null>(() =>
-    dir !== null && lastHeads.has(dir) ? { dir, head: lastHeads.get(dir) ?? null } : null,
-  )
+  // A folder last found in no repository is read again: one may have appeared
+  // while nobody here listened (no chip mounted, or the connection was gone).
+  const [probe, setProbeState] = useState<{ dir: string; head: Head | null } | null>(() => {
+    const head = dir === null ? undefined : lastHeads.get(dir)
+    return dir !== null && head ? { dir, head } : null
+  })
   const setProbe = (update: (last: typeof probe) => typeof probe) =>
     setProbeState((last) => {
       const next = update(last)

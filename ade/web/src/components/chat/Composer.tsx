@@ -70,6 +70,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { isConnectionGone, useConnectionGone } from '@/lib/engine-return'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -301,6 +302,13 @@ const actionPressSpring = {
  *  one's place first. */
 export type HeldDropReason = 'failed' | 'blocked' | 'replaced'
 
+/** A text that sends itself, and waits beside the draft until the chat can. */
+export interface HeldSend {
+  text: string
+  /** It waited over a break: it goes into the draft, never out by itself. */
+  forDraft?: boolean
+}
+
 interface PendingSubmit {
   text: string
   /** The person's Enter; false for an insert that asked to be sent. */
@@ -415,7 +423,7 @@ interface ComposerProps {
    * Where inserts that send themselves wait beside a draft while the
    * composer cannot send. The host's, so a remount does not lose them.
    */
-  heldSends?: { readonly current: string[] }
+  heldSends?: { readonly current: HeldSend[] }
   /**
    * Claims a send someone already decided for this chat's draft (see
    * `sendDraftWhenReady`), answering the text it was decided for. Asked the
@@ -657,6 +665,25 @@ function chipsPlacedIn(
   })
 }
 
+/** `text` below what is in the draft, as it was given. */
+function addToDraft(editor: LexicalEditor | null, text: string): void {
+  editor?.update(
+    () => {
+      const paragraph = $createParagraphNode().append($createTextNode(text))
+      const root = $getRoot()
+      const last = root.getLastChild()
+      // A line that holds only a file has no text either.
+      const isBlank =
+        last?.getTextContent().trim() === '' &&
+        $attachmentIdsInDraft().size === 0
+      if (last && isBlank) last.replace(paragraph)
+      else root.append(paragraph)
+      paragraph.selectEnd()
+    },
+    { discrete: true },
+  )
+}
+
 export function Composer({
   model,
   modelOptions,
@@ -762,7 +789,7 @@ export function Composer({
   // is the person's again, and only they send it.
   const pendingSubmitRef = useRef<PendingSubmit | null>(null)
   // Texts of pages that wait beside the draft.
-  const ownHeldSendsRef = useRef<string[]>([])
+  const ownHeldSendsRef = useRef<HeldSend[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
   // The person's own send that waits, for the button to show it.
   const [waits, setWaits] = useState(false)
@@ -1009,10 +1036,12 @@ export function Composer({
   )
 
   const inputDisabled = blocked || (isStreaming && !queueWhileStreaming)
-  const submitDisabled = inputDisabled || submitBlocked
+  const connectionGone = useConnectionGone()
+  const submitDisabled = inputDisabled || submitBlocked || connectionGone
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
-  const optionsDisabled = isStreaming || blocked
+  // Without a connection a pick would be undone on return.
+  const optionsDisabled = isStreaming || blocked || connectionGone
 
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
@@ -1419,6 +1448,14 @@ export function Composer({
     if (!externalInput) return
     return onComposerInsert(({ text, submit }) => {
       if (!submit) return
+      if (isConnectionGone()) {
+        if (browseIdRef.current === null) {
+          addToDraft(lexicalEditorRef.current, text)
+        } else {
+          heldSendsRef.current.push({ text, forDraft: true })
+        }
+        return
+      }
       if (sendNowRef.current) {
         sendNowRef.current(text)
         return
@@ -1433,7 +1470,7 @@ export function Composer({
             $attachmentIdsInDraft().size > 0,
         )
       if (!editor || drafting || insertsWaitRef.current) {
-        heldSendsRef.current.push(text)
+        heldSendsRef.current.push({ text })
         return
       }
       editor.update(
@@ -1453,14 +1490,36 @@ export function Composer({
       })
     }, composerId)
   }, [externalInput, composerId, heldSendsRef, setPending])
+  const heldToDraft = useCallback(() => {
+    const held = heldSendsRef.current.splice(0)
+    heldSendsRef.current.push(...held.filter((one) => !one.forDraft))
+    for (const { text, forDraft } of held)
+      if (forDraft) addToDraft(lexicalEditorRef.current, text)
+  }, [heldSendsRef])
+  // Nothing that waits here goes out by itself after a break: the chat may have
+  // gone on elsewhere. It stays in the box, and the person sends it. While a
+  // queued message is edited there it waits until the box is the draft's again.
+  useEffect(() => {
+    if (!connectionGone) return
+    setPending(null)
+    claimDraftSend?.()
+    for (const one of heldSendsRef.current) one.forDraft = true
+    if (browseIdRef.current === null) heldToDraft()
+  }, [connectionGone, claimDraftSend, heldSendsRef, heldToDraft, setPending])
+  // Also in a composer that takes the place of the one they came to.
+  useEffect(() => {
+    if (browseId === null) heldToDraft()
+  }, [browseId, heldToDraft])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   useEffect(() => {
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
-    const held = model ? heldSendsRef.current.splice(0) : []
-    for (const text of held.splice(0, pending?.behind ?? 0)) {
+    const all = model ? heldSendsRef.current.splice(0) : []
+    heldSendsRef.current.push(...all.filter((one) => one.forDraft))
+    const held = all.filter((one) => !one.forDraft)
+    for (const { text } of held.splice(0, pending?.behind ?? 0)) {
       onSubmit({ text, attachments: [] })
     }
     // Without a model the person's own goes too: the chat says what is
@@ -1469,7 +1528,7 @@ export function Composer({
       setPending(null)
       handleSubmit()
     }
-    for (const text of held) {
+    for (const { text } of held) {
       onSubmit({ text, attachments: [] })
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])
@@ -1606,7 +1665,11 @@ export function Composer({
                 sendClicked(event, sessionId)
                 handleSubmit()
               }}
-              disabled={inputDisabled || (submitBlocked && !holdSubmit)}
+              disabled={
+                inputDisabled ||
+                connectionGone ||
+                (submitBlocked && !holdSubmit)
+              }
               aria-busy={waits || undefined}
               aria-label={
                 waits

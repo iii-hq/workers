@@ -1,9 +1,14 @@
+import { onEngineReturned } from '@/lib/engine-return'
 import type { FunctionEntry } from '@/lib/functions'
 import { getIiiClient } from '@/lib/iii-client'
 
 const FUNCTIONS_LIST_RPC = 'engine::functions::list'
 
 let cache: { entries: FunctionEntry[]; fetchedAt: number } | null = null
+// Workers may have come and gone while the connection was away.
+onEngineReturned(() => {
+  cache = null
+})
 
 function getCacheTtlMs(): number {
   const raw = import.meta.env.VITE_FUNCTIONS_LIST_CACHE_MS

@@ -214,6 +214,8 @@ export interface PageRenderProps {
    * not this payload.
    */
   panelContext?: PanelContextEvent
+  /** Keep a request through a new setup until the page can act on it. */
+  setPanelContextPending?: (event: PanelContextEvent, pending: boolean) => void
   /** Active chat session id. Reactive pages use it to subscribe to exact
       Harness turn boundaries without receiving another chat's events. */
   conversationId?: string | null

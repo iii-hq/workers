@@ -1,4 +1,4 @@
-import { copyText, errorMessage } from '@iii-dev/console-ui/format'
+import { copyText, errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import {
   useContainerNarrow,
   useDateTimeFormat,
@@ -33,6 +33,11 @@ import {
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
+import {
+  askOnReturn,
+  isConnectionGone,
+  isConnectionLost,
+} from '@/lib/engine-return'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import { Empty, Notice, SearchBox } from './components/kit'
@@ -495,7 +500,7 @@ export function ContainerView({
   )
 }
 
-function LogTab({
+export function LogTab({
   api,
   name,
   logPath,
@@ -569,7 +574,10 @@ function LogTab({
     void (async () => {
       while (!cancelled && cursor.current) {
         try {
-          const result = await api.logs(name, cursor.current, 0, WAIT_MS)
+          const from = cursor.current
+          const result = await askOnReturn(() =>
+            api.logs(name, from, 0, WAIT_MS),
+          )
           if (cancelled) return
           const own = result.containers.find((c) => c.container === name)
           if (own?.cursor) cursor.current = own.cursor
@@ -578,6 +586,12 @@ function LogTab({
               [...(prev ?? []), ...withIds(own.entries)].slice(-KEEP),
             )
         } catch (cause) {
+          // A long break can outlast the SDK timeout. Keep the same cursor.
+          if (
+            isConnectionLost(cause) ||
+            (isConnectionGone() && errorCode(cause) === 'TIMEOUT')
+          )
+            continue
           if (!cancelled) setError(errorMessage(cause))
           return
         }

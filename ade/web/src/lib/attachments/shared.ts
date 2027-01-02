@@ -8,6 +8,7 @@
  * spreadsheet, or a text file the browser read directly.
  */
 
+import { askTwice } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 /** Opening of an attachment block; the header ends at the first `>`. */
@@ -58,15 +59,19 @@ export type CallFn = (
   payload: Record<string, unknown>,
 ) => Promise<unknown>
 
-/** The live call, or the caller's stand-in. */
+/**
+ * The live call, or the caller's stand-in. An expander only reads, so it asks
+ * again when the answer was lost with the connection: the message would go
+ * out without what it refers to.
+ */
 export function callOr(invoke: CallFn | undefined): CallFn {
-  return (
+  const call: CallFn =
     invoke ??
     (async (functionId, payload) => {
       const client = await getIiiClient()
       return client.call(functionId, payload)
     })
-  )
+  return (functionId, payload) => askTwice(() => call(functionId, payload))
 }
 
 /**

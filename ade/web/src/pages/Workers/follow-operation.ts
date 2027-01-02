@@ -1,3 +1,4 @@
+import { askTwice, isConnectionLost, readOnReturn } from '@/lib/engine-return'
 import type { ExtensionIii } from '@/types/injectable-ui'
 import type { Accepted, OperationSnapshot } from './compose-api'
 
@@ -44,11 +45,9 @@ let handlerSeq = 0
  * Follow a compose mutation by its pushed progress, never by polling: the
  * observer of `compose::on-operation-progress`, filtered on the operation id,
  * goes in BEFORE the mutation is submitted, under an id chosen here.
- * `compose::operation` is read exactly twice at most — once right after the
- * accept (an operation that finished before the observer became active is
- * settled there), and once when the terminal event arrives, for the
- * final status the event does not carry. Resolves with the final snapshot, or
- * `null` when aborted.
+ * Read `compose::operation` after acceptance, after a connection break and
+ * when the terminal event arrives for the final status it does not carry.
+ * Resolves with the final snapshot, or `null` when aborted.
  */
 export function followOperation({
   iii,
@@ -92,6 +91,7 @@ export function followOperation({
     const settle = (outcome: OperationSnapshot | null, error?: unknown) => {
       if (settled) return
       settled = true
+      offReturned()
       unbind()
       signal?.removeEventListener('abort', abort)
       if (error !== undefined) reject(error)
@@ -116,7 +116,7 @@ export function followOperation({
     const finish = () => {
       if (ending || settled) return
       ending = true
-      read(id).then(
+      askTwice(() => read(id)).then(
         (snapshot) =>
           settle(
             snapshot.status === 'running'
@@ -126,6 +126,21 @@ export function followOperation({
         (error: unknown) => settle(null, error),
       )
     }
+
+    // Its last event may have come while the connection was gone. Then the
+    // state is read once more, also when the start's own answer was lost.
+    const check = (snapshot: OperationSnapshot) => {
+      if (settled || snapshot.status === 'running') return
+      ending = true
+      settle(snapshot)
+    }
+    const watchReturn = (operation: string) =>
+      readOnReturn(
+        () => read(operation),
+        check,
+        (error) => settle(null, error),
+      )
+    let offReturned = watchReturn(id)
 
     if (signal?.aborted) {
       settle(null)
@@ -167,7 +182,9 @@ export function followOperation({
         // A daemon that ignores the caller's id runs the operation under its
         // own: follow that one instead.
         if (accepted.operation_id && accepted.operation_id !== id) {
+          offReturned()
           id = accepted.operation_id
+          offReturned = watchReturn(id)
           current = { ...current, operation_id: id }
           bind(id)
         }
@@ -201,7 +218,10 @@ export function followOperation({
           () => {},
         )
       },
-      (error: unknown) => settle(null, error),
+      (error: unknown) => {
+        if (!isConnectionLost(error)) return settle(null, error)
+        read(id).then(check, () => settle(null, error))
+      },
     )
   })
 }

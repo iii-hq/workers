@@ -400,6 +400,9 @@
   to, on the web or beside it, are left out, and the note above the preview says
   so. Inline styles and `data:` pictures and fonts still show; video, audio,
   frames and a stylesheet linked as `data:` in the file itself do not.
+- **The page and its cards are right after a break in the connection.** The console stays open
+  then instead of loading again. The branch chip finds a repository made meanwhile, and a new
+  worker's card asks again when an answer was lost.
 - **What is typed in a terminal goes to the page that opened it.** `shell::pty::open`, `write`,
   `attach` and `adopt` can no longer be observed (`NOT_OBSERVABLE`), and their input, answer and error
   text are not kept in the traces. An error no longer repeats what was typed, or the arguments and the

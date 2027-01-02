@@ -22,6 +22,12 @@ import { readMarks, readsMarks, writeMarks } from '@/lib/attachments/marks'
 import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
+import {
+  CONNECTION_LOST,
+  isConnectionLost,
+  isNotConnected,
+  readOnReturn,
+} from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
@@ -46,7 +52,9 @@ import {
   type HarnessSendRequest,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
+  isObserving,
   isTurnActive,
+  predictedUserEntryId,
   sendTurn,
   stopTurn,
   toSkillOptions,
@@ -350,7 +358,7 @@ async function realQueueMessage(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   const req = await buildSendRequest(prompt, model, sessionId, messageId, opts)
-  await sendTurn(client, req)
+  await answerOf(messageId, sendTurn(client, req))
 }
 
 /**
@@ -390,28 +398,91 @@ function realWatchApprovals(
       const subscriptionSessionId = opts.approvalSessionMatcher
         ? undefined
         : opts.sessionId
-      const emitPending = (record: PendingApprovalRecord) => {
-        if (!matcher(record)) return
-        if (!acceptPendingApprovalRevision(seenPending, record)) return
+      const waiting = new Map<string, PendingApprovalRecord>()
+      /** Whether it is news: another one, or a later stage of it. */
+      const emitPending = (record: PendingApprovalRecord): boolean => {
+        if (!matcher(record)) return false
+        if (!acceptPendingApprovalRevision(seenPending, record)) return false
+        waiting.set(pendingApprovalKey(record), record)
         emit({ kind: 'approval-created', record })
+        return true
       }
+      const settled = (key: string) => {
+        waiting.delete(key)
+        seenPending.delete(key)
+      }
+      // What an event told during a read is newer than the read's answer.
+      let reading: Map<string, 'asked' | 'answered'> | undefined
 
-      stop = startApprovalEventsSubscription(client, subscriptionSessionId, {
-        onCreated: emitPending,
-        onResolved: (event) => {
-          if (matcher(event)) {
-            seenPending.delete(pendingApprovalKey(event))
-            emit({ kind: 'approval-resolved', event })
-          }
+      const offEvents = startApprovalEventsSubscription(
+        client,
+        subscriptionSessionId,
+        {
+          onCreated: (record) => {
+            // One that was known already says nothing new.
+            if (!emitPending(record)) return
+            reading?.set(pendingApprovalKey(record), 'asked')
+          },
+          onResolved: (event) => {
+            if (matcher(event)) {
+              const key = pendingApprovalKey(event)
+              reading?.set(key, 'answered')
+              settled(key)
+              emit({ kind: 'approval-resolved', event })
+            }
+          },
         },
-      })
-      void listPendingApprovals(client, subscriptionSessionId)
-        .then((records) => records.forEach(emitPending))
-        .catch((err) => {
-          if (import.meta.env.DEV) {
-            console.warn('[real-backend] approval::list-pending recovery', err)
+      )
+      const recover = async () => {
+        // Only what waited before the read: one that comes in during it is
+        // not in the answer yet.
+        const before = [...waiting]
+        const told = new Map<string, 'asked' | 'answered'>()
+        reading = told
+        try {
+          const records = await listPendingApprovals(
+            client,
+            subscriptionSessionId,
+            (page) => {
+              if (disposed || reading !== told) return
+              for (const record of page) {
+                const key = pendingApprovalKey(record)
+                const shown = waiting.get(key)
+                const isOld =
+                  told.get(key) === 'answered' ||
+                  (shown && shown.pending_at > record.pending_at)
+                if (!isOld) emitPending(record)
+              }
+            },
+          )
+          if (disposed || reading !== told) return
+          const still = new Set(records.map(pendingApprovalKey))
+          for (const [key, record] of before) {
+            if (still.has(key) || told.has(key)) continue
+            // Answered elsewhere while this page was away. What came of it
+            // is in the transcript.
+            settled(key)
+            onEvent({
+              kind: 'fcall-approval-cleared',
+              functionCallId: record.function_call_id,
+              running: false,
+            })
           }
-        })
+        } finally {
+          if (reading === told) reading = undefined
+        }
+      }
+      const failed = (err: unknown) => {
+        if (import.meta.env.DEV) {
+          console.warn('[real-backend] approval::list-pending recovery', err)
+        }
+      }
+      const offReturned = readOnReturn(recover, () => {}, failed)
+      stop = () => {
+        offReturned()
+        offEvents()
+      }
+      void recover().catch(failed)
     })
     .catch((err) => {
       if (import.meta.env.DEV) {
@@ -493,6 +564,30 @@ async function* realStream(
         })
       : () => {}
 
+  // The turn may have ended while the connection was gone, and its last event
+  // with it. Only once the send was answered: before, the status is of an
+  // earlier turn. How it ended is in the transcript.
+  let sent = false
+  const offReturned = readOnReturn(
+    async () => (sent ? getTurnStatus(client, sessionId) : null),
+    (status) => {
+      if (!status?.turn_id || isTurnActive(status.status)) return
+      // Ours may still be waiting its turn.
+      if (status.queued?.length) return
+      // A turn that observes goes on when it is notified.
+      if (isObserving(status)) return
+      push({
+        kind: 'turn-completed',
+        event: {
+          session_id: sessionId,
+          turn_id: status.turn_id,
+          status: status.status === 'cancelled' ? 'cancelled' : 'completed',
+          timestamp: Date.now(),
+        },
+      })
+    },
+  )
+
   const onAbort = () => wake()
   signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -502,8 +597,10 @@ async function* realStream(
     // Reconnect recovery: rebuild any pending-approval cards a prior turn left
     // held (e.g. resending after a reload). Best-effort; skipped without the gate.
     if (!opts?.approvalEventsExternallyManaged && approvalGateAvailable) {
-      void listPendingApprovals(client, approvalSubscriptionSessionId)
-        .then((records) => {
+      void listPendingApprovals(
+        client,
+        approvalSubscriptionSessionId,
+        (records) => {
           for (const record of records) {
             if (!approvalSessionMatcher(record)) continue
             pushPending(record.session_id, record.function_call_id, {
@@ -511,12 +608,12 @@ async function* realStream(
               record,
             })
           }
-        })
-        .catch((err) => {
-          if (import.meta.env.DEV) {
-            console.warn('[real-backend] approval::list-pending recovery', err)
-          }
-        })
+        },
+      ).catch((err) => {
+        if (import.meta.env.DEV) {
+          console.warn('[real-backend] approval::list-pending recovery', err)
+        }
+      })
     }
 
     // Kick off (or steer) the turn. A turn already running for this session
@@ -528,11 +625,14 @@ async function* realStream(
       messageId,
       opts,
     )
-    void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+    void answerOf(messageId, sendTurn(client, sendRequest))
+      .then((response) => {
+        sent = true
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
-        kickoffCode = errorCode(err)
+        kickoffCode = isConnectionLost(err) ? CONNECTION_LOST : errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }
@@ -570,6 +670,7 @@ async function* realStream(
     }
   } finally {
     signal?.removeEventListener('abort', onAbort)
+    offReturned()
     stopTurnEvents()
     stopApprovalEvents()
   }
@@ -595,6 +696,49 @@ async function realListQueued(
   }))
 }
 
+/** Messages whose send lost its answer to a break in the connection. */
+const lostAnswers = new Set<string>()
+/** Messages that never left this page: there was no connection. */
+const neverSent = new Set<string>()
+
+/** `sent`, and remembers `messageId` when only its answer may be lost. */
+async function answerOf<T>(messageId: string, sent: Promise<T>): Promise<T> {
+  try {
+    return await sent
+  } catch (err) {
+    if (errorCode(err) === 'TIMEOUT')
+      lostAnswers.add(predictedUserEntryId(messageId))
+    if (isNotConnected(err)) neverSent.add(predictedUserEntryId(messageId))
+    throw err
+  }
+}
+
+/** How often a message with a lost answer is looked for, and how far apart. */
+const LOST_ANSWER_TRIES = 5
+const LOST_ANSWER_AGAIN_MS = 2_000
+
+/**
+ * Whether the harness has the message. After a break it may still be at work
+ * on it (it reads the agent and the folder's rules before it writes the
+ * message down), so "nobody wrote it" counts only when it stays that way.
+ */
+async function realHasMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<boolean | undefined> {
+  if (neverSent.delete(entryId)) return false
+  const tries = lostAnswers.has(entryId) ? LOST_ANSWER_TRIES : 1
+  let there: boolean | undefined
+  for (let asked = 0; asked < tries; asked += 1) {
+    if (asked > 0)
+      await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_AGAIN_MS))
+    there = await isMessageThere(sessionId, entryId)
+    if (there !== false) break
+  }
+  lostAnswers.delete(entryId)
+  return there
+}
+
 async function realConnected(): Promise<void> {
   await whenConnected(await getIiiClient())
 }
@@ -618,7 +762,7 @@ export function queuedText(
  * The queue first, then the transcript: a message only ever moves that way,
  * so one that moves in between is still found.
  */
-async function realHasMessage(
+async function isMessageThere(
   sessionId: string,
   entryId: string,
 ): Promise<boolean | undefined> {
@@ -1274,13 +1418,16 @@ async function realSendCompactCommand(
 ): Promise<void> {
   const { provider, model: modelId } = resolveRunParams(model)
   const client = await getIiiClient()
-  await client.call('harness::send', {
-    session_id: sessionId,
-    message: text,
-    model: modelId,
-    provider,
-    idempotency_key: messageId,
-  })
+  await answerOf(
+    messageId,
+    client.call('harness::send', {
+      session_id: sessionId,
+      message: text,
+      model: modelId,
+      provider,
+      idempotency_key: messageId,
+    }),
+  )
 }
 
 export const realBackend: ChatBackend = {

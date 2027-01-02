@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { parseShellPanelContext } from '../panel-context'
+import { deliverContextFile, parseShellPanelContext } from '../panel-context'
+
+it('keeps a captured file pending until its folder is ready', () => {
+  const states: boolean[] = []
+  let finish!: () => void
+  const captured = deliverContextFile((delivered) => {
+    finish = delivered
+    return true
+  }, (waiting) => states.push(waiting))
+  expect(captured).toBe(true)
+  expect(states).toEqual([true])
+  finish()
+  expect(states).toEqual([true, false])
+})
+
+it('releasing an older file leaves its replacement pending', () => {
+  const waiting = new Set<string>()
+  const capture = (path: string) => {
+    let release!: () => void
+    deliverContextFile(
+      (delivered) => {
+        release = delivered
+        return true
+      },
+      (pending) => {
+        if (pending) waiting.add(path)
+        else waiting.delete(path)
+      },
+    )
+    return release
+  }
+  const first = capture('first')
+  first()
+  const second = capture('second')
+  first()
+  expect([...waiting]).toEqual(['second'])
+  second()
+  expect(waiting.size).toBe(0)
+})
 
 describe('parseShellPanelContext', () => {
   it('accepts file and exact-diff events', () => {

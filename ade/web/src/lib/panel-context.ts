@@ -21,6 +21,8 @@ type ScreenOpenListener = (request: ScreenOpenRequest) => void
 
 let nextEventId = 1
 let contexts = new Map<string, PanelContextEvent>()
+// Undelivered requests and ones a page explicitly deferred survive a new setup.
+const pending = new WeakMap<PanelContextEvent, boolean>()
 const contextListeners = new Set<() => void>()
 const openListeners = new Set<OpenListener>()
 const screenOpenListeners = new Set<ScreenOpenListener>()
@@ -62,6 +64,30 @@ export function subscribeScreenOpen(listener: ScreenOpenListener): () => void {
 export function subscribePanelOpen(listener: OpenListener): () => void {
   openListeners.add(listener)
   return () => openListeners.delete(listener)
+}
+
+export function setPanelContextPending(
+  event: PanelContextEvent,
+  waiting: boolean,
+): void {
+  pending.set(event, waiting)
+}
+
+export function panelContextDelivered(event: PanelContextEvent): void {
+  if (!pending.has(event)) pending.set(event, false)
+}
+
+/**
+ * Forget what a page was opened with. It remembers in its own state that it has
+ * done it ("start dictation", "new tab"): one that is mounted anew would do it a
+ * second time.
+ */
+export function forgetPanelContext(pageId: string): void {
+  const event = contexts.get(pageId)
+  if (!event || pending.get(event) !== false) return
+  contexts = new Map(contexts)
+  contexts.delete(pageId)
+  emitContexts()
 }
 
 export function getPanelContext(

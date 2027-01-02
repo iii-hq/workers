@@ -17,6 +17,7 @@ import {
   type ProjectList,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatProjectsState {
@@ -103,6 +104,7 @@ function start(): void {
       if (cancelled) return
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
       off.push(client.on(localFnId, () => scheduleRefresh()))
+      off.push(onEngineReturned(scheduleRefresh))
       off.push(
         client.observe(
           PROJECTS_CHANGED_FUNCTION_ID,

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatSettings } from '@/lib/backend/projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { engineReturned } from '@/lib/engine-return'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -208,4 +209,32 @@ describe('setSkipPermissions (claude-code-skip-permissions §1)', () => {
     expect(api.claudeCode).toEqual({ skipPermissions: false })
     expect(engine.gets).toBe(1)
   })
+})
+
+it('keeps a change that comes in while it reads again after a break', async () => {
+  let answer: (value: unknown) => void = () => {}
+  engine.server = new Promise((resolve) => (answer = resolve))
+  const before = engine.gets
+  act(() => engineReturned())
+  await flush()
+  expect(engine.gets).toBeGreaterThan(before)
+  engine.server = { settings: settings(true) }
+  act(() => engine.onChanged.at(-1)?.({ settings: settings(true) }))
+  expect(api.claudeCode).toEqual({ skipPermissions: true })
+  answer({ settings: settings(false) })
+  await flush()
+  expect(api.claudeCode).toEqual({ skipPermissions: true })
+})
+
+it('shows what the harness holds when the answer to a change was lost', async () => {
+  const on = { mode: 'tokens' as const, tokens: 400_000 }
+  act(() => void api.setAutocompact(on).catch(() => {}))
+  await flush()
+  // It was stored, and the break took its answer: the change is taken back
+  // while the settings are read.
+  engine.server = { settings: settings(false, on) }
+  act(() => engineReturned())
+  act(() => engine.sets.at(-1)?.reject(new Error('lost')))
+  await flush()
+  expect(api.settings?.autocompact).toEqual(on)
 })
