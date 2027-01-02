@@ -121,8 +121,8 @@ somebody would look for.
 One list for an engine, which every device draws: the places of the app (`chat`, `dashboard`, `ide`, `tmux`, `storage`,
 `agents`, `workers`) and the pages of workers (`worker:<ns>`, where `<ns>` is the prefix of the worker's functions).
 `cockpit::sidebar::get` answers `{ rev, items: [{ item, by? }] }`. `items` is null until a device has brought the bar it
-has (`cockpit::sidebar::import`), which an iii app that knows this list does by itself when it connects. An older one keeps
-a bar of its own on each device.
+has (`cockpit::sidebar::import`), which an iii app that knows this list does by itself when it connects. An older one
+keeps a bar of its own on each device.
 
 ```bash
 iii call cockpit::sidebar::apply --json '{ "note": "For the release", "ops": [
@@ -133,9 +133,9 @@ iii call cockpit::sidebar::undo
 ```
 
 An item may be written as people call it, a worker's name or its prefix: the answer has its key. All ops of a call are
-done together or not at all, and one `cockpit::sidebar::undo` takes them back: the change whose `change.id` you give, else
-the last of your own chat or device. Any of the last 50 can be undone, and what somebody changed since stays as they left
-it.
+done together or not at all, and one `cockpit::sidebar::undo` takes them back: the change whose `change.id` you give,
+else the last of your own chat or device. Any of the last 50 can be undone, and what somebody changed since stays as they
+left it.
 
 - There is room for 40 items. The Chat never leaves the bar, and only the person takes the Dashboard off
   (`COCKPIT_STAYS`).
