@@ -1262,6 +1262,609 @@
       ]
     }
   ],
+  "shell": [
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "/usr/local/bin/iii call acme::put key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a.png size=3 ok=true n=007 'note=it is' at=2026-12-31 list='[1,2]'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a.png",
+          "size": 3,
+          "ok": true,
+          "n": "007",
+          "note": "it is",
+          "at": "2026-12-31",
+          "list": [1, 2]
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put --json '{\"key\":\"b\",\"size\":1}' key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a",
+          "size": 1
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put --json='{\"key\":\"a\"}'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a 'note=--port 1'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a",
+          "note": "--port 1"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --timeout-ms 9000",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "bash -lc 'iii call acme::put key=a'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "/bin/zsh -c \"iii call acme::put key=a\"",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "sh -c 'iii call acme::put key=a'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --port 49908",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put --port=49908 key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --address localhost",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --address=127.0.0.1 --port=49908",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine ws://127.0.0.1:49908",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine 'ws://[::1]:49908'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii --engine=ws://localhost:49908/ call acme::put key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine ws://Mini.Acme:49908",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --namespace default",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii -ndefault call acme::put key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": null,
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --port 49908",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "studio"
+      },
+      "command": "iii call acme::put key=a -n studio",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": null,
+      "command": "iii call acme::put key=a",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": null,
+      "command": "iii call acme::put key=a --port 49908",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put --port 49200 key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --port=49200",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --port",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --port $PORT",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --address 10.0.0.7",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine ws://10.0.0.7:49908",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine ws://127.0.0.1",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine nowhere",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii --engine=ws://10.0.0.7:49908 call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "bash -lc 'iii call acme::put key=a --port 49200'",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": null,
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --engine ws://mini.acme:49908",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a --namespace studio",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a -n studio",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii -nstudio call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "studio"
+      },
+      "command": "iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "studio"
+      },
+      "command": "iii call acme::put key=a -n default",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "dash -c 'iii call acme::put key=a'",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "III_URL=ws://127.0.0.1:49908 iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "III_URL=ws://10.0.0.7:49908 iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "env III_URL=ws://127.0.0.1:49908 iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "env -u III_URL iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "export III_URL=ws://127.0.0.1:49908; iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "unset III_URL; iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "cd /srv && iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a | head -5",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=a > out.json",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put key=$(cat key.txt)",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call acme::put 'key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "echo iii call acme::put key=a",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "iii call",
+      "call": null
+    }
+  ],
   "crews": [
     {
       "name": "five checks with their names, as wide as a message is",
@@ -1699,6 +2302,58 @@
       "all": 5,
       "most": 12,
       "is": null
+    }
+  ],
+  "lines": [
+    {
+      "name": "a few words",
+      "text": "Checkout in one page, 17 of 23",
+      "is": true
+    },
+    {
+      "name": "what is around it does not count",
+      "text": "  17 of 23 are done\n",
+      "is": true
+    },
+    {
+      "name": "nothing",
+      "text": "",
+      "is": false
+    },
+    {
+      "name": "nothing but spaces",
+      "text": "  \n ",
+      "is": false
+    },
+    {
+      "name": "two lines",
+      "text": "17 of 23\nLands on Sunday",
+      "is": false
+    },
+    {
+      "name": "two lines, as Windows ends them",
+      "text": "17 of 23\r\nLands on Sunday",
+      "is": false
+    },
+    {
+      "name": "as long as it may be",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "is": true
+    },
+    {
+      "name": "one more",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "is": false
+    },
+    {
+      "name": "a character that is two units of UTF-16 is one",
+      "text": "🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩",
+      "is": true
+    },
+    {
+      "name": "an e and its accent are two",
+      "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "is": false
     }
   ],
   "rules": [

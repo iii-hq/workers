@@ -449,7 +449,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [conversation])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats

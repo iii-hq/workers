@@ -2,7 +2,7 @@
 
 [package]
 name = "ide"
-version = "0.13.26"
+version = "0.13.27"
 edition = "2024"
 publish = false
 
@@ -40,8 +40,13 @@ base64 = "0.22"
 walkdir = "2"
 globset = "0.4"
 ignore = "0.4"
+# Git's index ends in a SHA-1 of its bytes.
+sha1 = "0.10"
 sha2 = "0.10"
 portable-pty = "0.9.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

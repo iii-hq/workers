@@ -43,7 +43,7 @@ pub async fn handle_call(deps: &Deps, req: StopRequest) -> Result<StopResponse, 
     // Before anything is awaited: what a person sends from here on is not what
     // was stopped.
     let asked_at = deps.cancels.tick(None);
-    let by = crate::calling_chat::current(deps).await;
+    let by = crate::calling_chat::current(deps, Some(&req.session_id)).await;
     // Boxed: a stop's future is deep.
     boxed(|| handle_by(deps, req, asked_at, by.as_ref())).await
 }
@@ -88,11 +88,19 @@ async fn handle_by(
     // Signal all descendants before waiting for a single busy session lock. A failed read
     // must not return early: the dropped reports' parents still need `close_parked`.
     let mut errors = Vec::new();
+    let mut waits_left = std::collections::BTreeMap::new();
     let mut stopping = false;
     let mut asked = Vec::with_capacity(tree.sessions.len());
     for node in &tree.sessions {
         let mut asked_at = asked_at;
         deps.cancels.note_stop(&node.session_id, asked_at, by);
+        // One that waits for its usage limit has no turn to stop. After the
+        // note: a turn that is just ending into such a wait reads it.
+        if let Err(error) = Box::pin(crate::limit_wait::stopped(deps, &node.session_id, None)).await
+        {
+            let error = format!("could not end the wait for the usage limit: {error}");
+            waits_left.insert(node.session_id.clone(), error);
+        }
         let read =
             crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
                 .await;
@@ -127,6 +135,8 @@ async fn handle_by(
             match super::ext_turn::stop(deps, &foreign, by).await {
                 Ok(Some(answer)) => {
                     stopping |= answer.stopping;
+                    // It ended the wait too, or the end of the turn it stops does.
+                    waits_left.remove(&node.session_id);
                     continue;
                 }
                 Ok(None) => {}
@@ -163,6 +173,11 @@ async fn handle_by(
         {
             Ok(outcome) => {
                 stopping |= outcome.stopping;
+                if waits_left.contains_key(&node.session_id)
+                    && ends_wait(deps, &node.session_id, outcome.stopping).await
+                {
+                    waits_left.remove(&node.session_id);
+                }
                 // The abort is persisted; only deletion needs confirmation.
                 for reason in outcome.unconfirmed {
                     tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
@@ -175,10 +190,26 @@ async fn handle_by(
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
     kill_session_jobs(deps, session_ids).await;
+    errors.extend(waits_left.into_values());
     if !errors.is_empty() {
         return Err(HarnessError::Dependency(errors.join("; ")));
     }
     Ok(StopResponse { stopping })
+}
+
+/// Once more for a wait for the usage limit that a stop could not end at first.
+/// A turn it stops ends the wait too, as long as its end is still to come: one
+/// that was just ending may have noted the wait before it saw the stop.
+async fn ends_wait(deps: &Deps, session_id: &str, stopping: bool) -> bool {
+    if Box::pin(crate::limit_wait::stopped(deps, session_id, None))
+        .await
+        .is_ok()
+    {
+        return true;
+    }
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
+    stopping && matches!(turn, Ok(Some(turn)) if !turn.status.is_terminal())
 }
 
 /// Background jobs (`shell::exec_bg`) outlive the turn that started them, and

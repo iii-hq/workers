@@ -379,7 +379,7 @@ fn first_heading(markdown: &str) -> Option<String> {
             return None;
         }
         let text = rest.trim().trim_end_matches('#').trim();
-        (!text.is_empty()).then(|| crate::description::one_line(text, 200))
+        (!text.is_empty()).then(|| crate::text::one_line(text, 200))
     })
 }
 
@@ -872,10 +872,13 @@ impl SessionIndex {
         }
         for item in items {
             self.pending_before_last = self.pending.clone();
-            let scanned = scan_entry(item, &mut self.pending);
             if let Some(id) = item.get("entry_id").and_then(Value::as_str) {
                 self.last_entry_id = Some(id.to_string());
             }
+            if crate::clients::session::is_person_only(item) {
+                continue;
+            }
+            let scanned = scan_entry(item, &mut self.pending);
             if !scanned.is_empty() {
                 self.weight += scanned.weight();
                 self.entries.push(scanned);

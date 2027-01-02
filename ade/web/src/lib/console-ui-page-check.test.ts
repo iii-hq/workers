@@ -134,7 +134,9 @@ describe('a file that is let through as a whole', () => {
     'lint-allow-file plain-control:',
     'lint-allow-file drawn-color: a drawn keyboard',
   ])('is not with: %s', (comment) => {
-    expect(page(comment).filter((rule) => rule === 'plain-control')).toHaveLength(2)
+    expect(
+      page(comment).filter((rule) => rule === 'plain-control'),
+    ).toHaveLength(2)
   })
 })
 
@@ -225,7 +227,9 @@ describe('what a change adds', () => {
     writeFileSync(join(fresh, 'page.tsx'), plain('a'))
     expect(check()).toMatchObject({
       status: 1,
-      stdout: expect.stringContaining('cafe/ui  plain-control: 1, and the page is new'),
+      stdout: expect.stringContaining(
+        'cafe/ui  plain-control: 1, and the page is new',
+      ),
     })
   })
 

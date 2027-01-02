@@ -50,6 +50,8 @@ use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
 use crate::functions::harnesses;
 
+#[cfg(test)]
+pub(crate) use feed::deliver;
 pub use feed::projects_changed;
 
 pub const LIST_ID: &str = "harness::accounts::list";
@@ -538,6 +540,12 @@ pub(crate) async fn owner_family(
         },
         Err(error) => Err(handlers::told(&error).1),
     }
+}
+
+/// The families whose accounts a worker holds, by id.
+pub(crate) async fn owned_families(deps: &Deps) -> Vec<String> {
+    let owned = owners::owned(deps).await;
+    owned.iter().map(|owned| owned.info.id.clone()).collect()
 }
 
 /// Why a listing whose owner couldn't read its accounts can't decide a

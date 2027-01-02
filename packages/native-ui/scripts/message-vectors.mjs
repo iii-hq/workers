@@ -68,6 +68,20 @@ const PIPS = [
   ['a part of one', 1.5, 5],
 ]
 
+/** [name, text, is]: whether it is a line (context.answer), in characters of Unicode. A rule of the hosts alone, so each is written out. */
+const LINES = [
+  ['a few words', 'Checkout in one page, 17 of 23', true],
+  ['what is around it does not count', '  17 of 23 are done\n', true],
+  ['nothing', '', false],
+  ['nothing but spaces', '  \n ', false],
+  ['two lines', '17 of 23\nLands on Sunday', false],
+  ['two lines, as Windows ends them', '17 of 23\r\nLands on Sunday', false],
+  ['as long as it may be', 'a'.repeat(120), true],
+  ['one more', 'a'.repeat(121), false],
+  ['a character that is two units of UTF-16 is one', '\u{1F7E9}'.repeat(120), true],
+  ['an e and its accent are two', 'e\u0301'.repeat(61), false],
+]
+
 /** [name, asked] */
 const CREWS = [
   ['five checks with their names, as wide as a message is', { count: 5, width: 620, size: 28, words: true }],
@@ -287,6 +301,83 @@ function followed(steps) {
   })
 }
 
+/** The engine of the conversation: the address the host has of it (null through SSH), the port it listens on, the namespace. */
+const ACME = { host: 'mini.acme', port: 49908, namespace: 'default' }
+const FAR = { ...ACME, host: null }
+const STUDIO = { ...ACME, namespace: 'studio' }
+const PUT = { fn: 'acme::put', input: { key: 'a' } }
+
+/** [engine, command, call]: a command is that call, and nothing else. No reader of the SDK's says it, so each is written out. */
+const SHELL = [
+  // What it asks.
+  [ACME, 'iii call acme::put key=a', PUT],
+  [ACME, '/usr/local/bin/iii call acme::put key=a', PUT],
+  [
+    ACME,
+    `iii call acme::put key=a.png size=3 ok=true n=007 'note=it is' at=2026-12-31 list='[1,2]'`,
+    {
+      fn: 'acme::put',
+      input: { key: 'a.png', size: 3, ok: true, n: '007', note: 'it is', at: '2026-12-31', list: [1, 2] },
+    },
+  ],
+  [ACME, `iii call acme::put --json '{"key":"b","size":1}' key=a`, { fn: 'acme::put', input: { key: 'a', size: 1 } }],
+  [ACME, `iii call acme::put --json='{"key":"a"}'`, PUT],
+  [ACME, `iii call acme::put key=a 'note=--port 1'`, { fn: 'acme::put', input: { key: 'a', note: '--port 1' } }],
+  [ACME, 'iii call acme::put key=a --timeout-ms 9000', PUT],
+  [ACME, `bash -lc 'iii call acme::put key=a'`, PUT],
+  [ACME, `/bin/zsh -c "iii call acme::put key=a"`, PUT],
+  [ACME, `sh -c 'iii call acme::put key=a'`, PUT],
+  // This engine, and this namespace.
+  [ACME, 'iii call acme::put key=a --port 49908', PUT],
+  [ACME, 'iii call acme::put --port=49908 key=a', PUT],
+  [ACME, 'iii call acme::put key=a --address localhost', PUT],
+  [ACME, 'iii call acme::put key=a --address=127.0.0.1 --port=49908', PUT],
+  [ACME, 'iii call acme::put key=a --engine ws://127.0.0.1:49908', PUT],
+  [ACME, `iii call acme::put key=a --engine 'ws://[::1]:49908'`, PUT],
+  [ACME, 'iii --engine=ws://localhost:49908/ call acme::put key=a', PUT],
+  [ACME, 'iii call acme::put key=a --engine ws://Mini.Acme:49908', PUT],
+  [ACME, 'iii call acme::put key=a --namespace default', PUT],
+  [ACME, 'iii -ndefault call acme::put key=a', PUT],
+  [FAR, 'iii call acme::put key=a --port 49908', PUT],
+  [STUDIO, 'iii call acme::put key=a -n studio', PUT],
+  // Nobody knows the engine.
+  [null, 'iii call acme::put key=a', PUT],
+  [null, 'iii call acme::put key=a --port 49908', null],
+  // Another one, or one nobody can read.
+  [ACME, 'iii call acme::put --port 49200 key=a', null],
+  [ACME, 'iii call acme::put key=a --port=49200', null],
+  [ACME, 'iii call acme::put key=a --port', null],
+  [ACME, 'iii call acme::put key=a --port $PORT', null],
+  [ACME, 'iii call acme::put key=a --address 10.0.0.7', null],
+  [ACME, 'iii call acme::put key=a --engine ws://10.0.0.7:49908', null],
+  [ACME, 'iii call acme::put key=a --engine ws://127.0.0.1', null],
+  [ACME, 'iii call acme::put key=a --engine nowhere', null],
+  [ACME, 'iii --engine=ws://10.0.0.7:49908 call acme::put key=a', null],
+  [ACME, `bash -lc 'iii call acme::put key=a --port 49200'`, null],
+  [FAR, 'iii call acme::put key=a --engine ws://mini.acme:49908', null],
+  [ACME, 'iii call acme::put key=a --namespace studio', null],
+  [ACME, 'iii call acme::put key=a -n studio', null],
+  [ACME, 'iii -nstudio call acme::put key=a', null],
+  [STUDIO, 'iii call acme::put key=a', null],
+  [STUDIO, 'iii call acme::put key=a -n default', null],
+  // It is said in another way.
+  [ACME, `dash -c 'iii call acme::put key=a'`, null],
+  [ACME, 'III_URL=ws://127.0.0.1:49908 iii call acme::put key=a', null],
+  [ACME, 'III_URL=ws://10.0.0.7:49908 iii call acme::put key=a', null],
+  [ACME, 'env III_URL=ws://127.0.0.1:49908 iii call acme::put key=a', null],
+  [ACME, 'env -u III_URL iii call acme::put key=a', null],
+  [ACME, 'export III_URL=ws://127.0.0.1:49908; iii call acme::put key=a', null],
+  [ACME, 'unset III_URL; iii call acme::put key=a', null],
+  // More than one plain command, or none.
+  [ACME, 'cd /srv && iii call acme::put key=a', null],
+  [ACME, 'iii call acme::put key=a | head -5', null],
+  [ACME, 'iii call acme::put key=a > out.json', null],
+  [ACME, 'iii call acme::put key=$(cat key.txt)', null],
+  [ACME, `iii call acme::put 'key=a`, null],
+  [ACME, 'echo iii call acme::put key=a', null],
+  [ACME, 'iii call', null],
+]
+
 export const messageVectors = () => ({
   descriptors: DESCRIPTORS.map(([name, descriptor]) => ({
     name,
@@ -300,8 +391,10 @@ export const messageVectors = () => ({
     calls,
     messages: foldMessages(declarations, calls),
   })),
+  shell: SHELL.map(([engine, command, call]) => ({ engine, command, call })),
   crews: CREWS.map(([name, asked]) => ({ name, ...asked, is: crew(crewOf(asked)) })),
   heights: HEIGHTS.map(([name, asked]) => ({ name, ...asked, is: messageHeight(asked) })),
   pips: PIPS.map(([name, done, all]) => ({ name, done, all, most: 12, is: pipSquares(done, all, 12) })),
+  lines: LINES.map(([name, text, is]) => ({ name, text, is })),
   rules: RULES.map(([name, steps]) => ({ name, declarations: READS, widgets: WIDGETS, steps: followed(steps) })),
 })

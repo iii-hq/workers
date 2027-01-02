@@ -1,4 +1,4 @@
-import type { Host } from '@iii-dev/console-ui'
+import type { Host, ObserveSource } from '@iii-dev/console-ui'
 
 /** The function every schedule observes; its args are `{ expression }`. */
 export const ON_TICK_FN = 'cron::on-tick'
@@ -66,6 +66,29 @@ function targetFunctionId(value: unknown): string | undefined {
   return isRecord(value) ? stringValue(value.function_id) : stringValue(value)
 }
 
+/** Observe a function with a browser-local handler, following the console's
+    own convention: `on()` registers under `<fn>::<browserId>`, so the observer
+    must target that id, and the observer is disposed before the handler. */
+export function subscribe<T>(
+  host: Host,
+  handlerId: string,
+  source: ObserveSource,
+  onEvent: (event: T) => void,
+): () => void {
+  const offHandler = host.iii.on<T>(handlerId, onEvent)
+  const offObserver = host.iii.observe(
+    source,
+    `${handlerId}::${host.iii.browserId}`,
+  )
+  return () => {
+    try {
+      offObserver()
+    } finally {
+      offHandler()
+    }
+  }
+}
+
 async function listSessionCronTasks(host: Host, sessionId: string): Promise<SessionCronTask[]> {
   const response = await host.iii.call('harness::observers::list', {
     session_id: sessionId,
@@ -124,12 +147,26 @@ export function resolveModel(host: Host, conversationId?: string | null): string
   }
 }
 
-export async function sendToSession(host: Host, sessionId: string, message: string, model?: string): Promise<void> {
-  await host.iii.call('harness::send', {
+/** Where a message went, and the turn it started. None when it joined one that
+    was already running. */
+export interface Sent {
+  sessionId: string
+  turnId?: string
+}
+
+function startedTurn(response: unknown): string | undefined {
+  if (!isRecord(response)) return undefined
+  if (response.merged === true || response.queued === true || response.deduplicated === true) return undefined
+  return stringValue(response.turn_id)
+}
+
+export async function sendToSession(host: Host, sessionId: string, message: string, model?: string): Promise<Sent> {
+  const response = await host.iii.call('harness::send', {
     session_id: sessionId,
     message,
     ...(model ? { model } : {}),
   })
+  return { sessionId, turnId: startedTurn(response) }
 }
 
 /** Marks a session as one this page created to own a schedule, so the list
@@ -205,14 +242,15 @@ async function readSchedules(
 /** The ids of every harness-owned observer of `cron::on-tick`: every
     schedule an agent made with `harness::observe`, in whatever chat. The
     engine knows these exist but not who owns them (their target is the
-    harness's delivery hop), so the owner is found by the session scan below. */
-async function harnessScheduleIds(host: Host): Promise<Set<string>> {
+    harness's delivery hop), so the owner is found by the session scan below.
+    With `state`, only those in it. */
+async function harnessScheduleIds(host: Host, state?: string): Promise<Set<string>> {
   const response = await host.iii.call('engine::observers::list', {
     function_id: ON_TICK_FN,
   })
   const ids = new Set<string>()
   for (const row of rows(response, 'observers')) {
-    if (!isRecord(row) || row.function_id !== ON_TICK_FN) continue
+    if (!isRecord(row) || row.function_id !== ON_TICK_FN || (state && row.state !== state)) continue
     const id = stringValue(row.id)
     if (id && targetFunctionId(row.target) === HARNESS_DELIVER_FN) ids.add(id)
   }
@@ -308,7 +346,8 @@ export async function listAllSchedules(host: Host, conversationId?: string): Pro
 
 /** The agent's observe surface: `harness::observe` creates the schedule's
     observer, `harness::unobserve` retires the one it replaces. */
-const SCHEDULE_CALLS = ['harness::observe', 'harness::unobserve']
+const OBSERVE_FN = 'harness::observe'
+const UNOBSERVE_FN = 'harness::unobserve'
 
 /** What a schedule session's policy must allow. The harness refuses to
     observe a function the session's policy does not allow ("an observer
@@ -316,16 +355,16 @@ const SCHEDULE_CALLS = ['harness::observe', 'harness::unobserve']
     target must be callable by the observer too — without both, the agent's
     one `harness::observe` is refused and nothing is scheduled. */
 export function scheduleSessionAllow(target?: string): string[] {
-  return [...SCHEDULE_CALLS, ON_TICK_FN, ...(target ? [target] : [])]
+  return [OBSERVE_FN, UNOBSERVE_FN, ON_TICK_FN, ...(target ? [target] : [])]
 }
 
 /** Create a schedule in a session of its own. The policy is exactly the two
-    calls a schedule needs, and the gate is set to accept them, because the
-    operator asked for this by pressing the button. */
+    calls a schedule needs; one the approval gate holds is released by
+    `releaseScheduleCalls`. */
 export async function createSchedule(
   host: Host,
   input: { title: string; instruction: string; model: string; target?: string },
-): Promise<string> {
+): Promise<Sent> {
   const response = await host.iii.call('harness::send', {
     message: input.instruction,
     model: input.model,
@@ -345,18 +384,17 @@ export async function createSchedule(
   if (!sessionId) {
     throw new Error('Harness accepted the request without naming a session')
   }
-  return sessionId
+  return { sessionId, turnId: startedTurn(response) }
 }
 
 /** The approval gate's functions, when a worker provides them. */
-const APPROVE_ALWAYS_FN = 'approval::approve-always'
 const LIST_PENDING_FN = 'approval::list-pending'
 const RESOLVE_FN = 'approval::resolve'
 
 /** Whether every one of `functionIds`, all of one worker, is registered. A call to a missing
     function is logged by the engine as an error, and Sentinel turns each into
     an issue: a new user's stack without the approval gate was filling up with
-    "approval::approve-always: Function not found". */
+    "Function not found". */
 export async function functionsRegistered(host: Host, functionIds: readonly string[]): Promise<boolean> {
   try {
     // Only their worker's: all functions of an engine can be megabytes.
@@ -375,55 +413,210 @@ export async function functionsRegistered(host: Host, functionIds: readonly stri
   }
 }
 
-/** Grant exactly the two calls a schedule makes, rather than putting the
-    session in full-permission mode: the schedule session stays a real chat the
-    operator can type into, and a blanket grant would outlive this turn.
-
-    Sequential, not concurrent: both grants edit one settings record, and
-    issued together the second read starts before the first write lands, so one
-    grant disappears.
-
-    A turn that reached the gate before the grants did leaves a held call, so
-    anything already waiting for these two functions is released here — the
-    operator asked for this schedule by pressing the button.
-
-    Only when the approval gate is deployed: with none there is nothing to
-    grant (no call is held), and calling it anyway logs an engine error. */
-export async function allowScheduleCalls(host: Host, sessionId: string): Promise<void> {
-  if (!(await functionsRegistered(host, [APPROVE_ALWAYS_FN, LIST_PENDING_FN, RESOLVE_FN]))) return
-  for (const functionId of SCHEDULE_CALLS) {
-    try {
-      await host.iii.call(APPROVE_ALWAYS_FN, {
-        session_id: sessionId,
-        function_id: functionId,
-      })
-    } catch {
-      return
-    }
-  }
-  await releaseHeldScheduleCalls(host, sessionId)
+/** What the person asked for by pressing the button. */
+export interface AskedSchedule {
+  /** The function a call delivery runs; none notifies the conversation. */
+  target?: string
+  /** The form's expression. A request in words has none to compare. */
+  expression?: string
+  /** The form's limit of runs. With the form's expression and no limit, the schedule has none. */
+  maxFires?: number
+  /** What the form gives its target: the payload and where the tick goes in it. */
+  given?: { payload?: unknown; event_into?: string }
+  /** The observer the new schedule takes the place of. */
+  replaces?: string
+  /** The chat's schedules before the button's message went (`schedulesBefore`).
+      Without them the removal of the replaced one is left to the person. */
+  had?: SessionCronTask[]
 }
 
-async function releaseHeldScheduleCalls(host: Host, sessionId: string): Promise<void> {
-  try {
-    const response = await host.iii.call(LIST_PENDING_FN, {
-      session_id: sessionId,
-    })
-    for (const row of rows(response, 'pending')) {
-      if (!isRecord(row)) continue
-      const functionId = stringValue(row.function_id)
-      const callId = stringValue(row.function_call_id)
-      if (!callId || !functionId || !SCHEDULE_CALLS.includes(functionId)) continue
-      await host.iii.call(RESOLVE_FN, {
-        session_id: sessionId,
-        function_call_id: callId,
-        decision: 'allow',
-        ...(typeof row.pending_at === 'number' ? { pending_at: row.pending_at } : {}),
-      })
-    }
-  } catch {
-    // Nothing held: the turn proceeds either way.
+/** A chat's schedules, read before the button's message is sent: one made from then
+    on is the new one, however fast the agent is. None when they can't be read. */
+export const schedulesBefore = (host: Host, sessionId: string): Promise<SessionCronTask[] | undefined> =>
+  listSessionCronTasks(host, sessionId).catch(() => undefined)
+
+/** The form ends a schedule by a limit of runs and nothing else, and picks no ticks. */
+function endsAsTheForm(args: Record<string, unknown>, maxFires?: number): boolean {
+  const { lifecycle, once, filters } = args
+  const limit = lifecycle ?? {}
+  return (
+    isRecord(limit) &&
+    Object.keys(limit).every((key) => key === 'max_fires') &&
+    (limit.max_fires ?? undefined) === maxFires &&
+    (once == null || once === false) &&
+    (filters == null || (isRecord(filters) && Object.keys(filters).length === 0))
+  )
+}
+
+/** The same JSON value, whatever the order of an object's keys. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
+  if (!isRecord(a) || !isRecord(b)) return a === b
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
+}
+
+/** The gate shows the page a copy of the call (its `redact`): a text over 256
+    characters is clipped, and a value under a key that reads like a credential's, or
+    one too deep, is replaced. A copy with such a place in it does not say what the
+    call has there. Nor does a whole number too large for the page to tell from the next. */
+function shownWhole(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return value !== '<redacted>' && value !== '<max-depth>' && !(value.length > 256 && value.endsWith('…'))
   }
+  if (typeof value === 'number') return !Number.isInteger(value) || Number.isSafeInteger(value)
+  if (Array.isArray(value)) return value.every(shownWhole)
+  return !isRecord(value) || Object.values(value).every(shownWhole)
+}
+
+/** What a call for the form's schedule may carry: the form writes no other field. */
+const FORM_FIELDS = ['function_id', 'args', 'label', 'once', 'lifecycle', 'target', 'conditions', 'filters']
+
+/** A call for the form's schedule is the form's own request and no more: shown whole,
+    with the form's time and end, and its target given what the form gave. */
+function asTheFormGave(args: Record<string, unknown>, asked: AskedSchedule): boolean {
+  const { target, args: schedule } = args
+  return (
+    shownWhole(args) &&
+    Object.keys(args).every((key) => FORM_FIELDS.includes(key)) &&
+    isRecord(schedule) &&
+    Object.keys(schedule).every((key) => key === 'expression') &&
+    schedule.expression === asked.expression &&
+    endsAsTheForm(args, asked.maxFires) &&
+    givenAsTheForm(target, asked.given)
+  )
+}
+
+/** The form's target gets what the form gave it and nothing else. */
+function givenAsTheForm(target: unknown, given: AskedSchedule['given'] = {}): boolean {
+  if (!isRecord(target)) return true
+  const { function_id: _, payload, event_into, ...more } = target
+  return Object.keys(more).length === 0 && sameJson(payload, given.payload) && sameJson(event_into, given.event_into)
+}
+
+/** Every tick calls the target and each condition, so a call with one the person
+    did not ask for, or that the page cannot read, is left to them. So is a call for
+    the form's schedule that does not end as the form said. */
+function isAskedFor(held: Record<string, unknown>, asked: AskedSchedule): boolean {
+  const args = isRecord(held.arguments_excerpt) ? held.arguments_excerpt : {}
+  if (held.function_id === OBSERVE_FN) {
+    const { target, conditions } = args
+    return (
+      args.function_id === ON_TICK_FN &&
+      // The page asks for a schedule of this project's own cron worker.
+      args.namespace == null &&
+      (asked.target ? isRecord(target) && target.function_id === asked.target : target == null) &&
+      (conditions == null || (Array.isArray(conditions) && conditions.length === 0)) &&
+      (!asked.expression || asTheFormGave(args, asked))
+    )
+  }
+  return held.function_id === UNOBSERVE_FN && asked.replaces !== undefined && args.id === asked.replaces
+}
+
+/** The statuses of a turn that is over. */
+const ENDED: unknown[] = ['completed', 'cancelled', 'failed']
+
+/** Release the calls a schedule needs where the approval gate holds them, one by
+    one, until the turn the button started has ended. Only that turn's: what else
+    waits in the chat, or comes later, is for the person. No lasting grant either:
+    the session stays a real chat the operator can type into.
+
+    Not compared: the label, and of a schedule asked for in words the time, the end
+    and what its target is given. Nor are they counted: every call of that turn that matches is
+    released, so an agent can try again after a refused expression.
+
+    The removal of the replaced schedule is released only once the chat has an active
+    schedule it did not have at the start. Until then, or when that cannot be told, it
+    stays on its card: a replacement that was never made must not cost the old one.
+
+    Without an approval gate nothing is held, and calling it anyway logs an engine
+    error. Where the gate does not take the page's word, the call stays held and
+    its card is in the chat. */
+export async function releaseScheduleCalls(
+  host: Host,
+  { sessionId, turnId }: Sent,
+  asked: AskedSchedule,
+): Promise<void> {
+  if (!turnId || !(await functionsRegistered(host, [LIST_PENDING_FN, RESOLVE_FN]))) return
+  const before = asked.replaces ? asked.had : undefined
+  const session = { session_id: sessionId }
+  let over = false
+  const allow = (held: Record<string, unknown>) => {
+    void host.iii
+      .call(RESOLVE_FN, {
+        ...session,
+        function_call_id: held.function_call_id,
+        decision: 'allow',
+        ...(typeof held.pending_at === 'number' ? { pending_at: held.pending_at } : {}),
+      })
+      .catch(() => {})
+  }
+  // The event and the list can both bring the same call.
+  const removals = new Set<unknown>()
+  // The harness lists a schedule before the cron worker has answered for its
+  // expression, and drops it when refused. The engine calls it active only once taken.
+  const replaced = async (had: SessionCronTask[]) => {
+    const [now, active] = await Promise.all([listSessionCronTasks(host, sessionId), harnessScheduleIds(host, 'active')])
+    return now.some(({ observerId }) => active.has(observerId) && !had.some((old) => old.observerId === observerId))
+  }
+  const waiting: Record<string, unknown>[] = []
+  const allowOnceReplaced = async () => {
+    if (!before || over || waiting.length === 0) return
+    if (!(await replaced(before).catch(() => false)) || over) return
+    // Looks overlap when events come in a burst: the first to find it takes them all.
+    for (const held of waiting.splice(0)) allow(held)
+  }
+  const release = (held: unknown) => {
+    if (!isRecord(held) || held.turn_id !== turnId || !isAskedFor(held, asked)) return
+    if (held.function_id !== UNOBSERVE_FN) return allow(held)
+    if (removals.has(held.function_call_id)) return
+    removals.add(held.function_call_id)
+    waiting.push(held)
+    void allowOnceReplaced()
+  }
+  const inSession = (function_id: string): ObserveSource => ({
+    function_id,
+    filters: { 'input.session_id': { $eq: sessionId } },
+  })
+  const offs: (() => void)[] = []
+  await new Promise<void>((ended) => {
+    // The engine's event, not the harness's: that one comes when the harness lists the
+    // schedule, before the cron worker has answered, and not again once it is active.
+    if (before) {
+      offs.push(
+        subscribe(
+          host,
+          `iii::cron_ui_schedule_active_${turnId}`,
+          {
+            function_id: 'engine::on-observers-changed',
+            filters: { 'input.function_id': { $eq: ON_TICK_FN }, 'input.state': { $eq: 'active' } },
+          },
+          () => void allowOnceReplaced(),
+        ),
+      )
+    }
+    offs.push(
+      subscribe(host, `iii::cron_ui_call_held_${turnId}`, inSession('approval::on-pending-created'), release),
+      subscribe<unknown>(host, `iii::cron_ui_turn_ended_${turnId}`, inSession('harness::on-turn-completed'), (event) => {
+        if (isRecord(event) && event.turn_id === turnId) ended()
+      }),
+    )
+    // Once, for what happened before the page listened.
+    // shortcut: a call held after this read and before the observer is active waits
+    // on its card; closing that needs the page host's `observe` to say when it is active.
+    host.iii.call(LIST_PENDING_FN, session).then(
+      (response) => rows(response, 'pending').forEach(release),
+      () => {},
+    )
+    host.iii.call('harness::status', session).then(
+      (turn) => {
+        if (isRecord(turn) && (turn.turn_id !== turnId || ENDED.includes(turn.status))) ended()
+      },
+      () => {},
+    )
+  })
+  over = true
+  for (const off of offs) off()
 }
 
 export type ScheduleOutcome =

@@ -21,6 +21,65 @@
   one these four show nothing, and `harness::stop` ends the session's jobs as
   before: the two workers update in any order.
 
+- **A worktree that has to stay gives its space back:
+  `shell::worktree::free`.** Each `node_modules` goes, and each folder a build
+  tool tagged as its cache, where git ignores them. Everything else stays, `.env`
+  and unsaved files too. `sweep` says of a worktree it keeps when nobody uses it
+  any more (`unused`), and `list` what came free last (`freed`).
+- **What a worktree costs is known before.** `shell::worktree::create` works
+  out what the new checkout will take and refuses with the new code `S227`
+  when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
+  would stay free, before it fetches or writes anything. Its answer has
+  `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
+  made in a repository and when each was last used, `shell::worktree::usage`
+  what removing one would free.
+- **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
+  It makes the worktree again in the same place and on the branch it was on,
+  also when that branch went with it: `remove` and `sweep` now leave a ref
+  under `refs/iii/worktrees` at its last commit. A folder that was deleted by
+  hand is filled again with what was staged. `dry_run` only says whether it
+  can.
+- **The worker removes worktrees it made: `shell::worktree::remove` and
+  `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
+  and only a worktree with this worker's own mark is ever removed, with its
+  branch. `remove` takes one and refuses with the new code `S224` when
+  something would be lost: uncommitted, untracked or hidden changes, commits
+  neither a remote (asked, not fetched) nor the default branch has, ignored
+  files that are nowhere else (`node_modules`, tagged caches and copies of the
+  main checkout's files go), a stash made on its branch, a job, terminal or
+  other program (Linux, macOS) still running in it, a lock, a worktree or
+  submodule inside, an unfinished rebase, merge or bisect. The folder is
+  renamed and looked at once more before it is deleted, and gets its name back
+  when anything came up, or at the worker's next start when it died. `sweep`
+  does that for all of a repository's worktrees unused for `unused_days`,
+  except those in the required list `in_use`. `dry_run` only says what would
+  happen. Where the system does not tell what runs in a folder (neither Linux
+  nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
+  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  without the programs the repository's settings name. The checks follow T3
+  Code's (MIT).
+- **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
+  `shell::worktree::create` clones a checkout the worker keeps for that instead
+  of writing every file again; other disks get an ordinary checkout. Up to
+  three are kept per repository, and those of a repository unused for 30 days
+  go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+- **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
+  takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
+  its steps, with the percent of the files git writes, and `::cancel` stops it
+  and takes back what it made.
+- **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
+  used to run the git commands itself, so nothing else could make the same
+  worktree. The page now calls the function. A new branch without a start
+  point begins at the newest commit the remote has of the default branch,
+  fetched first, where it used to begin at the local branch, however old that
+  was. A remote that cannot be fetched, local commits the remote does not
+  have, and a failing `post-checkout` hook come back as a note.
+- **A new worktree has its packages already.** When its `pnpm-lock.yaml` is
+  the one the main checkout's packages were installed from, a worktree gets
+  those `node_modules` folders, sharing their disk space until they change
+  (APFS, Btrfs, XFS; other disks get none). No install runs.
+  `shell::worktree::packages` waits for them and says why some are missing.
+  With `worktrees.packages: false`, `create` does not start it.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -211,6 +270,16 @@
 
 ### Changed
 
+- **What the `secrets` worker keeps is closed to file calls, whatever your own
+  lists say.** `data/secrets` in the project (the values) and
+  `${XDG_CONFIG_HOME:-~/.config}/iii/secrets` (their keys and the manager token)
+  are denied to `shell::fs::*`, `coder::*` and a command's `cwd` as an entry of
+  `fs.denylist_paths` is, without being one: the shipped globs closed them, and
+  a list of your own replaced those. A `data_dir` or `key_file` set elsewhere has
+  to be in the list. Any denied folder is now also passed over by a search that
+  begins above it (`shell::fs::grep`, `coder::search`), and a folder that holds
+  one is not moved. A command still runs as you, and reads what you can.
+
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
@@ -363,6 +432,11 @@
   `i.tsx`. A templates refresh makes a new shallow clone instead of fetching
   into the old one. The file watch goes on after ten seconds when git does not
   say what is ignored.
+- **Removing a worktree names the files git ignores.** `git worktree remove`
+  deletes an `.env` or a local database without a word, and so did the IDE page
+  when nothing else was uncommitted. The page now asks first and names them.
+  `node_modules` and folders tagged as a cache (`CACHEDIR.TAG`) go as before. A
+  file that only has that name, without the tag's first line, is no tag.
 - **A `worker:` written as a bare path, and a reserved `environment` name, get
   their notice too.** The check of a written `worker-compose.yaml` passed on
   one validator code, `INVALID_COMPOSE_FILE`. A `worker: ./workers/orders`,
@@ -432,6 +506,12 @@
   that process keeps writing, with its output, exit code and a new
   `output_open: true`. That process keeps running; what it writes later is
   not captured. A process that must stay up belongs in `shell::exec_bg`.
+- **`shell::exec` returns at its time limit even when the process can't be
+  killed.** After the kill it waited for the process to end, without a limit.
+  One that is stuck in the system, for example on a network drive that no
+  longer answers, kept the call open for good. It now returns
+  `timed_out: true` after about 5 s, and says so in `stderr` when the command
+  itself is the process that still runs.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the
@@ -539,6 +619,11 @@
   configuration and is still photographed. A snapshot repository created
   before this already tracks the image; delete its folder under the turn
   store to stop refreshing it.
+- **Changes and diffs keep up while an agent works.** The list of changes and
+  the open diff were read again at each change, and a read that a newer change
+  overtook was thrown away. Where reading takes longer than that, in a big
+  repository or on a busy machine, nothing new was shown until the agent
+  stopped. Reads now run one after another, and each one is shown.
 - **The Timeline showed other chats' files.** The turn history's workspace
   watch records writes that bypass the shell and coder hooks (`sed -i`, a
   formatter, a build step), and two chats working in the same folder at
@@ -576,6 +661,9 @@
   that seeds a pane now retries on any failure — the worker still coming
   up (`function_not_found`) included — and a failed save is retried on the
   next change instead of switching persistence off for the page.
+- **A diff comes back at the line you left.** Going from one diff tab to
+  another and back started at the top again. Each open diff now keeps its
+  place.
 - **The explorer forgot everything on a worker restart.** The worker
   registered its `shell-ui` configuration entry with an `initial_value` of
   `{}` on every boot, and `configuration::register` replaces the stored

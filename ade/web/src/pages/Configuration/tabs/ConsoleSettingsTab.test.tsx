@@ -167,3 +167,18 @@ describe('Settings › Chat › Skip permission prompts', () => {
     expect(document.getElementById(GENERAL_ANCHOR.skipPermissions)).toBeNull()
   })
 })
+
+// The console shows no descriptions any more, but an older harness still
+// writes them, at a cost: the switch stays as long as there is one to stop.
+describe('Settings › Chat › Session descriptions', () => {
+  const row = () => document.getElementById(GENERAL_ANCHOR.sessionDescriptions)
+
+  it('goes with a harness that no longer has the tool', () => {
+    expect(row()?.querySelector('[role="switch"]')).not.toBeNull()
+    act(() =>
+      setChatCapabilitiesForTests({ chatSettings: true, autocompact: true }),
+    )
+    expect(row()).toBeNull()
+    expect(document.getElementById(GENERAL_ANCHOR.autocompact)).not.toBeNull()
+  })
+})

@@ -1,7 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { ChatNeed, ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -387,9 +387,11 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle.
+   * tab's sends. Empty when idle; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /** Resolves once the engine can be reached: at once while it is. */
+  connected?(): Promise<void>
   /**
    * Whether the harness has this message, queued or in the transcript:
    * asked when a send failed, since the message can arrive and only the
@@ -523,6 +525,17 @@ export interface ChatBackend {
    * per reconnect) — the signal to refetch `listWaitingSessions`.
    */
   onAnyObserversChanged?(onEvent: () => void): () => void
+  /**
+   * Every session with something that waits on the person
+   * (`harness::needs-you::list`), keyed by session id. Rejects when the
+   * snapshot is unavailable.
+   */
+  listNeedsYou?(): Promise<Map<string, ChatNeed>>
+  /**
+   * `harness::on-needs-you` for every session (plus one catch-up call per
+   * reconnect): the signal to refetch `listNeedsYou`.
+   */
+  onNeedsYouChanged?(onEvent: () => void): () => void
   /**
    * Remove one observer via `harness::observers::dispose` (the engine
    * observer AND the durable record; an engine-only dispose would orphan

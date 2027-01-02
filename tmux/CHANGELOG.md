@@ -77,6 +77,8 @@
   traces any more, whatever `III_DISABLE_TRACE_PAYLOADS` says: a span keeps the function, the time
   and how it failed, without the error text for these three and for a terminal's `write` and
   `upload`. An error no longer repeats a code or what was typed.
+- **What is typed in a terminal and what it shows stay out of the log.** The websocket library's
+  own lines, which are whole messages, are never in it, whatever `RUST_LOG` asks for.
 - **A Claude account's reset time holds still.** Claude names the same reset a
   moment earlier or later in each answer. So the shown time jumped between, say,
   17:00 and 16:59, and a limit card somebody put away came back. A reset named
