@@ -92,10 +92,11 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const pick = picked(wants, route)?
   const own = pick ?> { Some(p) => Some(p.options), None => options }
   const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
-  const about = if before == None { Some(new_session(id, session.or(SessionInit {}), shown)) } else { metadata_of(id, old) }
+  const about = if before == None { Some(new_session(id, session.or(SessionInit {}), shown)) } else { settings_of(id, old) }
   const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
   const first = with_picks(over(own, old, route, agent), about)
   const prompt = if before == None || names_prompt(wants) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
+  options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
@@ -136,7 +137,7 @@ fn new_session(id: String, s: SessionInit, shown: Json?): Json {
   return made.get("meta").then(m => m.get("metadata")).or({})
 }
 /// Only an agent profile has settings there, so nobody else waits for it.
-fn metadata_of(id: String, o: Options?): Json? = o.then(o => o.profile).then(_ => call("session::get", { session_id: id }) ?> {
+fn settings_of(id: String, o: Options?): Json? = o.then(o => o.profile).then(_ => call("session::get", { session_id: id }) ?> {
   Ok(s) => Some(s.get("meta").then(m => m.get("metadata")).or({}))
   Err(_) => None
 })
@@ -177,7 +178,7 @@ export type WhyFailed = { code: String, retryable: Bool, details: Json? }
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
-  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?,
+  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?, account: AccountRef?,
   transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, context: Snapshot?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
@@ -187,6 +188,7 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
   open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => put_plainly(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
+  account: if verbose { t.account } else { None },
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
   partial_result_available: if verbose { Some(t.partial) } else { None }, todo: if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) },
   context: if verbose { t.context } else { None },

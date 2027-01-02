@@ -1,0 +1,87 @@
+// The account that a turn runs on. A subscription holds one or more accounts, signed in on the engine's computer.
+
+/// The account family of the built-in harness. The worker `tmux` holds its accounts.
+const CLAUDE = "claude-code"
+
+/// `source` says who chose it: `session`, `project` or `global`. Any other `family` than Claude Code's is named.
+/// `why` is there when it ran on another account than the chosen one (`source: "fallback"`).
+type AccountRef = { id: String, source: String, family: String?, name: String?, why: String? }
+/// The account, or why the turn can not run.
+type Chosen = { account: AccountRef?, failure: TurnFailure? }
+/// A family's accounts as its owner lists them now: their ids, and the one that is used where nobody chose.
+type Held = { ids: String[], default: String }
+const GLOBAL = "global"
+
+/// The account of a turn of the built-in harness. None when its provider has no accounts, or when nobody holds them: the provider then
+/// keeps its own sign-in.
+fn account_of(t: Talk): Chosen {
+  if t.options.provider != Some(CLAUDE) { return {} }
+  const held = claude_held() ?> {
+    Ok(Some(h)) => h
+    Ok(None) => { return {} }
+    Err(e) => { return { failure: Some({ code: "harness.accounts_unavailable", message: "tmux::accounts::list failed: ${e.message}", retryable: true }) } }
+  }
+  const meta = metadata_of(t.session_id)
+  const parents = meta.text_at("parent_session_id").then(p => load(p)).then(p => p.account)
+  return checked(parents ?> { Some(a) => a, None => chosen(meta, CLAUDE, held) }, held, "Claude Code")
+}
+fn checked(a: AccountRef, held: Held, family: String): Chosen =
+  if held.ids.contains(a.id) { { account: Some(a) } }
+else { { account: Some(a), failure: Some({ code: "harness.unknown_account", message: "The ${family} account ${a.id} no longer exists.", details: Some({ account: a.id }) }) } }
+/// The conversation's own account, else its project's, else the global one.
+fn chosen(meta: Json, family: String, held: Held): AccountRef {
+  const global = AccountRef { id: held.default, source: GLOBAL }
+  const own = meta.text_at(if family == CLAUDE { "claude_account" } else { "accounts.${family}" })
+  own ?> { Some(id) => { return if id == GLOBAL { global } else { { id, source: "session" } } }, None => {} }
+  return project_of(meta.text_at("project_id")).then(p => pin_of(p, family)) ?> { Some(id) => { id, source: "project" }, None => global }
+}
+/// The account that a project is pinned to.
+fn pin_of(p: Project, family: String): String? = (if family == CLAUDE { p.account } else { p.accounts.then(a => a.get(family)) }).then(a => a.text_at("account_id"))
+
+const LISTS_AGAIN = [500, 1000, 1500]
+fn claude_held(): Held? {
+  let tries = 0
+  while true {
+    call("tmux::accounts::list", {}) with { timeout: 10000 } ?> {
+      Ok(v) => {
+        return if v.bool_at("available") == Some(false) { None } else { Some({ ids: v.items_at("accounts").map(a => a.text_at("id")).compact(), default: v.text_at("global").or("default") }) }
+      }
+      Err(e) if e.code == "function_not_found" => { return None }
+      Err(e) if tries == LISTS_AGAIN.len() => throw e
+      Err(_) => {}
+    }
+    sleep(LISTS_AGAIN.get(tries).or(0))
+    tries += 1
+  }
+}
+/// What is kept with a conversation. None when there is no such conversation.
+fn metadata_at(session_id: String): Json? = ask("session::get", { session_id }).get("meta").filter(m => m != null).map(m => m.get("metadata").or({}))
+fn metadata_of(session_id: String): Json = metadata_at(session_id).or({})
+
+/// Only the harness says which account a provider uses. What a client wrote there does not count.
+fn provider_options_of(t: Talk): Json? {
+  const all = t.options.provider_options.or({})
+  const claude = all.get(CLAUDE).map(c => c.without("account"))
+  return t.account.filter(_ => t.options.provider == Some(CLAUDE)) ?> {
+    Some(a) => Some(all.and(CLAUDE, claude.or({}).and("account", a.id)))
+    None => claude ?> { Some(c) => Some(all.and(CLAUDE, c)), None => t.options.provider_options }
+  }
+}
+/// A failure for the limit of an account names the account.
+fn with_account(f: TurnFailure, t: Talk): TurnFailure = t.account ?> {
+  Some(a) if f.code == "llm.usage_limit" => { ..f, details: Some(f.details.or({}).and("account", a.id)) }
+  _ => f
+}
+
+const some_held = Held { ids: ["a", "b"], default: "a" }
+test "a conversation's own account goes first, and global is the default one" {
+  expect chosen({ claude_account: "b" }, CLAUDE, some_held) == { id: "b", source: "session" }
+  expect chosen({ claude_account: "global" }, CLAUDE, some_held) == { id: "a", source: "global" }
+  expect chosen({ accounts: { codex: "b" } }, "codex", some_held) == { id: "b", source: "session" }
+}
+test "a client names no account" {
+  const t = some_talk()
+  const of = { ..t, options: { ..t.options, provider: Some(CLAUDE), provider_options: Some({ "claude-code": { account: "x", speed: "fast" } }) } }
+  expect provider_options_of({ ..of, account: Some({ id: "a", source: "global" }) }) == Some({ "claude-code": { speed: "fast", account: "a" } })
+  expect provider_options_of(of) == Some({ "claude-code": { speed: "fast" } })
+}

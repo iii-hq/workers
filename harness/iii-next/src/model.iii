@@ -79,12 +79,12 @@ fn put_to_model(t: Talk, r: Request, to: Sink<Json>): Json? {
   const body: Json = {
     request_id: "${t.turn_id}:${t.step}", session_id: t.session_id,
     model: r.model, provider: r.provider, system_prompt: r.system_prompt, messages: r.messages, tools: r.tools,
-    max_output_tokens: o.max_output_tokens, thinking_level: o.thinking_level, provider_options: o.provider_options,
+    max_output_tokens: o.max_output_tokens, thinking_level: o.thinking_level, provider_options: provider_options_of(t),
   }
   const whole = sections.over(body).and("writer_ref", out)
   const a: Json = call("router::chat", whole) with { timeout: config.router_timeout_ms } ?> {
     Ok(a) => a
-    Err(e) => { return Some({ code: e.code, message: e.message }) }
+    Err(e) => { return Some(refusal_in(e.code, e.message)) }
   }
   if a.bool_at("ok") != Some(false) { return None }
   return Some(a.get("error").or({}))

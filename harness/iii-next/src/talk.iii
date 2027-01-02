@@ -61,6 +61,7 @@ type Talk = {
   turn_count: Int = 0,
   depth: Int = 0,
   options: Options,
+  account: AccountRef?,
   prompt: Prompt?,
   calls: Call[] = [],
   inbox: Arrival[] = [],
@@ -153,7 +154,8 @@ fn change_or_new(session_id: String, by: (Talk?) => Talk?): Talk? {
   let old = ask("state::get", { scope: TALKS, key: session_id })
   while true {
     const t = old.read<Talk>()
-    const n = by(t) ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
+    const wanted = by(t)
+    const n = wanted ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
     const swap = ask("state::compare-and-set", { scope: TALKS, key: session_id, expected: old, value: n })
     // After a lost answer the write may be there already.
     if swap.bool_at("swapped") == Some(true) || swap.get("current").then(c => c.read<Talk>()) == Some(n) { return Some(n) }

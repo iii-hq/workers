@@ -5,8 +5,8 @@ const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask:
 const TODO = "harness::todo"
 
 /// `<namespace>/<pattern>` holds in that namespace only, and a bare pattern in all of them.
-type Pattern = { namespace: String?, id: String }
-fn rule_of(pattern: String): Pattern = pattern.index_of("/") ?> { Some(i) => { namespace: Some(pattern.slice(0, i)), id: pattern.slice(i + 1, pattern.len()) }, None => { id: pattern } }
+type ScopedPattern = { namespace: String?, id: String }
+fn rule_of(pattern: String): ScopedPattern = pattern.index_of("/") ?> { Some(i) => { namespace: Some(pattern.slice(0, i)), id: pattern.slice(i + 1, pattern.len()) }, None => { id: pattern } }
 fn named(list: String[], id: String, namespace: String? = None): Bool = list.map(p => rule_of(p)).any(r => (r.namespace == None || r.namespace == Some(namespace.or("default"))) && fits(r.id, id))
 /// A list with a pattern that nobody can read allows nothing: a denial that does not work would be worse.
 fn misspelt(list: String[]): String? = list.find(p => is_bad(p)).map(p => "`${p}` is no id, no pattern and no `<namespace>/<pattern>`")
