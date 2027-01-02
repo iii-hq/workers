@@ -43,6 +43,18 @@
       "types": "./src/field.d.mts",
       "default": "./src/field.mjs"
     },
+    "./layer": {
+      "types": "./src/layer.d.mts",
+      "default": "./src/layer.mjs"
+    },
+    "./mosaic": {
+      "types": "./src/mosaic.d.mts",
+      "default": "./src/mosaic.mjs"
+    },
+    "./face": {
+      "types": "./src/face.d.mts",
+      "default": "./src/face.mjs"
+    },
     "./catalog.json": "./catalog.json",
     "./tsconfig.app.json": "./tsconfig.app.json",
     "./tsconfig.test.json": "./tsconfig.test.json"

@@ -15,7 +15,7 @@ rules:
   # Gate, state, auth, routing — agents must not call these directly.
   - '!approval::resolve'
   # Read-only verdict probe. The harness calls it worker-to-worker before
-  # an observer calls an ordinary function; an agent probing its own
+  # an observer calls an ordinary function, or hears one's calls; an agent probing its own
   # approval posture is reconnaissance, not a tool.
   - '!approval::evaluate'
   - '!state::set'
@@ -50,10 +50,13 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
-  # Both spend like router::complete. Workers ask for a text when the person
-  # wants it; an agent writes its texts itself.
+  # They spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself and does not judge its own work.
   - '!router::draft'
+  - '!router::goal-check'
   - '!router::title'
+  # The console's window asks it: the names can be accounts and private repositories.
+  - '!router::writing-places'
   - '!router::on_config_changed'
   # Internal: re-reads a rotated or revoked secret:// key and nudges its providers.
   - '!router::on_secret_changed'
@@ -87,6 +90,20 @@ rules:
   - '!secrets::import'
   - '!secrets::on-config-change'
   - '!secrets::on-changed'
+  # A private form: the agent asks (secrets::form::ask, answered inside the
+  # turn) and may look for the workers that read private values. The person
+  # fills it, and the harness closes it, cleans results and forgets it.
+  - '!secrets::form::fill'
+  - '!secrets::form::add'
+  - '!secrets::form::not-now'
+  - '!secrets::form::remove'
+  - '!secrets::form::get'
+  - '!secrets::form::list'
+  - '!secrets::form::scrub'
+  - '!secrets::form::forget'
+  - '!secrets::form::on-changed'
+  - secrets::form::ask
+  - secrets::form::readers
   # chat-client: who may read a person's private messages (machines, keys, the
   # recovery code, the team) is that person's to say; the worker refuses an
   # agent's call by itself, too. Reading and writing messages has no rule, so it
@@ -276,8 +293,15 @@ rules:
   - '!database::deleteConnection'
   - '!database::getConnection'
   - '!database::testConnection'
+  # The secrets worker tries what a person typed in a private form; an agent
+  # adds the connection by its reference (database::addPrivateConnection).
+  - '!database::findPrivateConnection'
+  - '!database::checkPrivateConnection'
+  - database::addPrivateConnection
   - '!database::mention::search'
   - '!database::mention::get'
+  # The message of the Chat, for the iii app alone.
+  - '!database::native-ui'
   - '!judge::on-config-change'
   - '!judge-semif::on-config-change'
   - '!judge-semif::on-judge-config-change'
@@ -302,6 +326,9 @@ rules:
   - '!storage::saveBucket'
   - '!storage::deleteBucket'
   - '!storage::testBucket'
+  # The message of the Chat and the files it draws, for the iii app alone.
+  - '!storage::native-ui'
+  - '!storage::readForMessage'
   # harness: deny-by-default for in-run agents (harness.md § Agent exposure).
   # send/run let a model start arbitrary turns outside any max_turns guard;
   # compact rewrites a session's history (the console's control plane);
@@ -346,9 +373,8 @@ rules:
   # Chat projects (chat-projects phase 1): the apps and the console create,
   # change, delete and assign projects, save folders and change the Chat
   # settings on the person's behalf; agents only read the projects
-  # (harness::projects::list, allowed below) and keep their own conversation's
-  # description (harness::set-description, intercepted in the turn). The two
-  # change events are delivered by iii, never called by agents.
+  # (harness::projects::list, allowed below). The two change events are
+  # delivered by iii, never called by agents.
   - '!harness::projects::create'
   - '!harness::projects::update'
   - '!harness::projects::delete'
@@ -403,12 +429,19 @@ rules:
   - '!harness::limits::get'
   - '!harness::limits::forget'
   - '!harness::limits::always'
+  # A call made for a conversation while no turn makes it (a widget its agent
+  # wrote), and the person's yes to it. The harness, code-runner and fp refuse
+  # these to an agent whatever a policy says.
+  - '!harness::outside::*'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'
   # Usage over a window (chat-ux W1.9) names every conversation's title and
   # cost; the person reads it on the settings page, agents never do.
   - '!harness::metrics::usage'
+  # What each worker knows of a conversation, any one that is asked about, for
+  # the pane beside it in the iii app.
+  - '!harness::context-widgets'
   # Autocompact (chat-projects phase 3): the settings page's models with
   # their limits and the engine's log of automatic compactions, which names
   # every conversation's title; the person reads them, agents never do.
@@ -691,7 +724,11 @@ rules:
   - '!sandbox-code-runner::on-config-change'
 
   # opengantry: bus-internal registration hooks; agents must not call them.
-  # gantry::verify and gantry::middleware stay at needs_approval (not listed).
+  # gantry::middleware is for the governed listener, which calls it for whoever
+  # is connected there. It makes the call it is given as opengantry, so the
+  # harness, fp and code-runner refuse it to agents whatever a policy says.
+  # gantry::verify stays at needs_approval (not listed).
+  - '!gantry::middleware'
   - '!gantry::on-function-registration'
   - '!gantry::on-observer-registration'
 
@@ -721,15 +758,18 @@ rules:
   # enforces ownership; the standalone teardown stays behind the
   # needs_approval default for the console's privileged path.
   - harness::status
-  # harness::set-description writes only the calling turn's own conversation
-  # (the turn loop answers it with the trusted session id; a direct call
-  # fails). harness::todo likewise writes only the calling turn's own list,
-  # and a direct call fails at once. harness::projects::list is a read; its
-  # description asks for `version: 2` (without it, the D26 shim answers the
-  # saved folders).
-  - harness::set-description
+  # harness::todo writes only the calling turn's own list (the turn loop
+  # answers it with the trusted session id; a direct call fails at once).
+  # harness::projects::list is a read; its description asks for `version: 2`
+  # (without it, the D26 shim answers the saved folders).
   - harness::todo
   - harness::projects::list
+  # Writing to another chat's agent, and which chats there are. The harness asks
+  # the person itself before the first message between two projects, and before
+  # one to a chat that runs without asking (harness/README.md, "Agents that write
+  # to each other"). harness::send stays denied.
+  - harness::peers
+  - harness::tell
   # Every harness's accounts, their usage and what is pinned to them: reads,
   # with no token, sign-in link or code (harness-hub D105).
   - harness::accounts::list
@@ -749,7 +789,8 @@ rules:
   # function — an observer never starts an agent (`harness::spawn` is refused
   # as a target). Call targets are checked when observing against the
   # session's own policy AND the approval gate's verdict, so an observer
-  # cannot grant an unattended call the session could not make itself.
+  # cannot grant an unattended call the session could not make itself. So is
+  # an observed function that is not an event, then and before each delivery.
   # engine::observers::dispose stays denied to agents by the harness itself:
   # the harness created every agent observer, so its authority would remove
   # any session's.
@@ -859,17 +900,35 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
-  # home: agents look at the Home of the iii app and arrange it: every change
-  # can be undone, and says who made it. The board as the state worker keeps it
-  # is home's own, and what a device says of itself is the device's.
+  # cockpit: agents look at the Dashboard of the iii app and arrange it: every
+  # change can be undone, and says who made it. The board as the state worker
+  # keeps it is cockpit's own, and what a device says of itself is the device's.
+  - '!cockpit::on-config-change'
+  - '!cockpit::state::*'
+  - '!cockpit::dashboard::import'
+  - '!cockpit::dashboard::here'
+  - '!cockpit::dashboard::on-engine-change'
+  - '!cockpit::dashboard::on-session-deleted'
+  # The Dashboard's own chat: which it is, who runs it and what it may do is the
+  # person's, and what it tells its apps is theirs.
+  - '!cockpit::dashboard::chat::*'
+  # What shows beside a conversation is the person's to choose, there.
+  - '!cockpit::context::*'
+  - cockpit::dashboard::get
+  - cockpit::dashboard::look
+  - cockpit::dashboard::widgets
+  - cockpit::dashboard::apply
+  - cockpit::dashboard::undo
+  - cockpit::dashboard::show
+  # home: the same under its ids of before, for the apps and the workers that
+  # don't know the new ones. A rule here that refuses holds for both.
   - '!home::state::*'
   - '!home::import'
   - '!home::here'
   - '!home::on-engine-change'
   - '!home::on-session-deleted'
-  # Home's own chat: which it is, who runs it and what it may do is the
-  # person's, and what it tells its apps is theirs.
   - '!home::chat::*'
+  - '!home::context::*'
   - home::get
   - home::look
   - home::widgets
@@ -879,6 +938,29 @@ rules:
   # palette: what the person chose in a palette is theirs to say. Its search
   # shows titles and lines of chats, and asks as session::search does.
   - '!palette::picked'
+  # cockpit's widgets: agents write them in their own conversation; what one does
+  # later is its conversation's to allow.
+  # The iii app's: it opens a widget to draw it, asks what the person keeps on
+  # the Dashboard, and says what went wrong on their screen. A pass of
+  # cockpit::widgets::open is what the calls of a widget go with.
+  - '!cockpit::widgets::open'
+  - '!cockpit::widgets::kept'
+  - '!cockpit::widgets::report'
+  # What this worker observes with.
+  - '!cockpit::widgets::on-event'
+  - '!cockpit::widgets::on-conversation-deleted'
+  # What a widget's own script reaches, by the app and with its pass.
+  - '!widget::*'
+  # cockpit::widgets::on-change has no rule: a deny would keep agents from observing it
+  # too, and it carries nothing to hide. A call, which would make an event up,
+  # asks.
+  # A widget does nothing by being written: each call it makes later goes by the
+  # rules of its conversation, and one that changes something waits for a touch.
+  - cockpit::widgets::guide
+  - cockpit::widgets::write
+  - cockpit::widgets::read
+  - cockpit::widgets::list
+  - cockpit::widgets::remove
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,

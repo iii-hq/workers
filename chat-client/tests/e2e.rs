@@ -184,11 +184,6 @@ impl Machine {
         let folder = tempfile::tempdir().unwrap();
         let home = folder.path().join(name);
         std::fs::create_dir(&home).unwrap();
-        let port = free_port();
-        let config = format!(
-            "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
-        );
-        std::fs::write(home.join("config.yaml"), config).unwrap();
         for (worker, data) in [
             ("identity", "identity"),
             ("chat-server", "chat-server"),
@@ -203,7 +198,28 @@ impl Machine {
             std::fs::write(home.join(format!("{worker}.yaml")), seed).unwrap();
         }
         let args = ["--no-update-check", "-c", "config.yaml"];
-        let engine = Process::start(&binaries.engine, &args, &home, "engine.log");
+        let mut tries = 0;
+        let (engine, port) = loop {
+            tries += 1;
+            let port = free_port();
+            let config = format!(
+                "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+            );
+            std::fs::write(home.join("config.yaml"), config).unwrap();
+            let engine = Process::start(&binaries.engine, &args, &home, "engine.log");
+            // Somebody else may take the port first. The engine says so and stays, without it.
+            let mut taken = false;
+            until("the engine listens", async || {
+                let log = std::fs::read_to_string(home.join("engine.log")).unwrap();
+                taken = log.contains(&format!("127.0.0.1:{port} is already in use"));
+                taken || log.contains(&format!("listening on address: 127.0.0.1:{port}"))
+            })
+            .await;
+            if !taken {
+                break (engine, port);
+            }
+            assert!(tries < 5, "the engine does not start: see engine.log");
+        };
         let url = format!("ws://127.0.0.1:{port}");
         let iii = connect(&url, HashMap::new()).await;
         let mut machine = Self {
@@ -690,8 +706,10 @@ async fn a_machine_is_updated_and_what_is_ones_own_is_on_the_other_one() {
     ana.stage("new_person").await;
     ana.get("chat-client::setup::create", json!({})).await;
     ana.stage("ready").await;
-    // What the server takes is offered, and nothing more.
-    let can = json!({ "pins": true, "bookmarks": true, "emoji": true, "people": true });
+    // What the server takes is offered, and nothing more. No other worker runs here that a card or an agent needs.
+    let can = json!({
+        "pins": true, "bookmarks": true, "emoji": true, "people": true, "things": false, "voice": true, "agents": false,
+    });
     until("the server said what it takes", async || {
         ana.status().await["can"] == can
     })
@@ -969,7 +987,8 @@ async fn a_person_says_what_they_do_and_pauses_on_every_machine() {
         let heard = machine.heard.lock().unwrap();
         heard.iter().filter(|e| e["type"] == kind).count()
     };
-    assert!(told(&bia, "people") > 0);
+    // It is told after it is there to read.
+    until("Bia's page is told", async || told(&bia, "people") > 0).await;
 
     // A keyword set on one machine is told of on the other one, and a pause there holds for both.
     let keyword = json!({ "keywords": ["fatura", "aluguel"] });
@@ -1101,8 +1120,12 @@ async fn a_message_is_pinned_linked_answered_in_both_places_and_passed_on() {
     .await;
 
     // What Ana keeps in a private channel is not Bia's to open, link or no link.
-    let private = json!({ "name": "contas", "private": true });
-    ana.get("chat-client::conversation::create", private).await;
+    let private = json!({ "name": "contas", "topic": "Fechar o trimestre", "private": true });
+    let made = ana.get("chat-client::conversation::create", private).await;
+    assert_eq!(
+        (&made["title"], &made["topic"]),
+        (&json!("contas"), &json!("Fechar o trimestre"))
+    );
     let base64 = &base64::engine::general_purpose::STANDARD;
     let file = json!({
         "conversation": "#contas", "name": "numeros.csv", "mime": "text/csv",
@@ -1112,7 +1135,10 @@ async fn a_message_is_pinned_linked_answered_in_both_places_and_passed_on() {
     let send = json!({ "conversation": "#contas", "text": "Os números de janeiro", "files": [file["id"]] });
     let secret = ana.get("chat-client::message::send", send).await["message"].take();
     assert_eq!(secret["sending"], Value::Null, "{secret:#}");
-    assert_eq!(server.files_with("Os números de janeiro"), [""; 0]);
+    // Nowhere on the server's computer: not in the chat's data, and not in what its engine and its workers write down.
+    for text in ["Os números de janeiro", "contas", "Fechar o trimestre"] {
+        assert_eq!(server.files_with(text), [""; 0], "{text}");
+    }
     let link = json!({ "message": secret["id"] });
     until("the link opens on Ana's other machine", async || {
         let link = desktop.ask("chat-client::message::link", link.clone());
@@ -1699,4 +1725,608 @@ async fn what_is_written_on_one_machine_goes_on_on_the_other() {
     let file = json!({ "file": emoji().await["file"]["id"] });
     let read = desktop.get("chat-client::file::get", file).await;
     assert!(read.to_string().contains(&picture), "{read:#}");
+}
+
+/// Workers that are not started here, by what they answer. Each keeps what it was asked.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<Vec<(String, Value)>>>);
+
+impl Asked {
+    fn stand_in(
+        &self,
+        machine: &Machine,
+        id: &str,
+        answer: impl Fn(&Value) -> Result<Value, Error> + Send + Sync + 'static,
+    ) {
+        let (asked, name) = (self.0.clone(), id.to_owned());
+        machine.iii.register_function(
+            id,
+            RegisterFunction::new(move |mut input: Value| {
+                // Which worker calls, by the engine's own account.
+                input.as_object_mut().unwrap().remove("_caller_worker_id");
+                let answer = answer(&input);
+                asked.lock().unwrap().push((name.clone(), input));
+                answer
+            }),
+        );
+    }
+
+    fn of(&self, id: &str) -> Vec<Value> {
+        let all = self.0.lock().unwrap();
+        let of = all.iter().filter(|(name, _)| name == id);
+        of.map(|(_, input)| input.clone()).collect()
+    }
+}
+
+/// The team of Clara, with Ana and Bia in it and a private channel of the two.
+async fn ana_and_bia(binaries: &Arc<Binaries>) -> (Machine, Machine, Machine) {
+    let (server, ana, bia) = tokio::join!(
+        Machine::server(binaries),
+        Machine::person(binaries, "ana-laptop"),
+        Machine::person(binaries, "bia-laptop"),
+    );
+    for (machine, name) in [(&ana, "ana"), (&bia, "bia")] {
+        machine.join(&server, name).await;
+        machine.stage("new_person").await;
+        machine.get("chat-client::setup::create", json!({})).await;
+        machine.stage("ready").await;
+    }
+    let private = json!({ "name": "finance", "private": true, "people": ["bia"] });
+    ana.get("chat-client::conversation::create", private).await;
+    until("Bia is in the private channel", async || {
+        let list = json!({ "conversation": "#finance" });
+        bia.ask("chat-client::message::list", list).await.is_ok()
+    })
+    .await;
+    (server, ana, bia)
+}
+
+async fn last(machine: &Machine, conversation: &str) -> Value {
+    let list = json!({ "conversation": conversation });
+    let page = machine.ask("chat-client::message::list", list).await;
+    let page = page.unwrap_or_default();
+    let messages = page["messages"].as_array().cloned().unwrap_or_default();
+    messages.last().cloned().unwrap_or_default()
+}
+
+fn refused(answer: Result<Value, Error>) -> String {
+    match answer.unwrap_err() {
+        Error::Remote { code, .. } => code,
+        other => other.to_string(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_and_a_card_are_answered_and_seen_on_another_machine() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (_server, ana, bia) = ana_and_bia(&binaries).await;
+
+    // A question to a private channel. Bia answers, changes her mind, and Ana counts one answer.
+    let ask = json!({
+        "conversation": "#finance", "text": "@bia the demo",
+        "ask": { "question": "When do we record it?", "options": ["Thu 15:00", "Fri 10:00"] },
+    });
+    let sent = ana.get("chat-client::message::send", ask).await["message"].take();
+    assert_eq!(sent["said"], "@bia the demo");
+    assert_eq!(sent["ask"]["waiting"][0]["name"], "bia");
+    until("Bia is asked", async || {
+        last(&bia, "#finance").await["id"] == sent["id"]
+    })
+    .await;
+    for option in [0, 1] {
+        let answer = json!({ "message": sent["id"], "option": option });
+        let answered = bia.get("chat-client::message::answer", answer).await;
+        assert_eq!(answered["message"]["ask"]["options"][option]["mine"], true);
+    }
+    until("Ana sees the last answer", async || {
+        let ask = last(&ana, "#finance").await["ask"].take();
+        ask["answered"] == 1
+            && ask["options"][0]["people"] == json!([])
+            && ask["options"][1]["people"][0]["name"] == "bia"
+            && ask["waiting"] == json!([])
+    })
+    .await;
+    let none = json!({ "message": sent["id"], "option": 2 });
+    assert_eq!(
+        refused(bia.ask("chat-client::message::answer", none).await),
+        "INVALID"
+    );
+
+    // Kanban comes to Ana's engine: her page is told, and a ticket can be looked for.
+    let kinds = ana.get("chat-client::thing::kinds", json!({})).await;
+    assert_eq!(kinds["kinds"], json!([]));
+    assert_eq!(ana.status().await["can"]["things"], false);
+    let kanban = Asked::default();
+    let ticket = json!({
+        "id": "5f0c1a52-0000-4000-8000-000000000031", "key": "WEB-31", "title": "Pictures for the launch page",
+        "status": "doing", "assignee": "bia", "description": "x", "board": "web",
+    });
+    let one = ticket.clone();
+    // Once nothing else comes on her engine, the chat looks 300 ms after something does. She opens the menu before that,
+    // and her page hears of it all the same.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    kanban.stand_in(&ana, "kanban::ticket::get", move |_| Ok(one.clone()));
+    kanban.stand_in(&ana, "kanban::mention::search", |_| {
+        Ok(json!({ "items": [{
+            "id": "5f0c1a52-0000-4000-8000-000000000031", "label": "Pictures for the launch page",
+            "description": "In progress", "hint": "WEB-31",
+        }] }))
+    });
+    kanban.stand_in(&ana, "kanban::board::get", |_| {
+        Ok(json!({ "columns": [
+            { "id": "todo", "label": "To do", "stage": "todo" },
+            { "id": "doing", "label": "In progress", "stage": "doing" },
+            { "id": "done", "label": "Done", "stage": "done" },
+        ] }))
+    });
+    kanban.stand_in(&ana, "kanban::ticket::create", move |input| {
+        if input["board"] == "team" {
+            return Err(Error::Remote {
+                code: "NO_TEAM_BOARD".into(),
+                message: "This machine is on no team's board.".into(),
+                stacktrace: None,
+            });
+        }
+        let mut made = ticket.clone();
+        made["key"] = json!("WEB-32");
+        made["title"] = input["title"].clone();
+        Ok(made)
+    });
+    until("the menu has tickets", async || {
+        let kinds = ana.get("chat-client::thing::kinds", json!({})).await;
+        kinds["kinds"][0]["ready"] == true
+    })
+    .await;
+    until("Ana's page can show cards", async || {
+        let heard = ana.heard.lock().unwrap();
+        let told = |e: &Value| e["type"] == "status" && e["status"]["can"]["things"] == true;
+        heard.iter().any(told)
+    })
+    .await;
+    let kinds = ana.get("chat-client::thing::kinds", json!({})).await;
+    assert_eq!(
+        kinds["kinds"],
+        json!([{ "kind": "ticket", "name": "Ticket", "worker": "Kanban", "ready": true, "why": "" }])
+    );
+    let search = json!({ "kind": "ticket", "text": "pictures" });
+    let found = ana.get("chat-client::thing::search", search).await;
+    assert_eq!(found["items"][0]["hint"], "WEB-31");
+    let get = json!({ "kind": "ticket", "id": found["items"][0]["id"] });
+    let card = ana.get("chat-client::thing::get", get).await;
+    assert_eq!(card["lanes"], json!(["To do", "In progress", "Done"]));
+    let send = json!({ "conversation": "#finance", "text": "", "things": [card] });
+    ana.get("chat-client::message::send", send).await;
+    until("Bia sees the card as it was sent", async || {
+        last(&bia, "#finance").await["things"] == json!([card])
+    })
+    .await;
+    // It is found by its title.
+    let search = json!({ "query": "launch" });
+    let hits = bia.get("chat-client::message::search", search).await;
+    assert_eq!(hits["hits"].as_array().unwrap().len(), 1, "{hits:#}");
+
+    // A ticket of a private message needs a yes, and goes to no team's board.
+    let make = json!({ "message": sent["id"] });
+    let made = ana.ask("chat-client::ticket::make", make.clone()).await;
+    assert_eq!(refused(made), "LEAVES_PRIVATE");
+    assert!(kanban.of("kanban::ticket::create").is_empty());
+    let mut sure = make;
+    sure["sure"] = json!(true);
+    // An agent can not say yes for her.
+    let turn = [("iii.session.id", "s_1")];
+    let made = run_with_baggage(&turn, ana.ask("chat-client::ticket::make", sure.clone())).await;
+    assert_eq!(refused(made), "PERSON_ONLY");
+    assert!(kanban.of("kanban::ticket::create").is_empty());
+    let made = ana.get("chat-client::ticket::make", sure).await;
+    assert_eq!(made["key"], "WEB-32");
+    assert_eq!(made["thing"]["kind"], "ticket");
+    let created = kanban.of("kanban::ticket::create");
+    assert_eq!((created.len(), &created[0]["board"]), (1, &Value::Null));
+    // Of an open channel, the team's board is asked first.
+    let open = ana
+        .say("#general", "Fix the header\nIt is cut on a phone.")
+        .await;
+    let make = json!({ "message": open["id"], "title": "Header" });
+    let made = ana.get("chat-client::ticket::make", make).await;
+    assert_eq!(made["title"], "Header");
+    let created = kanban.of("kanban::ticket::create");
+    assert_eq!((created.len(), &created[1]["board"]), (3, &json!("team")));
+    let about = created[2]["description"].as_str().unwrap();
+    assert!(
+        about.starts_with("Fix the header\nIt is cut on a phone.\n\nana in #general: "),
+        "{about}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_message_is_heard_on_another_machine_and_an_agent_only_offers() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (server, ana, bia) = ana_and_bia(&binaries).await;
+    let base64 = &base64::engine::general_purpose::STANDARD;
+    // Two seconds of 440 Hz, in parts of half a second.
+    let tone: Vec<u8> = (0..32_000)
+        .flat_map(|n| {
+            let wave = (f64::from(n) * 440.0 * std::f64::consts::TAU / 16_000.0).sin();
+            ((wave * 12_000.0) as i16).to_le_bytes()
+        })
+        .collect();
+    let speak = async |id: &Value, parts: std::ops::Range<usize>| {
+        let all = tone.chunks(16_000).enumerate();
+        for (seq, part) in all.filter(|(seq, _)| parts.contains(seq)) {
+            let audio =
+                json!({ "id": id, "seq": seq, "pcm16": base64.encode(part), "last": seq == 3 });
+            ana.get("chat-client::voice::audio", audio.clone()).await;
+            // Its answer was lost, and it is sent again.
+            ana.get("chat-client::voice::audio", audio).await;
+        }
+    };
+
+    // Nobody listens on this engine: the sound alone.
+    let begin = json!({ "conversation": "#finance", "words": true });
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    assert_eq!(begun["words"], false, "{begun:#}");
+    assert!(begun["why"].as_str().unwrap().contains("Voice worker"));
+    assert_eq!(begun["ask"], Value::Null);
+    speak(&begun["id"], 0..4).await;
+    // As words alone there is nothing, and the sound stays for a voice message.
+    let end = json!({ "id": begun["id"], "as": "words" });
+    let none = ana.ask("chat-client::voice::end", end).await;
+    assert_eq!(refused(none), "NO_WORDS");
+    let end = json!({ "id": begun["id"], "as": "voice" });
+    let voice = ana.get("chat-client::voice::end", end).await["voice"].take();
+    assert_eq!(
+        (&voice["seconds"], &voice["words"]),
+        (&json!(2), &json!(""))
+    );
+    assert_eq!(voice["peaks"].as_array().unwrap().len(), 20);
+    let send = json!({ "conversation": "#finance", "text": "", "voice": voice });
+    let sent = ana.get("chat-client::message::send", send).await["message"].take();
+    assert_eq!(
+        (&sent["text"], &sent["said"]),
+        (&json!("🎤 0:02"), &json!(""))
+    );
+    until("Bia hears it", async || {
+        last(&bia, "#finance").await["id"] == sent["id"]
+    })
+    .await;
+    let there = last(&bia, "#finance").await["voice"].take();
+    let get = json!({ "message": sent["id"], "file": there["file"]["id"] });
+    let sound = bia.get("chat-client::file::get", get).await;
+    let sound = base64.decode(sound["data"].as_str().unwrap()).unwrap();
+    assert_eq!((&sound[..4], &sound[44..]), (&b"RIFF"[..], tone.as_slice()));
+
+    // Somebody listens, outside her machine: as the voice worker does it, only with her yes.
+    let worker = Asked::default();
+    let told = Arc::new(Mutex::new(String::new()));
+    let output = told.clone();
+    worker.stand_in(&ana, "voice::dictation::start", move |input| {
+        *output.lock().unwrap() = input["output_function_id"].as_str().unwrap().to_owned();
+        if input["agreed"] != json!(["elevenlabs"]) {
+            let refusal = json!({
+                "code": "not_agreed", "message": "ElevenLabs listens now, and you have not said yes to it yet.",
+                "for": "listening", "service": { "id": "elevenlabs", "name": "ElevenLabs" },
+                "ways_out": ["agree", "choose"],
+            });
+            return Err(Error::Handler(refusal.to_string()));
+        }
+        Ok(json!({ "session_id": "d-1", "model": "small", "sample_rate": 16000, "live_words": true }))
+    });
+    worker.stand_in(&ana, "voice::dictation::push", |_| {
+        Ok(json!({ "ok": true }))
+    });
+    let hears = Arc::new(Mutex::new(Some("The money is in the blue folder.")));
+    let text = hears.clone();
+    worker.stand_in(&ana, "voice::dictation::stop", move |_| {
+        let text = *text.lock().unwrap();
+        let text = text.ok_or_else(|| Error::Handler("it broke".into()))?;
+        Ok(json!({ "session_id": "d-1", "text": text, "segments": [], "duration_secs": 2.0,
+            "cleanup_problem": { "code": "not_agreed", "message": "These are your words as you said them." } }))
+    });
+    let service = json!({ "service": "elevenlabs", "name": "ElevenLabs" });
+    let drop = async |id: &Value| {
+        let drop = json!({ "id": id, "as": "drop" });
+        assert_eq!(ana.get("chat-client::voice::end", drop).await, json!({}));
+    };
+    until("voice asks for a yes", async || {
+        let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+        drop(&begun["id"]).await;
+        begun["ask"] == service
+    })
+    .await;
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    assert_eq!(begun["words"], false);
+    assert!(begun["why"].as_str().unwrap().contains("ElevenLabs"));
+    speak(&begun["id"], 0..2).await;
+    let agree = |service: &str| json!({ "id": begun["id"], "service": service });
+    // Only she says it, and only to whom she was shown.
+    let turn = [("iii.session.id", "s_1")];
+    let own = ana.ask("chat-client::voice::agree", agree("elevenlabs"));
+    assert_eq!(refused(run_with_baggage(&turn, own).await), "PERSON_ONLY");
+    let other = ana.ask("chat-client::voice::agree", agree("sarvam")).await;
+    assert_eq!(refused(other), "INVALID");
+    let agreed = async || ana.get("chat-client::voice::agreed", json!({})).await["services"].take();
+    assert_eq!(agreed().await, json!([]));
+    assert!(worker.of("voice::dictation::push").is_empty());
+    // Pressed twice.
+    for _ in 0..2 {
+        let words = ana.get("chat-client::voice::agree", agree("elevenlabs"));
+        assert_eq!(words.await, json!({ "words": true, "why": "" }));
+    }
+    assert_eq!(agreed().await, json!([service]));
+
+    // The words come while she speaks, and stand in the message.
+    speak(&begun["id"], 2..4).await;
+    let output = told.lock().unwrap().clone();
+    let words = json!({ "session_id": "d-1", "seq": 1, "kind": "partial", "segment": 0, "text": "The money", "timestamp_ms": 0 });
+    ana.get(&output, words).await;
+    until("Ana's page shows the words", async || {
+        let heard = ana.heard.lock().unwrap();
+        heard.iter().any(|e| {
+            e["type"] == "voice"
+                && e["id"] == begun["id"]
+                && e["words"] == "The money"
+                && e["seconds"] == 2
+        })
+    })
+    .await;
+    let end = json!({ "id": begun["id"], "as": "voice" });
+    let voice = ana.get("chat-client::voice::end", end.clone()).await["voice"].take();
+    assert_eq!(voice["words"], "The money is in the blue folder.");
+    // The answer was lost: asked again, it is the same file.
+    let again = ana.get("chat-client::voice::end", end).await["voice"].take();
+    assert_eq!(again, voice);
+    // The engine brings them in any order. By their `seq`, none takes back what one before it said.
+    let mut events: Vec<(u64, u64, usize)> = {
+        let heard = ana.heard.lock().unwrap();
+        let mine = heard
+            .iter()
+            .filter(|e| e["type"] == "voice" && e["id"] == begun["id"]);
+        let number = |e: &Value, field: &str| e[field].as_u64().unwrap();
+        let shown = |e: &Value| {
+            (
+                number(e, "seq"),
+                number(e, "seconds"),
+                e["words"].as_str().unwrap().len(),
+            )
+        };
+        mine.map(shown).collect()
+    };
+    events.sort_unstable();
+    assert_eq!(events.last().unwrap().0, 5, "{events:?}");
+    assert!(
+        events.is_sorted_by(|a, b| a.0 < b.0 && a.1 <= b.1 && a.2 <= b.2),
+        "{events:?}"
+    );
+    let pushed = worker.of("voice::dictation::push");
+    let part = |push: &Value| {
+        base64
+            .decode(push["pcm16_base64"].as_str().unwrap())
+            .unwrap()
+    };
+    let heard: Vec<u8> = pushed.iter().flat_map(part).collect();
+    assert_eq!(heard, tone);
+    let stops = worker.of("voice::dictation::stop");
+    assert_eq!(
+        stops,
+        [json!({ "session_id": "d-1", "agreed": ["elevenlabs"], "cleanup": false })]
+    );
+    let send = json!({ "conversation": "#finance", "text": "", "voice": voice });
+    let spoken = ana.get("chat-client::message::send", send).await["message"].take();
+    until("Bia reads what was said", async || {
+        last(&bia, "#finance").await["voice"]["words"] == "The money is in the blue folder."
+    })
+    .await;
+    // A voice message that she does not send after all is nowhere any more. One that she sent stays.
+    let files = async || server.get("chat-server::status", json!({})).await["files"].take();
+    assert_eq!(files().await, 2);
+    drop(&begun["id"]).await;
+    assert_eq!(files().await, 2);
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    assert_eq!(
+        (&begun["words"], &begun["ask"]),
+        (&json!(true), &Value::Null)
+    );
+    speak(&begun["id"], 0..4).await;
+    let end = json!({ "id": begun["id"], "as": "voice" });
+    ana.get("chat-client::voice::end", end).await;
+    assert_eq!(files().await, 3);
+    drop(&begun["id"]).await;
+    assert_eq!(files().await, 2);
+    // So is a file that is taken out of the field.
+    let add = json!({ "conversation": "#finance", "name": "a.txt", "data": base64.encode("abc") });
+    let file = ana.get("chat-client::file::add", add).await["file"]["id"].take();
+    assert_eq!(files().await, 3);
+    let take = json!({ "id": file });
+    for _ in 0..2 {
+        assert_eq!(
+            ana.get("chat-client::file::drop", take.clone()).await,
+            json!({})
+        );
+    }
+    assert_eq!(files().await, 2);
+    let sent = json!({ "id": voice["file"] });
+    assert_eq!(
+        refused(ana.ask("chat-client::file::drop", sent).await),
+        "FILE_IN_USE"
+    );
+
+    // Nothing was heard, or what listened broke: the sound can still be sent.
+    for (says, code) in [(Some(" "), "NO_WORDS"), (None, "NO_ANSWER")] {
+        *hears.lock().unwrap() = says;
+        let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+        speak(&begun["id"], 0..4).await;
+        let end = |what: &str| json!({ "id": begun["id"], "as": what });
+        let none = ana.ask("chat-client::voice::end", end("words")).await;
+        assert_eq!(refused(none), code);
+        let voice = ana.get("chat-client::voice::end", end("voice")).await["voice"].take();
+        assert_eq!(
+            (&voice["seconds"], &voice["words"]),
+            (&json!(2), &json!(""))
+        );
+        drop(&begun["id"]).await;
+    }
+    *hears.lock().unwrap() = Some("The money is in the blue folder.");
+
+    // Only words, for the field.
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    speak(&begun["id"], 0..4).await;
+    let end = json!({ "id": begun["id"], "as": "words" });
+    let text = ana.get("chat-client::voice::end", end.clone()).await;
+    assert_eq!(text, json!({ "text": "The money is in the blue folder." }));
+    assert_eq!(
+        ana.get("chat-client::voice::end", end).await,
+        text,
+        "its answer was lost, and it is asked again"
+    );
+    let stops = worker.of("voice::dictation::stop");
+    let as_set = json!({ "session_id": "d-1", "agreed": ["elevenlabs"] });
+    assert_eq!(stops.last(), Some(&as_set));
+
+    // She takes her yes back while she speaks: who listens hears no more, and is asked for again.
+    let begun = ana.get("chat-client::voice::begin", begin.clone()).await;
+    speak(&begun["id"], 0..2).await;
+    let forget = json!({ "service": "elevenlabs" });
+    assert_eq!(
+        ana.get("chat-client::voice::forget", forget).await,
+        json!({})
+    );
+    let heard = worker.of("voice::dictation::push").len();
+    speak(&begun["id"], 2..4).await;
+    let end = json!({ "id": begun["id"], "as": "voice" });
+    let voice = ana.get("chat-client::voice::end", end).await["voice"].take();
+    assert_eq!(voice["seconds"], 2);
+    drop(&begun["id"]).await;
+    assert_eq!(worker.of("voice::dictation::push").len(), heard);
+    let stops = worker.of("voice::dictation::stop");
+    assert_eq!(stops.last().unwrap()["discard"], true);
+    assert_eq!(agreed().await, json!([]));
+    let begun = ana.get("chat-client::voice::begin", begin).await;
+    assert_eq!(begun["ask"], service);
+    drop(&begun["id"]).await;
+    // The server has it sealed, and no log has it.
+    assert_eq!(server.files_with("blue folder"), [""; 0]);
+    let logs = ana.files_with("blue folder");
+    assert!(logs.iter().all(|file| !file.ends_with(".log")), "{logs:?}");
+
+    // An agent gets it, once Ana says that it may, and leaves an answer. Nothing is sent before she sends it.
+    let agents = ana.get("chat-client::agent::list", json!({})).await;
+    assert_eq!(agents["agents"], json!([]));
+    assert!(agents["why"].as_str().unwrap().contains("harness"));
+    let harness = Asked::default();
+    harness.stand_in(&ana, "harness::send", |input| {
+        Ok(json!({ "session_id": input["session_id"], "turn_id": "t", "accepted": true }))
+    });
+    harness.stand_in(&ana, "harness::chat-settings::get", |_| {
+        Ok(json!({ "default_model": { "model": "acme::big-1", "thinking_level": null } }))
+    });
+    harness.stand_in(&ana, "directory::agents::list", |_| {
+        Ok(json!({ "agents": [{ "id": "release", "name": "Release", "description": "Ships.", "model": null }] }))
+    });
+    until("agents are there", async || {
+        let agents = ana.get("chat-client::agent::list", json!({})).await;
+        agents == json!({ "agents": [{ "id": "release", "name": "Release", "about": "Ships." }], "why": "" })
+    })
+    .await;
+    let give = json!({ "message": spoken["id"], "agent": "release" });
+    let asked = ana.ask("chat-client::agent::give", give.clone()).await;
+    assert_eq!(refused(asked), "LEAVES_PRIVATE");
+    assert!(harness.of("harness::send").is_empty());
+    let mut sure = give;
+    sure["sure"] = json!(true);
+    let turn = [("iii.session.id", "s_1")];
+    let own = run_with_baggage(&turn, ana.ask("chat-client::agent::give", sure.clone())).await;
+    assert!(
+        own.unwrap_err()
+            .to_string()
+            .contains("Only the person can do this")
+    );
+    let given = ana.get("chat-client::agent::give", sure).await;
+    let sent = harness.of("harness::send").remove(0);
+    assert_eq!(sent["session_id"], given["session"]);
+    assert_eq!(
+        (&sent["provider"], &sent["model"]),
+        (&json!("acme"), &json!("big-1"))
+    );
+    assert_eq!(sent["options"], json!({ "agent": "release" }));
+    assert!(
+        sent["message"]
+            .as_str()
+            .unwrap()
+            .contains("> ana: 🎤 0:02\n> The money is in the blue folder.")
+    );
+
+    // Of an open channel nothing is asked, and without an agent it can only look up functions and answer.
+    let open = ana.say("#general", "Who has the key?").await;
+    let give = json!({ "message": open["id"] });
+    ana.get("chat-client::agent::give", give).await;
+    let sent = harness.of("harness::send").pop().unwrap();
+    let only = [
+        "chat-client::held::offer",
+        "engine::functions::list",
+        "engine::functions::info",
+    ];
+    assert_eq!(sent["options"], json!({ "functions": { "allow": only } }));
+
+    // The agent's turn, in the chat that was given it.
+    let session = given["session"].as_str().unwrap().to_owned();
+    let turn = [("iii.session.id", session.as_str())];
+    let offer = json!({ "conversation": spoken["conversation"], "text": "I have it." });
+    let offered = run_with_baggage(&turn, ana.ask("chat-client::held::offer", offer)).await;
+    let held = offered.unwrap()["held"].take();
+    assert_eq!(held["by"], "Release");
+    let elsewhere =
+        json!({ "conversation": "#general", "text": "The money is in the blue folder." });
+    let elsewhere = ana.ask("chat-client::held::offer", elsewhere);
+    assert_eq!(
+        refused(run_with_baggage(&turn, elsewhere).await),
+        "NOT_ALLOWED"
+    );
+    until("Ana's page is told", async || {
+        let heard = ana.heard.lock().unwrap();
+        let place = &spoken["conversation"];
+        heard
+            .iter()
+            .any(|e| e["type"] == "held" && e["conversation"] == *place)
+    })
+    .await;
+    let list = json!({ "conversation": "#finance" });
+    let waits = ana.get("chat-client::held::list", list.clone()).await;
+    assert_eq!(waits, json!({ "held": [held] }));
+    let send = json!({ "id": held["id"], "text": "I have it, thanks." });
+    let own = run_with_baggage(&turn, ana.ask("chat-client::held::send", send.clone())).await;
+    assert!(
+        own.unwrap_err()
+            .to_string()
+            .contains("Only the person can do this")
+    );
+    assert_eq!(last(&bia, "#finance").await["id"], spoken["id"]);
+    let sent = ana.get("chat-client::held::send", send.clone()).await["message"].take();
+    assert_eq!(sent["agent"], false);
+    // It is pressed twice, and is one message.
+    let again = ana.get("chat-client::held::send", send).await;
+    assert_eq!(again["message"]["id"], sent["id"]);
+    until("Bia reads it", async || {
+        last(&bia, "#finance").await["said"] == "I have it, thanks."
+    })
+    .await;
+    assert_eq!(
+        ana.get("chat-client::held::list", list).await,
+        json!({ "held": [] })
+    );
+
+    // What answers a message goes with it, and whoever looks there again finds nothing and no error.
+    let place = json!({ "conversation": "#finance", "thread": spoken["id"] });
+    let mut offer = place.clone();
+    offer["text"] = json!("In the thread.");
+    ana.get("chat-client::held::offer", offer).await;
+    let waits = ana.get("chat-client::held::list", place.clone()).await;
+    assert_eq!(waits["held"][0]["by"], "Your agent");
+    let delete = json!({ "message": spoken["id"] });
+    ana.get("chat-client::message::delete", delete).await;
+    let waits = ana.get("chat-client::held::list", place).await;
+    assert_eq!(waits, json!({ "held": [] }));
 }

@@ -438,12 +438,13 @@ fn never(function_id: &str) -> String {
     format!("Agents never call {function_id}: that is for the person's own screen.")
 }
 
-/// The policy the conversation of `binding` has by now. While the state can't
-/// be read, the one it set the binding up with says whether it has limits:
-/// without them nothing of its waits for this.
-pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPolicy>, String> {
+/// The limits the conversation has by now, read again while the state doesn't
+/// answer.
+pub(crate) async fn read_now(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<FunctionPolicy>, String> {
     const TRIES: u64 = 3;
-    let session_id = &binding.owner.session_id;
     let mut tried = 0;
     loop {
         let error = match check::policy_of(deps, session_id).await {
@@ -451,19 +452,28 @@ pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPol
             Err(error) => error.to_string(),
         };
         tried += 1;
-        if tried < TRIES {
-            tokio::time::sleep(Duration::from_millis(200 * tried)).await;
-            continue;
-        }
-        if binding
-            .capability
-            .as_ref()
-            .is_some_and(FunctionPolicy::asks)
-        {
+        if tried == TRIES {
             return Err(error);
         }
-        tracing::warn!(session_id, %error, "could not read whether a conversation has limits; what it observes goes on as without them");
-        return Ok(None);
+        tokio::time::sleep(Duration::from_millis(200 * tried)).await;
+    }
+}
+
+/// The policy the conversation of `binding` has by now. While the state can't
+/// be read, the one it set the binding up with says whether it has limits:
+/// without them nothing of its waits for this.
+pub async fn by_now(deps: &Deps, binding: &Binding) -> Result<Option<FunctionPolicy>, String> {
+    let session_id = &binding.owner.session_id;
+    let had_limits = || {
+        let capability = binding.capability.as_ref();
+        capability.is_some_and(FunctionPolicy::asks)
+    };
+    match read_now(deps, session_id).await {
+        Err(error) if !had_limits() => {
+            tracing::warn!(session_id, %error, "could not read whether a conversation has limits; what it observes goes on as without them");
+            Ok(None)
+        }
+        read => read,
     }
 }
 
@@ -607,6 +617,7 @@ pub async fn release(
     } else {
         deps.hooks
             .run_pre_call(
+                deps,
                 record,
                 record.step,
                 call_id,
@@ -624,6 +635,58 @@ pub async fn release(
         Asked::NotYet
     };
     judge(deps, record, call_id, function_id, namespace, hooked, asked).await
+}
+
+/// What the limits of a conversation say of a call that no turn holds
+/// ([`crate::functions::outside`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OutsideTurn {
+    Runs,
+    /// The person has to say yes to it.
+    Asks,
+    /// Why, for the agent.
+    Refused(String),
+}
+
+/// Judge a call that no turn holds, by the policy of the conversation's last
+/// turn and what the person always allows in it. `from_outside`: another program
+/// makes it, and not this harness itself.
+pub(crate) async fn outside_turn(
+    deps: &Deps,
+    record: &TurnRecord,
+    function_id: &str,
+    namespace: &str,
+    arguments: &Value,
+    from_outside: bool,
+) -> OutsideTurn {
+    if let Some(reason) = persons_only(function_id, arguments) {
+        return OutsideTurn::Refused(reason);
+    }
+    let policy = record.options.functions.as_ref();
+    let asks = policy.is_some_and(FunctionPolicy::asks);
+    let policy = CompiledPolicy::from(policy);
+    let call = Called {
+        function_id,
+        namespace,
+        payload: arguments,
+    };
+    // Without the limits only the lists speak, and a call in a call is the
+    // gate's to judge, as in a turn.
+    if !asks {
+        return match judged::itself(&policy, function_id, namespace, &[], false) {
+            Ok(_) => OutsideTurn::Runs,
+            Err(reason) => OutsideTurn::Refused(reason),
+        };
+    }
+    let always = always(deps, &record.session_id).await.unwrap_or_else(|error| {
+        tracing::warn!(session_id = %record.session_id, %error, "could not read what a conversation always allows; the person is asked");
+        Vec::new()
+    });
+    match judged(&policy, call, &always, from_outside) {
+        Judged::Runs => OutsideTurn::Runs,
+        Judged::Asks(_) => OutsideTurn::Asks,
+        Judged::Refused(reason) => OutsideTurn::Refused(reason),
+    }
 }
 
 async fn judge(
@@ -658,7 +721,7 @@ async fn judge(
         return hooked;
     }
     // A tool of the turn, which reaches nothing but it.
-    if [crate::todo::TODO_ID, crate::description::SET_DESCRIPTION_ID].contains(&function_id)
+    if function_id == crate::todo::TODO_ID
         && call_card::is_here(function_id, namespace)
         && policy.permits_own(function_id)
     {
@@ -759,7 +822,7 @@ pub(crate) async fn answered(deps: &Deps, entry: &Entry) -> bool {
         // It still runs this once: the person said yes to it.
         tracing::warn!(session_id = %entry.session_id, %error, "could not keep what the person always allows here");
     }
-    call_card::settle(deps, entry, answer);
+    call_card::settle(deps, entry, HOLDER, answer);
     true
 }
 

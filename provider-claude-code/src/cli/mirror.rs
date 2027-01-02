@@ -256,7 +256,6 @@ impl Worker {
             }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
             // Claude Code's name for the session, written again now and then.
-            Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
             Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
             Some("continued-in") => self.on_continued_in(id, entry).await,
             _ => {}
@@ -715,8 +714,7 @@ impl Worker {
             self.notice(id, &compacted_line(meta)).await;
             if let (Some(turn), Some(post)) = (turn, post) {
                 let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
-                let size =
-                    crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
+                let size = self.compact_window(id, &model);
                 self.call_void(
                     "harness::turn::report",
                     json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": post, "size": size } }),

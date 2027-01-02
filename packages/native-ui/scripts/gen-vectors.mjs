@@ -2,13 +2,17 @@
 /**
  * vectors/words.json, vectors/region.json, vectors/chat.json,
  * vectors/surface.json, vectors/parts.json, vectors/screen.json,
- * vectors/files.json and vectors/field.json: what the hosts' own code for
- * these rules of catalog.json must find, worked out by the reference
- * implementations here (region's and surface's are in src/surface.mjs, those
- * of parts in src/parts.mjs and its cases in parts-vectors.mjs, those of a
- * screen in screen-vectors.mjs, those of the person's files in
- * src/files.mjs and its cases in files-vectors.mjs, those of
- * a message field in src/field.mjs and its cases in field-vectors.mjs).
+ * vectors/message.json, vectors/files.json, vectors/face.json,
+ * vectors/mosaic.json, vectors/field.json and vectors/layer.json: what the hosts' own code for these rules of
+ * catalog.json must find, worked out by the reference implementations here
+ * (region's and surface's are in src/surface.mjs, those of parts in
+ * src/parts.mjs and its cases in parts-vectors.mjs, those of a screen in
+ * screen-vectors.mjs, those of a message in src/messages.mjs and
+ * message-vectors.mjs, those of the person's files in
+ * src/files.mjs and its cases in files-vectors.mjs, those of a
+ * FileFace and a Mosaic in src/face.mjs, src/mosaic.mjs and face-vectors.mjs,
+ * those of a message field in src/field.mjs and field-vectors.mjs, those of
+ * what lies over a page in src/layer.mjs and layer-vectors.mjs).
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -185,6 +189,43 @@
  *     window first and then what scrolls it, in one place's dp; near: in
  *     all of them, or as near as 120 dp to each, on each side by itself;
  *     runs: when the view starts and stops, the last step staying as it is.
+ * message.json, `message` and `context`:
+ *   descriptors: [{name, builtIn, draws, descriptor: {v, replaces, catalog,
+ *     app, messages}, has}], message.descriptor: what a host with these keys
+ *     built in, whose pages are drawn by catalogue draws, has of a worker's
+ *     native_ui: 'all', its 'messages' alone or 'nothing'. app: there is
+ *     one; messages: how many.
+ *   folds: [{name, declarations, calls: [{fn, state}], messages: [{id, at,
+ *     calls}]}], message.fold: the messages of one answer. at, the place in
+ *     the answer's calls where it is drawn; calls, the places of its calls.
+ *     A call in none keeps its row.
+ *   shell: [{engine: {host, port, namespace} | null, command, call: {fn,
+ *     input} | null}], message.shell: the call that a command of the agent's
+ *     shell is, null for a row. engine, the conversation's: the address the
+ *     host has of it (null through SSH), the port it listens on beside the
+ *     command, and the namespace; null, one nobody knows.
+ *   crews: [{name, count, width, size, words, is: {u, height, all: [[x,
+ *     h]]}}], Crew: how wide each i is, its start and how tall its body is,
+ *     and the height of the tallest there may be, to a thousandth of a dp.
+ *   heights: [{name, height, since, wants, most, held, told, now, is: {height,
+ *     again}}], message.height: what a message has (null before the first)
+ *     and since when, what its body wants, the most it may have, whether it
+ *     is pressed, whether it was given other calls since; is, what it has now,
+ *     and when to ask once more.
+ *   pips: [{name, done, all, most, is: {squares, full} | null}],
+ *     context.pip: the squares of a conversation's header, null for none.
+ *   lines: [{name, text, is}], context.answer: whether a worker's words are a
+ *     line, in characters of Unicode and with what is around them taken off.
+ *   rules: [{name, declarations: [{id, reads?}], widgets: [{id, reads?}],
+ *     steps}], message.itself, declarations being the messages and widgets those
+ *     of the Context, at being ms: {message, id, place?}: that message is drawn
+ *     as this instance, or that widget with place 'context'; {gone}:
+ *     it isn't any more; {beside}: so many pages and widgets of the worker's
+ *     are there; {press}: the person pressed that message, 0: a page or a
+ *     widget; {takenBack}: that press was a hold they took back; {may, is}:
+ *     whether it goes out: 'read', of the function fn, the file of a piece in
+ *     that message (null: in none), 'call', an iii.call of fn, 'copy', words
+ *     for the clipboard, 'stream', a RemoteScreen in that message.
  * files.json, `media.files` and `media.pieces` (iii.files): an object, a list
  *   of cases for each rule. Sizes and offsets in bytes, times in ms. JSON
  *   compares as JSON: the order of the keys of an object says nothing.
@@ -225,6 +266,35 @@
  *     how long each piece takes to be answered, of more pieces than go.
  *     begin: where each that goes begins; sent, as the answer has it; ended:
  *     it was all of the file, and the answer has the function's too.
+ * face.json, `face` (FileFace): an object, a list of cases for each rule.
+ *   kinds: [{name, file, mime, kind}].
+ *   secrets: [{name, file, payload, secret}], face.secret. file: the name
+ *     prop; payload: of its file, or of one of its pictures, or null. With
+ *     secret the worker is asked for nothing of it, and nothing is kept.
+ *   faces: [{name, file, text, start, end, says}]. text: what was read of
+ *     the file, start and end whether that is its beginning and its end.
+ *     says: {head, text}, {text}, {code: [line]}, {strips: [#RRGGBB]},
+ *     {rows: [[cell]]} or {bars: [{word, value, share}]}, more than a face
+ *     has room for. `share` compares within 1e-6.
+ *   sounds: {reads, cases: [{name, made, size, wave}]}. made: how to make
+ *     the bytes. {seconds, shape}: a WAV of 16 bits, one channel, 8 kHz,
+ *     its header 44 bytes, sample i of n round(shape(i / n) * 30000), below
+ *     zero in every other four of them; hill(t) is 0.1 + 0.9 sin(pi t),
+ *     ramp(t) t, silence(t) 0. {gains, tag?}: an MP3 of frames of 417
+ *     bytes, zeros but for the header ff fb 90 64, a part2_3_length of 100
+ *     (0 with a gain of 0) and the global_gain in each of the four granules
+ *     of the side information; tag: an ID3v2.4 tag that long before them.
+ *     {fill, size}: that byte, that many times. wave: {seconds, bars}, the
+ *     bars within 0.011, null when nothing is heard; null: no wave.
+ *   lengths: [{seconds, says}].
+ * mosaic.json, `mosaic` (Mosaic): an object, a list of cases for each rule.
+ *   rules: {name: rule}, those the cases name.
+ *   places: [{name, rule, n, width, height, places, bounds}]. places: [x,
+ *     y, w, h] in columns and rows. bounds: the same in dp, in a Mosaic of
+ *     width and height.
+ *   wrong: [{name, rule, why}], rules that are none; why is only words.
+ *   held: [{name, was, next, shown, waiting}], mosaic.waits: the keys that
+ *     were shown, those there are now, what is shown and how many wait.
  * field.json, `field` (MessageField): an object, a list of cases for each
  *   rule. A place in a text is a number of UTF-16 code units; a run is
  *   [from, to, look], look by its name in enums.textLook. What nobody sees
@@ -265,6 +335,14 @@
  *     from the script. says: the text entry then, [count, text, caret], or
  *     null; lands: whether the write or the look was taken. text, caret and
  *     runs: the field after it.
+ * layer.json, `layer` (a Box's above and hover, Band.fill): an object, a list
+ *   of cases for each rule. In dp, x from the page's start.
+ *   above: [{name, page, box, wants, place}]. page: {width, top, bottom}, top
+ *     under its title and bottom over the keyboard; box: [x, y, w, h]; wants:
+ *     [w, h] of what is in the layer, w null for the Box's; place: [x, y, w, h].
+ *   hover: [{name, box, view, top}]. view: the top edge of the List or the
+ *     Scroll the Box is in; top: where its hover begins.
+ *   inks: [{name, fill, ink}]. ink: null, the fill is no colour.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -274,9 +352,12 @@ import * as surface from '../src/surface.mjs'
 
 export { placeRegion, readRegion } from '../src/surface.mjs'
 
+import { faceVectors, mosaicVectors } from './face-vectors.mjs'
 import { fieldVectors } from './field-vectors.mjs'
 import { filesVectors } from './files-vectors.mjs'
 import { formatJson } from './gen-conformance.mjs'
+import { layerVectors } from './layer-vectors.mjs'
+import { messageVectors } from './message-vectors.mjs'
 import { partsVectors } from './parts-vectors.mjs'
 import { screenVectors } from './screen-vectors.mjs'
 
@@ -1570,8 +1651,12 @@ export function generateVectors() {
     ['vectors/surface.json', `${formatJson(surfaceVectors())}\n`],
     ['vectors/parts.json', `${formatJson(partsVectors({ tidy, said, unique }))}\n`],
     ['vectors/screen.json', `${formatJson(screenVectors({ tidy, said, unique }))}\n`],
+    ['vectors/message.json', `${formatJson(messageVectors())}\n`],
     ['vectors/files.json', `${formatJson(filesVectors({ said, unique })).replace(UNSEEN, escaped)}\n`],
+    ['vectors/face.json', `${formatJson(faceVectors({ unique }))}\n`],
+    ['vectors/mosaic.json', `${formatJson(mosaicVectors({ unique }))}\n`],
     ['vectors/field.json', `${formatJson(fieldVectors({ unique })).replace(UNSEEN, escaped)}\n`],
+    ['vectors/layer.json', `${formatJson(layerVectors({ unique }))}\n`],
   ]
 }
 

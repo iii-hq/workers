@@ -1,7 +1,7 @@
 /**
  * llm-router's injectable console UI: a custom configuration form for the
- * `llm-router` entry (provider credentials, routing heuristics, stream
- * budgets). Provider keys use the Console's shared `SecretKeyField` when it
+ * `llm-router` entry (provider credentials, titles and other short texts,
+ * routing heuristics, stream budgets). Provider keys use the Console's shared `SecretKeyField` when it
  * has one — kept by the secrets worker, encrypted (`secret://NAME`) or in the
  * project's `.env` (`env://NAME`) — and the plain-text-secret detection
  * otherwise. Registered per the injectable-ui contract
@@ -11,6 +11,9 @@
 import type { ConfigFormProps, Host, SecretKeyFieldProps } from '@iii-dev/console-ui'
 import { type ComponentType, useEffect, useState } from 'react'
 import { LlmRouterConfigForm, type ProviderCredential } from './src/configuration'
+import { registerPalette } from './src/window/palette'
+import { WriteWindow } from './src/window/WriteWindow'
+import { WritingSections } from './src/writing/form'
 
 /** `router::provider::list` as the form needs it: each provider's key variable and status. */
 export function credentialsFromProviderList(response: unknown): Map<string, ProviderCredential> {
@@ -49,7 +52,14 @@ function RouterConfigForm({
       cancelled = true
     }
   }, [host, saved])
-  return <LlmRouterConfigForm {...props} secretField={secretField} credentials={credentials} />
+  return (
+    <LlmRouterConfigForm
+      {...props}
+      secretField={secretField}
+      credentials={credentials}
+      texts={<WritingSections {...props} iii={host.iii} />}
+    />
+  )
 }
 
 export default function setup(host: Host) {
@@ -57,4 +67,9 @@ export default function setup(host: Host) {
   host.configForms.register('llm-router', (props) => (
     <RouterConfigForm {...props} host={host} secretField={secretField} />
   ))
+  // The window opens from the command palette, so without both there is none.
+  if (host.overlays && host.palette) {
+    host.overlays.register({ id: 'llm-router-write', render: (props) => <WriteWindow host={host} {...props} /> })
+    registerPalette(host)
+  }
 }

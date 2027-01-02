@@ -2,6 +2,8 @@
 import {
   Avatar,
   Badge,
+  Band,
+  Box,
   Card,
   Chip,
   Column,
@@ -36,8 +38,11 @@ defineApp({
           <Markdown text="Four" size={15} names="person:" />
           <ListRow title="Five" compact titleWeight="semibold" />
           <Card flush>
-            <Text>Six</Text>
+            <Band fill="#F68D1F">
+              <Text>Six</Text>
+            </Band>
           </Card>
+          <Box above={<Text>Eight</Text>} hover={<Text>Nine</Text>} onDismiss={() => {}} />
           <ListDetail listWidth={288} list={<List source={rows} templates={[() => <Text>Seven</Text>]} />} />
         </Column>
       </Page>

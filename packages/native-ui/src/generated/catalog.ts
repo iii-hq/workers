@@ -389,10 +389,11 @@ export const ENUMS = {
   canvasMode: ['browse', 'point', 'still'],
   compareMode: ['wipe', 'side', 'hold'],
   blockState: ['done', 'doing', 'todo', 'past', 'review'],
-  blocksSize: ['line', 'tile', 'square'],
+  blocksSize: ['line', 'tile', 'square', 'stack'],
   chartMark: ['due', 'lands'],
   spineMark: ['due', 'done', 'ask', 'dot', 'now'],
   dragWay: ['up', 'down'],
+  bandGround: ['worker', 'black'],
   textLook: ['mark', 'strong', 'em', 'strike', 'code', 'link', 'name', 'quote'],
   fieldKey: ['arrowup', 'arrowdown', 'enter', 'tab', 'escape'],
   textWeight: ['regular', 'medium', 'semibold'],
@@ -452,6 +453,7 @@ export type BlocksSize = (typeof ENUMS)['blocksSize'][number]
 export type ChartMark = (typeof ENUMS)['chartMark'][number]
 export type SpineMark = (typeof ENUMS)['spineMark'][number]
 export type DragWay = (typeof ENUMS)['dragWay'][number]
+export type BandGround = (typeof ENUMS)['bandGround'][number]
 export type TextLook = (typeof ENUMS)['textLook'][number]
 export type FieldKey = (typeof ENUMS)['fieldKey'][number]
 export type TextWeight = (typeof ENUMS)['textWeight'][number]
@@ -552,6 +554,8 @@ export const ENV_KEYS = [
   'width',
   'height',
   'hinge',
+  'sendsFiles',
+  'draws',
 ] as const
 
 export const ROOT_PAGE = 'root'
@@ -580,9 +584,10 @@ export type SlotSpec = readonly [number, boolean, boolean?]
 export interface TypeSpec {
   readonly tag: number
   readonly props: Readonly<Record<string, PropSpec>>
-  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS). */
-  readonly events: number
-  readonly slots: Readonly<Record<string, SlotSpec>>
+  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS); not there = none. */
+  readonly events?: number
+  /** Not there = none. */
+  readonly slots?: Readonly<Record<string, SlotSpec>>
 }
 
 /** The value types by a name each: these tables travel in every bundle, and a name is one letter there. */
@@ -600,7 +605,7 @@ const T_TEXTWRITE = 'textWrite'
 const T_LOOKWRITE = 'lookWrite'
 const T_ENUM = 'enum'
 
-/** Props every type has (tags 1–9). */
+/** Props every type has (tags 1–15). */
 export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {
   visible: [1, T_BOOL, true],
   events: [2, T_INT, 0],
@@ -611,6 +616,7 @@ export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {
   height: [7, T_DP],
   padding: [8, T_PADDING, 0],
   alignSelf: [9, T_ENUM, null, 'crossAlign'],
+  filesTo: [10, T_STRING],
 }
 
 export const TYPES = {
@@ -621,7 +627,6 @@ export const TYPES = {
       align: [17, T_ENUM, 3, 'crossAlign'],
       justify: [18, T_ENUM, 0, 'mainArrange'],
     },
-    events: 0,
     slots: { children: [0, true] },
   },
   Row: {
@@ -632,7 +637,6 @@ export const TYPES = {
       justify: [18, T_ENUM, 0, 'mainArrange'],
       wrap: [19, T_BOOL, false],
     },
-    events: 0,
     slots: { children: [0, true] },
   },
   Box: {
@@ -640,8 +644,8 @@ export const TYPES = {
     props: {
       contentAlign: [16, T_ENUM, 0, 'boxAlign'],
     },
-    events: 0,
-    slots: { children: [0, true] },
+    events: 128, // dismiss
+    slots: { children: [0, true], above: [1, true], hover: [2, true] },
   },
   Scroll: {
     tag: 4,
@@ -660,8 +664,6 @@ export const TYPES = {
     props: {
       size: [16, T_DP, 0],
     },
-    events: 0,
-    slots: {},
   },
   Divider: {
     tag: 6,
@@ -671,8 +673,37 @@ export const TYPES = {
       now: [18, T_BOOL, false],
       zone: [19, T_STRING],
     },
-    events: 0,
-    slots: {},
+  },
+  Band: {
+    tag: 7,
+    props: {
+      gap: [16, T_DP, 0],
+      align: [17, T_ENUM, 3, 'crossAlign'],
+      justify: [18, T_ENUM, 0, 'mainArrange'],
+      ground: [19, T_ENUM, 0, 'bandGround'],
+      fill: [20, T_STRING],
+    },
+    events: 2, // press
+    slots: { children: [0, true] },
+  },
+  Head: {
+    tag: 8,
+    props: {
+      title: [16, T_STRING],
+      icon: [17, T_ICON],
+      code: [18, T_STRING],
+    },
+    events: 2, // press
+    slots: { children: [0, true] },
+  },
+  Places: {
+    tag: 9,
+    props: {
+      titles: [16, T_STRINGS, []],
+      at: [17, T_INT, -1],
+    },
+    events: 32, // select
+    slots: { children: [0, true] },
   },
   Text: {
     tag: 10,
@@ -685,10 +716,10 @@ export const TYPES = {
       selectable: [21, T_BOOL, false],
       overflow: [22, T_ENUM, 0, 'overflow'],
       size: [23, T_DP],
+      still: [24, T_STRING],
       fontWeight: [25, T_ENUM, null, 'textWeight'],
     },
     events: 6, // press, longPress
-    slots: {},
   },
   Icon: {
     tag: 11,
@@ -698,8 +729,6 @@ export const TYPES = {
       tone: [18, T_ENUM, 2, 'tone'],
       hue: [19, T_ENUM, 0, 'hue'],
     },
-    events: 0,
-    slots: {},
   },
   Badge: {
     tag: 12,
@@ -710,8 +739,6 @@ export const TYPES = {
       hue: [19, T_ENUM, 0, 'hue'],
       solid: [20, T_BOOL, false],
     },
-    events: 0,
-    slots: {},
   },
   StatusDot: {
     tag: 13,
@@ -721,8 +748,6 @@ export const TYPES = {
       size: [18, T_DP, 8],
       hue: [19, T_ENUM, 0, 'hue'],
     },
-    events: 0,
-    slots: {},
   },
   Spinner: {
     tag: 14,
@@ -730,8 +755,6 @@ export const TYPES = {
       size: [16, T_DP, 16],
       tone: [17, T_ENUM, 0, 'tone'],
     },
-    events: 0,
-    slots: {},
   },
   Progress: {
     tag: 15,
@@ -739,8 +762,6 @@ export const TYPES = {
       value: [16, T_FLOAT],
       tone: [17, T_ENUM, 0, 'tone'],
     },
-    events: 0,
-    slots: {},
   },
   EmptyState: {
     tag: 16,
@@ -749,7 +770,6 @@ export const TYPES = {
       title: [17, T_STRING, ''],
       description: [18, T_STRING],
     },
-    events: 0,
     slots: { actions: [0, true] },
   },
   Image: {
@@ -767,7 +787,6 @@ export const TYPES = {
       mark: [25, T_JSON],
     },
     events: 33556482, // press, region, error
-    slots: {},
   },
   StatusPanel: {
     tag: 18,
@@ -777,7 +796,6 @@ export const TYPES = {
       detail: [18, T_STRING],
       icon: [19, T_ICON],
     },
-    events: 0,
     slots: { action: [0, true] },
   },
   Markdown: {
@@ -791,7 +809,6 @@ export const TYPES = {
       names: [21, T_STRING],
     },
     events: 4210688, // link, open
-    slots: {},
   },
   Button: {
     tag: 20,
@@ -806,7 +823,6 @@ export const TYPES = {
       keys: [23, T_STRING],
     },
     events: 8388614, // press, longPress, hold
-    slots: {},
   },
   IconButton: {
     tag: 21,
@@ -819,7 +835,6 @@ export const TYPES = {
       size: [21, T_DP, 36],
     },
     events: 8388614, // press, longPress, hold
-    slots: {},
   },
   TextField: {
     tag: 22,
@@ -842,7 +857,6 @@ export const TYPES = {
       role: [31, T_ENUM, null, 'textRole'],
     },
     events: 88, // change, submit, focus
-    slots: {},
   },
   MessageField: {
     tag: 60,
@@ -857,7 +871,6 @@ export const TYPES = {
       autofocus: [23, T_BOOL, false],
     },
     events: 16810072, // change, submit, focus, drop, shortcut
-    slots: {},
   },
   Switch: {
     tag: 23,
@@ -867,7 +880,6 @@ export const TYPES = {
       label: [18, T_STRING],
     },
     events: 8, // change
-    slots: {},
   },
   Segmented: {
     tag: 24,
@@ -878,7 +890,6 @@ export const TYPES = {
       compact: [19, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Chip: {
     tag: 25,
@@ -892,7 +903,6 @@ export const TYPES = {
       count: [22, T_STRING],
     },
     events: 6, // press, longPress
-    slots: {},
   },
   Checkbox: {
     tag: 26,
@@ -904,7 +914,6 @@ export const TYPES = {
       strike: [20, T_BOOL, false],
     },
     events: 8, // change
-    slots: {},
   },
   Slider: {
     tag: 27,
@@ -919,7 +928,6 @@ export const TYPES = {
       hue: [23, T_ENUM, 0, 'hue'],
     },
     events: 262152, // change, commit
-    slots: {},
   },
   TimePicker: {
     tag: 28,
@@ -932,7 +940,6 @@ export const TYPES = {
       enabled: [21, T_BOOL, true],
     },
     events: 8, // change
-    slots: {},
   },
   Sentence: {
     tag: 29,
@@ -942,7 +949,6 @@ export const TYPES = {
       role: [18, T_ENUM, 7, 'textRole'],
     },
     events: 40, // select, change
-    slots: {},
   },
   List: {
     tag: 30,
@@ -1037,7 +1043,6 @@ export const TYPES = {
       layouts: [17, T_JSON, []],
       gap: [18, T_DP, 12],
     },
-    events: 0,
     slots: { tiles: [0, true] },
   },
   Spine: {
@@ -1047,8 +1052,28 @@ export const TYPES = {
       labelWidth: [17, T_DP, 64],
       gap: [18, T_DP, 12],
     },
-    events: 0,
     slots: { rows: [0, true] },
+  },
+  Mosaic: {
+    tag: 37,
+    props: {
+      keyField: [16, T_STRING, 'key'],
+      wide: [17, T_JSON],
+      narrow: [18, T_JSON],
+      narrowUnder: [19, T_DP, 600],
+      lead: [20, T_JSON],
+      arrived: [21, T_JSON],
+      refreshing: [22, T_BOOL, false],
+    },
+    events: 4195108, // select, open, longPress, endReached, refresh
+    slots: {
+      header: [0, true],
+      piece: [1, false, true],
+      label: [2, false, true],
+      actions: [3, false, true],
+      empty: [4, true],
+      footer: [5, true],
+    },
   },
   Avatar: {
     tag: 70,
@@ -1063,7 +1088,6 @@ export const TYPES = {
       solid: [23, T_BOOL, false],
     },
     events: 2, // press
-    slots: {},
   },
   Timestamp: {
     tag: 71,
@@ -1074,8 +1098,6 @@ export const TYPES = {
       tone: [19, T_ENUM, 0, 'tone'],
       size: [20, T_DP],
     },
-    events: 0,
-    slots: {},
   },
   CodeView: {
     tag: 72,
@@ -1090,7 +1112,6 @@ export const TYPES = {
       numbers: [23, T_JSON],
     },
     events: 32, // select
-    slots: {},
   },
   Stat: {
     tag: 73,
@@ -1139,7 +1160,6 @@ export const TYPES = {
       values: [39, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Gauge: {
     tag: 75,
@@ -1152,8 +1172,6 @@ export const TYPES = {
       hue: [21, T_ENUM, 0, 'hue'],
       size: [22, T_DP, 64],
     },
-    events: 0,
-    slots: {},
   },
   Meter: {
     tag: 76,
@@ -1169,7 +1187,6 @@ export const TYPES = {
       states: [24, T_STRINGS],
     },
     events: 32, // select
-    slots: {},
   },
   Steps: {
     tag: 77,
@@ -1179,7 +1196,6 @@ export const TYPES = {
       compact: [18, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Waveform: {
     tag: 78,
@@ -1191,7 +1207,6 @@ export const TYPES = {
       source: [20, T_ENUM, 0, 'waveSource'],
     },
     events: 32, // select
-    slots: {},
   },
   Blocks: {
     tag: 79,
@@ -1202,9 +1217,9 @@ export const TYPES = {
       hue: [19, T_ENUM, null, 'hue'],
       selected: [20, T_STRING],
       side: [21, T_DP, 22],
+      columns: [22, T_INT, 3],
     },
     events: 32, // select
-    slots: {},
   },
   Countdown: {
     tag: 80,
@@ -1218,7 +1233,6 @@ export const TYPES = {
       tone: [22, T_ENUM, 0, 'tone'],
     },
     events: 131072, // end
-    slots: {},
   },
   Timeline: {
     tag: 81,
@@ -1236,7 +1250,6 @@ export const TYPES = {
       months: [26, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Dial: {
     tag: 82,
@@ -1248,7 +1261,6 @@ export const TYPES = {
       size: [20, T_DP],
     },
     events: 262184, // change, commit, select
-    slots: {},
   },
   HeatGrid: {
     tag: 83,
@@ -1263,7 +1275,6 @@ export const TYPES = {
       ink: [23, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   ValueView: {
     tag: 84,
@@ -1276,7 +1287,6 @@ export const TYPES = {
       dense: [21, T_BOOL, false],
     },
     events: 524288, // edit
-    slots: {},
   },
   Diff: {
     tag: 85,
@@ -1288,8 +1298,6 @@ export const TYPES = {
       max: [20, T_INT, 3],
       role: [21, T_ENUM, 0, 'textRole'],
     },
-    events: 0,
-    slots: {},
   },
   Treemap: {
     tag: 86,
@@ -1299,7 +1307,6 @@ export const TYPES = {
       selected: [18, T_STRING],
     },
     events: 4194336, // select, open
-    slots: {},
   },
   Flow: {
     tag: 87,
@@ -1310,7 +1317,6 @@ export const TYPES = {
       titles: [19, T_STRINGS],
     },
     events: 32, // select
-    slots: {},
   },
   Pin: {
     tag: 88,
@@ -1320,8 +1326,6 @@ export const TYPES = {
       hue: [18, T_ENUM, 0, 'hue'],
       size: [19, T_DP, 24],
     },
-    events: 0,
-    slots: {},
   },
   Ring: {
     tag: 89,
@@ -1339,7 +1343,6 @@ export const TYPES = {
       numbers: [26, T_BOOL, false],
     },
     events: 32, // select
-    slots: {},
   },
   Road: {
     tag: 90,
@@ -1351,8 +1354,15 @@ export const TYPES = {
       hue: [20, T_ENUM, 0, 'hue'],
       words: [21, T_JSON],
     },
-    events: 0,
-    slots: {},
+  },
+  Crew: {
+    tag: 91,
+    props: {
+      label: [16, T_STRING, ''],
+      items: [17, T_JSON, []],
+      size: [18, T_DP, 28],
+      axis: [19, T_STRINGS],
+    },
   },
   Page: {
     tag: 40,
@@ -1364,7 +1374,14 @@ export const TYPES = {
       shortcuts: [20, T_JSON],
     },
     events: 16777218, // press, shortcut
-    slots: { body: [0, true], actions: [1, true], top: [2, true], bottom: [3, true], leading: [4, true] },
+    slots: {
+      body: [0, true],
+      actions: [1, true],
+      top: [2, true],
+      bottom: [3, true],
+      leading: [4, true],
+      titleEnd: [5, true],
+    },
   },
   ListDetail: {
     tag: 41,
@@ -1387,8 +1404,17 @@ export const TYPES = {
       tone: [19, T_ENUM, 0, 'tone'],
       open: [20, T_STRING],
       openParams: [21, T_JSON],
+      text: [22, T_STRING],
     },
-    events: 0,
+    slots: { body: [0, true] },
+  },
+  Message: {
+    tag: 43,
+    props: {
+      text: [16, T_STRING],
+      left: [17, T_JSON],
+      calls: [18, T_INT],
+    },
     slots: { body: [0, true] },
   },
   Sheet: {
@@ -1418,7 +1444,6 @@ export const TYPES = {
       mark: [28, T_JSON],
     },
     events: 570440708, // longPress, frame, error, keyboard, ready, region, drag
-    slots: {},
   },
   Video: {
     tag: 65,
@@ -1433,7 +1458,6 @@ export const TYPES = {
       loop: [23, T_BOOL, false],
     },
     events: 134227968, // time, error, ready
-    slots: {},
   },
   HtmlView: {
     tag: 66,
@@ -1447,7 +1471,6 @@ export const TYPES = {
       cover: [22, T_JSON],
     },
     events: 158720, // link, error, ready, frame, end
-    slots: {},
   },
   Canvas: {
     tag: 67,
@@ -1467,6 +1490,32 @@ export const TYPES = {
     events: 306210982, // press, longPress, select, open, play, region, link, dismiss, ready, error
     slots: { bar: [0, true] },
   },
+  FileFace: {
+    tag: 69,
+    props: {
+      name: [16, T_STRING, ''],
+      mime: [17, T_STRING],
+      size: [18, T_INT],
+      file: [19, T_JSON],
+      pictures: [20, T_JSON],
+      seconds: [21, T_FLOAT],
+      over: [22, T_JSON],
+    },
+    events: 6, // press, longPress
+  },
+  FileView: {
+    tag: 63,
+    props: {
+      file: [16, T_JSON],
+      name: [17, T_STRING, ''],
+      mime: [18, T_STRING],
+      size: [19, T_INT],
+      more: [20, T_JSON],
+      rest: [21, T_BOOL, false],
+    },
+    events: 1073743872, // step, error
+    slots: { none: [0, false] },
+  },
   Compare: {
     tag: 68,
     props: {
@@ -1484,8 +1533,6 @@ export const TYPES = {
       pins: [27, T_JSON],
       region: [28, T_JSON],
     },
-    events: 0,
-    slots: {},
   },
 } as const satisfies Record<string, TypeSpec>
 
@@ -1501,7 +1548,9 @@ const ADDED: Readonly<Record<number, string>> = {
   7: 'Canvas Compare Blocks Pin HtmlView.page HtmlView.resize HtmlView.fold HtmlView.cover HtmlView.onFrame HtmlView.onEnd',
   8: 'Ring Road Tiles Spine Blocks.hue Blocks.selected Blocks.side Blocks.onSelect Meter.states Timeline.months Chart.cone Chart.marks Chart.endLabels Chart.yLabels Chart.ticks Chart.highlight Chart.values HeatGrid.cell HeatGrid.ink Lanes.marks Lanes.folded Pin.size Sentence.onChange',
   9: 'Image.mark RemoteScreen.foot RemoteScreen.mark RemoteScreen.onDrag',
-  13: 'MessageField Text.fontWeight Badge.solid Avatar.solid Chip.count Markdown.size Markdown.names ListRow.compact ListRow.titleWeight Card.kind Card.flush ListDetail.listWidth Page.onPress',
+  10: 'Band Crew Head Message Places Blocks.columns Widget.text',
+  12: 'Band.ground FileFace FileView Mosaic Page.titleEnd',
+  13: 'MessageField Text.fontWeight Badge.solid Avatar.solid Chip.count Markdown.size Markdown.names ListRow.compact ListRow.titleWeight Card.kind Card.flush ListDetail.listWidth Page.onPress Box.above Box.hover Box.onDismiss Band.fill',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

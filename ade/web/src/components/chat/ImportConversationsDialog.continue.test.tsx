@@ -1203,3 +1203,31 @@ it("keeps today's listed row for an agent of another worker", async () => {
   expect(previewCalls()).toEqual([])
   expect(body()).toContain('No preview')
 })
+
+// Prevents: "no chats yet" as all that is said when there are some and none could be listed.
+it('says why an empty list left histories out', async () => {
+  const answers = mocks.call.getMockImplementation()
+  mocks.call.mockImplementation(async (id, payload) =>
+    id === 'ade::conversations::discover'
+      ? {
+          source: 'claude-code',
+          directory: '/home/u/.claude',
+          warnings: [],
+          available: true,
+          conversations: [],
+          next_cursor: null,
+          skipped: 2,
+          skipped_histories: [
+            { id: 'a', reason: 'No messages found' },
+            { id: 'b', reason: 'Too odd' },
+          ],
+        }
+      : answers?.(id, payload),
+  )
+  await openDialog()
+  const text = document.body.textContent
+  expect(text).not.toContain('chats yet')
+  expect(text).toContain('2 histories were left out')
+  expect(text).toContain('1: No messages found')
+  expect(text).toContain('1: Too odd')
+})

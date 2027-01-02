@@ -39,7 +39,9 @@ import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
+  type DraftPlaces,
   mergeSyncedAttachments,
+  withoutPlace,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
@@ -62,6 +64,7 @@ import { requestsRule } from '@/lib/backend/acp-options'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
 import {
+  claimHeldFiles,
   markComposerUsed,
   onComposerAttach,
   onComposerInsert,
@@ -139,6 +142,7 @@ import {
   queuedTargetFor,
 } from './queue-history'
 import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
+import { isForSend, sendClicked } from './send-clicked'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -473,7 +477,7 @@ interface ComposerProps {
    * a queued message is being browsed/edited (that text is not the draft).
    * Powers the per-session draft persistence.
    */
-  onTextChange?: (text: string) => void
+  onTextChange?: (text: string, places?: DraftPlaces) => void
   /** Initial attachment chips (applied once on mount). */
   initialAttachments?: Attachment[]
   /**
@@ -593,10 +597,25 @@ interface ComposerProps {
   editQueuedRequest?: { id: string; nonce: number }
 }
 
-/** `attachment` without a place in words: any it had was another text's. */
-function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
-  void offset
-  return attachment
+/**
+ * `attachment` as an undo brings it back: its stored copy goes with the chip,
+ * so its bytes are stored anew. Without bytes only the old id is left.
+ */
+function withoutCopy(attachment: Attachment): Attachment {
+  if (!attachment.file) return attachment
+  const { attachmentId: _, ...rest } = attachment
+  void _
+  return rest
+}
+
+/** Where each chip stands in the text the editor holds, the first place of one
+ * that stands twice. */
+function chipPlaces(editor: LexicalEditor | null): DraftPlaces | undefined {
+  if (!editor) return undefined
+  const { chips } = editor
+    .getEditorState()
+    .read(() => $exportComposerMarkdownWithChips())
+  return new Map([...chips].reverse().map(({ id, offset }) => [id, offset]))
 }
 
 /**
@@ -611,7 +630,7 @@ function chipsPlacedIn(
   attachments: readonly Attachment[],
   text: string,
 ): Attachment[] {
-  const bare = attachments.map(withoutOffset)
+  const bare = attachments.map(withoutPlace)
   if (!editor || bare.length === 0) return bare
   const measured = editor
     .getEditorState()
@@ -717,7 +736,7 @@ export function Composer({
   editQueuedRequest,
 }: ComposerProps) {
   const [attachments, setAttachmentsState] = useState<Attachment[]>(() =>
-    (initialAttachments ?? []).map(withoutOffset),
+    (initialAttachments ?? []).map(withoutPlace),
   )
   // Ref mirror so handlers compute the next list synchronously (and report it
   // once) instead of reporting from inside a state updater, which StrictMode
@@ -802,6 +821,8 @@ export function Composer({
   const browseTokenRef = useRef(0)
   // The browsed message as it was put into the editor.
   const loadedRef = useRef<HistoryTarget | null>(null)
+  // Its editor: `lexicalEditorRef` is empty by the time this box is gone.
+  const browsedEditorRef = useRef<LexicalEditor | null>(null)
   const setBrowse = useCallback(
     (id: string | null) => {
       browseTokenRef.current += 1
@@ -856,9 +877,14 @@ export function Composer({
     () => () => {
       const id = browseIdRef.current
       if (id === null) return
+      const text = textRef.current.trim()
       onAbandonQueuedRef.current?.(id, {
-        text: textRef.current.trim(),
-        attachments: attachmentsRef.current,
+        text,
+        attachments: chipsPlacedIn(
+          browsedEditorRef.current,
+          attachmentsRef.current,
+          text,
+        ),
       })
     },
     [],
@@ -889,17 +915,23 @@ export function Composer({
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
       setBrowse(target)
       loadedRef.current = next
+      browsedEditorRef.current = lexicalEditorRef.current
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
       textRef.current = next.text
       setHasText(next.text.trim().length > 0)
       // The shell loads the text when this returns; the chips go in after
-      // it, at the head of the loaded message.
+      // it, each at its place, or at the head of a message without places.
       const chips = next.attachments
       if (chips.length > 0) {
         queueMicrotask(() => {
           lexicalEditorRef.current?.update(() => {
-            $insertAttachmentNodes(chips, 'start')
+            if (next.text && chips.some((a) => a.offset !== undefined)) {
+              $fillPromptWithChips(next.text, chips)
+            } else {
+              $insertAttachmentNodes(chips, 'start')
+            }
+            $getRoot().getLastChild()?.selectEnd()
           })
         })
       }
@@ -963,7 +995,9 @@ export function Composer({
   // exactly once, with its reason. Browsed queue chips are not the draft, so
   // the report is gated the same way `onTextChange` is.
   const updateAttachments = useCallback(
-    (next: Attachment[], change: DraftAttachmentChange) => {
+    (attached: Attachment[], change: DraftAttachmentChange) => {
+      // Where a chip stands is in the text, and reported with it.
+      const next = attached.map(withoutPlace)
       setAttachments(next)
       setPending(null)
       if (browseIdRef.current === null) onAttachmentsChange?.(next, change)
@@ -1136,7 +1170,11 @@ export function Composer({
           if (createdIds.has(id)) continue
           const chip = next.find((a) => a.id === id)
           if (!chip) continue
-          graveyardRef.current.set(id, chip)
+          // A queued message being edited keeps its copies.
+          graveyardRef.current.set(
+            id,
+            browseIdRef.current === null ? withoutCopy(chip) : chip,
+          )
           next = next.filter((a) => a.id !== id)
           dropped = true
         }
@@ -1224,8 +1262,8 @@ export function Composer({
         .map((a) => {
           const offset = offsets?.get(a.id)
           return offset === undefined
-            ? withoutOffset(a)
-            : { ...withoutOffset(a), offset }
+            ? withoutPlace(a)
+            : { ...withoutPlace(a), offset }
         })
       const payload = promptClipboardPayload(
         chips,
@@ -1333,10 +1371,19 @@ export function Composer({
   )
   const generatedComposerId = useId()
   const composerId = composerIdProp ?? generatedComposerId
+  const shell = useRef<HTMLDivElement>(null)
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shell.current?.closest('[inert]')),
+    [],
+  )
   // One of the chats outside text can be handed to while it is mounted.
   useEffect(
-    () => (externalInput ? registerComposer(composerId, sessionId) : undefined),
-    [composerId, externalInput, sessionId],
+    () =>
+      externalInput
+        ? registerComposer(composerId, sessionId, isHidden)
+        : undefined,
+    [composerId, externalInput, sessionId, isHidden],
   )
   useEffect(
     () =>
@@ -1345,6 +1392,12 @@ export function Composer({
         : undefined,
     [attachFiles, externalInput, composerId],
   )
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId, isHidden])
 
   // An insert that asked to be sent goes out on its own, past the editor: it
   // is nobody's draft. While the composer cannot send, it waits in an empty
@@ -1419,7 +1472,6 @@ export function Composer({
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
   // of a screenshot, lands here too, and the editor never gets to eat it.
-  const shell = useRef<HTMLDivElement>(null)
   // The typeahead menus take the card's width and hang above it.
   const card = useRef<HTMLDivElement>(null)
   const dragging = useFileDrop({
@@ -1515,7 +1567,9 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={onStop}
+              onClick={(event) => {
+                if (!isForSend(event, sessionId)) onStop?.()
+              }}
               disabled={stopping}
               aria-label={stopping ? 'stopping' : 'stop generating'}
               className={cn(actionButtonClass, actionReadyClass)}
@@ -1543,7 +1597,10 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={(event) => {
+                sendClicked(event, sessionId)
+                handleSubmit()
+              }}
               disabled={inputDisabled || (submitBlocked && !holdSubmit)}
               aria-busy={waits || undefined}
               aria-label={
@@ -1584,7 +1641,15 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (browseIdRef.current === null) {
+            // A pasted chip stands there before its file is back.
+            const chips =
+              attachmentsRef.current.length + pendingPasteRef.current.size
+            onTextChange?.(
+              text,
+              chips > 0 ? chipPlaces(lexicalEditorRef.current) : undefined,
+            )
+          }
           if (pendingSubmitRef.current?.text !== text) setPending(null)
         }}
         onSubmit={handleSubmit}

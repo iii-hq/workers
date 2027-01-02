@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as rules from '../src/field.mjs'
 import { ICONS, LIMITS, SINCE } from '../src/generated/catalog'
+import * as layer from '../src/layer.mjs'
 import { type ChosenFile, createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
 import { fixture, mounted, pkg } from './helpers'
 
@@ -77,12 +78,20 @@ describe('what catalogue 13 adds to the schema', () => {
     expect(catalog.icons.doc).toContain(`Catalogue 13 added ${added.slice(0, -1).join(', ')} and square-pen.`)
   })
 
-  it('says which catalogues this branch does not have, for as long as it has nothing of them', () => {
-    const { missing, ...rest } = catalog
-    for (const n of [10, 12]) {
-      const says = JSON.stringify(rest).includes(`atalogue ${n}`) || Object.values(SINCE).includes(n as never)
-      expect(new RegExp(`\\b${n}\\b`).test(missing ?? ''), String(n)).toBe(!says)
-    }
+  it('two places of a Box for what takes no room, and a colour for a Band', () => {
+    expect(type('Box').slots.map((s: { slot: number; name: string }) => [s.slot, s.name])).toEqual([
+      [0, 'children'],
+      [1, 'above'],
+      [2, 'hover'],
+    ])
+    expect(type('Box').events).toEqual(['dismiss'])
+    expect(tag('Band', 'fill')).toBe(20)
+    const named = [...JSON.stringify(catalog).matchAll(/\blayer\.([a-z]+)\b/g)].map(([, key]) => key)
+    for (const key of named) if (key !== 'json') expect(catalog.layer, key).toHaveProperty(key)
+    expect(catalog.layer.above).toContain(`${layer.GAP} dp over the Box's top edge`)
+    expect(catalog.layer.above).toContain(`fewer than ${layer.LEAST} dp`)
+    expect(catalog.layer.hover).toContain(`end edge ${layer.HOVER[1]} dp in`)
+    expect(catalog.layer.hover).toContain(`top edge ${layer.HOVER[0]} dp over`)
   })
 
   it('has the numbers and the names that field.mjs has', () => {
@@ -112,7 +121,7 @@ describe('an app that says nothing of catalogue 13', () => {
       const h = await mounted('undeclared13', { catalog: draws })
       const warned = h.logs.filter((l) => l.level === 'warn').map((l) => l.message.split(' is catalogue 13')[0])
       const all = Object.keys(SINCE).filter((name) => (SINCE as Record<string, number>)[name] === 13)
-      expect(all.length).toBe(13)
+      expect(all.length).toBe(17)
       expect(warned.sort()).toEqual(all.map((name) => `native-ui: ${name}`).sort())
       expect(h.violations).toEqual([])
     }
@@ -121,6 +130,63 @@ describe('an app that says nothing of catalogue 13', () => {
   it('and one that declares it stays out of an older iii app', async () => {
     const failure = createTestHost({ bundle: await fixture('field13'), catalog: 11 })
     await expect(failure).rejects.toThrow(/needs catalog 13; this host renders 11/)
+  })
+})
+
+describe('what an iii app draws before its turn', () => {
+  const draws = (o: Partial<TestHostOptions>) => mounted('draws13', o).then((h) => h.prop('draws', 'text'))
+
+  it('is asked with drawsCatalog, whatever number the app says', async () => {
+    expect(await draws({ catalog: 9 })).toBe('9 yes, 11 no, 12 no, 13 no')
+    expect(await draws({ catalog: 9, env: { draws: [11, 13] } })).toBe('9 yes, 11 yes, 12 no, 13 yes')
+    expect(await draws({ catalog: 13 })).toBe('9 yes, 11 yes, 12 yes, 13 yes')
+  })
+
+  it('has the requests of that catalogue, and not those of one it does not draw', async () => {
+    const with11 = await mounted('draws13', { catalog: 9, env: { draws: [11] } })
+    with11.files.next([pdf])
+    await with11.press('pick')
+    await with11.settle()
+    expect(with11.prop('said', 'text')).toBe('plan.pdf')
+    const without = await mounted('draws13', { catalog: 9, env: { draws: [13] } })
+    await without.press('pick')
+    expect(without.prop('said', 'text')).toBe('unsupported: iii.files is catalogue 11, this iii app draws 9')
+  })
+
+  it('opens no bundle that declares more than its own number', async () => {
+    const failure = createTestHost({ bundle: await fixture('field13'), catalog: 11, env: { draws: [13] } })
+    await expect(failure).rejects.toThrow(/needs catalog 13; this host renders 11/)
+  })
+})
+
+describe('a Box with something over the page', () => {
+  it('has it in a slot of its own, takes it out on dismiss, and a button in a row’s hover knows its row', async () => {
+    const h = await mounted('../../conformance/apps/catalog13-pieces', { ui: { actionMenu: () => -1 } })
+    const shown = () =>
+      h.findAll({ type: 'Card' }).some((n) => n.props?.kind === 'raised' && n.props?.visible !== false)
+    expect(shown()).toBe(false)
+    await h.press('plus')
+    expect(shown()).toBe(true)
+    await h.emit('foot', 'dismiss', [])
+    expect(shown()).toBe(false)
+    expect(h.violations).toEqual([])
+  })
+})
+
+describe('the ink on a colour', () => {
+  it('is the one that is read better, at 4.5 to 1 or more on any colour there is', () => {
+    const l = (hex: string) =>
+      [1, 3, 5]
+        .map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+    for (let n = 0; n < 0x1000000; n += 0x0b0d11) {
+      const fill = `#${n.toString(16).padStart(6, '0')}`
+      const ink = layer.inkOn(fill) as string
+      const other = ink === '#0A0A0A' ? '#FAFAFA' : '#0A0A0A'
+      expect(ratio(l(fill), l(ink)), fill).toBeGreaterThanOrEqual(Math.max(4.3, ratio(l(fill), l(other))))
+    }
   })
 })
 

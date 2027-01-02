@@ -182,7 +182,8 @@ export class PersonFiles {
     return { files: told, refused: answer.refused }
   }
 
-  _send(reqId, { id, to, offset }) {
+  /** `byItself`: why one that a message begins by itself doesn't go. */
+  _send(reqId, { id, to, offset }, byItself) {
     const host = this.#host
     const wrong = (code, message) => host._error(reqId, code, message)
     if (!isObject(to) || typeof to.fn !== 'string' || !isObject(to.args ?? {})) {
@@ -194,6 +195,12 @@ export class PersonFiles {
     if (!file) return wrong('invalid', `there is no file ${id}: it was sent, or dropped`)
     if (file.request) return wrong('busy', `file ${id} is being sent`)
     if (!begins(file.told.size, offset)) return wrong('invalid', `no piece of file ${id} begins at ${offset}`)
+    // One that began goes on to where it was let go, also once the page it was chosen on closed.
+    const place = JSON.stringify([to.fn, to.args ?? {}])
+    if (file.place !== place) {
+      if (!host.rule.mayCall(to.fn, host.clock)) return wrong('forbidden', `${to.fn}: ${byItself}`)
+      file.place = place
+    }
     const request = { reqId, to, offset, came: host.clock }
     request.over = new Promise((done) => {
       request.end = done

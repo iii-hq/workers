@@ -38,13 +38,8 @@ test('what was passed on out of a direct message does not name its person twice'
   ]
   const { host } = await open(w)
   await into(host)
-  const cards = (host.items('messages') as { passed?: { on: boolean; name: string; from: string } }[]).filter(
-    (r) => r.passed?.on,
-  )
-  expect(cards.map(({ passed }) => `${passed?.name} ${passed?.from}`)).toEqual([
-    'Bia Ramos in a direct message',
-    'Bia Ramos from #general',
-  ])
+  const cards = (host.items('messages') as { passed?: { on: boolean; by: string } }[]).filter((r) => r.passed?.on)
+  expect(cards.map(({ passed }) => passed?.by)).toEqual(['Bia Ramos, in a direct message', 'Bia Ramos, in #general'])
 })
 
 test('people are added to a channel from its details, by who may', async () => {

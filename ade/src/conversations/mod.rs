@@ -238,6 +238,18 @@ fn adopt_refusal(answer: &Value) -> Option<String> {
     )
 }
 
+/// What an adopt call that failed tells the person.
+fn adopt_failed(harness: &str, error: &Error) -> anyhow::Error {
+    if matches!(error, Error::Remote { code, .. } if code == "function_not_found") {
+        return anyhow!(
+            "No running worker has {harness}::harness::adopt, so the session cannot be \
+             continued. Check that the worker of {harness} is running and up to date, then try \
+             again. The session was not changed."
+        );
+    }
+    anyhow!("Could not ask {harness} to continue the session: {error}")
+}
+
 /// Removes a session an import or an attach could not finish; the error says why it failed.
 async fn discard(iii: &IIIClient, session_id: &str, error: anyhow::Error) -> anyhow::Error {
     match rpc(iii, "session::delete", json!({"session_id": session_id})).await {
@@ -297,12 +309,7 @@ async fn adopt_or_discard(
             let refusal = adopt_refusal(&answer).map(anyhow::Error::msg);
             (answer, refusal)
         }
-        Err(error) => (
-            Value::Null,
-            Some(anyhow!(
-                "Could not ask {harness} to continue the session: {error}"
-            )),
-        ),
+        Err(error) => (Value::Null, Some(adopt_failed(harness, &error))),
     };
     if let Some(error) = refusal {
         return Err(discard(iii, session_id, error).await);
@@ -506,8 +513,11 @@ fn attach_payload(req: &AttachRequest, imported_at: i64) -> Result<Value> {
         imported_at,
     );
     // The web renames a chat from its first message only while it holds none of the person's: the session's own title must be marked here.
+    // A made-up one is only provisional: the harness names the chat.
     if req.own_title {
         payload["metadata"]["title_manual"] = json!(true);
+    } else {
+        payload["metadata"]["title_by"] = json!("client");
     }
     Ok(payload)
 }
@@ -815,6 +825,7 @@ mod tests {
         let payload = attach_payload(&request, 7).unwrap();
         assert_eq!(payload["title"], "app · Dec 11");
         assert_eq!(payload["metadata"].get("title_manual"), None);
+        assert_eq!(payload["metadata"]["title_by"], "client");
     }
 
     #[test]
@@ -835,6 +846,28 @@ mod tests {
         assert_eq!(
             attach_payload(&attach_request(&title), 7).unwrap()["title"],
             "é".repeat(300)
+        );
+    }
+
+    // Prevents: "Function not found" as all that says why a session cannot be continued.
+    #[test]
+    fn a_missing_adopt_says_what_to_check() {
+        let failed = |code: &str| {
+            let error = Error::Remote {
+                code: code.into(),
+                message: "it broke".into(),
+                stacktrace: None,
+            };
+            adopt_failed("claude-code", &error).to_string()
+        };
+        assert_eq!(
+            failed("function_not_found"),
+            "No running worker has claude-code::harness::adopt, so the session cannot be \
+             continued. Check that the worker of claude-code is running and up to date, then try \
+             again. The session was not changed."
+        );
+        assert!(
+            failed("TIMEOUT").starts_with("Could not ask claude-code to continue the session: ")
         );
     }
 
@@ -1212,7 +1245,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .starts_with("Could not ask acp-nothing to continue the session:")
+                .starts_with("No running worker has acp-nothing::harness::adopt")
         );
         assert_eq!(sessions.lock().unwrap().len(), 8);
         iii.shutdown_async().await;

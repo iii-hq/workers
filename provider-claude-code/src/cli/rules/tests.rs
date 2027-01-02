@@ -292,6 +292,15 @@ fn the_gate_matches_calls_a_rule_covers() {
         );
     }
     assert!(!covers(&bash("npm test *"), "Read", &json!({}), ""));
+    // Claude Code lets a Bash rule, and accept edits, allow a Monitor's
+    // command too.
+    assert!(covers(&bash("npm test *"), "Monitor", &cmd("npm test"), ""));
+    assert!(covers(&bash("*"), "Monitor", &cmd("make"), ""));
+    assert!(!covers(&bash("npm test *"), "Monitor", &cmd("make"), ""));
+    // No command to compare, as the permission card has it: the gate asks.
+    for blank in ["", " ", "\u{FEFF}"] {
+        assert!(covers(&bash("npm test *"), "Monitor", &cmd(blank), ""));
+    }
     let fetch = json!({ "type": "addRules", "rules": [{ "toolName": "WebFetch", "ruleContent": "domain:acme.dev" }], "behavior": "allow" });
     assert!(covers(
         &fetch,
@@ -328,6 +337,7 @@ fn the_gate_matches_calls_a_rule_covers() {
     // dialog): until the restart, a removed one asks for every command
     // (PR #2225 review: `mkdir` ran on the removed mode).
     assert!(covers(&edits, "Bash", &cmd("mkdir -p src/new"), ""));
+    assert!(covers(&edits, "Monitor", &cmd("mkdir -p src/new"), ""));
     assert!(!covers(
         &edits,
         "WebFetch",
@@ -388,7 +398,9 @@ async fn the_gate_asks_only_for_removed_rules() {
     );
     // A sub-agent's call, in its parent's session.
     assert!(w.gate("c1_sub", &event("Bash", "npm test")).is_some());
+    assert!(w.gate("c1", &event("Monitor", "npm test")).is_some());
     assert_eq!(w.gate("c1", &event("Bash", "npm run lint")), None);
+    assert_eq!(w.gate("c1", &event("Monitor", "npm run lint")), None);
     assert_eq!(w.gate("c1", &event("AskUserQuestion", "")), None);
 }
 
@@ -834,6 +846,8 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         waits_ms: None,
         own_settings: true,
         limited: false,
+        auto_compact: None,
+        engine_url: None,
     };
     w.record_rule(
         "c1",
@@ -1758,6 +1772,8 @@ fn launched() -> crate::cli::sess::Launch {
         waits_ms: None,
         own_settings: true,
         limited: false,
+        auto_compact: None,
+        engine_url: None,
     }
 }
 

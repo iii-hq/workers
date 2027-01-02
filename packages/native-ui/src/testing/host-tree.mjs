@@ -14,6 +14,7 @@ const MESSAGE_FIELD = typesByName.get('MessageField').tag
 const LOOK = 19
 const LIST = typesByName.get('List').tag
 const DATA_GRID = typesByName.get('DataGrid').tag
+const MOSAIC = typesByName.get('Mosaic').tag
 const COUNTDOWN = typesByName.get('Countdown').tag
 const BINDING = catalog.binding.key
 
@@ -53,7 +54,7 @@ export class HostTree {
           n.count = 0
         }
         if (type === MESSAGE_FIELD) n.field = new Field()
-        if (type === LIST || type === DATA_GRID) n.items = []
+        if (type === LIST || type === DATA_GRID || type === MOSAIC) n.items = []
         if (type === COUNTDOWN) this.countdowns.add(id)
         this.nodes.set(id, n)
         this.touched.add(id)
@@ -148,7 +149,7 @@ export class HostTree {
         const [, id, start, deleteCount, items] = e
         const n = this.node(id, 'listSplice')
         if (!n) return
-        if (!n.items) return this.violation(`listSplice: node ${id} is not a List or a DataGrid`)
+        if (!n.items) return this.violation(`listSplice: node ${id} is not a List, a Mosaic or a DataGrid`)
         if (!Array.isArray(items)) return this.violation('listSplice: items is not an array')
         if (!(start >= 0 && start <= n.items.length && deleteCount >= 0 && start + deleteCount <= n.items.length)) {
           return this.violation(`listSplice: ${start}+${deleteCount} out of range (${n.items.length})`)
@@ -160,7 +161,7 @@ export class HostTree {
         const keyField = this.keyField(n)
         const keys = n.items.map((it) => it[keyField])
         if (new Set(keys).size !== keys.length) {
-          this.violation(`listSplice: duplicate keys in ${n.type === LIST ? 'List' : 'DataGrid'} ${id}`)
+          this.violation(`listSplice: duplicate keys in ${typesByTag.get(n.type).name} ${id}`)
         }
         if (n.type === DATA_GRID) this.checkRows(n, items)
         else this.checkBound(n, items, keyField)
@@ -187,9 +188,9 @@ export class HostTree {
     this.touched.clear()
   }
 
-  /** The item field with the key: what the List says, and always `key` in a DataGrid. */
+  /** The item field with the key: what the List or the Mosaic says, and always `key` in a DataGrid. */
   keyField(n) {
-    return (n.type === LIST && n.props.get(16)) || 'key'
+    return (n.type !== DATA_GRID && n.props.get(16)) || 'key'
   }
 
   /** A DataGrid's rows are `{key, cells}`, a cell a scalar or null, and `tones` when a cell has one. */

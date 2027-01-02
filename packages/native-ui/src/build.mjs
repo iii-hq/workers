@@ -24,6 +24,7 @@
  *
  * What only some apps use of the `iii` object, the person's files
  * (`iii.files`), is in the bundle only when the app has the words for it.
+ * `dropFiles: true` is for one that has them for something else.
  *
  * The bundle is written only after it passes, atomically (a temp file and a
  * rename), so the worker's III_<NS>_NATIVE_UI_WATCH poller never serves a
@@ -260,37 +261,51 @@ function plainChoicesPlugin() {
  * without the catalogue's names. The part is marked by comments, and not by
  * a flag in the code: esbuild gives its short names by how often each letter
  * is in the sources, so that a flag would rename things in every bundle.
+ * A checkout on Windows ends its lines with \r\n.
  */
 function withoutIconNames(source) {
-  const rest = source.replace(/^ *\/\/ <icon names>[\s\S]*?\/\/ <\/icon names>\n/m, '')
+  const rest = source.replace(/^ *\/\/ <icon names>[\s\S]*?\/\/ <\/icon names>\r?\n/m, '')
   if (rest === source) throw new Error('widget.ts has no <icon names> part')
   return rest
 }
 
-/**
- * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
- * somewhere, in the app or in a package it uses, nor takes them in a MessageField without `takesFiles`, so a bundle
- * without those can do without that part; one that has them for something else keeps it, and so does one that doesn't
- * build here: the build itself says why.
- */
-async function mayPickFiles(options) {
+/** The app and the packages it uses as one text, without the SDK; null when it doesn't build: the build itself says why. */
+async function ownCode(options) {
   try {
     const { outputFiles } = await esbuild.build({
       ...options,
       ...{ plugins: [], external: [...SDK, 'solid-js'], jsx: 'preserve' },
       ...{ write: false, minify: false, legalComments: 'none', logLevel: 'silent' },
     })
-    return outputFiles.some(
-      ({ text }) => (/\bfiles\b/.test(text) && /\bpick\b/.test(text)) || /\btakesFiles\b/.test(text),
-    )
+    return outputFiles.map(({ text }) => text).join('\n')
   } catch {
-    return true
+    return null
   }
 }
 
-/** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. A MessageField names pickedFile. */
+/**
+ * Whether the app may ask for the person's files. Nobody calls `iii.files.pick` without writing `files` and `pick`
+ * somewhere, nor takes them in a MessageField without `takesFiles`, so a bundle without those can do without that part;
+ * one that has them for something else keeps it, unless it says so (`dropFiles`).
+ */
+const mayPickFiles = (code) =>
+  code === null || (/\bfiles\b/.test(code) && /\bpick\b/.test(code)) || /\btakesFiles\b/.test(code)
+
+/** `.name`, `?.name`, `['name']`, as far as the name. */
+const INTO = String.raw`(?:\s*\??\.\s*|\s*(?:\?\.\s*)?\[\s*["'\x60])`
+/** What is written to ask for them, and for nothing else: `iii.files`, `{ files } = iii`, `files.pick`, or `takesFiles`. */
+const PICKS_FILES = new RegExp(
+  [
+    String.raw`\biii${INTO}files\b`,
+    String.raw`\bfiles\b[^;={}]*\}\s*=\s*iii\b`,
+    String.raw`\btakesFiles\b`,
+    String.raw`\bfiles(?:["'\x60]\s*\])?${INTO}pick\b`,
+  ].join('|'),
+)
+
+/** iii.ts without `iii.files`: its parts are marked by comments, as the icons' names in widget.ts. */
 function withoutFiles(source) {
-  const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\n/gm
+  const parts = /^ *\/\/ <files>[\s\S]*?\/\/ <\/files>\r?\n/gm
   if (source.match(parts)?.length !== 2) throw new Error('iii.ts has not the two <files> parts')
   return `${source.replace(parts, '')}\nexport const pickedFile = (told) => told\n`
 }
@@ -298,18 +313,25 @@ function withoutFiles(source) {
 /**
  * The esbuild plugin of the build: JSX through babel-preset-solid
  * (universal) and the SDK's own modules resolved from this package, so a
- * bundle always holds one renderer and one solid-js.
+ * bundle always holds one renderer and one solid-js. `context`: whether the
+ * bundle has what a widget of the Context needs, asked at each build.
  */
 export function nativeUiPlugin({
   dropTestTags = false,
   shortChildren = false,
   dropUnusedTypes = false,
   checkIcons = false,
+  context = () => true,
   dropUnusedFiles = false,
+  dropFiles = false,
 } = {}) {
   return {
     name: 'iii-native-ui',
     setup(build) {
+      build.onResolve({ filter: /^\.\/context$/ }, (args) => {
+        if (args.resolveDir !== join(pkgRoot, 'src') || context()) return null
+        return { path: join(pkgRoot, 'src', 'no-context.ts') }
+      })
       build.onResolve({ filter: /^@iii-dev\/native-ui(\/renderer|\/getters)?$/ }, (args) => ({
         path: join(pkgRoot, 'src', `${/\/(renderer|getters)$/.exec(args.path)?.[1] ?? 'index'}.ts`),
       }))
@@ -331,11 +353,18 @@ export function nativeUiPlugin({
           return { contents: withoutIconNames(await readFile(args.path, 'utf8')), loader: 'ts' }
         })
       }
-      if (dropUnusedFiles) {
+      if (dropUnusedFiles || dropFiles) {
         let used = true
         // Each time, as the app may begin to ask for them while it is watched.
         build.onStart(async () => {
-          used = await mayPickFiles(build.initialOptions)
+          const code = await ownCode(build.initialOptions)
+          used = !dropFiles && mayPickFiles(code)
+          if (!dropFiles || !PICKS_FILES.test(code ?? '')) return null
+          return {
+            errors: [
+              { text: 'dropFiles: this app asks for the person’s files (iii.files). Build it without dropFiles' },
+            ],
+          }
         })
         build.onLoad({ filter: /[\\/]iii\.ts$/ }, async (args) => {
           if (used || args.path !== join(src, 'iii.ts')) return null
@@ -432,6 +461,12 @@ export async function checkBundle(source, { ns, smoke = true, failBytes, checkIc
       const errors = host.errors.filter((e) => e.fatal)
       if (errors.length) throw new Error(`mounting "root" failed: ${errors[0].message}`)
       if (!host.roots.get(1)) throw new Error('mounting "root" rendered nothing')
+      const beside = (ready.widgets ?? []).filter((w) => w.context).map((w) => w.id)
+      if (beside.length > catalog.limits.maxContextWidgets) {
+        throw new Error(
+          `at most ${catalog.limits.maxContextWidgets} widgets for the Context, got ${beside.length}: ${beside.join(', ')}`,
+        )
+      }
       // Each widget at its default size and parameters, in a cell of a phone's size.
       for (const w of ready.widgets ?? []) {
         if (checkIcons && !knownIcons.has(w.icon)) {
@@ -439,7 +474,10 @@ export async function checkBundle(source, { ns, smoke = true, failBytes, checkIc
             `widget "${w.id}" icon "${w.icon}" is not in the catalogue's icons; hosts draw a neutral square`,
           )
         }
-        const inst = await host.mountWidget(w.id, {}, { size: w.size, w: 170 * (w.size === 'S' ? 1 : 2), h: 120 })
+        // One that only stands beside a conversation, there: with nothing known its words may be all it has.
+        const inst = w.size
+          ? await host.mountWidget(w.id, {}, { size: w.size, w: 170 * (w.size === 'S' ? 1 : 2), h: 120 })
+          : await host.mountContext(w.id, {})
         const failed = host.errors.filter((e) => e.fatal)
         if (failed.length) throw new Error(`mounting widget "${w.id}" failed: ${failed[0].message}`)
         if (!host.roots.get(inst)) throw new Error(`mounting widget "${w.id}" rendered nothing`)
@@ -465,19 +503,26 @@ export function widgetsFileOf(outfile) {
   return outfile.replace(/(\.[cm]?js)?$/, '.widgets.json')
 }
 
+/** `native.js` → `native.messages.json`: the message declarations the worker's descriptor carries. */
+export function messagesFileOf(outfile) {
+  return outfile.replace(/(\.[cm]?js)?$/, '.messages.json')
+}
+
 /**
  * Builds `entry` into `outfile`; `failBytes` is the limit of an app that is
  * really bigger than `limits.bundleFailBytes`; `dropTestTags` leaves out
  * the tags of what only shows something; `shortChildren` writes children in
  * fewer bytes; `dropUnusedTypes` leaves out the tables of the components
  * that aren't in it; `shareStrings` writes a string that is there many
- * times once. Resolves with
- * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile }`; in
+ * times once; `dropFiles` leaves `iii.files` out. Resolves with
+ * `{ outfile, bytes, sha256, warnings, ready, widgets, widgetsFile,
+ * messages, messagesFile }`; in
  * watch mode, with `{ stop() }` after the first build, and rebuilds on
  * every change. When the app declares widgets (and the smoke run read
  * them), their declarations go in `widgetsFile` next to the bundle, for
  * the worker's descriptor (`NativeUi::widgets` in the Rust crate); without
- * widgets that file is removed.
+ * widgets that file is removed. Its messages go in `messagesFile` in the
+ * same way (`NativeUi::messages`).
  */
 export async function buildNativeUi({
   entry,
@@ -490,6 +535,7 @@ export async function buildNativeUi({
   shortChildren = false,
   dropUnusedTypes = false,
   shareStrings = false,
+  dropFiles = false,
   watch = false,
   log = console,
 }) {
@@ -503,6 +549,8 @@ export async function buildNativeUi({
   const target = resolve(outfile)
   // Only the smoke run can tell: without it the bundle keeps the names, and looks by itself.
   const checkIcons = smoke && (dropTestTags || shortChildren)
+  // What a widget of the Context needs is 3 KiB, so it comes in once the smoke run finds one.
+  let context = !smoke
   const options = esbuildOptions({
     entry: resolve(entry),
     ns,
@@ -511,7 +559,15 @@ export async function buildNativeUi({
     dropTestTags,
     shortChildren,
     dropUnusedTypes,
+    dropFiles,
+    context: () => context,
   })
+  /** Whether that is why it failed: what is built from then on has it. */
+  const wantsContext = (err) => {
+    if (context || !String(err?.message).includes('no-context')) return false
+    context = true
+    return true
+  }
 
   const finish = async (result) => {
     if (result.errors.length) throw new Error(result.errors.map((e) => e.text).join('\n'))
@@ -521,20 +577,31 @@ export async function buildNativeUi({
     const { bytes, warnings, ready } = await checkBundle(source, { ns, smoke, failBytes, checkIcons })
     await writeAtomic(target, source)
     const widgets = ready?.widgets ?? []
-    let widgetsFile = null
-    if (ready) {
-      const file = widgetsFileOf(target)
-      if (widgets.length) {
-        await writeAtomic(file, `${JSON.stringify(widgets, null, 2)}\n`)
-        widgetsFile = file
-      } else await rm(file, { force: true })
+    const messages = ready?.messages ?? []
+    /** Writes `list` beside the bundle, or takes its file away; without the smoke run nobody knows, and it stays. */
+    const beside = async (file, list) => {
+      if (!ready) return null
+      if (list.length) {
+        await writeAtomic(file, `${JSON.stringify(list, null, 2)}\n`)
+        return file
+      }
+      await rm(file, { force: true })
+      return null
     }
+    const widgetsFile = await beside(widgetsFileOf(target), widgets)
+    const messagesFile = await beside(messagesFileOf(target), messages)
     const sha256 = createHash('sha256').update(source, 'utf8').digest('hex')
     for (const w of warnings) log.warn(`native-ui: ${w}`)
-    return { outfile: target, bytes, sha256, warnings, ready, widgets, widgetsFile }
+    return { outfile: target, bytes, sha256, warnings, ready, widgets, widgetsFile, messages, messagesFile }
   }
 
-  if (!watch) return finish(await esbuild.build(options))
+  if (!watch) {
+    const first = await esbuild.build(options)
+    return finish(first).catch(async (err) => {
+      if (!wantsContext(err)) throw err
+      return finish(await esbuild.build(options))
+    })
+  }
 
   const ctx = await esbuild.context({
     ...options,
@@ -548,6 +615,8 @@ export async function buildNativeUi({
               const out = await finish(result)
               log.info(`native-ui: built ${out.outfile} (${kib(out.bytes)}, sha256 ${out.sha256.slice(0, 12)})`)
             } catch (err) {
+              // Not from in here: this build has to end first.
+              if (wantsContext(err)) return void setTimeout(() => ctx.rebuild().catch(() => {}))
               log.error(`native-ui: build failed, ${target} unchanged: ${err.message}`)
             }
           })

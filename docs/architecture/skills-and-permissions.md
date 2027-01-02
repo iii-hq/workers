@@ -81,6 +81,15 @@ repository default denies it. Agents cannot call
 worker-to-worker configuration calls use privileged paths; this agent policy
 does not change them.
 
+A function that gets a new name and goes on under the old one has a line in
+[`crates/renamed-functions`](../../crates/renamed-functions/src/lib.rs): a rule
+that a person wrote to refuse it, or to be asked first, then holds under both
+names. An allow does not carry over, so the new name needs its own rule here,
+before a deny of the old name that is not meant for it.
+`approval-gate` and `harness` read the table. `workflow` does not: it reads the
+caller's policy for a function node alone, whose functions are all of `fp`, and
+needs the table on the day one of those is renamed.
+
 Update [`iii-permissions.yaml`](../../iii-permissions.yaml) when adding a worker
 whose functions agents should or should not call without approval.
 

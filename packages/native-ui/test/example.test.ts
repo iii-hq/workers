@@ -971,8 +971,11 @@ describe('examples/catalog7', () => {
       }
       h.dispose()
     }
-    // What catalogue 8 gave them since.
-    const later: Record<string, string[]> = { Blocks: ['hue', 'selected', 'side', 'on select'], Pin: ['size'] }
+    // What catalogues 8 and 10 gave them since.
+    const later: Record<string, string[]> = {
+      Blocks: ['hue', 'selected', 'side', 'columns', 'on select'],
+      Pin: ['size'],
+    }
     for (const { name, props, events } of catalog.types.filter((t: Named) => NEW.has(t.name))) {
       const all = [...props.map((p: Named) => p.name), ...events.map((e: string) => `on ${e}`)]
       expect(

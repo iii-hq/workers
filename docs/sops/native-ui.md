@@ -300,8 +300,9 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   `Blocks`, `Pin`, `HtmlView.page`, a file to the clipboard; catalogue 8:
   `Ring`, `Road`, `Tiles`, `Spine`, `Timeline` spans, `Chart` cone and marks,
   a `Sentence` that counts; catalogue 9: a `RemoteScreen` with `foot`, `mark`
-  and `onDrag`, `Image.mark`; catalogue 11: `iii.files`; catalogue 13:
-  `MessageField`, `Card.kind`, `Badge.solid`); an iii app with an older catalogue then shows
+  and `onDrag`, `Image.mark`; catalogue 10: `Band`; catalogue 11:
+  `iii.files`; catalogue 12: `FileFace`, `FileView`, `Mosaic`, `Band.ground`,
+  `Page.titleEnd`; catalogue 13: `MessageField`, `Card.kind`, `Badge.solid`); an iii app with an older catalogue then shows
   "Needs a newer iii app" in the hub (from the descriptor) and on opening
   (from `ready`). An app that asks `iii.env.catalog` and has another way where
   a piece is missing keeps the lower number (the SDK's README, "The catalogue
@@ -439,6 +440,34 @@ things change for the worker:
 Keep a widget cheap: it is mounted whenever its cell is on screen, and
 several can be on Home at once. Observe what it shows rather than polling,
 and send at most one update a second.
+
+A worker can also draw what the Chat shows where one of its functions ran
+(catalogue 10, `defineApp({ messages })`; the SDK's README, "Messages of the
+Chat"). It is the same three steps: `dist/native.messages.json` in the
+`assets` of `build.rs`, `.messages(MESSAGES)` on the builder, and a test that
+mounts each message with real inputs and answers of the function
+(`host.mountMessage`). A worker that has messages and no page of its own
+leaves `.app(…)` out. The functions a message reads its pictures from (section
+8) are as any other's, and are named in the message's `reads` with the ones it
+calls by itself: the app asks for no other before somebody touches it.
+
+A widget can stand in the Context too, the pane beside a conversation
+(catalogue 10, `places: ['context']`; the SDK's README, "Widgets of the
+Context"). It is in the same `native.widgets.json`, and the worker adds the two
+functions its `context` names:
+
+- **`of`**, `{ session_id }` → `null` or `{ params, line, quiet?, pip? }`: what
+  the worker knows about that conversation. Answer `null` for a conversation it
+  knows nothing of; that is most of them. It is asked with 2 s to answer, so
+  read what is kept, and call nobody.
+- **`on`**, a private function that others observe (as `<ns>::on-…` elsewhere),
+  whose event is `{ session_id }`. Work out who is touched only while it is
+  observed (`is_observed`).
+
+The worker knows whose conversation a call comes from by the harness's mark in
+the call's baggage (`iii.session.id`), or by a `session_id` that the caller
+gives. Declare that field for agents that call from a shell, as `metadata` says
+in `crates/caller-session`.
 
 ## 8. Files and sound
 

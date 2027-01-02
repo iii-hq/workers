@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use iii_chat_protocol::api::{self, Event, Member, PersonGetAnswer, StateAnswer, Stored};
 use iii_chat_protocol::chain::{Chain, LinkBody, PersonKey, create};
-use iii_chat_protocol::conversation::{EpochKey, KeyBatch, Kind, Op, channel_id, direct_id};
+use iii_chat_protocol::conversation::{
+    EpochKey, KeyBatch, Kind, Op, channel_id, direct_id, unnamed,
+};
 use iii_chat_protocol::entry::{
     Author, Body, Bookmark, Content, ENTRY_DOMAIN, Entry, FileRef, Text,
 };
@@ -49,14 +51,22 @@ fn say(text: &str) -> Content {
 }
 
 fn creation(name: &str, kind: Kind, members: &[&str]) -> Op {
-    let direct = kind == Kind::Direct;
+    // `name` tells two private channels apart here, and the server learns it of none.
+    let salt = match kind {
+        Kind::Direct => String::new(),
+        Kind::Private => format!("0123456789abcdef-{name}"),
+        Kind::Open => "0123456789abcdef".into(),
+    };
     Op::Create {
         kind,
-        name: name.into(),
+        name: match kind {
+            Kind::Private => unnamed(&salt),
+            _ => name.into(),
+        },
         topic: String::new(),
         members: members.iter().map(ToString::to_string).collect(),
         main: false,
-        salt: if direct { "" } else { "0123456789abcdef" }.into(),
+        salt,
     }
 }
 
@@ -478,6 +488,53 @@ fn a_new_member_of_a_private_channel_gets_every_key() {
     assert!(!world.state("caio").heads.contains_key(chat));
 }
 
+/// Whoever reads what the server keeps is not to learn what a private channel is about, so it takes no name that tells.
+#[test]
+fn a_private_channel_has_no_name_here() {
+    let world = World::new();
+    let all = ["ana", "bia"];
+    let key = DataKey::generate();
+    let make = |name: &str, topic: &str| {
+        let salt = "0123456789abcdef".to_owned();
+        let create = Op::Create {
+            kind: Kind::Private,
+            name: if name.is_empty() {
+                unnamed(&salt)
+            } else {
+                name.into()
+            },
+            topic: topic.into(),
+            members: all.map(str::to_owned).to_vec(),
+            main: false,
+            salt,
+        };
+        let id = channel_id("ana", &create).unwrap();
+        let keys = vec![world.batch("ana", &id, 1, &key, &all)];
+        world.change("ana", &id, create, keys).map(|_| id)
+    };
+    for (name, topic) in [
+        ("layoffs", ""),
+        ("", "Who goes"),
+        ("private-0123456789abcdef", ""),
+    ] {
+        assert_eq!(make(name, topic).unwrap_err(), "OTHER_VERSION", "{name}");
+    }
+    let chat = &make("", "").unwrap();
+    let rename = Op::Rename {
+        name: "layoffs".into(),
+    };
+    let topic = Op::Topic {
+        topic: "Who goes".into(),
+    };
+    for change in [rename, topic] {
+        let refused = world.change("ana", chat, change, vec![]);
+        assert_eq!(refused.unwrap_err(), "OTHER_VERSION");
+    }
+    // What is no name still goes.
+    world.change("ana", chat, Op::Archive, vec![]).unwrap();
+    world.change("bia", chat, Op::Restore, vec![]).unwrap();
+}
+
 #[test]
 fn an_open_channel_is_read_by_the_team_and_written_by_who_joined() {
     let world = World::new();
@@ -591,6 +648,66 @@ fn a_file_stays_in_its_conversation_and_under_the_limit() {
     assert_eq!(
         world.call("caio", api::FILE_GET, get).unwrap_err(),
         "NOT_FOUND"
+    );
+}
+
+#[test]
+fn a_file_that_no_message_has_is_taken_away_by_who_put_it() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana", "bia"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], &open)
+        .unwrap();
+    let (sealed, _) = world.direct();
+    for chat in [&open, &sealed] {
+        let file = id();
+        let put =
+            json!({ "conversation": chat, "id": file, "index": 0, "total": 1, "data": "aGk" });
+        world.call("ana", api::FILE_PUT, put).unwrap();
+        let drop = |name: &str, chat: &str| {
+            let drop = json!({ "conversation": chat, "id": file });
+            world.call(name, api::FILE_DROP, drop).map(|(done, _)| done)
+        };
+        assert_eq!(drop("bia", chat).unwrap_err(), "NOT_ALLOWED");
+        assert_eq!(drop("ana", "elsewhere").unwrap_err(), "NOT_ALLOWED");
+        assert_eq!(world.service.counts().unwrap().3, 1);
+        // Again, as when the answer was lost.
+        for _ in 0..2 {
+            assert_eq!(drop("ana", chat).unwrap(), json!({ "ok": true }));
+        }
+        assert_eq!(world.service.counts().unwrap().3, 0);
+        let get = json!({ "conversation": chat, "id": file, "index": 0 });
+        assert_eq!(
+            world.call("ana", api::FILE_GET, get).unwrap_err(),
+            "FILE_GONE"
+        );
+    }
+
+    // What a message has stays, where the server can read it.
+    let file = id();
+    let put = json!({ "conversation": open, "id": file, "index": 0, "total": 1, "data": "aGk" });
+    world.call("ana", api::FILE_PUT, put).unwrap();
+    let content = Content::Text(Text {
+        files: vec![FileRef {
+            id: file.clone(),
+            name: "a.txt".into(),
+            mime: "text/plain".into(),
+            size: 2,
+            sha256: String::new(),
+            key: None,
+            width: None,
+            height: None,
+        }],
+        ..Text::default()
+    });
+    let message = id();
+    let entry = world.author("ana", &open, &message);
+    let entry = entry.content(Kind::Open, None, &content).unwrap();
+    world.append("ana", entry, vec![]).unwrap();
+    let drop = json!({ "conversation": open, "id": file });
+    assert_eq!(
+        world.call("ana", api::FILE_DROP, drop).unwrap_err(),
+        "FILE_IN_USE"
     );
 }
 
@@ -1172,6 +1289,39 @@ fn a_kind_that_is_not_known_is_kept_word_for_word() {
         world.append("ana", dance, vec![]).unwrap_err(),
         "OTHER_VERSION"
     );
+}
+
+#[test]
+fn a_message_with_a_part_that_is_not_well_made_is_kept_for_its_words() {
+    let world = World::new();
+    let open = id_of("ana", "general", Kind::Open, &["ana"]);
+    world
+        .channel("ana", "general", Kind::Open, &["ana"], vec![], &open)
+        .unwrap();
+    let ask = json!({ "question": "Lunch?", "options": ["yes", "no"] });
+    // The second is a question as a later version may ask it.
+    let later = json!({ "question": "Lunch?", "options": ["1", "2", "3", "4", "5", "6"] });
+    for ask in [ask, later, json!({ "question": 7 })] {
+        let content = json!({ "type": "text", "text": "Lunch?", "ask": ask, "voice": "loud" });
+        let signed = from_later(
+            &world,
+            "ana",
+            &open,
+            json!({ "is": "open", "content": content }),
+        );
+        world.append("ana", signed.clone(), vec![]).unwrap();
+        let kept = world.entries("bia", &open).pop().unwrap().signed.unwrap();
+        assert_eq!(kept, signed);
+    }
+    // What is wrong with the words is still refused.
+    let empty = json!({ "type": "text", "text": " ", "ask": { "question": "Lunch?", "options": ["yes", "no"] } });
+    let empty = from_later(
+        &world,
+        "ana",
+        &open,
+        json!({ "is": "open", "content": empty }),
+    );
+    assert_eq!(world.append("ana", empty, vec![]).unwrap_err(), "INVALID");
 }
 
 #[test]

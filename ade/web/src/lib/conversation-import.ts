@@ -30,6 +30,8 @@ export type Discovery = {
   directory: string
   /** Histories on this page that could not be read. Older workers say it in `warnings`. */
   skipped?: number
+  /** Those, each with why. Older workers leave it out. */
+  skipped_histories?: { id: string; reason: string }[]
   warnings: string[]
   available: boolean
   conversations: ExternalConversation[]
@@ -255,6 +257,8 @@ const PREVIEW_WINDOW = /^Preview shows the last \d+ messages/
 
 export function discoveryNotices(discovery: Discovery): {
   skipped: number
+  /** Why, each reason once, after how many histories have it. */
+  reasons: string[]
   problems: string[]
 } {
   let skipped = discovery.skipped ?? 0
@@ -264,7 +268,12 @@ export function discoveryNotices(discovery: Discovery): {
     if (match) skipped = Math.max(skipped, Number(match[1]))
     else problems.push(warning)
   }
-  return { skipped, problems }
+  const counts = new Map<string, number>()
+  for (const { reason } of discovery.skipped_histories ?? []) {
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  const reasons = [...counts].map(([reason, count]) => `${count}: ${reason}`)
+  return { skipped, reasons, problems }
 }
 
 export function previewNotices(
@@ -313,6 +322,12 @@ export function openElsewhereNote(harness: string): string {
   return harness === 'claude-code'
     ? 'A session that is open in a terminal shows here as it goes; type /bg there first to go on with that same session, or messages from here go on in a copy.'
     : 'Close the session where it is open first.'
+}
+
+/** An agent's name by the id its harness has here, which may be the source's own. */
+export const agentNames: Record<string, string | undefined> = {
+  ...conversationSources,
+  'acp-codex': conversationSources.codex,
 }
 
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */

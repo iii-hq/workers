@@ -5,6 +5,9 @@
 import {
   Avatar,
   Badge,
+  Band,
+  Box,
+  Button,
   Card,
   Chip,
   Column,
@@ -12,6 +15,7 @@ import {
   createSignal,
   defineApp,
   type Hue,
+  IconButton,
   Image,
   iii,
   List,
@@ -35,6 +39,7 @@ interface Message {
   id: number
   who: string
   hue: Hue
+  fill: string
   whole: boolean
   text: string
   names: string
@@ -56,6 +61,7 @@ function Root() {
       id: 1,
       who: 'Bia',
       hue: 'amber',
+      fill: '#F68D1F',
       whole: true,
       text: '[@Ana](person:ana) it is up',
       names: 'person:',
@@ -66,6 +72,7 @@ function Root() {
     },
   ])
   const [width, setWidth] = createSignal<number | null>(288)
+  const [panel, setPanel] = createSignal(false)
   const menu = async (m: Message) => {
     const taken = await iii.ui.actionMenu(null, {
       title: m.who,
@@ -75,7 +82,7 @@ function Root() {
         { label: 'Delete', icon: 'trash-2', destructive: true, divider: true },
       ],
     })
-    if (taken === 1) messages.update(m.id, { kind: 'quiet', likes: '3', mine: true, size: 16 })
+    if (taken === 1) messages.update(m.id, { kind: 'quiet', likes: '3', mine: true, size: 16, fill: '#1D3A8A' })
   }
   return (
     <ListDetail
@@ -103,7 +110,24 @@ function Root() {
         />
       }
       detail={
-        <Page testTag="page" title="# launch" onPress={() => setWidth(null)}>
+        <Page
+          testTag="page"
+          title="# launch"
+          onPress={() => setWidth(null)}
+          bottom={
+            <Box
+              testTag="foot"
+              above={
+                <Card kind="raised" width={392} visible={panel()}>
+                  <Text>Files from this computer</Text>
+                </Card>
+              }
+              onDismiss={() => setPanel(false)}
+            >
+              <Button testTag="plus" icon="plus" onPress={() => setPanel(true)} />
+            </Box>
+          }
+        >
           <List
             testTag="log"
             weight={1}
@@ -112,25 +136,32 @@ function Root() {
             templates={[
               (m) => (
                 <Card kind={m.kind} onLongPress={(one: Message) => void menu(one)}>
-                  <Row gap={12}>
-                    <Avatar name={m.who} hue={m.hue} solid={m.whole} />
-                    <Column weight={1}>
-                      <Text fontWeight="semibold">{m.who}</Text>
-                      <Markdown size={m.size} names={m.names}>
-                        {m.text}
-                      </Markdown>
-                      <Card flush>
-                        <Image
-                          height={92}
-                          a11yLabel="The launch page"
-                          src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQ2bEMAAJWAXPXWu2CAAAAAElFTkSuQmCC"
-                        />
-                      </Card>
-                      <Chip hue="teal" selected={m.mine} count={m.likes}>
-                        👍
-                      </Chip>
-                    </Column>
-                  </Row>
+                  <Box hover={<IconButton icon="reply" label="Reply" onPress={(one: Message) => void menu(one)} />}>
+                    <Row gap={12}>
+                      <Avatar name={m.who} hue={m.hue} solid={m.whole} />
+                      <Column weight={1}>
+                        <Text fontWeight="semibold">{m.who}</Text>
+                        <Markdown size={m.size} names={m.names}>
+                          {m.text}
+                        </Markdown>
+                        <Card flush>
+                          <Image
+                            height={92}
+                            a11yLabel="The launch page"
+                            src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQ2bEMAAJWAXPXWu2CAAAAAElFTkSuQmCC"
+                          />
+                        </Card>
+                        <Card flush>
+                          <Band fill={m.fill} padding={[8, 12]}>
+                            <Text>Thu 15:00</Text>
+                          </Band>
+                        </Card>
+                        <Chip hue="teal" selected={m.mine} count={m.likes}>
+                          👍
+                        </Chip>
+                      </Column>
+                    </Row>
+                  </Box>
                 </Card>
               ),
             ]}

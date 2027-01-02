@@ -9,7 +9,7 @@ import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
 import { ENUMS, type FileRefused, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { appCatalog, checkSince, declares, hostCatalog, sameValue } from './runtime/tree'
+import { checkSince, hostCatalog, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
@@ -54,6 +54,14 @@ export interface Env {
   width: number
   height: number
   /**
+   * The app sends files of the person's itself to an address of this
+   * worker's: `filesTo` on a node takes what is dropped there, and
+   * `iii.openUrl` of such an address with `?upload=files` or `?upload=folder`
+   * lets them choose. A computer's; false on a phone and on an iii app older
+   * than catalogue 12, where a button for it isn't shown.
+   */
+  sendsFiles: boolean
+  /**
    * The hinge, for a page laid out on both sides of it; null when the device
    * is flat, has none, or it isn't inside the box. Catalogue 7: an older iii
    * app does not send it, and it stays null.
@@ -64,9 +72,18 @@ export interface Env {
    * older one asks before it uses a newer piece (`iii.env.catalog >= 9`), to
    * have another way where the app can't draw it. It never changes while the
    * script runs. Every iii app has always sent it, with `init`: while the
-   * bundle loads it is still 1, so read it in a component or a handler.
+   * bundle loads it is still 1, so read it in a component or a handler. For a
+   * piece that one of the apps drew before all that came earlier, ask
+   * `drawsCatalog(13)`.
    */
   catalog: number
+  /**
+   * Catalogues after `catalog` that the iii app draws already, while one
+   * between them is missing: `drawsCatalog` looks here too. Empty where
+   * nothing is out of order, and on an older iii app. As `catalog`, it never
+   * changes and is there once `init` came.
+   */
+  draws: readonly number[]
 }
 
 export interface CallOptions {
@@ -185,6 +202,7 @@ export interface ShareHostFile {
 }
 
 export interface Clipboard {
+  /** Puts words on it. A message of the Chat does within 5 s of a touch on it, else `forbidden`. */
   writeText(text: string): Promise<void>
   /**
    * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
@@ -194,9 +212,11 @@ export interface Clipboard {
    * `iii.mic.start` counts, and a press on a Canvas), so the script may first
    * ask its worker to make the picture; else `forbidden`, and always from a
    * widget. Another page on top doesn't take that touch away, as it does
-   * `iii.mic.start`'s. In an iii app that draws an older catalogue, and in an
-   * app that declares one, `unsupported` at once (`share` and `saveFile` of a
-   * file too). Rejects also with `too_big`, `unsupported` (another type),
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue,
+   * `unsupported` at once (`share` and `saveFile` of a file too); what
+   * `defineApp` declares doesn't matter, so ask `iii.env.catalog >= 7`, and
+   * have something to say: some iii apps for Android (catalogues 7 to 9)
+   * answer it to an app that declares less. Rejects also with `too_big`, `unsupported` (another type),
    * `cancelled` (a newer copy took its place) and what the file's function
    * fails with.
    */
@@ -367,7 +387,9 @@ export interface PickedFile {
    * known to be there, or begins again when `target` isn't the same. **A
    * piece may come twice**: the function looks at `$offset` and takes once
    * what it has. It goes on when the person leaves
-   * the page. `invalid` once it was all sent, or dropped; `busy` while it is
+   * the page; one that begins with only messages of the worker in the Chat
+   * needs what a call of `fn` needs there, else `forbidden`.
+   * `invalid` once it was all sent, or dropped; `busy` while it is
    * being sent; `unreadable` when the file changed or is gone; `cancelled`
    * when it was dropped meanwhile.
    */
@@ -395,7 +417,8 @@ export interface Files {
    * Lets the person choose, in the system's own way: photos, the camera and
    * files on a phone or a tablet, the system's dialog on a computer. Within
    * 5 s of a touch of theirs on a page, one that `iii.mic.start` would take
-   * too, and used up the same: else `forbidden`, and always from a widget.
+   * too, and used up the same: else `forbidden`, and always from a widget
+   * or a message of the Chat.
    * Nothing is sent: that is each file's `sendTo`. Nothing chosen: both lists
    * are empty, no error. `busy` while the person is choosing already, `quota`
    * when the app keeps too many files of this worker (40, or 1 GiB: send or
@@ -437,7 +460,13 @@ export interface Iii {
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
   readonly clipboard: Clipboard
-  /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
+  /**
+   * Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm`
+   * does): http, https and mailto. And an address of this worker's own, `iii://<ns>/…` (catalogue 10), where the iii
+   * app shows such a thing, without asking; false where it has no place for it. From a widget only the second, from a
+   * message both, within 5 s of a touch on it. With `iii.env.sendsFiles`, a folder's address with `?upload=files` or
+   * `?upload=folder` lets the person choose what the app then sends there.
+   */
   openUrl(url: string): Promise<boolean>
   /**
    * The system's own sheet for sharing. It resolves when the sheet is shown,
@@ -503,7 +532,9 @@ const ENV_DEFAULTS: Env = {
   width: 0,
   height: 0,
   hinge: null,
+  sendsFiles: false,
   catalog: 1,
+  draws: [],
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -567,28 +598,31 @@ function args(fields: Record<string, unknown>): JsonObject {
 }
 
 /**
- * A file of the worker (catalogue 7) as a request names it. Refused here where the iii app that runs this one draws
- * an older catalogue, which would take it for something else, and where this app declares one: it would fail only on
- * somebody else's.
+ * A file of the worker (catalogue 7) as a request names it, whatever this app declares. Refused here where the iii app
+ * that runs this one draws an older catalogue, which would take it for something else.
  */
 function fileOf(asked: string, file: HostFile): JsonObject {
   if (typeof file?.fn !== 'string' || !file.fn)
     throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
-  const draws = hostInfo?.catalog
-  if (!(Number(draws) >= 7 && declares(7))) {
-    throw new IiiError(
-      'unsupported',
-      `${asked}: a file is catalogue 7, this iii app draws ${draws} and defineApp says ${appCatalog.version}`,
-    )
-  }
+  const old = older(7, `${asked}: a file`)
+  if (old) throw old
   checkOwn('call', file.fn)
   return args({ fn: file.fn, payload: file.payload, key: file.key })
 }
 
-/** Why the iii app that runs this one can't do `what`, whatever this app declares: it draws a catalogue before `version`. */
+/**
+ * Whether the iii app that runs this one draws catalogue `version`: it is `iii.env.catalog` or an older one, or one of
+ * those it drew before their turn (`iii.env.draws`). What an app that declares an older catalogue asks before it uses
+ * a newer piece, to have another way where the iii app can't draw it.
+ */
+export function drawsCatalog(version: number): boolean {
+  return env.catalog >= version || env.draws.includes(version)
+}
+
+/** Why the iii app that runs this one can't do `what`, whatever this app declares: it doesn't draw catalogue `version`. */
 function older(version: number, what: string): IiiError | null {
   const draws = hostInfo?.catalog
-  if (Number(draws) >= version) return null
+  if (Number(draws) >= version || env.draws.includes(version)) return null
   return new IiiError('unsupported', `${what} is catalogue ${version}, this iii app draws ${draws}`)
 }
 
@@ -919,8 +953,11 @@ export const iii: Iii = {
     },
   },
   openUrl(url) {
-    if (!URL_SCHEMES.test(String(url))) {
-      return Promise.reject(new IiiError('forbidden', `openUrl only opens http, https and mailto URLs (not ${url})`))
+    const own = `iii://${iii.app.ns}/`
+    if (!URL_SCHEMES.test(String(url)) && !String(url).startsWith(own)) {
+      return Promise.reject(
+        new IiiError('forbidden', `openUrl only opens http, https and mailto URLs, and ${own}… (not ${url})`),
+      )
     }
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },

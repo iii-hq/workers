@@ -43,7 +43,7 @@
   the text from them, with Shorter, Try again and Undo. The kinds `branch` and
   `stash` are new in the `writing` settings of `llm-router`, brought by
   `shell::scm::branch-name` and `shell::scm::stash-message`. They need an
-  `llm-router` that has `router::draft`.
+  `llm-router` that has `router::draft`. The row names the model that wrote the text.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -211,6 +211,16 @@
 
 ### Changed
 
+- **What the `secrets` worker keeps is closed to file calls, whatever your own
+  lists say.** `data/secrets` in the project (the values) and
+  `${XDG_CONFIG_HOME:-~/.config}/iii/secrets` (their keys and the manager token)
+  are denied to `shell::fs::*`, `coder::*` and a command's `cwd` as an entry of
+  `fs.denylist_paths` is, without being one: the shipped globs closed them, and
+  a list of your own replaced those. A `data_dir` or `key_file` set elsewhere has
+  to be in the list. Any denied folder is now also passed over by a search that
+  begins above it (`shell::fs::grep`, `coder::search`), and a folder that holds
+  one is not moved. A command still runs as you, and reads what you can.
+
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
@@ -231,11 +241,13 @@
   `commit_messages.instructions` still win, and a model you set still writes
   alone. `commit_messages.thinking` no longer counts where the router's small
   model writes. With an `llm-router` too old for that, the chat's model writes, as
-  before. After a message was written, Shorter and Try again change it, and
-  Undo steps back through the versions to what you had typed.
+  before, and Thinking in Generate's options says that it is for that one. After a
+  message was written, the box names the model that wrote it, Shorter and Try again
+  change it, and Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
   The `writing` settings for the checkout's chat project or for its
-  repository count: the page names both, in the new field `scope`.
+  repository count: the page names both, in the new field `scope`, the
+  repository in small letters (`repo:ada/app`).
 - **Generate only names protected files.** It leaves out the content of files
   the IDE keeps protected (`code.non_accessible_globs`), such as `.env`. The page
   reads these globs as the worker does, with `{a,b}`, `[a-z]` and a `*` that goes
@@ -426,6 +438,12 @@
   that process keeps writing, with its output, exit code and a new
   `output_open: true`. That process keeps running; what it writes later is
   not captured. A process that must stay up belongs in `shell::exec_bg`.
+- **`shell::exec` returns at its time limit even when the process can't be
+  killed.** After the kill it waited for the process to end, without a limit.
+  One that is stuck in the system, for example on a network drive that no
+  longer answers, kept the call open for good. It now returns
+  `timed_out: true` after about 5 s, and says so in `stderr` when the command
+  itself is the process that still runs.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the
@@ -533,6 +551,11 @@
   configuration and is still photographed. A snapshot repository created
   before this already tracks the image; delete its folder under the turn
   store to stop refreshing it.
+- **Changes and diffs keep up while an agent works.** The list of changes and
+  the open diff were read again at each change, and a read that a newer change
+  overtook was thrown away. Where reading takes longer than that, in a big
+  repository or on a busy machine, nothing new was shown until the agent
+  stopped. Reads now run one after another, and each one is shown.
 - **The Timeline showed other chats' files.** The turn history's workspace
   watch records writes that bypass the shell and coder hooks (`sed -i`, a
   formatter, a build step), and two chats working in the same folder at
@@ -570,6 +593,9 @@
   that seeds a pane now retries on any failure — the worker still coming
   up (`function_not_found`) included — and a failed save is retried on the
   next change instead of switching persistence off for the page.
+- **A diff comes back at the line you left.** Going from one diff tab to
+  another and back started at the top again. Each open diff now keeps its
+  place.
 - **The explorer forgot everything on a worker restart.** The worker
   registered its `shell-ui` configuration entry with an `initial_value` of
   `{}` on every boot, and `configuration::register` replaces the stored

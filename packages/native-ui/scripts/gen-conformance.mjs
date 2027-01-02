@@ -712,6 +712,53 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog10-message',
+    app: 'catalog10-message',
+    description:
+      'Catalogue 10, a message of the Chat: ready carries the declaration of "kept" (of two functions, when done, catalog 10, and reads: the function of its picture) while the app declares 1. The host mounts it for the calls of one answer ([6, inst, "kept", {calls: [{fn, input, output, state}]}, {kind: "message", w: 660, h: 480, session: "s1"}]): the root is a Message (43) whose text (16) is the words, over an Image and a Band (7). One call more is [11, inst, {calls}], which changes the text and adds an Image in place; a third call says nothing (its input has no key): left (17) is [2], and its row stays. Another width is [10, inst, {w, h}]. Open asks openUrl for an address of its own worker, answered without a question. A second message whose view throws is a Message with its text and an empty body, after a reportError that isn\'t fatal; a third, whose call says nothing, has neither, and left is [0].',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      const put = (key, size) => ({ fn: 'demo::put', input: { bucket: 'shop', key }, output: { size } })
+      const inst = await h.mountMessage('kept', [put('mug.png', 48_210)])
+      const two = [put('mug.png', 48_210), { ...put('cap.png', 9_100), fn: 'demo::finish' }]
+      await h.setMessageCalls(inst, two)
+      await h.setMessageCalls(inst, [...two, { fn: 'demo::put', input: { bucket: 'shop' }, output: {} }])
+      await h.resizeMessage(inst, 300)
+      await h.press('open')
+      await h.mountMessage('kept', [put('broken', 1)])
+      await h.mountMessage('kept', [{ fn: 'demo::put', input: {}, output: {} }])
+    },
+  },
+  {
+    name: 'catalog10-pieces',
+    app: 'catalog10-pieces',
+    description:
+      "Catalogue 10, the pieces of a message beside Band: a Head (8) with no title (the host puts the worker's name), its code (18) and a Button in slot 0; Places (9) with three titles (16) and at (17) 0, the second Text on it with other words for the last picture (still, 24); a Crew (91) whose items (17) have labels, one active and one pending. The Head's press asks openUrl for an address of the worker's own. select [2] of Places calls demo::move, and its answer moves at to 2, changes the second Text in place, and gives the Crew another label (16) and other items.",
+    host: { ns: 'demo', ...HOST },
+    calls: { 'demo::move': () => ({}) },
+    async run(h) {
+      const output = { key: 'ACME-23', title: 'Gift cards at checkout', status: 'todo' }
+      await h.mountMessage('ticket', [{ fn: 'demo::move', input: { key: 'ACME-23' }, output }])
+      await h.press('head')
+      await h.select('places', 2)
+    },
+  },
+  {
+    name: 'catalog10-context',
+    app: 'catalog10-context',
+    description:
+      'Catalogue 10, a widget of the Context: ready carries the declaration of "order" (places ["context"], context {of, on, pip, reads}, catalog 10, no sizes nor size) while the app declares 1. The host mounts it with what the worker answered ([6, inst, "order", {known}, {kind: "context", w: 360, h: 420, session: "s1"}]): the root is a Widget (42) whose text (22) is the words, over one Band (7) with a stack of Blocks (79: size 3, columns as the default) and a Band that is pressed. Another answer is [11, inst, {known}], which changes the text and the blocks in place, and another width [10, inst, {w, h}]. By itself it calls demo::rates, which is in its reads, and is answered; a press opens an address of its own worker. A second one whose view throws is a Widget with its text and an empty body, after a reportError that isn\'t fatal.',
+    host: { ns: 'demo', ...HOST },
+    calls: { 'demo::rates': () => ({ days: 2 }) },
+    async run(h) {
+      const inst = await h.mountContext('order', { name: 'Mugs', done: 1, all: 3 })
+      await h.setKnown(inst, { name: 'Mugs', done: 2, all: 3 })
+      await h.resizeContext(inst, 280)
+      await h.press('strip')
+      await h.mountContext('order', { name: 'broken', done: 0, all: 1 })
+    },
+  },
+  {
     name: 'catalog11-files',
     app: 'catalog11-files',
     description:
@@ -756,6 +803,24 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog12-pieces',
+    app: 'catalog12-pieces',
+    description:
+      'Catalogue 12: a Page with something right after its title (titleEnd, slot 5), a Mosaic (37) whose four items come by one listSplice, with its rules (17, 18), its words for what arrived (21) and three templates in slots 1, 2 and 3: a FileFace (69) bound to the item, a label on a black Band (ground, 19) and the buttons of the first piece; its empty and its footer in 4 and 5. A FileFace alone has no template around it. select ["orders.csv"] of the Mosaic sets lead (20) to it and sends no item; a press on Open in the actions of that item is an item event (3); open ["orders.csv"] says the same without a button; longPress [key] only writes a line in the log. One item more, before the others, is a listSplice of that item alone. Then a page with a FileView (63): file, name, mime, size and more (16 to 20), what stands for a file without a viewer in slot 0; step [1] gives it another file, which sets only what differs, and error is written under it.',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.select('wall', 'orders.csv')
+      await h.itemPress('wall', 'orders.csv', 'open')
+      await h.emit('wall', 'open', ['kyoto.png'])
+      await h.emit('wall', 'longPress', ['harbour.mp3'])
+      await h.press('new')
+      await h.mount('report')
+      await h.emit('report', 'step', [1])
+      await h.emit('report', 'error', ['unsupported: damaged'])
+    },
+  },
+  {
     name: 'catalog13-field',
     app: 'catalog13-field',
     description:
@@ -793,18 +858,20 @@ export const FLOWS = [
     name: 'catalog13-pieces',
     app: 'catalog13-pieces',
     description:
-      'Catalogue 13, what it gave the older pieces, most of it bound to the items of a List. A ListDetail with a listWidth (20), then without. Rooms: ListRow compact (33) with a bound titleWeight (34, an index of textWeight) and a solid Badge (20). Messages: a List with anchor bottom (23), whose one item stands at its bottom, a Card of a bound kind (19: plain 3, then quiet 1) with longPress, in it a solid Avatar (23), a Text with fontWeight (25), Markdown with a bound size (20) and names (21), a flush Card (20) around a picture, and a Chip with a bound count (22). The long press opens an actionMenu (21) without an anchor, where the last action has a divider before it; Quote is taken, and the item changes. A press on the title of the Page (1) takes the width away.',
+      'Catalogue 13, what it gave the older pieces, most of it bound to the items of a List. A ListDetail with a listWidth (20), then without. Rooms: ListRow compact (33) with a bound titleWeight (34, an index of textWeight) and a solid Badge (20). Messages: a List with anchor bottom (23), whose one item stands at its bottom, a Card of a bound kind (19: plain 3, then quiet 1) with longPress, in it a solid Avatar (23), a Text with fontWeight (25), Markdown with a bound size (20) and names (21), a flush Card (20) around a picture, a flush Card around a Band with a bound fill (20), and a Chip with a bound count (22); in the Card a Box with a button in its slot hover (2). The long press opens an actionMenu (21) without an anchor, where the last action has a divider before it; Quote is taken, and the item changes. A press on the title of the Page (1) takes the width away. At its bottom a Box has a raised Card in its slot above (1), which comes with a press on the button in it and goes with its dismiss (7).',
     host: { ns: 'demo', ...HOST, env: { windowClass: 'wide' } },
     ui: { actionMenu: () => 1 },
     async run(h) {
       await h.mount('root')
       await h.itemLongPress('log', 1)
       await h.press('page')
+      await h.press('plus')
+      await h.emit('foot', 'dismiss', [])
     },
   },
 ]
 
-/** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns. */
+/** JSON as biome formats it: objects expanded, arrays on one line when they fit in 120 columns, long ones of numbers in full lines. */
 export function formatJson(value, indent = '') {
   const inner = `${indent}  `
   if (Array.isArray(value)) {
@@ -813,6 +880,7 @@ export function formatJson(value, indent = '') {
       const line = oneLine(value)
       if (indent.length + line.length <= 116) return line
     }
+    if (value.every((v) => typeof v === 'number')) return `[\n${filled(value, inner)}\n${indent}]`
     return `[\n${value.map((v) => inner + formatJson(v, inner)).join(',\n')}\n${indent}]`
   }
   if (value && typeof value === 'object') {
@@ -821,6 +889,18 @@ export function formatJson(value, indent = '') {
     return `{\n${keys.map((k) => `${inner}${JSON.stringify(k)}: ${formatJson(value[k], inner)}`).join(',\n')}\n${indent}}`
   }
   return JSON.stringify(value)
+}
+
+/** Numbers one after another, as many as a line of 120 columns has room for. */
+function filled(numbers, indent) {
+  const lines = ['']
+  numbers.forEach((n, i) => {
+    const word = i < numbers.length - 1 ? `${n},` : `${n}`
+    const line = lines[lines.length - 1]
+    if (line && indent.length + line.length + 1 + word.length > 120) lines.push(word)
+    else lines[lines.length - 1] = line ? `${line} ${word}` : word
+  })
+  return lines.map((line) => indent + line).join('\n')
 }
 
 const isFlat = (a) =>

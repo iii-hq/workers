@@ -30,6 +30,8 @@ const LOOK = propByName(MESSAGE_FIELD, 'look')!.tag
 const LIST = typesByName.get('List')!.tag
 /** Catalogue 5: a DataGrid's rows come as a List's items do, by listSplice. */
 const DATA_GRID = typesByName.get('DataGrid')?.tag
+/** Catalogue 12: a Mosaic's pieces too. */
+const MOSAIC = typesByName.get('Mosaic')?.tag
 /** Catalogue 7: the prop of a type whose every write is a request, also one with the value it had. */
 const ASKS = new Map(
   [
@@ -40,7 +42,7 @@ const ASKS = new Map(
     return tag === undefined ? [] : [[tag, propByName(tag, prop)?.tag] as const]
   }),
 )
-const holdsItems = (type: number) => type === LIST || type === DATA_GRID
+const holdsItems = (type: number) => type === LIST || type === DATA_GRID || type === MOSAIC
 
 export interface HostNode {
   readonly id: number
@@ -265,7 +267,7 @@ export class HostTree {
         const n = this.node(id, 'listSplice')
         if (!n) return
         if (!holdsItems(n.type) || !n.items) {
-          this.violation(`listSplice: node ${id} is not a List or a DataGrid`)
+          this.violation(`listSplice: node ${id} is not a List, a Mosaic or a DataGrid`)
           return
         }
         if (!Array.isArray(items)) {
@@ -284,8 +286,8 @@ export class HostTree {
         const next = n.items.slice()
         next.splice(start, deleteCount, ...(items as JsonObjectItem[]))
         n.items = next
-        // A List names its key field (prop 16); a DataGrid's rows are {key, cells}.
-        const keyField = n.type === LIST ? ((n.props.get(16) as string | undefined) ?? 'key') : 'key'
+        // A List and a Mosaic name their key field (prop 16); a DataGrid's rows are {key, cells}.
+        const keyField = n.type !== DATA_GRID ? ((n.props.get(16) as string | undefined) ?? 'key') : 'key'
         const keys = next.map((it) => it[keyField])
         if (new Set(keys).size !== keys.length) this.violation(`listSplice: duplicate keys in node ${id}`)
         this.bump(n)

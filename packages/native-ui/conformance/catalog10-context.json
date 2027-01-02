@@ -1,0 +1,129 @@
+{
+  "name": "catalog10-context",
+  "description": "Catalogue 10, a widget of the Context: ready carries the declaration of \"order\" (places [\"context\"], context {of, on, pip, reads}, catalog 10, no sizes nor size) while the app declares 1. The host mounts it with what the worker answered ([6, inst, \"order\", {known}, {kind: \"context\", w: 360, h: 420, session: \"s1\"}]): the root is a Widget (42) whose text (22) is the words, over one Band (7) with a stack of Blocks (79: size 3, columns as the default) and a Band that is pressed. Another answer is [11, inst, {known}], which changes the text and the blocks in place, and another width [10, inst, {w, h}]. By itself it calls demo::rates, which is in its reads, and is answered; a press opens an address of its own worker. A second one whose view throws is a Widget with its text and an empty body, after a reportError that isn't fatal.",
+  "catalog": 1,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog10-context.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":13,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"order\",{\"known\":{\"name\":\"Mugs\",\"done\":1,\"all\":3}},{\"kind\":\"context\",\"w\":360,\"h\":420,\"session\":\"s1\"}]]",
+    "[[8,1,1,{\"days\":2}]]",
+    "[[11,1,{\"known\":{\"name\":\"Mugs\",\"done\":2,\"all\":3}}]]",
+    "[[10,1,{\"w\":280,\"h\":420}]]",
+    "[[2,5,1,[]]]",
+    "[[8,2,1,{\"opened\":true}]]",
+    "[[6,2,\"order\",{\"known\":{\"name\":\"broken\",\"done\":0,\"all\":1}},{\"kind\":\"context\",\"w\":360,\"h\":420,\"session\":\"s1\"}]]",
+    "[[8,3,1,null]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":1,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}],\"widgets\":[{\"id\":\"order\",\"title\":\"The order\",\"icon\":\"box\",\"blurb\":\"\",\"catalog\":10,\"params\":[],\"places\":[\"context\"],\"context\":{\"of\":\"demo::sessions::order\",\"on\":\"demo::sessions::on-order-changed\",\"pip\":true,\"reads\":[\"demo::rates\"]}}]}]]",
+    "[[20,1,1,{\"fn\":\"demo::rates\",\"payload\":{}}],[1,1,42],[2,1,22,\"Mugs, 1 of 3 packed\"],[1,2,7],[2,2,16,12],[2,2,8,16],[1,3,10],[2,3,16,\"Mugs, 360 wide, 0 days\"],[2,3,17,1],[3,2,0,0,3],[1,4,79],[2,4,16,\"Boxes\"],[2,4,17,[{\"state\":\"done\"},{\"state\":\"todo\"},{\"state\":\"todo\"}]],[2,4,18,3],[3,2,0,1,4],[1,5,7],[2,5,2,2],[2,5,3,\"strip\"],[1,6,10],[2,6,16,\"Open it\"],[3,5,0,0,6],[3,2,0,2,5],[3,1,0,0,2],[7,1,1]]",
+    "[[2,3,16,\"Mugs, 360 wide, 2 days\"]]",
+    "[[2,1,22,\"Mugs, 2 of 3 packed\"],[2,4,17,[{\"state\":\"done\"},{\"state\":\"done\"},{\"state\":\"todo\"}]]]",
+    "[[2,3,16,\"Mugs, 280 wide, 2 days\"]]",
+    "[[20,2,31,{\"url\":\"iii://demo/Mugs\"}]]",
+    "[[1,7,42],[2,7,22,\"broken, 0 of 1 packed\"],[7,2,7],[20,3,50,{\"message\":\"no such order\"}],[1,8,42],[2,8,22,\"broken, 0 of 1 packed\"],[7,2,8],[6,7]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm",
+    "toVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Widget",
+      "id": 1,
+      "props": {
+        "text": "Mugs, 2 of 3 packed"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Band",
+            "id": 2,
+            "props": {
+              "padding": 16,
+              "gap": 12
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Text",
+                  "id": 3,
+                  "props": {
+                    "text": "Mugs, 280 wide, 2 days",
+                    "role": "strong"
+                  }
+                },
+                {
+                  "type": "Blocks",
+                  "id": 4,
+                  "props": {
+                    "label": "Boxes",
+                    "items": [
+                      {
+                        "state": "done"
+                      },
+                      {
+                        "state": "done"
+                      },
+                      {
+                        "state": "todo"
+                      }
+                    ],
+                    "size": "stack"
+                  }
+                },
+                {
+                  "type": "Band",
+                  "id": 5,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "strip"
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Text",
+                        "id": 6,
+                        "props": {
+                          "text": "Open it"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "2": {
+      "type": "Widget",
+      "id": 8,
+      "props": {
+        "text": "broken, 0 of 1 packed"
+      }
+    }
+  },
+  "host": {
+    "errors": [
+      {
+        "message": "no such order"
+      }
+    ]
+  }
+}
