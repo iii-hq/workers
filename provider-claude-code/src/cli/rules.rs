@@ -1325,12 +1325,32 @@ impl Worker {
     }
 
     /// The arguments that say the permission mode of the conversation `id`:
-    /// `harness.claude_args`, or those of one with limits (`limited.rs`).
+    /// `harness.claude_args`, those of one with limits (`limited.rs`) or that was
+    /// handed over (`handed_over.rs`), or the mode picked in its chat, as its
+    /// Claude Code started in it (`chat_mode.rs`).
     fn mode_args(&self, id: &str) -> Vec<String> {
         let args = &self.config.claude_args;
-        match self.with(id, |s| s.limited) {
-            Some(true) => crate::cli::delegated::limited_args(args),
-            _ => args.clone(),
+        let (follows, limited, picked, cwd, folder) = self
+            .with(id, |s| {
+                let picked = s.launch.as_ref().and_then(|l| l.mode);
+                let follows = s.follows.is_some();
+                let folder = s.config_dir.clone();
+                (follows, s.limited, picked, s.cwd.clone(), folder)
+            })
+            .unwrap_or_default();
+        if follows {
+            return crate::cli::delegated::asking_args(args);
+        }
+        if limited {
+            return crate::cli::delegated::limited_args(args);
+        }
+        match picked.filter(|_| !crate::cli::chat_mode::in_args(args)) {
+            Some(mode) => {
+                let config = self.config.on(folder.as_deref());
+                let own = crate::cli::delegated::settings_mode(&config, Path::new(&cwd));
+                mode.flags(own.as_deref()).into()
+            }
+            None => args.clone(),
         }
     }
 
@@ -1563,6 +1583,20 @@ impl Worker {
                 None
             }
         }
+    }
+
+    /// The conversation goes to another agent: what the person allowed for good
+    /// in it was allowed to this one.
+    pub(crate) fn end_rules(&self, id: &str) -> Result<(), String> {
+        let ended = {
+            let _lock = rules_lock();
+            save(
+                &session_file(&self.config.state_dir, id),
+                &Ledger::default(),
+            )
+        };
+        let _ = self.write_gate_file();
+        ended.map_err(|e| format!("what was always allowed in the conversation did not end: {e}"))
     }
 
     /// Restarts, at their first idle point, the sessions whose removed

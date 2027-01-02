@@ -14,7 +14,7 @@ describe('namespaced provider Playwright selection', () => {
     expect(namespacedProviderSpecs).toEqual([
       'e2e/provider-configuration-portable.spec.ts',
       'e2e/provider-configuration-visual.spec.ts',
-      'e2e/model-picker-keyboard.spec.ts',
+      'e2e/provider-configuration-keyboard.spec.ts',
     ])
   })
 

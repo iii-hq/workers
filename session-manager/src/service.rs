@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
+use crate::archive::{self, ARCHIVED_AT_KEY, Forest, PENDING_HANDOVER_KEY};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::error::SessionError;
@@ -69,8 +69,8 @@ use crate::store::{EntrySummary, SessionStore, StoreError};
 use crate::stored_keys::keep_stored;
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson, Role,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
-    validate_harness_id,
+    SWITCH_ENTRY, SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus,
+    is_counted_message, metadata_matches, validate_harness_id,
 };
 
 mod uploads;
@@ -1029,6 +1029,7 @@ impl SessionService {
                     ARCHIVED_AT_KEY.to_string(),
                     serde_json::json!(at.unwrap_or(now)),
                 );
+                metadata.remove(PENDING_HANDOVER_KEY);
                 true
             }
         };
@@ -1161,7 +1162,8 @@ impl SessionService {
     }
 
     /// Store a new harness, record the one it replaces in
-    /// `earlier_harnesses` when it ran, and remove the `unset` metadata keys,
+    /// `earlier_harnesses` when it ran, remove the `unset` metadata keys and write
+    /// the `set` ones,
     /// in one write under the session's write lock. One `session::on-meta-updated`
     /// carrying the new harness; nothing is written (and nothing emitted)
     /// when the call changes nothing.
@@ -1170,17 +1172,19 @@ impl SessionService {
         // way whether or not the session exists.
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
-        archive::refuse_archived_at_write(unset.iter().map(String::as_str))?;
+        let set = req.set.unwrap_or_default();
+        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         let mut next = meta.clone();
         next.move_to_harness(req.harness);
-        if !unset.is_empty() {
+        if !unset.is_empty() || !set.is_empty() {
             let mut metadata = next.metadata.take().unwrap_or_default();
             for key in &unset {
                 metadata.remove(key);
             }
+            metadata.extend(set);
             next.metadata = Some(metadata);
         }
         let unchanged = next.harness == meta.harness
@@ -1513,6 +1517,8 @@ impl SessionService {
         };
 
         let now = self.clock.now_ms();
+        let counted = req.messages.iter().filter(|m| is_counted_message(m));
+        let counted = counted.count() as u64;
         let mut entry_ids = Vec::with_capacity(req.messages.len());
         let mut events = Vec::with_capacity(if wants_event { req.messages.len() } else { 0 });
 
@@ -1566,7 +1572,7 @@ impl SessionService {
         self.store
             .set_active_leaf(&req.session_id, &last_entry_id)
             .await?;
-        meta.message_count += entry_ids.len() as u64;
+        meta.message_count += counted;
         meta.updated_at = now;
         self.store.put_meta(&meta).await?;
 
@@ -2438,7 +2444,6 @@ impl SessionService {
             .iter()
             .map(|entry| (entry.id.to_string(), self.ids.entry_id()))
             .collect();
-        let message_count = path.iter().filter(|entry| entry.is_message()).count() as u64;
         let path_ids: Vec<(String, u64)> = path
             .iter()
             .map(|entry| (entry.id.to_string(), entry.size))
@@ -2447,11 +2452,13 @@ impl SessionService {
         // The path is read and copied a chunk at a time, so a fork of a
         // large session never holds all of its bodies at once.
         let mut attachment_ids: Vec<String> = Vec::new();
+        let mut message_count = 0;
         for chunk in size_chunks(&path_ids, self.store.entry_read_chunk_bytes()) {
             let entries = self.store.get_entries(&req.session_id, &chunk).await?;
             if entries.len() != chunk.len() {
                 return Err(page_raced(&req.session_id));
             }
+            message_count += entries.iter().filter(|entry| entry.is_counted()).count() as u64;
             for entry in &entries {
                 for id in referenced_attachment_ids(&[entry]) {
                     if !attachment_ids.contains(&id) {
@@ -2502,9 +2509,11 @@ impl SessionService {
             harness: source.harness.clone(),
             earlier_harnesses: source.earlier_harnesses_for_fork(message_count),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived.
+            // is a new conversation, so it never starts archived, and the agent
+            // picked for the source's next message is not picked for the copy.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(PENDING_HANDOVER_KEY);
                 // The harness is writing the source's title, not this one's.
                 metadata.remove("title_writing_at_ms");
                 metadata
@@ -2780,6 +2789,58 @@ impl Drop for PinnedSession<'_> {
     }
 }
 
+/// A fork's copy of a message: the same, but for the line of a chat that moved
+/// to another agent (the harness's `harness_switch`). The entry it names
+/// follows its copy, and is left out when it was not copied. A move still under
+/// way, or one whose new agent did not read the chat, is nobody's to finish in
+/// the copy, so its line there only says that the chat moved, as one without a
+/// `state` does.
+fn copied_message(
+    message: &AgentMessage,
+    id_map: &HashMap<String, String>,
+) -> Result<AgentMessage, SessionError> {
+    let mut copy = message.clone();
+    let AgentMessage::Custom { custom_type, .. } = message else {
+        return Ok(copy);
+    };
+    if custom_type != SWITCH_ENTRY {
+        return Ok(copy);
+    }
+    if let AgentMessage::Custom {
+        content,
+        details: Some(details),
+        ..
+    } = &mut copy
+    {
+        let storage = |e: String| SessionError::Storage(format!("fork message details: {e}"));
+        let mut told = details.to_value().map_err(|e| storage(e.to_string()))?;
+        if told["state"] == "handing_over" || told["state"] == "failed" {
+            let name = |side: &str| told[side]["name"].as_str().unwrap_or("another agent");
+            let text = format!(
+                "The chat went from {} to {}.",
+                name("old_agent"),
+                name("new_agent")
+            );
+            told["message"] = text.clone().into();
+            *content = vec![ContentBlock::Text { text }];
+            if let Some(told) = told.as_object_mut() {
+                for key in ["state", "reason", "earlier"] {
+                    told.remove(key);
+                }
+            }
+        }
+        if let Some(earlier) = told.get_mut("earlier").and_then(|e| e.as_object_mut()) {
+            let named = earlier.remove("before_entry_id");
+            let copied = named.and_then(|id| id_map.get(id.as_str()?).cloned());
+            if let Some(copied) = copied {
+                earlier.insert("before_entry_id".into(), copied.into());
+            }
+        }
+        *details = RawJson::from_value(&told).map_err(|e| storage(e.to_string()))?;
+    }
+    Ok(copy)
+}
+
 /// A fork's copy of `entry`: its fresh id and parent from `id_map`, a
 /// fresh revision space, and custom data whose entry ids follow the map.
 fn fork_copy(
@@ -2808,7 +2869,7 @@ fn fork_copy(
             revision: 0,
             origin: origin.clone(),
             sender: sender.clone(),
-            message: message.clone(),
+            message: Box::new(copied_message(message, id_map)?),
         },
         SessionEntry::Custom {
             timestamp,
@@ -3863,6 +3924,64 @@ mod tests {
             Arc::new(TickClock(std::sync::atomic::AtomicI64::new(1_000))),
             &WorkerConfig::default(),
         )
+    }
+
+    /// Prevents: an agent the chat only passed through named as one that ran,
+    /// because the line of the move to it counts as a message.
+    #[tokio::test]
+    async fn the_line_of_a_move_is_no_message_of_the_agent_it_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let chat = session_with(&service, "A", serde_json::json!({}), &["one", "two"]).await;
+        let line = |custom_type: &str| -> AgentMessage {
+            serde_json::from_value(serde_json::json!({ "role": "custom", "timestamp": 1,
+                "custom_type": custom_type, "content": [], "details": {} }))
+            .expect("line")
+        };
+        let mut last = String::new();
+        for harness in ["acp-codex", "acp-opencode", "claude-code"] {
+            let moved = SetHarnessRequest {
+                session_id: chat.clone(),
+                harness: harness.into(),
+                unset: None,
+                set: None,
+            };
+            service.set_harness(moved).await.expect("moved");
+            for custom_type in [SWITCH_ENTRY, "harness_switch_failed"] {
+                let request = AppendRequest {
+                    session_id: chat.clone(),
+                    message: Some(line(custom_type)),
+                    custom: None,
+                    parent_id: None,
+                    entry_id: None,
+                    origin: None,
+                    sender: None,
+                };
+                let (appended, _) = service.append(request, false).await.expect("append");
+                last = appended.entry_id;
+            }
+        }
+        let read = |id: String| {
+            let service = &service;
+            async move { service.store.get_meta(&id).await.unwrap().unwrap() }
+        };
+        let meta = read(chat.clone()).await;
+        let ran = |meta: &SessionMeta| {
+            let earlier = meta.earlier_harnesses.iter().flatten();
+            earlier.map(|e| e.harness.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (meta.message_count, ran(&meta)),
+            (2, vec!["iii".to_string()])
+        );
+
+        let fork = ForkRequest {
+            session_id: chat,
+            entry_id: last,
+            title: None,
+        };
+        let (forked, _) = service.fork(fork).await.expect("fork");
+        assert_eq!(read(forked.session_id).await.message_count, 2);
     }
 
     fn bank(name: &str) -> JsonMap {
@@ -5314,6 +5433,46 @@ mod tests {
             .expect("fork");
         assert_eq!(archive::archived_at(&forked.meta), None);
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
+    }
+
+    /// Prevents: a copy that goes to another agent with its first message
+    /// because somebody picked one in the source, and a chat taken out of the
+    /// archive that does so after months.
+    #[tokio::test]
+    async fn a_picked_agent_stays_out_of_a_copy_and_of_the_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let metadata = serde_json::json!({
+            "owner": "u_1", "pending_handover": { "harness": "acp-two", "name": "Two" }
+        });
+        let id = session_with(&service, "c", metadata, &["hi"]).await;
+        let entry_id = service
+            .store
+            .get_active_leaf(&id)
+            .await
+            .unwrap()
+            .expect("leaf");
+        let (forked, _) = service
+            .fork(ForkRequest {
+                session_id: id.clone(),
+                entry_id,
+                title: None,
+            })
+            .await
+            .expect("fork");
+        let only_owner = serde_json::json!({ "owner": "u_1" });
+        let of = |meta: &SessionMeta| serde_json::json!(meta.metadata);
+        assert_eq!(of(&forked.meta), only_owner);
+
+        let ((archived, _), events) = service.archive(&id, None).await.expect("archive");
+        assert!(archived.metadata.unwrap().get("pending_handover").is_none());
+        let SessionEvent::MetaUpdated(event) = &events[0].event else {
+            panic!("the archive says what changed");
+        };
+        let told = event.metadata.as_ref().unwrap();
+        assert!(told.get("pending_handover").is_none());
+        let ((back, _), _) = service.unarchive(&id).await.expect("unarchive");
+        assert_eq!(of(&back), only_owner);
     }
 
     #[tokio::test]

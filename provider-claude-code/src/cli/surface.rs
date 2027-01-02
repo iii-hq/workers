@@ -56,6 +56,12 @@ pub const TERMINALS_ON_CHANGED_DESC: &str = "Internal: what claude-code::termina
      changed: read it again. Looked for every two seconds while someone observes this. Only this \
      worker calls it.";
 
+pub const RELEASE_ID: &str = "claude-code::harness::release";
+pub const RELEASE_DESC: &str = "Internal: between turns, ends the conversation's Claude Code \
+     background session and forgets it, so the next turn starts a new one; answers busy, and \
+     changes nothing, while something still needs it. With moves: true the conversation goes to \
+     another agent: what was always allowed in it ends too. Deletes nothing on disk.";
+
 pub const MODELS_ID: &str = "claude-code::harness::models";
 pub const MODELS_DESC: &str = "Internal: Claude Code's models and efforts for the Chat's pickers.";
 
@@ -437,6 +443,16 @@ pub mod permissions_shape {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct NoInput {}
 
+/// Who asks.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DescribeRequest {
+    /// The harness says in each turn of a conversation that was handed over that
+    /// it goes by the chat's permission mode (`follow_chat_mode`). Only then
+    /// conversations come and go (`switch_to`, `switch_from`).
+    #[serde(default)]
+    pub follow_chat_mode: bool,
+}
+
 /// The harness's catalogue entry.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Description {
@@ -454,6 +470,9 @@ pub struct Description {
     /// The mark the apps draw for it.
     pub mark: String,
     pub capabilities: Capabilities,
+    /// A conversation that was handed over here asks as the chat's permission
+    /// mode says (`follow_chat_mode` of its turns, `handed_over.rs`).
+    pub follows_chat_mode: bool,
 }
 
 /// What the Chat offers in a `claude-code` conversation.
@@ -468,6 +487,11 @@ pub struct Capabilities {
     pub stop: bool,
     /// `/compact` runs Claude Code's own (`harness.compact`).
     pub compact: bool,
+    /// A started chat can go to another agent (`claude-code::harness::release`).
+    pub switch_from: bool,
+    /// One of another agent can come here: Claude Code gets its earlier part
+    /// with the first message (`earlier.rs`).
+    pub switch_to: bool,
     /// Each turn runs on the conversation's Claude Code account: the stream
     /// proxy signs its requests.
     pub accounts: bool,
@@ -548,6 +572,14 @@ pub struct TurnRequest {
     /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
     #[serde(default)]
     pub limited: bool,
+    /// The conversation was handed over: it asks as the chat's permission mode
+    /// says from now on (`handed_over.rs`), on every turn of it.
+    #[serde(default)]
+    pub follow_chat_mode: bool,
+    /// When that was, in ms: what the worker has of the conversation from before
+    /// is over (`whose.rs`).
+    #[serde(default)]
+    pub handed_over_at: Option<i64>,
     /// A person wrote `message`; said in a conversation with limits alone,
     /// where any other one is no command of Claude Code's and answers no card.
     #[serde(default)]
@@ -609,6 +641,56 @@ pub struct CancelRequest {
 pub struct CancelResponse {
     /// The turn was running and Escape was sent.
     pub cancelling: bool,
+}
+
+/// The conversation to let go of.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReleaseRequest {
+    pub session_id: String,
+    /// It goes to another agent. Else it stays, and starts a fresh session.
+    #[serde(default)]
+    pub moves: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReleaseResponse {
+    Released {
+        /// For one that goes: whether Claude Code asked about more in it than
+        /// the chat's permission mode says. Absent when nobody can say.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asks: Option<bool>,
+    },
+    /// Nothing changed.
+    Busy {
+        reason: BusyReason,
+        /// What still runs, by name, where that is known: the commands and
+        /// monitors of `background`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        what: Option<String>,
+    },
+}
+
+impl From<BusyReason> for ReleaseResponse {
+    fn from(reason: BusyReason) -> Self {
+        Self::Busy { reason, what: None }
+    }
+}
+
+/// What still needs the conversation's Claude Code session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BusyReason {
+    /// A turn, or Claude Code can't be asked.
+    Turn,
+    /// One of Claude Code's own sub-agents.
+    Subagent,
+    /// A command or a monitor in the background.
+    Background,
+    /// A question or a permission waits for the person.
+    Card,
+    /// A message that waits, the person's or another session's.
+    Message,
 }
 
 /// A question card's answer.
@@ -1046,9 +1128,10 @@ pub mod background_shape {
 /// The full catalogue, in registration order.
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
-        spec::<NoInput, Description>(DESCRIBE_ID, DESCRIBE_DESC),
+        spec::<DescribeRequest, Description>(DESCRIBE_ID, DESCRIBE_DESC),
         spec::<TurnRequest, TurnResponse>(TURN_ID, TURN_DESC),
         spec::<CancelRequest, CancelResponse>(CANCEL_ID, CANCEL_DESC),
+        spec::<ReleaseRequest, ReleaseResponse>(RELEASE_ID, RELEASE_DESC),
         spec::<AnswerRequest, AnswerResponse>(ANSWER_ID, ANSWER_DESC),
         spec::<SteerRequest, SteerResponse>(STEER_ID, STEER_DESC),
         spec::<AdoptRequest, AdoptResponse>(ADOPT_ID, ADOPT_DESC),

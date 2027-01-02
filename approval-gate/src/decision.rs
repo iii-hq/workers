@@ -304,6 +304,7 @@ mod tests {
     #[test]
     fn human_only_covers_approval_prefix() {
         assert!(is_human_only("approval::set-mode"));
+        assert!(is_human_only("approval::clear-grants"));
         assert!(is_human_only("approval::resolve"));
         assert!(!is_human_only("configuration::set"));
         assert!(!is_human_only("shell::run"));

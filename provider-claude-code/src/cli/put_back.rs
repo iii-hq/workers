@@ -105,8 +105,15 @@ pub(crate) fn follow(s: &mut Sess, entry: &Value) {
         _ => false,
     };
     if over && read {
-        s.typed = None;
+        kept(s);
     }
+}
+
+/// The message typed last stays in the conversation, and so does what it
+/// brought.
+fn kept(s: &mut Sess) {
+    s.typed = None;
+    crate::cli::earlier::arrived(s);
 }
 
 fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
@@ -117,7 +124,7 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
     }
     if text.starts_with("[Request interrupted by user") || text.starts_with("<local-command-std") {
         if read {
-            s.typed = None;
+            kept(s);
         }
         return;
     }
@@ -140,7 +147,10 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
         if text.starts_with("<command-") {
             return !read && typed.texts[0].trim_start().starts_with('/');
         }
+        // Its words may be others there: a picture's path is `[Image #1]`.
+        let brings = crate::cli::earlier::brings;
         crate::cli::steer::says(text, &typed.texts.join("\n"))
+            || brings(text) && typed.texts.iter().any(|text| brings(text))
     });
     if ours {
         if let Some(typed) = &mut s.typed {
@@ -155,10 +165,14 @@ fn follow_prompt(s: &mut Sess, entry: &Value, read: bool) {
             read: true,
             ..Typed::new("")
         });
+        // Whether the first of them is still there, nothing says: rather twice
+        // what came before than never.
+        crate::cli::earlier::not_sent(s);
     } else if read || s.typed.as_ref().is_some_and(|t| t.stopped.is_some()) {
         // The person's: they sent what stood in the prompt, or wrote over it.
         // Before the message was read, a prompt that waited is ahead of it.
         s.typed = None;
+        crate::cli::earlier::not_sent(s);
     }
 }
 
@@ -460,6 +474,7 @@ impl Worker {
             self.with(id, |s| s.typed = s.typed.take().or(taken));
             return false;
         }
+        self.with(id, crate::cli::earlier::not_sent);
         tracing::info!(session = %id, "erased a stopped message that Claude Code put back in its prompt");
         self.save_state();
         true

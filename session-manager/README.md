@@ -151,7 +151,7 @@ ancestor (followed through `parent_session_id`, else `side_chat_of`, each a
 non-empty string; a cycle or a missing parent ends the walk) has the key.
 Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
-`session::set-harness` (`unset`) refuse `archived_at` with
+`session::set-harness` (`set` or `unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it.
 
@@ -188,18 +188,26 @@ characters; anything else is `session/invalid_request`) and store it only
 when they create the session; afterwards only `session::set-harness` changes
 it (harness::switch calls it between turns), `fork` copies the current value,
 and `session::on-created` carries it. `iii` is the harness worker's own loop.
+In a fork, the entry that a `harness_switch` line names (`details.earlier.before_entry_id`)
+is the copy's own, or absent when it was not copied, and a line that still says
+`handing_over` or `failed` only says that the chat moved: nobody finishes that move
+in the copy.
+`metadata.pending_handover`, the agent a person picked for the chat's next
+message (harness::switch), stays with that chat: `fork` does not copy it, and
+`session::archive` drops it.
 A session created without one (every session written before the field, and
 those an older caller creates) runs in the harness its `metadata.agent`
 names (`claude-code`, `pi` and `devin` write it), else in `iii`.
 `session::list { harnesses: [...] }` matches on that same reading, so
 `harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
 
-`session::set-harness { session_id, harness, unset? }` moves a session to
+`session::set-harness { session_id, harness, unset?, set? }` moves a session to
 another harness. It is internal (harness::switch calls it) and denied to
 agents. It validates `harness` as `session::create` does
 (`session/invalid_request`; an unknown session is `session/not_found`),
 removes the `unset` metadata keys as `patch-meta` does (a switch removes
-`model`, `thinking_level` and `speed`), bumps `updated_at`, calls
+`model`, `thinking_level` and `speed`), then writes the `set` ones (what was
+picked for the new harness), bumps `updated_at`, calls
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
 
@@ -210,7 +218,8 @@ message_count }]`, each harness once, in the order they last ran the session
 session's when it left that harness, which is how the next move knows
 whether the current one ran: with no message added since, it is not
 recorded, so neither picking another harness for an empty chat nor passing
-through one is a handoff. A session without a recorded harness records what
+through one is a handoff. The harness's lines of such moves (`harness_switch`,
+`harness_switch_failed`) are messages that `message_count` leaves out. A session without a recorded harness records what
 it read as (`metadata.agent`, then `iii`). A session that came back to a
 harness has the current one in the list too; leave it out when you show the
 earlier ones. `session::list`, `session::get`, `session::on-created` and

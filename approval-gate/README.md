@@ -257,7 +257,8 @@ grant; keep `state::*` writes away from agents (or in `never`) on a
 deployment that relies on `always_ask`. A pending record does not say why a
 call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
-it, clear the session's settings (`approval::clear-settings`).
+it, end the session's grants (`approval::clear-grants`, which keeps its mode),
+or clear its settings (`approval::clear-settings`).
 
 `approval::let-through { session_id, limits: true }` is how the person says
 once that a conversation's own limits (the harness's `functions.ask`, which
@@ -390,6 +391,26 @@ belongs in an `allow` rule or an auto-mode `add-always-allow` entry, both
 written by an operator. A grant stored before namespaces existed
 covers only the namespace a call without `namespace` runs in. Modes are
 unchanged.
+
+## Moving a chat
+
+A move to an agent that asks less is confirmed by the gate, like a looser mode.
+Show the person the sentence in `needs_yes`. If they agree, call
+`approval::confirm-move { session_id, title, created_at, from, to, question_id, sentence, mode, until }`.
+Read `session::get` when the person confirms. Use the chat's title, creation
+time and current harness (`from`), the target harness id (`to`) and the
+exact question id, sentence and mode shown. Add
+`valid_for_ms` to the current time in epoch milliseconds for `until`.
+The gate answers `{ confirmed_at, until }`. If the chat or mode changed, show the
+question again.
+
+The harness reads `approval::confirmed-move { session_id, to }` and gets
+`{ question_id, sentence, mode, confirmed_at, until }` or `{}`. It takes
+the answer once with `end: true` just before release. Only the last
+confirmation in each chat counts. It stays in memory until `until`, at
+most 24 hours. Setting the mode, clearing grants or settings, deleting the
+chat or restarting the gate ends it. The gate checks the effective mode
+again on every read, including the default for a chat without settings.
 
 ## Event functions
 

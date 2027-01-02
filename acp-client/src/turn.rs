@@ -24,12 +24,12 @@ use crate::limits::{self, Said};
 use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::names;
-use crate::options::{AgentOption, OptionValue};
+use crate::options::{self, AgentOption, ModeRule, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
-use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
+use crate::report::{self, Context, Delivery, Earlier, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
     Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
@@ -215,6 +215,8 @@ struct Turn {
     /// Permission requests that needed a card while one was open, in order:
     /// each is judged again and shown once no card is open.
     waiting: VecDeque<Waiting>,
+    /// What gave the agent its mode, where the chat's permission mode may.
+    mode_rule: Option<ModeRule>,
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
@@ -238,6 +240,10 @@ struct Turn {
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
+    /// The model the turn runs on, for its reports.
+    model: Option<crate::report::Model>,
+    /// What became of the earlier messages, once this turn sent them.
+    earlier: Option<Earlier>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -299,6 +305,7 @@ pub(crate) async fn run(
         unshown_questions: 0,
         question: None,
         waiting: VecDeque::new(),
+        mode_rule: None,
         cancelling: false,
         held_notice: None,
         early_stop: None,
@@ -307,6 +314,8 @@ pub(crate) async fn run(
         fallback_notice: None,
         folder_notice: None,
         failure: None,
+        model: None,
+        earlier: None,
         manager,
         entry,
         req,
@@ -391,6 +400,12 @@ impl Turn {
             return Err(Failure::Other(why));
         }
         let cwd = self.folder()?;
+        // Before anything is allowed: a turn that can't keep it doesn't run.
+        if self.req.follow_chat_mode {
+            let (session_id, key) = (&self.req.session_id, &self.entry.key);
+            let kept = self.manager.follow_chat_mode(session_id, key).await;
+            kept.map_err(Failure::Other)?;
+        }
         self.placed = self.place().await?;
         self.fallback_notice = self.placed.fell_back.clone();
         // The process the task hands back stays in `conv.live` until it is
@@ -461,7 +476,9 @@ impl Turn {
             }
             return Err(failure);
         }
-        let model = live.values.model().and_then(|m| m.current);
+        let model = live.values.model();
+        self.model = model.as_ref().and_then(crate::report::Model::picked);
+        let model = model.and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
         self.prompt(slot, events).await
@@ -963,6 +980,10 @@ impl Turn {
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
             self.row.note_in_system = note_in_system;
+            let record = self.manager.chat_record(&self.req.session_id, &key);
+            if record.follow_chat_mode || record.asks || self.row.mode_by_chat {
+                self.row.start_mode = values.mode().and_then(|mode| mode.current);
+            }
             self.row.home = self.placed.folder().map(str::to_string);
             self.save().await;
         } else if self.row.cwd != cwd {
@@ -1165,7 +1186,9 @@ impl Turn {
     }
 
     /// The chat's values, else the entry's `mode` for the mode, else for a
-    /// reset one what a new session starts with. A picked or reset option the
+    /// reset one what a new session starts with. The mode is what the chat's
+    /// permission mode makes it, unless a person picked one or the entry has
+    /// its own. A picked or reset option the
     /// session does not list is taken from the agent's shared list; a permission one a
     /// person picked that the agent no longer offers, or does not take,
     /// fails the turn, any other is skipped.
@@ -1195,6 +1218,28 @@ impl Turn {
             record.picks.insert(id.clone());
             change = " This conversation's limits need that mode.";
         }
+        let theirs = (record.asks || record.follow_chat_mode || self.row.mode_by_chat)
+            && self.entry.mode.is_none()
+            && !(mode.as_ref()).is_some_and(|id| record.picks.contains(id));
+        // Read only for an agent whose mode it can set.
+        let listed = [live.values.chat_options(), shared.chat_options()];
+        let codex = (listed.into_iter().flatten())
+            .find(|o| Some(&o.id) == mode.as_ref() && options::follows(o))
+            .filter(|_| theirs);
+        let chat = match codex {
+            Some(_) => self.manager.deciding_mode(&session_id, &key).await,
+            None => None,
+        };
+        let chat = record.agent_mode(chat, self.row.mode_by_chat);
+        // Of a session from before this was kept, what a new one starts in.
+        let start = self.row.start_mode.clone();
+        let start = start.or_else(|| shared.mode()?.current);
+        let start = start.map(OptionValue::Text);
+        self.mode_rule = codex.map(|option| ModeRule {
+            option,
+            start: start.clone(),
+            chat,
+        });
         // A Mode picked while the agent's thinking levels were offered as one was never a mode.
         let levels = live.values.modes_were_thinking_levels || shared.modes_were_thinking_levels;
         let never_a_mode = |values: &AgentCache, id: &str| {
@@ -1239,24 +1284,58 @@ impl Turn {
         };
         note(&live.values);
         for id in ids {
+            let is_mode = Some(&id) == mode.as_ref();
+            let known = [live.values.chat_options(), shared.chat_options()];
+            let known = known.into_iter().flatten().find(|o| o.id == id);
+            let by_chat = chat
+                .filter(|_| is_mode && theirs)
+                .and_then(|chat| chat.agents(known.as_ref()?, start.as_ref()));
             let picked = record.values.get(&id).cloned();
+            // The chat's permission mode set another before and no longer does.
+            let left = is_mode && theirs && by_chat.is_none() && self.row.mode_by_chat;
+            let back = start.clone().filter(|_| left);
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
-            // As the view shows it, so a reset reaches the agent.
-            let reset = (shared.chat_options().into_iter())
-                .find(|o| o.id == id && record.waiting.contains(&id))
+            // As the view shows it, so a reset reaches the agent: the mode this
+            // session of Codex's started in, else what a new one starts with.
+            let own = start.clone().filter(|start| {
+                is_mode
+                    && theirs
+                    && (known.as_ref()).is_some_and(|o| options::follows(o) && o.offers(start))
+            });
+            let new = (shared.chat_options().into_iter())
+                .find(|o| o.id == id)
                 .and_then(|o| o.current);
-            let Some(mut value) = picked.clone().or(by_entry.clone()).or(reset) else {
+            // Another chat's session can have brought a shared list without it.
+            let started = start.clone().filter(|_| is_mode && theirs);
+            let reset = own.or(new).or(started);
+            let reset = reset.filter(|_| record.waiting.contains(&id));
+            let value = (by_chat.clone())
+                .or(back.clone())
+                .or(picked.clone())
+                .or(by_entry.clone())
+                .or(reset);
+            let Some(mut value) = value else {
                 continue;
             };
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
-            let mut again = if picked.is_some() { change } else { "" };
+            let mut again = if picked.is_some() || by_chat.is_some() {
+                change
+            } else {
+                ""
+            };
             let listed = live.values.chat_options().into_iter().find(|o| o.id == id);
             let option = match listed {
                 Some(option) => option,
                 // The settings' mode alone is set only where the session lists it.
-                None if picked.is_none() && !record.waiting.contains(&id) => continue,
+                None if picked.is_none()
+                    && by_chat.is_none()
+                    && back.is_none()
+                    && !record.waiting.contains(&id) =>
+                {
+                    continue;
+                }
                 None => match shared.chat_options().into_iter().find(|o| o.id == id) {
                     Some(option) => {
                         live.values.take_option(&shared, &id);
@@ -1293,6 +1372,11 @@ impl Turn {
                     "{name} has no {label} {value}. It offers: {offers}.{again}"
                 )));
             }
+            if by_chat.is_some() && !self.row.mode_by_chat {
+                // Kept before the session's mode is set.
+                self.row.mode_by_chat = true;
+                self.save().await;
+            }
             if option.current.as_ref() != Some(&value) {
                 let text = match &value {
                     OptionValue::Bool(on) => on.to_string(),
@@ -1316,13 +1400,31 @@ impl Turn {
                         break;
                     }
                     match live.values.reported(&id) {
-                        Some((_, Some(now))) if person && now != value => {}
+                        Some((_, Some(now))) if (person || by_chat.is_some()) && now != value => {}
                         _ => {
                             live.values.set_option(&id, &value);
                             break;
                         }
                     }
                 }
+            }
+            // Else the agent would go on in a mode that asks nobody.
+            if by_chat.is_some()
+                && let Some((_, Some(now))) = live.values.reported(&id)
+                && now != value
+            {
+                let (value, now) = (json!(value), json!(now));
+                return Err(Failure::Other(format!(
+                    "{name} did not take the mode {value}: it reports {now}. Pick a mode in the composer."
+                )));
+            }
+            if back.is_some() {
+                // Else a value nobody picked would win from the next turn on.
+                if picked.is_some() {
+                    self.manager.forget_unpicked(&session_id, &key, &id).await;
+                }
+                self.row.mode_by_chat = false;
+                self.save().await;
             }
         }
         // Also when the answer to a set left a picked option with one value, or none.
@@ -1468,6 +1570,7 @@ impl Turn {
             Some(Handoff::Context(r)) => (Some(r), None),
             Some(Handoff::Nothing) => {
                 self.row.context_paid();
+                self.earlier = Some(Earlier::Taken);
                 self.save().await;
                 (None, None)
             }
@@ -1565,6 +1668,9 @@ impl Turn {
         // The own prompt's error answer, kept for a turn that ends at its idle.
         let mut failed = None;
         let ended = loop {
+            if sent_context {
+                self.note_taken();
+            }
             // Each pass, so other traffic cannot starve it: output a quiet
             // command still owes its card comes as the next inbound.
             if v2 {
@@ -1664,6 +1770,8 @@ impl Turn {
                             Some("the turn is stopping")
                         } else if self.question.is_some() {
                             Some("a question card of this turn is open")
+                        } else if self.mode_waits().await {
+                            Some("the chat's permission mode changed, which the next turn takes on")
                         } else {
                             None
                         };
@@ -1804,11 +1912,10 @@ impl Turn {
                 return Err(Failure::Other(why));
             }
         };
-        // The agent got the prompt, also when it refused it: a block too long
-        // for it must not come back on every turn. A sign-in error came
-        // before the agent read anything, so the context stays owed. On v2 a
-        // stop can end the turn before Codex took its own prompt in: still
-        // unanswered, or answered "request cancelled" (-32800).
+        // The agent got the prompt, also when it refused it. A sign-in error
+        // came before the agent read anything. On v2 a stop can end the turn
+        // before Codex took its own prompt in: still unanswered, or answered
+        // "request cancelled" (-32800).
         let read = match &answer {
             _ if prompts.iter().any(|p| p.own) => false,
             Err(RpcError::Remote { code: -32800, .. }) if v2 => false,
@@ -1816,11 +1923,22 @@ impl Turn {
             Err(error @ RpcError::Remote { .. }) => !error.is_auth_required(),
             Err(RpcError::Closed) => false,
         };
+        // An error says nothing about the earlier messages, unless the agent
+        // had begun to work: they stay owed, as reading them twice beats
+        // never. Only ones too long for it must not come back on every turn.
+        if sent_context && read && self.earlier.is_none() {
+            self.earlier = match &answer {
+                Ok(_) => Some(Earlier::Taken),
+                Err(error) if error.is_too_long() => Some(Earlier::Refused),
+                Err(_) => None,
+            };
+        }
+        let settled_context = sent_context && self.earlier.is_some();
         // An adopted session is settled once a prompt from here reached it
         // with nothing left to tell it; a slash command keeps the note owed.
         let settled = self.row.adopted && !live.note_owed;
-        if read && (sent_context || settled) {
-            if sent_context {
+        if read && (settled_context || settled) {
+            if settled_context {
                 self.row.context_paid();
             }
             if settled {
@@ -2188,6 +2306,23 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
+    /// True when the chat's permission mode changed since this turn began, and
+    /// would now give the agent another mode. Also once the turn is told to
+    /// stop, which it reads no event of meanwhile.
+    async fn mode_waits(&self) -> bool {
+        let Some(rule) = &self.mode_rule else {
+            return false;
+        };
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        let now = tokio::select! {
+            biased;
+            () = self.events.stopped() => return true,
+            chat = self.manager.deciding_mode(session_id, key) => chat,
+        };
+        let record = self.manager.chat_record(session_id, key);
+        rule.moved(record.agent_mode(now, self.row.mode_by_chat))
+    }
+
     fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {
         let rpc = rpc.clone();
         self.waiting.push_back(Waiting { id, params, rpc });
@@ -2416,9 +2551,25 @@ impl Turn {
             return;
         }
         self.last_progress = Some(Instant::now());
+        self.progress();
+    }
+
+    /// The agent thinks or calls a tool after the prompt that carried the
+    /// earlier messages, so it has read them: said at once, as its turn may
+    /// run for long. The row owes them until the prompt is answered all the
+    /// same, for an agent that exits before.
+    fn note_taken(&mut self) {
+        if self.earlier.is_none() && self.mapper.worked() {
+            self.earlier = Some(Earlier::Taken);
+            self.progress();
+        }
+    }
+
+    fn progress(&self) {
         let host = self.manager.host().clone();
-        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
-            .ran_on(self.ran_on());
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, self.context)
+            .ran_on(self.ran_on())
+            .telling(self.model.clone(), self.earlier);
         let events = self.events.clone();
         tokio::spawn(async move {
             match report::send_once(host.as_ref(), &report).await {
@@ -2523,6 +2674,11 @@ impl Turn {
         )
         .failing(failure)
         .ran_on(self.ran_on())
+        .telling(
+            self.model.clone(),
+            self.earlier
+                .or(self.row.context_owed.then_some(Earlier::Owed)),
+        )
     }
 
     /// The pictures parked this turn that no write holds go, in the

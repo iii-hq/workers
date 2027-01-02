@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::cli::chat_mode::ChatMode;
 use crate::cli::hooks::futures_lite::BoxFuture;
 use crate::cli::util::{BoundedMap, BoundedSet};
 
@@ -76,6 +77,14 @@ pub struct Launch {
     /// it was told none, or started before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_url: Option<String>,
+    /// It was started as one that goes by the chat's permission mode
+    /// (`handed_over.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
+    /// The mode picked in the chat it was started in (`chat_mode.rs`). None:
+    /// nobody had picked one, or it did not count here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ChatMode>,
 }
 
 impl Launch {
@@ -110,6 +119,9 @@ pub struct Want {
     /// The turn's `auto_compact` (`window.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
+    /// The mode picked in the turn's chat (`chat_mode.rs`).
+    #[serde(default)]
+    pub mode: Option<ChatMode>,
 }
 
 #[derive(Debug, Clone)]
@@ -433,6 +445,11 @@ pub struct Sess {
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
     pub typed_entry: Option<String>,
+    /// What its Claude Code session has to hear of the conversation before it
+    /// (`earlier.rs`).
+    pub earlier: Option<crate::cli::earlier::Owed>,
+    /// It has heard that, and the harness does not know yet.
+    pub heard: bool,
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -503,8 +520,16 @@ pub struct Sess {
     /// (`delegated.rs`): it never runs with more permission than the
     /// person's own conversations.
     pub delegated: bool,
+    /// Whether it is still this worker's to write into (`whose.rs`).
+    pub whose: crate::cli::whose::Whose,
+    /// When the chat was last handed over to Claude Code (ms), as the harness
+    /// says it: what is here of it from before that is over.
+    pub handed_over_at: Option<i64>,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// It was handed over and asks as the chat's permission mode says
+    /// (`handed_over.rs`).
+    pub follows: Option<crate::cli::handed_over::Follows>,
     /// What was said aloud in it and Claude Code has not read, for the hook of
     /// its next prompt ([`crate::cli::turns::keep_said`]).
     pub said: Option<String>,
@@ -691,6 +716,8 @@ impl Sess {
             turn: None,
             unsent: None,
             typed_entry: None,
+            earlier: None,
+            heard: false,
             launching: Default::default(),
             retrying: Default::default(),
             steers: Vec::new(),
@@ -722,7 +749,10 @@ impl Sess {
             deleted_children: Vec::new(),
             left: Vec::new(),
             delegated: false,
+            whose: Default::default(),
+            handed_over_at: None,
             limited: false,
+            follows: None,
             instructions: None,
             said: None,
             parent: None,
@@ -795,6 +825,45 @@ impl Sess {
         self.partial.clear();
         self.tail_bytes = None;
         self.floor = self.last_ts.clone();
+    }
+
+    /// The conversation goes on without its Claude Code session: the next
+    /// turn starts a new one. What is the conversation's own stays: its
+    /// folder and account, how it was launched (a turn that names no option
+    /// keeps it), what the harness still has to take, and the locks and queues
+    /// others may hold. Its sub-agents are over with the session: their
+    /// conversations stay in the Chat, and a restart no longer follows them.
+    pub fn start_over(&mut self) {
+        let mut next = Self::new(&self.session_id, &self.cwd);
+        next.account = self.account.take();
+        next.config_dir = self.config_dir.take();
+        next.launch = self.launch.take();
+        if let Some(launch) = next.launch.as_mut() {
+            launch.forget();
+        }
+        next.in_use = std::mem::take(&mut self.in_use);
+        next.children = std::mem::take(&mut self.children);
+        next.deleted_children = std::mem::take(&mut self.deleted_children);
+        next.left = std::mem::take(&mut self.left);
+        next.delegated = self.delegated;
+        next.limited = self.limited;
+        next.follows = self.follows;
+        next.handed_over_at = self.handed_over_at;
+        next.instructions = self.instructions.take();
+        next.named = std::mem::take(&mut self.named);
+        next.background = std::mem::take(&mut self.background);
+        next.due = std::mem::take(&mut self.due);
+        next.failed_relays = std::mem::take(&mut self.failed_relays);
+        next.launching = self.launching.clone();
+        next.retrying = self.retrying.clone();
+        next.switch = self.switch.clone();
+        next.last_switch = self.last_switch.take();
+        std::mem::swap(&mut next.typing, &mut self.typing);
+        std::mem::swap(&mut next.naming, &mut self.naming);
+        std::mem::swap(&mut next.chain, &mut self.chain);
+        next.last_activity = self.last_activity;
+        next.stopped_ms = self.stopped_ms;
+        *self = next;
     }
 
     /// The name used in logs.
@@ -884,9 +953,18 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::earlier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::cli::earlier::Owed>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<crate::cli::handed_over::Follows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_over_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1085,6 +1163,8 @@ mod tests {
             limited: false,
             auto_compact: None,
             engine_url: None,
+            follows: false,
+            mode: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

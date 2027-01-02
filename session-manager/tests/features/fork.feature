@@ -187,6 +187,78 @@ Feature: session::fork — copy history up to an entry into a new session
     And the response field "messages.3.custom.data.tail_start_entry_id" is "e_006"
     And the response field "messages.3.custom.data.summary" is "s"
 
+  # Prevents: the line of a chat that moved to another agent naming the
+  # SOURCE's entry, so a reader that asks for the text before it gets an error.
+  Scenario: fork rewrites the entry a finished handover names
+    Given I call "session::append" with:
+      """
+      { "session_id": "s_001", "message": { "role": "custom", "custom_type": "harness_switch",
+        "content": [{ "type": "text", "text": "Handed over from Codex to Two." }], "timestamp": 0,
+        "details": { "message": "Handed over from Codex to Two.", "from": "acp-codex", "to": "acp-two",
+          "state": "done", "earlier": { "messages": 1, "before_entry_id": "e_002" } } } }
+      """
+    When I call "session::fork" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_004" }
+      """
+    And I call "session::messages" with:
+      """
+      { "session_id": "s_002" }
+      """
+    Then the response field "messages" has length 4
+    And the response field "messages.3.message.details.state" is "done"
+    And the response field "messages.3.message.details.earlier.messages" is 1
+    And the response field "messages.3.message.details.earlier.before_entry_id" is "e_006"
+
+  # Prevents: a copy whose line says "handing over" for ever: only the source
+  # hears how that move ends.
+  Scenario: fork ends the line of a handover that is still under way
+    Given I call "session::append" with:
+      """
+      { "session_id": "s_001", "message": { "role": "custom", "custom_type": "harness_switch",
+        "content": [{ "type": "text", "text": "Handing over from Codex to Two." }], "timestamp": 0,
+        "details": { "message": "Handing over from Codex to Two.", "from": "acp-codex", "to": "acp-two",
+          "state": "handing_over", "now": "acp-two",
+          "old_agent": { "name": "Codex" }, "new_agent": { "name": "Two" } } } }
+      """
+    When I call "session::fork" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_004" }
+      """
+    And I call "session::messages" with:
+      """
+      { "session_id": "s_002" }
+      """
+    Then the response field "messages.3.message.content.0.text" is "The chat went from Codex to Two."
+    And the response field "messages.3.message.details.message" is "The chat went from Codex to Two."
+    And the response field "messages.3.message.details.to" is "acp-two"
+    And the response has no field "messages.3.message.details.state"
+
+  # Prevents: a copy whose line promises the earlier messages with the next
+  # message for ever.
+  Scenario: fork ends the line of a handover that failed
+    Given I call "session::append" with:
+      """
+      { "session_id": "s_001", "message": { "role": "custom", "custom_type": "harness_switch",
+        "content": [{ "type": "text", "text": "Handing over from Codex to Two failed: Two is signed out." }], "timestamp": 0,
+        "details": { "message": "Handing over from Codex to Two failed: Two is signed out.", "from": "acp-codex", "to": "acp-two",
+          "state": "failed", "reason": "Two is signed out.", "now": "acp-two",
+          "old_agent": { "name": "Codex" }, "new_agent": { "name": "Two" } } } }
+      """
+    When I call "session::fork" with:
+      """
+      { "session_id": "s_001", "entry_id": "e_004" }
+      """
+    And I call "session::messages" with:
+      """
+      { "session_id": "s_002" }
+      """
+    Then the response field "messages.3.message.content.0.text" is "The chat went from Codex to Two."
+    And the response field "messages.3.message.details.message" is "The chat went from Codex to Two."
+    And the response field "messages.3.message.details.to" is "acp-two"
+    And the response has no field "messages.3.message.details.state"
+    And the response has no field "messages.3.message.details.reason"
+
   # Prevents: a record that names an entry LATER on the path (ids are
   # caller-supplied) keeping the source id because the map was still being
   # built when the record was copied.

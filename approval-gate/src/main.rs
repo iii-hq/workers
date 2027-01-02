@@ -198,6 +198,7 @@ async fn main() -> Result<()> {
     // The hot-swappable snapshot shared with every handler.
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg.clone())));
     let deps = Arc::new(Deps {
+        moves: Default::default(),
         iii: iii.clone(),
         sink,
         config: cell.clone(),

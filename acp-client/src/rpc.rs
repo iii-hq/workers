@@ -44,6 +44,32 @@ impl RpcError {
         matches!(self, Self::Remote { code, .. } if *code == Self::AUTH_REQUIRED)
     }
 
+    /// Whether the agent says that the prompt does not fit its model. ACP has
+    /// no code for it, so the words of the error decide, the providers' own
+    /// among them; any others count as another error.
+    pub fn is_too_long(&self) -> bool {
+        const WORDS: [&str; 10] = [
+            "prompt is too long",
+            "input is too long",
+            "context_length_exceeded",
+            // Codex's, in `data.codexErrorInfo`: its message only says that
+            // the turn failed.
+            "contextwindowexceeded",
+            "maximum context length",
+            "context window of this model",
+            "room in the model's context window",
+            "exceeds the maximum number of tokens",
+            "exceeds the maximum size",
+            "request_too_large",
+        ];
+        let Self::Remote { message, data, .. } = self else {
+            return false;
+        };
+        let data = data.as_ref().map(Value::to_string).unwrap_or_default();
+        let said = format!("{message} {data}").to_lowercase();
+        WORDS.iter().any(|words| said.contains(words))
+    }
+
     /// The agent's sentence when another client has the session open, or
     /// the whole error when that sentence is blank; `data.reason` is the
     /// only stable field.
@@ -625,6 +651,44 @@ mod tests {
             out: agent_out,
         };
         (client, inbound, agent)
+    }
+
+    // Prevents: an account at its limit, or a rate limit counted in tokens,
+    // taken for a prompt that is too long.
+    #[test]
+    fn only_a_prompt_that_does_not_fit_is_too_long() {
+        let error = |message: &str, data: Option<Value>| RpcError::Remote {
+            code: -32603,
+            message: message.into(),
+            data,
+        };
+        let codex = |info: &str| {
+            let data = json!({"message": "Codex turn failed.", "codexErrorInfo": info});
+            error("Internal error", Some(data))
+        };
+        for long in [
+            error("Prompt is too long", None),
+            codex("contextWindowExceeded"),
+            error(
+                "Internal error",
+                Some(json!({"details": "Your input exceeds the context window of this model."})),
+            ),
+            error(
+                "Internal error",
+                Some(json!({"code": "context_length_exceeded"})),
+            ),
+        ] {
+            assert!(long.is_too_long(), "{long}");
+        }
+        for other in [
+            error("You have reached your usage limit", None),
+            codex("usageLimitExceeded"),
+            error("Rate limit: too many tokens per minute", None),
+            error("Internal error", None),
+            RpcError::Closed,
+        ] {
+            assert!(!other.is_too_long(), "{other}");
+        }
     }
 
     #[test]

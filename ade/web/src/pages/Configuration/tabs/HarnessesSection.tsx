@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AcpSignInDialog } from '@/components/chat/AcpSignInDialog'
 import { HarnessMark } from '@/components/chat/HarnessMark'
+import { HarnessModelsDialog } from '@/components/chat/HarnessModelsDialog'
 import { Button } from '@/components/shadcn/button'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import * as W from '@/lib/acp-sign-in-words'
 import { getDefaultBackend } from '@/lib/backend'
 import {
@@ -63,6 +65,8 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
   const [signOutErrors, setSignOutErrors] = useState<
     Record<string, string | undefined>
   >({})
+  const [modelsOf, setModelsOf] = useState<HarnessEntry | null>(null)
+  const { newChats } = useChatSettings(getDefaultBackend().id === 'real')
   const readSeq = useRef(0)
   const { confirm, dialog } = useConfirm()
 
@@ -84,7 +88,11 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
     if (caps.harnesses) reload()
   }, [caps.harnesses, reload])
   if (!caps.harnesses) return null
-  const fallback = harnessEntry(catalog, catalog.default)
+  // The model for new chats, below, brings its harness.
+  const first = harnessEntry(
+    catalog,
+    newChats?.default?.harness ?? catalog.default,
+  )
   const agentOf = (harness: string) =>
     caps.agentSignIn ? agents.find((a) => a.harness === harness) : undefined
 
@@ -123,8 +131,8 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
           description="You can switch before the first message."
           control={
             <span className="flex items-center gap-2 text-sm text-ink">
-              <HarnessMark harness={fallback} />
-              {fallback.name}
+              <HarnessMark harness={first} />
+              {first.name}
             </span>
           }
         />
@@ -166,13 +174,27 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
               control={
                 <span
                   className={cn(
-                    'text-sm',
+                    'flex items-center gap-2 text-sm',
                     agent?.canSignIn ? 'text-warn' : stateClass(entry),
                   )}
                 >
                   {agent?.canSignIn
                     ? 'Signed out'
                     : harnessStateLabel(entry, '')}
+                  {caps.harnessModels &&
+                  entry.id !== DEFAULT_HARNESS_ID &&
+                  entry.state === 'ready' &&
+                  entry.capabilities.model ? (
+                    <Button
+                      type="button"
+                      variant="quiet"
+                      size="sm"
+                      aria-label={`Models of ${entry.name}`}
+                      onClick={() => setModelsOf(entry)}
+                    >
+                      Models
+                    </Button>
+                  ) : null}
                 </span>
               }
               action={
@@ -214,7 +236,7 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
                       requestModelLibrary()
                     }}
                   >
-                    Models and providers
+                    Providers
                   </Button>
                 ) : undefined
               }
@@ -223,6 +245,12 @@ export function HarnessesSection({ onClose }: { onClose?: () => void }) {
         })}
       </SettingsList>
       {dialog}
+      {modelsOf ? (
+        <HarnessModelsDialog
+          harness={modelsOf}
+          onClose={() => setModelsOf(null)}
+        />
+      ) : null}
       {/* Not under the capability: a worker restart must not unmount it. */}
       {Object.values(signIns).map((target) => (
         <AcpSignInDialog

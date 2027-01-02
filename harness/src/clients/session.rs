@@ -828,19 +828,20 @@ impl SessionClient {
         self.call("session::set-status", payload).await.map(|_| ())
     }
 
-    /// Store the harness a session runs in, dropping the `unset` metadata keys.
+    /// Store the harness a session runs in, dropping the `unset` metadata keys
+    /// and then writing the `set` ones. An older session-manager ignores `set`.
     pub async fn set_harness(
         &self,
         session_id: &str,
         harness: &str,
         unset: &[&str],
+        set: serde_json::Map<String, Value>,
     ) -> Result<(), HarnessError> {
-        self.call(
-            SET_HARNESS_FN,
-            json!({"session_id": session_id, "harness": harness, "unset": unset}),
-        )
-        .await
-        .map(|_| ())
+        let mut payload = json!({"session_id": session_id, "harness": harness, "unset": unset});
+        if !set.is_empty() {
+            payload["set"] = Value::Object(set);
+        }
+        self.call(SET_HARNESS_FN, payload).await.map(|_| ())
     }
 
     /// Append a message entry (idempotent on `entry_id`). Returns the entry id.
@@ -1033,6 +1034,38 @@ impl SessionClient {
         )
         .await?;
         Ok(resp.get("revision").and_then(Value::as_u64).unwrap_or(0))
+    }
+
+    /// Replace the text and the `details` of the `role: "custom"` message
+    /// stored as `entry_id`. A custom entry ([`Self::append_custom`]) cannot
+    /// be changed.
+    pub async fn update_custom_message(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+        message: &crate::types::message::CustomMessage,
+    ) -> Result<(), HarnessError> {
+        let payload = json!({
+            "session_id": session_id,
+            "entry_id": entry_id,
+            "content": message.content,
+            "details": message.details,
+        });
+        self.call("session::update-message", payload)
+            .await
+            .map(|_| ())
+    }
+
+    /// The newest entry of the active path, any kind; `None` in an empty one.
+    pub async fn last_entry(&self, session_id: &str) -> Result<Option<Value>, HarnessError> {
+        let payload = json!({
+            "session_id": session_id,
+            "limit": 1,
+            "include_image_data": false,
+        });
+        let page = self.call("session::messages-tail", payload).await?;
+        let last = page["messages"].as_array().and_then(|page| page.last());
+        Ok(last.cloned())
     }
 
     /// The stored entry `entry_id` (any kind, custom ones included), `None`

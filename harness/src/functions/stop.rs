@@ -55,9 +55,22 @@ async fn handle_by(
     by: Option<&Sender>,
 ) -> Result<StopResponse, HarnessError> {
     // First: a foreign session has no `TurnRecord`, so the checks below
-    // would answer `stopping: false` and start the repair.
-    if let Some(answer) = super::ext_turn::stop(deps, &req, by).await? {
-        return Ok(answer);
+    // would answer `stopping: false` and start the repair. Noted before it waits
+    // for the chat's lock: a message that hands the chat over holds it, and has
+    // no turn yet.
+    let any_turn = req.turn_id.is_none();
+    if any_turn {
+        deps.cancels.note_stop(&req.session_id, asked_at, by);
+    }
+    match super::ext_turn::stop(deps, &req, by).await {
+        Ok(Some(answer)) => return Ok(answer),
+        Ok(None) => {}
+        Err(error) => {
+            if any_turn {
+                deps.cancels.forget_stop(&req.session_id, asked_at);
+            }
+            return Err(error);
+        }
     }
     let cfg = deps.cfg().await;
     if let Some(want) = &req.turn_id

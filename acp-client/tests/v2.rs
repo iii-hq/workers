@@ -588,7 +588,8 @@ async fn a_v2_turn_streams_and_ends_on_idle_not_on_the_prompt_answer() {
     assert_eq!(
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
-               "context": {"used": 1200, "size": 200000}})
+               "context": {"used": 1200, "size": 200000},
+               "model": {"id": "fake-smart", "name": "Smart"}, "earlier": "taken"})
     );
     assert_eq!(logged(&s, "initialize"), [v2()]);
     assert_eq!(
@@ -1280,6 +1281,32 @@ async fn a_steer_takes_what_was_said_aloud_beside_the_message() {
     );
     let steered = &entry(&s, "e_steered").unwrap()["message"];
     assert_eq!(steered["content"], says("also this")["content"]);
+}
+
+// Prevents: another chat's message that reads as the person's, because the row
+// this worker wrote came before the harness's own.
+#[tokio::test]
+async fn a_steer_from_another_chat_is_written_with_its_sender_and_without_the_line() {
+    let steps = json!([{"updates": [msg("before")], "steer": {"after": [msg("after")]}}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    first_reply(&s).await;
+    let line = "[Sent by the agent in chat s_9, not by the user.]";
+    let mut told = says("also this");
+    let words = json!({"type": "text", "text": "also this"});
+    told["content"] = json!([{"type": "text", "text": line}, words]);
+    let sender = json!({"kind": "session", "session_id": "s_9"});
+    let payload = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake",
+        "message": told, "user_entry_id": "e_steered",
+        "row": {"message": says("also this"), "sender": sender}});
+    let taken = s.host.invoke(STEER, payload).await.unwrap();
+    assert_eq!(taken, json!({"accepted": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let prompt = logged(&s, "session/prompt")[1]["prompt"].to_string();
+    assert!(prompt.contains(line), "{prompt}");
+    let steered = entry(&s, "e_steered").unwrap();
+    assert_eq!(steered["message"]["content"], json!([words]));
+    assert_eq!(steered["sender"], sender);
 }
 
 #[tokio::test]

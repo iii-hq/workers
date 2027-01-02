@@ -167,10 +167,12 @@ impl Worker {
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
         let size = self.compact_window(id, &model);
-        self.call_void(
-            "harness::turn::report",
-            json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } }),
-        );
+        let mut report = json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } });
+        // The turn's end says it again: nobody knows whether this arrives.
+        if self.with(id, |s| s.heard) == Some(true) {
+            report["earlier"] = json!(crate::cli::earlier::TAKEN);
+        }
+        self.call_void("harness::turn::report", report);
     }
 }
 

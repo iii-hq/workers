@@ -6,7 +6,8 @@ import { modelFamily } from './model-picker-presentation'
 const FAMILY_PROVIDER = { claude: 'claude-code', gpt: 'openai' } as const
 
 /**
- * A model's logo, only ever beside the model's name: its serving provider's,
+ * A model's logo, beside the model's name or, on a button without room for
+ * that, in its place: its serving provider's,
  * so the same model through an API key (Anthropic's) and a subscription
  * (Claude's) reads as two. A bare model id, or a provider without a logo,
  * takes the family's.

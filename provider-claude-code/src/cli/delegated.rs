@@ -152,6 +152,42 @@ pub fn limited_args(claude_args: &[String]) -> Vec<String> {
     out
 }
 
+/// Flags that grant additional permissions: tools and folders that are allowed,
+/// an agent whose file or text brings a permission mode of its own, a plugin whose
+/// hooks may allow.
+const LOOSENING: [&str; 6] = [
+    "--allowedTools",
+    "--allowed-tools",
+    "--add-dir",
+    "--agent",
+    "--agents",
+    "--plugin-dir",
+];
+
+/// `harness.claude_args` for a conversation that goes by the chat's permission
+/// mode (`handed_over.rs`): as [`limited_args`], without [`LOOSENING`]. What only
+/// takes tools away (`--disallowedTools`, `--tools`) stays.
+pub fn asking_args(claude_args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    // The values behind one of them, up to the next flag.
+    let mut its = false;
+    for arg in limited_args(claude_args) {
+        if !arg.starts_with('-') {
+            if !its {
+                out.push(arg);
+            }
+            continue;
+        }
+        let (flag, value) = arg.split_once('=').unwrap_or((&arg, ""));
+        let loosens = LOOSENING.contains(&flag);
+        its = loosens && value.is_empty();
+        if !loosens {
+            out.push(arg);
+        }
+    }
+    out
+}
+
 /// `claude_args` without the flags that skip permission questions or choose
 /// other settings, and the permission mode they name.
 fn without_mode(claude_args: &[String]) -> (Vec<String>, Option<String>) {
@@ -250,7 +286,7 @@ impl Worker {
     /// Code starts with, on `target` in `cwd`; with `skip` (the turn asks
     /// for it, `skip.rs`), `--dangerously-skip-permissions` after them,
     /// unless `claude_args` hold it already. A delegated conversation never
-    /// gets it (D5), nor does one with limits.
+    /// gets it (D5), nor does one with limits, or one that was handed over.
     pub fn permission_flags(
         &self,
         id: &str,
@@ -263,9 +299,13 @@ impl Worker {
             "--settings".to_string(),
             settings.to_string_lossy().into_owned(),
         ];
-        let (delegated, limited) = self
-            .with(id, |s| (s.delegated, s.limited))
+        let (delegated, limited, follows) = self
+            .with(id, |s| (s.delegated, s.limited, s.follows.is_some()))
             .unwrap_or_default();
+        if follows {
+            let args = asking_args(&self.config.claude_args);
+            return settings.into_iter().chain(args).collect();
+        }
         if limited {
             let args = limited_args(&self.config.claude_args);
             return settings.into_iter().chain(args).collect();

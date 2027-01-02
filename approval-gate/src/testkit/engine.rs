@@ -551,6 +551,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
 
     events::register_functions(&iii);
     let deps = Arc::new(Deps {
+        moves: Default::default(),
         iii: iii.clone(),
         sink: Arc::new(Emitter::new(iii.clone())),
         config: config.clone(),
@@ -622,6 +623,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                 Ok::<_, iii_sdk::errors::Error>(json!({ "meta": {
                     "session_id": session_id,
                     "title": "Integration session",
+                    "created_at": 1,
                     "description": "",
                     "metadata": { "owner": "u_1" }
                 }}))

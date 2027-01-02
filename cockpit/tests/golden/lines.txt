@@ -25,7 +25,10 @@ a2ui::template::list  asks
 a2ui::template::save  asks
 approval::add-always-allow  never
 approval::approve-always  never
+approval::clear-grants  never
 approval::clear-settings  never
+approval::confirm-move  never
+approval::confirmed-move  never
 approval::evaluate  never
 approval::filesystem-access-watch  never
 approval::gate  never
@@ -181,6 +184,7 @@ claude-code::harness::cancel  asks
 claude-code::harness::commands  asks
 claude-code::harness::describe  asks
 claude-code::harness::models  asks
+claude-code::harness::release  asks
 claude-code::harness::steer  asks
 claude-code::harness::turn  asks
 claude-code::inbox::get  asks

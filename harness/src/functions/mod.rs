@@ -15,6 +15,7 @@ pub mod filesystem;
 pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
+mod handover_rights;
 pub mod harnesses;
 pub mod hooks_list;
 pub mod link_card;
@@ -24,6 +25,7 @@ pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
 pub mod outside;
+pub mod pending_handover;
 pub mod projects;
 pub mod send;
 pub mod session_tree;
@@ -32,6 +34,7 @@ pub mod status;
 pub mod stop;
 pub mod sweep_pending;
 pub mod switch;
+pub(crate) mod switch_iii;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -1053,7 +1056,10 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         crate::handoff::RENDER_ID,
         crate::handoff::RENDER_DESC,
-        |d, r| async move { crate::handoff::render(&d, r).await },
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::handoff::render(&d, r, &caller).await
+        },
     );
     register_internal(
         iii,

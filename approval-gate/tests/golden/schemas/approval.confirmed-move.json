@@ -1,0 +1,83 @@
+{
+  "description": "Read the confirmation for this chat and harness. With end set to true, take it once.",
+  "function_id": "approval::confirmed-move",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "end": {
+        "default": false,
+        "description": "Take the confirmation once, just before release.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "to": {
+        "description": "The id of the harness the chat goes to.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "to"
+    ],
+    "title": "ConfirmedMoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PermissionMode": {
+        "enum": [
+          "manual",
+          "auto",
+          "full"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "confirmed_at": {
+        "description": "Epoch milliseconds.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "mode": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PermissionMode"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "question_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sentence": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "until": {
+        "description": "Expiry in epoch milliseconds.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "ConfirmedMoveResponse",
+    "type": "object"
+  }
+}

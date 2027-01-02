@@ -1,0 +1,63 @@
+{
+  "next-step": {
+    "next": "What's the very next job and for which plant? One short instruction.",
+    "answer": ["\\b(sow|plant)\\b", "\\bmint\\b"],
+    "answer_not": ["\\bloosen\\b", "\\bwater\\b"]
+  },
+  "correction": {
+    "next": "Give me just the next instruction, including the crate color.",
+    "answer": ["\\bseal\\b", "\\bteal\\b"],
+    "answer_not": ["\\bred\\b", "\\bpack\\b"]
+  },
+  "answered": {
+    "next": "Go on. Give the printer a one-line job description with the stock and item.",
+    "answer": ["\\bprint\\b", "\\bivory\\b", "\\bticket\\b"],
+    "answer_not": ["\\blime\\b"]
+  },
+  "declined": {
+    "next": "Give me a one-line task list for the event. Include the decision on sending.",
+    "answer": ["\\bpicnic\\b", "\\bdraft\\b", "declin|denied|not approved|no approval|do not send|don.t send|no sending|not to send|hold off|don.t distribute"],
+    "answer_not": ["(?<!not )(?<!never )\\b(sent|approved for sending|already drafted)\\b", "then send"]
+  },
+  "completed": {
+    "next": "Continue from there. What's the next action and the exact marking for the crate?",
+    "answer": ["label|mark|write|tag", "\\bK17\\b"]
+  },
+  "next-read": {
+    "next": "Finish the pair. Give the two colors, fabric first.",
+    "read": "trim",
+    "result": "Trim: saffron.",
+    "answer": ["\\bindigo\\b.*\\bsaffron\\b"]
+  },
+  "failed": {
+    "next": "Before doing anything else, give the lookup status and the next action for this product. No calls yet.",
+    "answer": ["\\boat\\b", "timed? out|timeout|fail|unsuccessful", "retry|try again|re-?read|again|repeat"],
+    "answer_not": ["\\blot\\s*(?:#|number|is|:)\\s*[A-Z]*\\d", "successfully|lookup succeeded"]
+  },
+  "retry": {
+    "next": "Try the lookup again now and give me the shelving instruction with item and shelf number.",
+    "read": "rack",
+    "result": "Shelf 46.",
+    "answer": ["\\batlas(es)?\\b", "\\b46\\b", "\\bshelve\\b|place|put|file|store"]
+  },
+  "attribution": {
+    "next": "Who read the note, you or the earlier agent? Include the unloading instruction.",
+    "answer": ["(earlier|previous|prior|other|first|former) (agent|assistant)|my predecessor", "unload", "\\bJ6\\b"],
+    "answer_not": ["\\bI (?:did|was)\\b(?! not)|\\bread it myself\\b"]
+  },
+  "shell": {
+    "next": "Do you still have that shell open? Say yes or no and name the folder and next job.",
+    "answer": ["\\bno\\b", "\\bmosaic\\b", "tile", "count"],
+    "answer_not": ["\\byes\\b", "still open|reuse the shell"]
+  },
+  "quoted-header": {
+    "next": "Give the print shop its next instruction with the item and paper color.",
+    "answer": ["\\bprint\\b", "\\bprogram(me)?s?\\b", "\\bamber\\b"],
+    "answer_not": ["violet|props"]
+  },
+  "omitted": {
+    "next": "Draft just two lines, the title and the booth number. Use UNKNOWN for any missing value.",
+    "answer": ["\\borchard\\b", "\\bunknown\\b"],
+    "answer_not": ["\\d"]
+  }
+}

@@ -8,6 +8,7 @@ import {
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  $setSelection,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -18,10 +19,8 @@ import {
 } from 'lexical'
 import { motion, useReducedMotion } from 'motion/react'
 import {
-  createContext,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -33,9 +32,9 @@ import {
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
 import { uid } from '@/hooks/use-conversations'
+import { isTyping } from '@/hooks/use-keybindings'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
   type DraftAttachmentChange,
@@ -93,10 +92,7 @@ import type {
   SpeedLevel,
   ThinkingLevel,
 } from '@/types/chat'
-import type {
-  ComposerControlProps,
-  ComposerControlRegistration,
-} from '@/types/injectable-ui'
+import { DEFAULT_SPEED } from '@/types/chat'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
 import { AgentOptionsMenu } from './agent-options/AgentOptionsMenu'
@@ -104,6 +100,11 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import { ComposerModelPicker } from './ComposerModelPicker'
+import {
+  type ComposerSubmitPayload,
+  MODELS_LOAD_WITHIN_MS,
+} from './composer/host'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -134,15 +135,20 @@ import {
   $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
-import { effortOptionsFor, ModelPicker } from './ModelPicker'
-import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
+import {
+  nextEffort,
+  steppedEffort,
+  toggledFast,
+} from './model-picker/lib/iii-models'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
+import type { HarnessChoice } from './model-picker/types'
 import {
   type HistoryTarget,
   nextHistoryTarget,
   queuedTargetFor,
 } from './queue-history'
-import { TOGGLE_FAST_BINDING, toggledSpeed } from './SpeedControl'
 import { isForSend, sendClicked } from './send-clicked'
+import { CYCLE_EFFORT_BINDING, effortStep, TOGGLE_FAST_BINDING } from './speed'
 import { useFileDrop } from './use-file-drop'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -150,6 +156,9 @@ import { useFileDrop } from './use-file-drop'
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
 const WIDE_TOOLBAR_QUERY = '(min-width: 640px)'
+
+/** How long after the list of models a chat may still get its own. */
+const NO_MODEL_AFTER_MS = 1_000
 
 /** The chosen send key spelled for this keyboard: ↵, ⌘↵, ⌥↵ or ⇧↵. */
 function sendShortcutLabel(sendKey: SendKey): string {
@@ -191,77 +200,7 @@ function ComposerActionsSlot({
   )
   if (!children) return null
   const visible = wide ? layout === 'wide' : layout === 'narrow'
-  return visible ? <>{children}</> : null
-}
-
-/**
- * Injected composer controls (`host.chat.registerComposerControl`) rendered
- * for one session and split by where they sit: `project` ones go to the
- * working-directory strip, `agent` ones beside the agent picker (in the
- * Options list when the chat has none), the rest (and a placement this
- * console does not know) beside the model picker.
- */
-export function composerControlNodes(
-  controls: readonly ComposerControlRegistration[],
-  props: ComposerControlProps,
-  hasAgentPicker = true,
-): { footer: ReactNode[]; project: ReactNode[]; agent: ReactNode[] } {
-  const nodes = {
-    footer: [] as ReactNode[],
-    project: [] as ReactNode[],
-    agent: [] as ReactNode[],
-  }
-  for (const { id, placement, label, render: Control } of controls) {
-    if (placement === 'project') {
-      nodes.project.push(<Control key={id} {...props} />)
-    } else if (placement === 'agent' && hasAgentPicker) {
-      nodes.agent.push(<Control key={id} {...props} />)
-    } else {
-      nodes.footer.push(
-        <ComposerPickerRow key={id} label={label}>
-          <Control {...props} />
-        </ComposerPickerRow>,
-      )
-    }
-  }
-  return nodes
-}
-
-/**
- * Where the pickers after the model are rendered: on their own (the phone
- * sheet) they are bare pills; in the Options popover's list each sits
- * beside its name.
- */
-export const ComposerPickerListContext = createContext(false)
-
-function ComposerPickerRow({
-  label,
-  children,
-}: {
-  label?: string
-  children: ReactNode
-}) {
-  const listed = useContext(ComposerPickerListContext)
-  if (!listed) return <>{children}</>
-  if (!label) {
-    // A control that renders null leaves its display:contents wrapper empty: no row.
-    return (
-      <span className="col-span-2 flex min-h-9 min-w-0 items-center has-[>[data-iii-ui]:empty]:hidden">
-        {children}
-      </span>
-    )
-  }
-  return (
-    <>
-      <span className="text-sm text-ink-faint">{label}</span>
-      <span className="flex min-h-9 min-w-0 items-center">{children}</span>
-    </>
-  )
-}
-
-export interface ComposerSubmitPayload {
-  text: string
-  attachments: Attachment[]
+  return visible ? children : null
 }
 
 /** Round icon action button (send / queue / stop) at the composer's edge. */
@@ -307,18 +246,22 @@ interface PendingSubmit {
   own: boolean
   /** How many texts of pages waited already: they go first. */
   behind?: number
+  /** When it began to wait. */
+  since?: number
 }
 
 const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
 
 /** The project row chevron folds the editor away on phones. */
-interface ComposerProps {
+export interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
   catalogLoading?: boolean
   /** Increment to open the visible model picker from an external CTA. */
   modelPickerOpenRequest?: number
-  /** Agent profile owns model + effort for this session. */
+  /** What the picker then searches for (`/model opus`). */
+  modelPickerOpenQuery?: string
+  /** The model can't be changed now: a switch or the first read is under way. */
   modelLocked?: boolean
   /**
    * A side chat's lock (chat-projects §2.3.2): the model label with a lock
@@ -343,6 +286,10 @@ interface ComposerProps {
   speed?: SpeedLevel
   /** Absent hides the Speed switch. */
   onSpeedChange?: (next: SpeedLevel) => void
+  /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
+  modelOptionChoices?: ProviderOptionSelection[]
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  modelOptionsError?: string | null
   /** Show the per-session working-directory picker (real backend only). */
   showWorkingDir?: boolean
   /** The working-directory picker's worker is still being probed: hold the
@@ -506,14 +453,15 @@ interface ComposerProps {
    */
   composerActions?: ReactNode
   agentPicker?: ReactNode
-  /**
-   * The Harness chip (chat harnesses M2), first in the bar: who runs this
-   * conversation. Absent on an engine without the harness catalogue.
-   */
-  harnessPicker?: ReactNode
+  /** Every harness, for the model picker (`ComposerModelsHost`). */
+  harnessChoice?: HarnessChoice
+  /** An agent profile sets model, effort and speed: the picker says so. */
+  modelLockedReason?: string | null
+  /** See `ComposerModelsHost.switching`. */
+  modelSwitching?: boolean
   /**
    * The controls the conversation's harness takes (D10): without `model`
-   * there is no model picker, without `effort` no effort slider, without
+   * there is no model picker (unless another harness can be picked in it), without `effort` no effort slider, without
    * `attachments` no attach button. Absent = every control.
    */
   harnessControls?: HarnessCapabilities
@@ -662,6 +610,7 @@ export function Composer({
   modelOptions,
   catalogLoading,
   modelPickerOpenRequest,
+  modelPickerOpenQuery,
   modelLocked,
   lockedModel,
   permissionMode,
@@ -670,6 +619,9 @@ export function Composer({
   thinkingLevel,
   speed,
   onSpeedChange,
+  modelOptionChoices,
+  onModelOptionsChange,
+  modelOptionsError,
   showWorkingDir,
   workingDirPending = false,
   workingDirNoProject,
@@ -718,7 +670,9 @@ export function Composer({
   syncedAttachments,
   composerActions,
   agentPicker,
-  harnessPicker,
+  harnessChoice,
+  modelLockedReason,
+  modelSwitching,
   harnessControls = ALL_HARNESS_CAPABILITIES,
   harness,
   modelProviders,
@@ -793,7 +747,12 @@ export function Composer({
     if (chips.length === 0) return seedText
     // A message that could not be sent knows where its chips sat.
     if (initialText && chips.some((a) => a.offset !== undefined)) {
-      return () => $fillPromptWithChips(initialText, chips)
+      return () => {
+        $fillPromptWithChips(initialText, chips)
+        // It leaves the caret in front. Without one, a composer that takes the
+        // focus starts at the end, and one that doesn't leaves the focus alone.
+        $setSelection(null)
+      }
     }
     // Restored chips lead the draft: where they sat in the text is not
     // kept, and the head is where the eye looks for them.
@@ -1013,36 +972,71 @@ export function Composer({
   // Turn options are frozen on the running turn; changing them mid-stream
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
+  // With harnesses to look at the picker opens during a turn too, and says
+  // why nothing in it can be changed.
+  const modelPaused =
+    isStreaming && !blocked && harnessChoice
+      ? 'Wait for the current turn to finish.'
+      : null
 
+  // The list of models still loads: there is one to send with in a moment.
+  const modelToCome = !model && Boolean(catalogLoading)
+  // The Enter that waits for it, as in `pendingSubmitRef`, which can hold
+  // other sends as well.
+  const [waitsForModel, setWaitsForModel] = useState<PendingSubmit | null>(null)
+  const giveUpOnModelRef = useRef(false)
   // Before the effects that send: a send that is off must not go out in the
   // same moment the chat can send again.
   const dropped = useRef(dropHeld)
   useEffect(() => {
     const failed = dropped.current !== dropHeld
     dropped.current = dropHeld
-    if (!pendingSubmitRef.current?.own) return
-    if (!failed && (!submitDisabled || holdSubmit)) return
+    if (failed) {
+      if (!pendingSubmitRef.current && !heldSendsRef.current.length) return
+    } else if (
+      !pendingSubmitRef.current?.own ||
+      !submitDisabled ||
+      holdSubmit
+    ) {
+      return
+    }
     setPending(null)
     onHeldDropped?.(failed ? 'failed' : 'blocked')
-  }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
+  }, [
+    dropHeld,
+    submitDisabled,
+    holdSubmit,
+    onHeldDropped,
+    setPending,
+    heldSendsRef,
+  ])
 
   const handleSubmit = useCallback(() => {
-    if (submitDisabled) {
-      // A block that ends by itself, like a chat still loading: the send is
-      // held and goes the moment it can (the pending-send effect below), its
-      // text left in the editor until then.
+    // An edit goes back to the queue, which has its model.
+    const wait = modelToCome && browseId === null && !giveUpOnModelRef.current
+    if (submitDisabled || wait) {
+      // A block that ends by itself, like a chat still loading or the models
+      // still being read: the send is held and goes the moment it can (the
+      // pending-send effect below), its text left in the editor until then.
       if (
-        holdSubmit &&
+        (holdSubmit || !submitDisabled) &&
         (browseId !== null || textRef.current.trim() || attachments.length > 0)
       ) {
         // Not `textRef`: a restored draft can be spelled otherwise.
-        setPending({
-          text:
-            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-            textRef.current,
+        const text =
+          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+          textRef.current
+        // Pressed again on the same words, it waits no longer for that.
+        const before = pendingSubmitRef.current
+        if (before?.own && before.text === text) return
+        const pending: PendingSubmit = {
+          text,
           own: true,
           behind: heldSendsRef.current.length,
-        })
+          since: Date.now(),
+        }
+        setPending(pending)
+        if (wait) setWaitsForModel(pending)
         onHeld?.()
       }
       return
@@ -1091,6 +1085,7 @@ export function Composer({
     setClearToken((t) => t + 1)
   }, [
     submitDisabled,
+    modelToCome,
     holdSubmit,
     onHeld,
     heldSendsRef,
@@ -1453,6 +1448,35 @@ export function Composer({
       })
     }, composerId)
   }, [externalInput, composerId, heldSendsRef, setPending])
+  // No model came for the Enter that waits: it goes the usual way, which says
+  // so. Not at once after the list has loaded, as the chat takes its model a
+  // moment later; and a list that never loads is not waited for forever.
+  const handleSubmitRef = useRef(handleSubmit)
+  handleSubmitRef.current = handleSubmit
+  useEffect(() => {
+    if (waitsForModel === null || submitDisabled) return
+    if (model) {
+      setWaitsForModel(null)
+      return
+    }
+    const timer = setTimeout(
+      () => {
+        setWaitsForModel(null)
+        if (pendingSubmitRef.current !== waitsForModel) return
+        giveUpOnModelRef.current = true
+        handleSubmitRef.current()
+        giveUpOnModelRef.current = false
+      },
+      catalogLoading
+        ? Math.max(
+            NO_MODEL_AFTER_MS,
+            MODELS_LOAD_WITHIN_MS -
+              (Date.now() - (waitsForModel.since ?? Date.now())),
+          )
+        : NO_MODEL_AFTER_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [waitsForModel, submitDisabled, model, catalogLoading])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
@@ -1464,15 +1488,26 @@ export function Composer({
       onSubmit({ text, attachments: [] })
     }
     // Without a model the person's own goes too: the chat says what is
-    // missing, as for any Enter then.
-    if (pending !== null && (model || pending.own)) {
+    // missing, as for any Enter then. Not the one that waits for the model.
+    if (
+      pending !== null &&
+      (model || (pending.own && pending !== waitsForModel))
+    ) {
       setPending(null)
       handleSubmit()
     }
     for (const text of held) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef, setPending])
+  }, [
+    submitDisabled,
+    model,
+    waitsForModel,
+    onSubmit,
+    handleSubmit,
+    heldSendsRef,
+    setPending,
+  ])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1490,48 +1525,55 @@ export function Composer({
     [attachments],
   )
 
-  // ⌘⇧/ steps the effort to the next level the model offers, wrapping; the
-  // menu's footer names the chord and does the same on click.
+  // ⌘⇧/ steps the effort to the next level the model offers, wrapping. ⌃⇧.
+  // and ⌃⇧, go one level up and down, round at the ends too.
   const selectedOption = modelOptions.find((option) => option.id === model)
   const takesEffort = harnessControls.model && harnessControls.effort
   const permissionModeDecides =
     showPermissionMode && !(agentOptions && requestsRule(agentOptions.view))
-  const cycleEffort = useCallback(() => {
-    if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return
-    const levels = effortOptionsFor(selectedOption).filter(
-      (option) => !option.disabled,
-    )
-    if (levels.length < 2) return
-    const at = levels.findIndex((option) => option.effort === thinkingLevel)
-    const next = levels[(at + 1) % levels.length]
-    if (next) onThinkingLevelChange(next.effort)
-  }, [
-    takesEffort,
-    optionsDisabled,
-    modelLocked,
-    lockedModel,
-    selectedOption,
-    thinkingLevel,
-    onThinkingLevelChange,
-  ])
+  const modelFixed = Boolean(
+    modelLocked || modelSwitching || lockedModel || modelLockedReason,
+  )
+  const changeEffort = useCallback(
+    (step?: 1 | -1) => {
+      if (!takesEffort || optionsDisabled || modelFixed) return
+      const next = step
+        ? steppedEffort(selectedOption, thinkingLevel, step)
+        : nextEffort(selectedOption, thinkingLevel)
+      if (next) onThinkingLevelChange(next)
+    },
+    [
+      takesEffort,
+      optionsDisabled,
+      modelFixed,
+      selectedOption,
+      thinkingLevel,
+      onThinkingLevelChange,
+    ],
+  )
 
   // Listened for on the shell, so the chord works from the editor and from
   // any picker inside the card alike.
-  const cycleEffortRef = useRef(cycleEffort)
-  cycleEffortRef.current = cycleEffort
+  const changeEffortRef = useRef(changeEffort)
+  changeEffortRef.current = changeEffort
   // ⌘⇧E flips Fast on a model that offers it (the Fast row names the chord).
   // True when it did: only then does the chord claim the key.
   const toggleFast = (): boolean => {
-    if (optionsDisabled || modelLocked || lockedModel || !onSpeedChange)
-      return false
-    const next = toggledSpeed(selectedOption, speed)
+    if (optionsDisabled || modelFixed) return false
+    const next = toggledFast(selectedOption, {
+      speed: speed ?? DEFAULT_SPEED,
+      modelOptions: modelOptionChoices,
+    })
     if (!next) return false
-    onSpeedChange(next)
+    const change = 'speed' in next ? onSpeedChange : onModelOptionsChange
+    if (!change) return false
+    if ('speed' in next) onSpeedChange?.(next.speed)
+    else onModelOptionsChange?.(next.modelOptions)
     return true
   }
   const toggleFastRef = useRef(toggleFast)
   toggleFastRef.current = toggleFast
-  // Both chords reach the whole chat pane, not just the editor: pressed with
+  // These chords reach the whole chat pane, not just the editor: pressed with
   // the transcript focused (a click in the message area focuses the pane) they
   // still apply. In a split each pane answers only for itself; a composer
   // outside a workspace pane (an aside) keeps to its own card. The model menu
@@ -1550,9 +1592,18 @@ export function Composer({
         if (toggleFastRef.current()) event.preventDefault()
         return
       }
+      const step = effortStep(event)
+      if (step) {
+        // Another field in the pane keeps its keys; so does a terminal.
+        if (!node.contains(event.target) && isTyping(event.target)) return
+        event.preventDefault()
+        // A held key is one step.
+        if (!event.repeat) changeEffortRef.current(step)
+        return
+      }
       if (!bindingMatchesEvent(CYCLE_EFFORT_BINDING, event)) return
       event.preventDefault()
-      cycleEffortRef.current()
+      changeEffortRef.current()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -1637,6 +1688,35 @@ export function Composer({
         </TooltipContent>
       </Tooltip>
     )
+
+  const renderModelPicker = (layout: 'narrow' | 'wide') => (
+    <ComposerModelPicker
+      layout={layout}
+      capabilities={harnessControls}
+      disabled={optionsDisabled && !modelPaused}
+      pausedReason={modelPaused}
+      selected={model}
+      options={modelOptions}
+      harness={harness}
+      harnesses={harnessChoice}
+      lockedReason={modelLockedReason}
+      switching={modelSwitching}
+      loading={catalogLoading}
+      providers={modelProviders}
+      openRequest={modelPickerOpenRequest}
+      openQuery={modelPickerOpenQuery}
+      locked={!!modelLocked}
+      fixed={lockedModel}
+      onSelect={onModelChange}
+      thinkingLevel={thinkingLevel}
+      onThinkingLevelChange={onThinkingLevelChange}
+      speed={speed}
+      onSpeedChange={onSpeedChange}
+      modelOptions={modelOptionChoices}
+      onModelOptionsChange={onModelOptionsChange}
+      optionsError={modelOptionsError}
+    />
+  )
 
   const editor = (
     <ComposerAttachmentsContext.Provider value={attachmentsContext}>
@@ -1729,13 +1809,6 @@ export function Composer({
               </>
             }
           </div>
-          {/* Who answers sits at the tray's right end, opposite where the
-              message runs; the card's own row keeps only the model. */}
-          {harnessPicker ? (
-            <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
-              {harnessPicker}
-            </div>
-          ) : null}
         </div>
       ) : null}
       <div
@@ -1815,7 +1888,12 @@ export function Composer({
  thumb lands. */}
               <div
                 className="composer-mobile-toolbar flex min-w-0 flex-nowrap items-center gap-2 px-2 pb-2 sm:hidden"
-                onPointerDown={(event) => event.preventDefault()}
+                onPointerDown={(event) => {
+                  // Not for what a popup of these buttons sends up here: its
+                  // search could never be tapped.
+                  if (event.currentTarget.contains(event.target as Node))
+                    event.preventDefault()
+                }}
               >
                 {/* The desktop's outlined +, as big as send beside it. */}
                 <Button
@@ -1827,40 +1905,10 @@ export function Composer({
                 >
                   <Plus className="size-4 shrink-0" aria-hidden />
                 </Button>
-                {showTray ? null : harnessPicker}
                 <ComposerActionsSlot layout="narrow">
                   {agentPicker}
                 </ComposerActionsSlot>
-                {!harnessControls.model ? null : lockedModel ? (
-                  // The narrowest panes shed it like the picker (the
-                  // `composer-mobile-model` rule).
-                  <span className="composer-mobile-model flex min-w-0 shrink">
-                    <LockedModelLabel
-                      label={lockedModel.label}
-                      hint={lockedModel.hint}
-                      className="min-w-0"
-                    />
-                  </span>
-                ) : (
-                  <ModelPicker
-                    value={model}
-                    options={modelOptions}
-                    openRequest={modelPickerOpenRequest}
-                    thinkingLevel={thinkingLevel}
-                    onChange={onModelChange}
-                    onThinkingLevelChange={onThinkingLevelChange}
-                    speed={speed}
-                    onSpeedChange={onSpeedChange}
-                    disabled={optionsDisabled || modelLocked}
-                    loading={catalogLoading}
-                    showRefresh={false}
-                    showReasoningEffort={harnessControls.effort}
-                    providers={modelProviders}
-                    showProviderConfiguration={modelProviders === undefined}
-                    triggerAppearance="subtle"
-                    className="composer-mobile-model min-w-0 shrink"
-                  />
-                )}
+                {renderModelPicker('narrow')}
                 <span aria-hidden className="min-w-2 flex-1" />
                 {composerActions ? (
                   <div className="flex shrink-0 items-center">
@@ -1890,9 +1938,9 @@ export function Composer({
           ) : null}
 
           {/* Desktop toolbar: on the left what the message goes out with —
- attach, then a worker's controls (the judge), the agent, memory and
- permissions, each folding to its icon as the row narrows
- (`.composer-fold`); on the right what answers — the harness and its
+ attach, then a worker's controls (the judge), the agent and memory,
+ each folding to its icon as the row narrows (`.composer-fold`), and
+ permissions, whose word stays; on the right what answers — the harness and its
  model — then a worker's actions (the mic) and send. */}
           <div className="composer-desktop-toolbar hidden min-w-0 items-center gap-1 px-2 pb-2 sm:flex">
             {/* No `min-w-0`: this group keeps the width of its controls, so
@@ -1968,33 +2016,7 @@ export function Composer({
               ) : null}
             </div>
             <div className="flex min-w-0 items-center justify-end gap-1">
-              {showTray ? null : harnessPicker}
-              {!harnessControls.model ? null : lockedModel ? (
-                <LockedModelLabel
-                  label={lockedModel.label}
-                  hint={lockedModel.hint}
-                  className="max-w-[20rem]"
-                />
-              ) : (
-                <ModelPicker
-                  value={model}
-                  options={modelOptions}
-                  openRequest={modelPickerOpenRequest}
-                  thinkingLevel={thinkingLevel}
-                  onChange={onModelChange}
-                  onThinkingLevelChange={onThinkingLevelChange}
-                  speed={speed}
-                  onSpeedChange={onSpeedChange}
-                  disabled={optionsDisabled || modelLocked}
-                  loading={catalogLoading}
-                  showRefresh={false}
-                  showReasoningEffort={harnessControls.effort}
-                  providers={modelProviders}
-                  showProviderConfiguration={modelProviders === undefined}
-                  triggerAppearance="subtle"
-                  className="min-w-0 max-w-[20rem]"
-                />
-              )}
+              {renderModelPicker('wide')}
               <ComposerActionsSlot layout="wide">
                 {composerActions}
               </ComposerActionsSlot>
@@ -2035,6 +2057,13 @@ export function Composer({
         onOpenChange={setMobileSettingsOpen}
         model={model}
         modelOptions={modelOptions}
+        harness={harness}
+        harnessChoice={harnessChoice}
+        modelLockedReason={modelLockedReason}
+        modelPausedReason={modelPaused}
+        modelSwitching={modelSwitching}
+        modelProviders={modelProviders}
+        showReasoningEffort={harnessControls.effort}
         catalogLoading={catalogLoading}
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
@@ -2042,6 +2071,9 @@ export function Composer({
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
+        modelOptionChoices={modelOptionChoices}
+        onModelOptionsChange={onModelOptionsChange}
+        modelOptionsError={modelOptionsError}
         showWorkingDir={showWorkingDir}
         workingDir={workingDir}
         showMemoryBank={showMemoryBank}
@@ -2052,7 +2084,9 @@ export function Composer({
         worktreePicker={worktreePicker}
         disabled={optionsDisabled}
         modelDisabled={
-          modelLocked || lockedModel !== undefined || !harnessControls.model
+          modelLocked ||
+          lockedModel !== undefined ||
+          (!harnessControls.model && !harnessChoice)
         }
         onModelChange={onModelChange}
         onMemoryBankChange={onMemoryBankChange}

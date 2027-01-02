@@ -4,6 +4,7 @@
 //! serde + `JsonSchema` so the SDK publishes request/response schemas.
 
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -492,6 +493,68 @@ pub struct SetModeRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmMoveRequest {
+    pub session_id: String,
+    /// The chat's title at confirmation.
+    pub title: String,
+    /// The chat's creation time in epoch milliseconds.
+    pub created_at: i64,
+    /// The id of the harness the chat runs in.
+    pub from: String,
+    /// The id of the harness the chat goes to.
+    pub to: String,
+    /// The id in needs_yes.
+    pub question_id: String,
+    /// The sentence in needs_yes that the person read.
+    pub sentence: String,
+    pub mode: PermissionMode,
+    /// Expiry in epoch milliseconds, at most 24 hours from now.
+    pub until: i64,
+    #[serde(default, rename = "_caller_worker_id")]
+    #[schemars(skip)]
+    pub _engine: IgnoredAny,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ConfirmMoveResponse {
+    /// Epoch milliseconds.
+    pub confirmed_at: i64,
+    /// Expiry in epoch milliseconds.
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmedMoveRequest {
+    pub session_id: String,
+    /// The id of the harness the chat goes to.
+    pub to: String,
+    /// Take the confirmation once, just before release.
+    #[serde(default)]
+    pub end: bool,
+    #[serde(default, rename = "_caller_worker_id")]
+    #[schemars(skip)]
+    pub _engine: IgnoredAny,
+}
+
+#[derive(Debug, Clone, Default, Serialize, JsonSchema)]
+pub struct ConfirmedMoveResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PermissionMode>,
+    /// Epoch milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<i64>,
+    /// Expiry in epoch milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AlwaysAllowMutationRequest {
     pub session_id: String,
     /// Namespace the entry covers; absent = the implicit namespace.
@@ -584,6 +647,11 @@ pub struct GetSettingsResponse {
     pub settings: ApprovalSettings,
     /// Whether a per-session record exists.
     pub source: SettingsSource,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ClearGrantsRequest {
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

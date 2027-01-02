@@ -26,6 +26,8 @@ pub struct Chat {
     /// As its title: None until [`told`].
     pub folder: Option<String>,
     pub working: bool,
+    /// Claude Code checks the gate at each question in a chat it took over.
+    pub handed_to_claude: bool,
     /// Why nobody writes to it, nor it to others.
     pub closed: Option<&'static str>,
     pub(super) stored: Stored,
@@ -103,6 +105,9 @@ impl Chat {
                 .map(str::to_string),
             folder: None,
             working: summary.status.as_deref() == Some("working"),
+            handed_to_claude: metadata.is_some_and(|metadata| {
+                crate::handover::came_to(metadata, crate::skip_permissions::HARNESS)
+            }),
             closed,
             stored: Stored {
                 title: summary.title.clone(),
@@ -184,23 +189,7 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat, unread: bool) -> Opti
         if !deps.hooks.approval_gate_bound() {
             return Some(true);
         }
-        let call = deps.iii.call(iii_sdk::protocol::CallRequest {
-            function_id: "approval::get-settings".into(),
-            payload: serde_json::json!({ "session_id": id }),
-            action: None,
-            timeout_ms: Some(APPROVAL_SETTINGS_TIMEOUT_MS),
-        });
-        return match call.await {
-            Ok(answer) => Some(
-                answer["settings"]["mode"]
-                    .as_str()
-                    .map_or(unread, |mode| mode == "full"),
-            ),
-            Err(error) => {
-                tracing::warn!(session_id = id, %error, "could not read whether a chat asks before it runs");
-                Some(unread)
-            }
-        };
+        return Some(on_full(deps, id, unread).await);
     }
     if chat.harness != crate::skip_permissions::HARNESS {
         return None;
@@ -213,7 +202,23 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat, unread: bool) -> Opti
             return Some(unread);
         }
     };
-    if let Some(skip) = running.and_then(|r| r.skip_permissions) {
+    let skip = running.and_then(|r| r.skip_permissions);
+    if chat.handed_to_claude {
+        // The project can require prompts on Full. The global switch has no
+        // say here, and a change of mode counts during a running turn too.
+        let setting = match skip {
+            Some(setting) => setting,
+            None => crate::skip_permissions::beside_the_mode(deps, id, None).await,
+        };
+        if setting.source == SkipPermissionsSource::Unresolved {
+            return Some(unread);
+        }
+        if setting.source == SkipPermissionsSource::Project && !setting.on {
+            return Some(false);
+        }
+        return Some(on_full(deps, id, unread).await);
+    }
+    if let Some(skip) = skip {
         return Some(skip.on);
     }
     let next = crate::skip_permissions::resolve(deps, id, None).await;
@@ -222,6 +227,26 @@ pub async fn runs_without_asking(deps: &Deps, chat: &Chat, unread: bool) -> Opti
         SkipPermissionsSource::Unresolved => unread,
         _ => next.on,
     })
+}
+
+async fn on_full(deps: &Deps, id: &str, unread: bool) -> bool {
+    let call = deps.iii.call(iii_sdk::protocol::CallRequest {
+        function_id: "approval::get-settings".into(),
+        payload: serde_json::json!({ "session_id": id }),
+        action: None,
+        timeout_ms: Some(APPROVAL_SETTINGS_TIMEOUT_MS),
+    });
+    match call.await {
+        Ok(answer) => match answer["settings"]["mode"].as_str() {
+            Some("full") => true,
+            Some("auto" | "manual") => false,
+            _ => unread,
+        },
+        Err(error) => {
+            tracing::warn!(session_id = id, %error, "could not read whether a chat asks before it runs");
+            unread
+        }
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +267,7 @@ mod tests {
             project: Some("prj".into()),
             folder: None,
             working: false,
+            handed_to_claude: false,
             closed: None,
             stored: Stored::default(),
         };
@@ -267,6 +293,19 @@ mod tests {
         assert_eq!(asked().await, None);
         stack.data.lock().unwrap().fail_scope = Some(crate::functions::ext_turn::SCOPE);
         assert_eq!(asked().await, Some(Ask::RunsWithoutAsking));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handed_over_claude_chat_uses_its_current_mode_for_peer_messages() {
+        let stack = Stack::new().await;
+        let summary = json!({"session_id":"s1", "harness":"claude-code",
+            "metadata":{"earlier_harnesses":[{"harness":"iii","to":"claude-code","until":1}]}});
+        let chat = Chat::of(&serde_json::from_value(summary).unwrap());
+        for (mode, free) in [("full", true), ("manual", false), ("auto", false)] {
+            stack.data.lock().unwrap().approvals = json!({"mode": mode});
+            let actual = runs_without_asking(&stack.deps, &chat, !free).await;
+            assert_eq!(actual, Some(free), "{mode}");
+        }
     }
 
     fn chat(metadata: serde_json::Value) -> Chat {

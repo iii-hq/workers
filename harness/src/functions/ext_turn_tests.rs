@@ -6,8 +6,11 @@ use crate::functions::send::handle;
 use crate::functions::status::StatusRequest;
 use crate::functions::stop::StopRequest;
 use futures_util::{SinkExt, StreamExt};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
+
+/// What happens in the harness meanwhile.
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 pub(crate) struct Data {
@@ -65,12 +68,70 @@ pub(crate) struct Data {
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
     pub(crate) release: Value,
     pub(crate) fail_release: bool,
+    /// What `*::harness::options::get` answers; unset, an agent that asks for
+    /// no more than the chat's mode says; `"down"`, it fails.
+    pub(crate) options_view: Value,
+    /// What [`Self::approvals`] is once `*::harness::release` was called: the
+    /// person changed it meanwhile. Unset, it stays.
+    pub(crate) approvals_after_release: Value,
+    /// `approval::set-mode` answers an error.
+    pub(crate) fail_set_mode: bool,
+    /// What `approval::get-settings` answers as `settings`: unset, there is no
+    /// gate; `"down"`, it fails.
+    pub(crate) approvals: Value,
+    /// A confirmation held by the gate, scoped to the chat and target.
+    pub(crate) move_answer: Value,
+    /// What the gate holds when the harness takes the answer.
+    pub(crate) at_take: Option<Value>,
+    /// What it answers before that, one after the other: the person changed
+    /// [`Self::approvals`] meanwhile.
+    pub(crate) earlier_approvals: VecDeque<Value>,
+    /// The approval gate's configured `rules`; unset, there is no gate;
+    /// `"down"`, nobody answers.
+    pub(crate) gate_rules: Value,
+    /// The gate is not running; its configuration entry is there.
+    pub(crate) gate_stopped: bool,
+    /// The rows `session::list` answers for a `metadata.side_chat_of` filter.
+    pub(crate) side_chats: Vec<Value>,
+    /// The body of the directory's `default` system prompt; unset, it has none.
+    pub(crate) stored_prompt: Option<&'static str>,
+    /// What happens in the harness while the call named here is on its way.
+    pub(crate) during: Option<(&'static str, Meanwhile)>,
+    /// Removing iii's record of a chat's last turn answers an error.
+    pub(crate) fail_turn_delete: bool,
+    /// The row `router::models::get` answers; unset, there is no router.
+    pub(crate) router_model: Value,
+    /// What `approval::list-pending` answers as `pending`; unset, there is no
+    /// gate.
+    pub(crate) held_calls: Value,
+    /// `approval::clear-grants` answers an error.
+    pub(crate) fail_clear_grants: bool,
+    /// `approval::clear-grants` ends them and answers an error.
+    pub(crate) lose_clear_grants_answer: bool,
+    /// A read or a removal of the chat's folder grants answers an error.
+    pub(crate) fail_folder_reads: bool,
+    pub(crate) fail_folder_purge: bool,
+    /// The folder `shell::fs::stat` does not find; it finds every other one.
+    pub(crate) missing_folder: Option<String>,
+    /// The harness dies at the first call this names: it gets no answer.
+    pub(crate) dies_at: Option<Death>,
+    pub(crate) died: bool,
+    /// Nobody registers `*::harness::release` any more.
+    pub(crate) release_gone: bool,
     pub(crate) fail_set_harness: bool,
+    /// `session::set-harness` stores the harness and answers an error.
+    pub(crate) lose_set_harness_answer: bool,
+    /// `session::set-harness` answers an error, and no session is read any
+    /// more.
+    pub(crate) lose_session_at_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `approval::get-settings` answers, by session id: unset, it is not registered; `"down"`, it
+    /// fails; `"hang"`, no answer at all.
+    pub(crate) gate: Value,
     /// What `provider::openai-codex::accounts::list` answers: unset, it is
     /// not registered; `"down"`, it fails.
     pub(crate) codex_owner: Value,
@@ -97,16 +158,43 @@ pub(crate) struct Data {
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
     /// The connected workers `engine::workers::info` knows, by name: the
-    /// connection's id and the functions it registered.
+    /// connection's id and the functions it registered. Empty, it knows any.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
     /// What `secrets` keeps, and whether it fails to cut it.
     pub(crate) private: Option<&'static str>,
     pub(crate) fail_scrub: bool,
 }
 
+pub(crate) struct Death {
+    pub(crate) at: fn(&str, &Value) -> bool,
+    /// The call still did its work.
+    pub(crate) after: bool,
+}
+
+const FOLDER_GRANTS: &str = crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE;
+/// What the mock engine's `rpc` answers for a function nobody registers.
+const NOT_FOUND: &str = "__not_found__";
+/// What the mock engine's `rpc` answers for a path that is not there.
+const NO_PATH: &str = "__no_path__";
+/// What the mock engine's `rpc` answers for a configuration nobody stored.
+const NO_ENTRY: &str = "__no_entry__";
 /// What the mock engine's `rpc` answers to leave a call without a reply.
 pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
+    /// [`Self::rpc`], unless the harness dies at this call ([`Death`]).
+    fn answer(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
+        if let Some((_, happens)) = self.during.take_if(|(call, _)| *call == function) {
+            happens();
+        }
+        let Some(death) = self.dies_at.take_if(|death| (death.at)(function, p)) else {
+            return self.rpc(function, p, action);
+        };
+        self.died = true;
+        if death.after {
+            let _ = self.rpc(function, p, action);
+        }
+        Err(NO_REPLY.into())
+    }
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -136,13 +224,27 @@ impl Data {
             {
                 Ok(self.describe[f.strip_suffix("::harness::describe").unwrap()].clone())
             }
+            f if f.ends_with("::harness::release") && self.release_gone => Err(NOT_FOUND.into()),
             f if f.ends_with("::harness::release") && self.fail_release => {
                 Err("release crashed".into())
             }
-            f if f.ends_with("::harness::release") => Ok(if self.release.is_null() {
-                json!({"status":"released"})
+            f if f.ends_with("::harness::release") => {
+                if !self.approvals_after_release.is_null() {
+                    self.approvals = self.approvals_after_release.take();
+                }
+                Ok(if self.release.is_null() {
+                    json!({"status":"released"})
+                } else {
+                    self.release.clone()
+                })
+            }
+            f if f.ends_with("::harness::options::get") && self.options_view == "down" => {
+                Err("no answer in time".into())
+            }
+            f if f.ends_with("::harness::options::get") => Ok(if self.options_view.is_null() {
+                json!({"asks": false, "auto_allow": true, "auto_allow_level": "chat"})
             } else {
-                self.release.clone()
+                self.options_view.clone()
             }),
             "router::provider::list" if self.discovery.is_some() => Ok(json!({ "providers": [
                 { "id": "openai", "discovery": { "outcome": self.discovery } } ] })),
@@ -151,8 +253,21 @@ impl Data {
                 "context_window": 1, "max_output_tokens": 1 } })),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
+                self.fail_session_get |= self.lose_session_at_set_harness;
                 self.harness = p["harness"].clone();
+                if let Some(metadata) = self.metadata.as_object_mut() {
+                    for key in p["unset"].as_array().into_iter().flatten() {
+                        metadata.remove(key.as_str().unwrap_or_default());
+                    }
+                    metadata.extend(p["set"].as_object().cloned().unwrap_or_default());
+                }
+                if self.lose_set_harness_answer || self.lose_session_at_set_harness {
+                    return Err("invocation timed out".into());
+                }
                 Ok(json!({"meta":{"session_id":session}}))
+            }
+            "session::list" if p["metadata"]["side_chat_of"].is_string() => {
+                Ok(json!({"sessions": self.side_chats}))
             }
             "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
                 "sessions": self
@@ -163,7 +278,7 @@ impl Data {
             })),
             "acp-two::harness::describe" => Ok(
                 json!({"id":"acp-two","name":"Two","worker":"two","state":"ready",
-                "capabilities":{"switch_from":true,"switch_to":true}}),
+                "capabilities":{"switch_from":true,"switch_to":true},"follows_chat_mode":true}),
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
@@ -173,6 +288,15 @@ impl Data {
             "state::list" | "harness::state::list"
                 if self.fail_scope == Some(scope) && scope == crate::limit_wait::SCOPE =>
             {
+                Err("state unavailable".into())
+            }
+            "state::get" if self.fail_folder_reads && scope == FOLDER_GRANTS => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_turn_delete && scope == crate::state::TURN_SCOPE => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_folder_purge && scope == FOLDER_GRANTS => {
                 Err("state unavailable".into())
             }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
@@ -238,6 +362,9 @@ impl Data {
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
             "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.sessions.get(session).is_some_and(Value::is_null) => {
+                Ok(Value::Null)
+            }
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))
             }
@@ -321,6 +448,13 @@ impl Data {
                 }
                 Ok(json!({ "messages": path }))
             }
+            "session::messages-tail" => {
+                let last = self
+                    .messages
+                    .get(session)
+                    .and_then(|entries| entries.last());
+                Ok(json!({"messages": last.into_iter().collect::<Vec<_>>(), "has_more": false}))
+            }
             "session::get-message" if self.fail_messages => Err("store unavailable".into()),
             "session::get-message" => Ok(self
                 .messages
@@ -342,22 +476,142 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
+            "approval::get-settings" if !self.earlier_approvals.is_empty() => {
+                Ok(json!({"settings": self.earlier_approvals.pop_front(), "source": "stored"}))
+            }
+            "approval::get-settings" if self.gate == "hang" => Err(NO_REPLY.into()),
+            // Its own read of the state worker finds nothing.
+            "approval::get-settings" if self.gate == "down" => {
+                Err("function_not_found: state::get".into())
+            }
+            "approval::get-settings" if !self.gate.is_null() => Ok(match &self.gate[session] {
+                Value::Null => json!({"source":"defaults","settings":{
+                    "mode": "manual", "mode_set_at": 0}}),
+                settings => json!({"source":"stored","settings":settings}),
+            }),
+            // A gate a test gives only rules has a chat on Full.
+            "approval::get-settings"
+                if self.approvals.is_null() && self.gate_rules.is_array() && !self.gate_stopped =>
+            {
+                Ok(
+                    json!({"settings": {"mode": "full", "always_allow": [], "approved_always": []},
+                    "source": "defaults"}),
+                )
+            }
+            "approval::get-settings" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::get-settings" if self.approvals == "down" => Err("gate timed out".into()),
+            "approval::get-settings" => Ok(json!({"settings": self.approvals, "source": "stored"})),
+            "approval-gate::configuration-id" | "configuration::get"
+                if self.gate_rules == "down" =>
+            {
+                Err("no answer in time".into())
+            }
+            "approval-gate::configuration-id" if self.gate_rules.is_null() || self.gate_stopped => {
+                Err(NOT_FOUND.into())
+            }
+            "approval-gate::configuration-id" => Ok(json!({"id": "gate-1"})),
+            "configuration::get" if self.gate_rules.is_null() => Err(NO_ENTRY.into()),
+            "configuration::get"
+                if p["id"]
+                    == if self.gate_stopped {
+                        "approval-gate"
+                    } else {
+                        "gate-1"
+                    } =>
+            {
+                Ok(json!({"id": "gate-1", "value": {"rules": self.gate_rules}}))
+            }
+            "shell::fs::stat" if p["path"].as_str() == self.missing_folder.as_deref() => {
+                Err(NO_PATH.into())
+            }
+            "shell::fs::stat" => Ok(json!({"name": "work", "is_dir": true})),
+            "router::models::get" if !self.router_model.is_null() => {
+                Ok(json!({"model": self.router_model}))
+            }
+            "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
+            "approval::list-pending" => Ok(json!({"pending": self.held_calls})),
+            "approval::confirmed-move" => {
+                let end = p["end"] == true;
+                if end && let Some(answer) = self.at_take.take() {
+                    self.move_answer = answer;
+                }
+                match self.move_answer.as_str() {
+                    Some("missing") => return Err(NOT_FOUND.into()),
+                    Some("hang") => return Err(NO_REPLY.into()),
+                    Some("invalid") => return Ok(json!({"question_id": "q"})),
+                    _ => {}
+                }
+                if self.move_answer["session_id"] != p["session_id"]
+                    || self.move_answer["to"] != p["to"]
+                {
+                    return Ok(json!({}));
+                }
+                let answer = self.move_answer["answer"].clone();
+                if end {
+                    self.move_answer = Value::Null;
+                }
+                Ok(answer)
+            }
+            "approval::set-mode" if self.fail_set_mode => Err("gate stopped".into()),
+            "approval::set-mode" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::set-mode" => {
+                self.move_answer = Value::Null;
+                self.approvals["mode"] = p["mode"].clone();
+                Ok(json!({"settings": self.approvals}))
+            }
+            "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
+            "approval::clear-grants" => {
+                self.move_answer = Value::Null;
+                self.approvals["always_allow"] = json!([]);
+                self.approvals["approved_always"] = json!([]);
+                if self.lose_clear_grants_answer {
+                    return Err("invocation timed out".into());
+                }
+                Ok(json!({"settings": self.approvals}))
+            }
+            "session::update-message" if self.fail_append => Err("store unavailable".into()),
+            "session::update-message" => {
+                let entries = self.messages.entry(session.into()).or_default();
+                let entry = entries
+                    .iter_mut()
+                    .find(|e| e["entry_id"] == p["entry_id"] && e["message"].is_object())
+                    .ok_or("no such message")?;
+                entry["message"]["content"] = p["content"].clone();
+                entry["message"]["details"] = p["details"].clone();
+                Ok(json!({"updated":true,"revision":1}))
+            }
             "acp-fake::harness::describe" => Ok(
                 json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
-                "capabilities":{"switch_from":true,"switch_to":true}}),
+                "capabilities":{"switch_from":true,"switch_to":true},"follows_chat_mode":true}),
             ),
             "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            // A test that lists no workers has each by its name, with the turns
+            // of its one harness.
             "engine::workers::info" => {
                 let name = p["name"].as_str().unwrap_or_default();
-                let (id, functions) = self.workers.get(name).ok_or("not_found")?;
+                let (id, functions) = if self.workers.is_empty() {
+                    let turn = format!("acp-{name}::harness::turn");
+                    (format!("conn-{name}"), vec![turn])
+                } else {
+                    self.workers.get(name).cloned().ok_or("not_found")?
+                };
                 Ok(json!({
                     "worker": {"id": id, "name": name},
                     "functions": functions.iter().map(|f| json!({"function_id": f})).collect::<Vec<_>>()
                 }))
+            }
+            "engine::functions::list" if self.stored_prompt.is_some() => Ok(json!({
+                "functions": [{"function_id": "directory::system-prompts::get"}]
+            })),
+            "directory::system-prompts::list" if self.stored_prompt.is_some() => {
+                Ok(json!({"prompts": [{"name": "default"}]}))
+            }
+            "directory::system-prompts::get" if self.stored_prompt.is_some() => {
+                Ok(json!({"name": "default", "body": self.stored_prompt}))
             }
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
@@ -427,35 +681,42 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
-pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
+pub(crate) const SWITCH_REGISTRY: [&str; 11] = [
     "acp-fake::harness::describe",
     "acp-fake::harness::turn",
     "acp-fake::harness::cancel",
     "acp-fake::harness::release",
+    "acp-fake::harness::options::get",
     "acp-two::harness::describe",
     "acp-two::harness::turn",
     "acp-two::harness::cancel",
     "acp-two::harness::release",
+    "acp-two::harness::options::get",
     "session::set-harness",
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
-        Self::observed(false).await
+        Self::observed(json!([])).await
     }
-    /// A stack whose engine runs approval-gate: `approval::gate` observes
-    /// the pre-call hook (nothing invokes it here).
-    pub(crate) async fn with_approval_gate() -> Self {
-        let stack = Self::observed(true).await;
+    /// A stack with these observers of the pre-call hook.
+    pub(crate) async fn with_hooks(observers: Value) -> Self {
+        let stack = Self::observed(observers).await;
+        let point = crate::hooks::HookPoint::PreCall;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !stack.deps.hooks.approval_gate_bound() {
+            while stack.deps.hooks.bindings(point).is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("the approval gate observes the pre-call hook");
+        .expect("the hooks observe the pre-call hook");
         stack
     }
-    async fn observed(approval_gate: bool) -> Self {
+    /// A stack whose engine runs approval-gate: `approval::gate` observes
+    /// the pre-call hook (nothing invokes it here).
+    pub(crate) async fn with_approval_gate() -> Self {
+        Self::with_hooks(json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])).await
+    }
+    async fn observed(hooks: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -481,31 +742,43 @@ impl Stack {
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
                         || request["id"] == crate::limit_wait::ON_CHANGED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
-                    let gate = approval_gate
-                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
+                    let hooked = request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
-                    } else if gate {
-                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
+                    } else if hooked {
+                        hooks.clone()
                     } else {
                         json!([])
                     };
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":!settled,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
-                    let result =
-                        shared
-                            .lock()
-                            .unwrap()
-                            .rpc(function, &request["data"], &request["action"]);
+                    let result = shared.lock().unwrap().answer(
+                        function,
+                        &request["data"],
+                        &request["action"],
+                    );
                     if matches!(&result, Err(error) if error == NO_REPLY) {
                         continue;
                     }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
+                        Err(error) if error == NOT_FOUND => {
+                            reply["error"] = json!({"code":"function_not_found","message":format!("Function {function} not found")})
+                        }
+                        Err(error) if error == NO_PATH => {
+                            reply["error"] =
+                                json!({"code":"S211","message":"not found or not accessible"})
+                        }
+                        Err(error) if error == NO_ENTRY => {
+                            reply["error"] = json!({"code":"NOT_FOUND","message":"no such entry"})
+                        }
                         Err(error) => {
                             let code = match error.as_str() {
+                                text if text.starts_with("function_not_found: ") => {
+                                    "function_not_found"
+                                }
                                 "no agent here" => "function_not_found",
                                 "not_found" | "channel_send_failed" | "invocation_stopped" => {
                                     error.as_str()
@@ -578,6 +851,16 @@ impl Stack {
     }
     pub(crate) async fn with_switch_workers(self) -> Self {
         self.with_registry(&SWITCH_REGISTRY).await
+    }
+    pub(crate) fn confirm_move(&self, to: &str, question: &Value) {
+        let now = crate::types::message::AgentMessage::now_ms();
+        let until = now + question["valid_for_ms"].as_i64().unwrap();
+        self.data.lock().unwrap().move_answer = json!({
+            "session_id": "s1", "to": to, "answer": {
+                "question_id": question["id"], "sentence": question["sentence"],
+                "mode": question["mode"], "confirmed_at": now, "until": until
+            }
+        });
     }
     pub(crate) fn calls(&self, function: &str) -> Vec<Value> {
         self.data
@@ -1087,6 +1370,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             true,
             None,
             None,
+            None,
         )
     };
 
@@ -1150,6 +1434,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        ran_model: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1217,6 +1502,7 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
         refused: false,
     };
     let _guard = stack.deps.locks.guard("s1").await;
@@ -1295,6 +1581,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        ran_model: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -2130,6 +2417,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        ran_model: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -2623,6 +2911,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
         refused: false,
     };
     assert_eq!(
@@ -3273,11 +3562,16 @@ fn handoff_path() -> Vec<Value> {
         json!({"entry_id": "e3", "message": {"role": "user", "content": [{"type": "text", "text": "Go."}], "timestamp": 0}}),
     ]
 }
-fn handoff_req(before: &str) -> crate::handoff::HandoffRequest {
-    crate::handoff::HandoffRequest {
+async fn handoff_render(
+    stack: &Stack,
+    before: &str,
+) -> Result<Option<crate::handoff::Handoff>, HarnessError> {
+    let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
-        before_entry_id: before.into(),
-    }
+        before_entry_id: Some(before.into()),
+    };
+    let nobody = crate::ask_store::RelayCaller::default();
+    crate::handoff::render(&stack.deps, req, &nobody).await
 }
 
 // Prevents: the card answer missing from the context, or the read pulling image bytes.
@@ -3293,20 +3587,12 @@ async fn handoff_render_reads_the_path_and_the_card_answers() {
             "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered", "outcome": "answered",
             "answer_text": "Fix: Patch"}));
     }
-    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
-        .await
-        .unwrap()
-        .unwrap();
+    let rendered = handoff_render(&stack, "e3").await.unwrap().unwrap();
     assert!(rendered.text.contains("[person] e1\nFix it.\n\n[card acp-fake] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch"), "{}", rendered.text);
     assert_eq!(rendered.omitted, None);
     let read = &stack.calls("session::messages")[0];
     assert_eq!(read["include_image_data"], false);
-    assert_eq!(
-        crate::handoff::render(&stack.deps, handoff_req("e1"))
-            .await
-            .unwrap(),
-        None
-    );
+    assert_eq!(handoff_render(&stack, "e1").await.unwrap(), None);
 }
 
 // Prevents: a context lost because the ask store is down, or one silently
@@ -3319,10 +3605,7 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
         data.messages.insert("s1".into(), handoff_path());
         data.fail_ask_list = true;
     }
-    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
-        .await
-        .unwrap()
-        .unwrap();
+    let rendered = handoff_render(&stack, "e3").await.unwrap().unwrap();
     assert!(
         rendered
             .text
@@ -3331,11 +3614,7 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
         rendered.text
     );
     stack.data.lock().unwrap().fail_messages = true;
-    assert!(
-        crate::handoff::render(&stack.deps, handoff_req("e3"))
-            .await
-            .is_err()
-    );
+    assert!(handoff_render(&stack, "e3").await.is_err());
 }
 
 // ── Claude Code accounts and retry in a foreign harness (H22, H23) ──
@@ -4603,7 +4882,7 @@ async fn claude_code_harness(global: bool) -> (Stack, tempfile::TempDir) {
 }
 
 /// A project whose `skip_permissions` is `{mode}`; its id.
-async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
+pub(crate) async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
     let path = stack.deps.cfg().await.projects_file_path.clone();
     stack
         .deps
@@ -4707,6 +4986,7 @@ async fn only_the_verbose_status_shows_skip_permissions() {
         Some(crate::skip_permissions::TurnSkipPermissions {
             on: true,
             source: crate::skip_permissions::SkipPermissionsSource::Global,
+            mode: None,
         })
     );
 }
@@ -4801,6 +5081,7 @@ async fn a_sub_agent_follows_its_parent_s_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: false,
             source: crate::skip_permissions::SkipPermissionsSource::Global,
+            mode: None,
         }
     );
 }
@@ -4893,6 +5174,7 @@ async fn a_side_chat_follows_its_conversation_s_current_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: true,
             source: crate::skip_permissions::SkipPermissionsSource::Project,
+            mode: None,
         }
     );
 }
@@ -4942,6 +5224,7 @@ async fn a_sub_agent_chain_follows_its_root_s_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: false,
             source: crate::skip_permissions::SkipPermissionsSource::Project,
+            mode: None,
         }
     );
     // A loop in the parents (r1 → a1 → r1) asks instead of hanging.
@@ -5068,6 +5351,186 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
         turn["skip_permissions"],
         json!({ "on": true, "source": "project" })
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handed_over_chat_needs_a_worker_that_follows_its_mode() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let check = async || {
+        crate::handover::owes_mode(&stack.deps, "s1", "claude-code")
+            .await
+            .unwrap()
+    };
+    assert_eq!(check().await, OwesMode::No);
+    stack.data.lock().unwrap().metadata = json!({"earlier_harnesses": [
+        {"harness": "iii", "until": 7, "to": "claude-code"}]});
+    assert_eq!(check().await, OwesMode::NotFollowed);
+    let mut description = stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .remove("claude-code")
+        .unwrap();
+    assert_eq!(check().await, OwesMode::NoAnswer);
+    description["follows_chat_mode"] = json!(true);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .insert("claude-code".into(), description);
+    assert_eq!(check().await, OwesMode::Since(7));
+    let asked = stack.calls("claude-code::harness::describe");
+    assert!(asked.iter().all(|call| call["follow_chat_mode"] == true));
+}
+
+/// [`claude_code_harness`] beside an approval-gate that answers `gate`.
+async fn with_gate(global: bool, gate: Value) -> (Stack, tempfile::TempDir) {
+    let (stack, dir) = claude_code_harness(global).await;
+    let stack = stack
+        .with_registry(&[
+            "claude-code::harness::describe",
+            "claude-code::harness::turn",
+            "approval::get-settings",
+        ])
+        .await;
+    stack.data.lock().unwrap().gate = gate;
+    (stack, dir)
+}
+
+// Prevents: the mode a person picked in the chat losing to its project or the
+// global switch: Manual or Auto with nothing asked, or Full with prompts. And
+// a chat where nobody picked one (an "always allow" wrote its record), or
+// confirmed Full, that no longer follows the switch: Full may be the
+// deployment's default that a console wrote into the chat it opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mode_picked_in_the_chat_decides_before_its_project_and_the_switch() {
+    for (picked, expected) in [
+        ("full", json!({ "on": true, "source": "chat" })),
+        (
+            "manual",
+            json!({ "on": false, "source": "chat", "mode": "manual" }),
+        ),
+        (
+            "auto",
+            json!({ "on": false, "source": "chat", "mode": "auto" }),
+        ),
+    ] {
+        for (global, project) in [(false, "off"), (true, "on")] {
+            let own = json!({ "mode": picked, "mode_set_at": 7, "full_confirmed_at": 7 });
+            let gate = json!({ "s1": own });
+            let (stack, _dir) = with_gate(global, gate).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["skip_permissions"], expected, "{picked}, {project}");
+            assert_eq!(
+                verbose_status(&stack).await["skip_permissions"],
+                expected,
+                "{picked}, {project}"
+            );
+        }
+    }
+    for gate in [
+        json!({}),
+        json!({ "s1": { "mode": "manual", "mode_set_at": 0 } }),
+        json!({ "s1": { "mode": "full", "mode_set_at": 7 } }),
+    ] {
+        for (global, project, expected) in [
+            (true, "off", json!({ "on": false, "source": "project" })),
+            (false, "on", json!({ "on": true, "source": "project" })),
+            (true, "inherit", json!({ "on": true, "source": "global" })),
+            (false, "inherit", json!({ "on": false, "source": "global" })),
+        ] {
+            let (stack, _dir) = with_gate(global, gate.clone()).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["skip_permissions"], expected, "{gate}, {project}");
+        }
+    }
+}
+
+// Prevents: prompts skipped by the switch in a chat somebody set to Manual,
+// because the gate that knows it failed (also over a function of another
+// worker that it did not find) or was late (D10); and a turn that waits for
+// it for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_fails_or_is_late_asks() {
+    for gate in ["down", "hang"] {
+        let (stack, _dir) = with_gate(true, json!(gate)).await;
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(
+            turn["skip_permissions"],
+            json!({ "on": false, "source": "unresolved" }),
+            "{gate}"
+        );
+        assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+    }
+}
+
+// Prevents: a project set to Ask that no longer asks in a chat on Full that was
+// handed over, as the picked mode took its place in the turn; and a gate that
+// fails for a moment taken for a project that asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_was_handed_over_is_told_what_its_project_says() {
+    let picked =
+        |mode: &str| json!({ "s1": { "mode": mode, "mode_set_at": 7, "full_confirmed_at": 7 } });
+    for gate in [
+        picked("full"),
+        picked("auto"),
+        picked("manual"),
+        json!("down"),
+    ] {
+        for (project, expected) in [
+            ("off", json!({ "on": false, "source": "project" })),
+            ("on", json!({ "on": true, "source": "project" })),
+            ("inherit", json!({ "on": false, "source": "global" })),
+        ] {
+            let (stack, _dir) = with_gate(false, gate.clone()).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            {
+                let mut data = stack.data.lock().unwrap();
+                let described = data.describe.get_mut("claude-code").unwrap();
+                described["follows_chat_mode"] = json!(true);
+                data.metadata = json!({ "project_id": id, "earlier_harnesses": [
+                    { "harness": "iii", "until": 5, "to": "claude-code" }] });
+            }
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["follow_chat_mode"], true, "{gate}, {project}");
+            assert_eq!(turn["handed_over_at"], 5);
+            assert_eq!(turn["skip_permissions"], expected, "{gate}, {project}");
+        }
+    }
+}
+
+// Prevents: a sub-agent or a side chat without prompts because somebody
+// picked Full in the chat it came from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_and_a_side_chat_do_not_take_over_full() {
+    for link in ["parent_session_id", "side_chat_of"] {
+        let full = json!({ "mode": "full", "mode_set_at": 7, "full_confirmed_at": 7 });
+        let gate = json!({ "p1": full });
+        let (stack, _dir) = with_gate(false, gate).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.sessions.insert(
+                "s1".into(),
+                json!({"session_id":"s1","harness":"claude-code","metadata":{link:"p1"}}),
+            );
+            data.sessions
+                .insert("p1".into(), json!({"session_id":"p1","metadata":{}}));
+        }
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(
+            turn["skip_permissions"],
+            json!({ "on": false, "source": "global" }),
+            "{link}"
+        );
+        let asked = stack.calls("approval::get-settings");
+        assert!(asked.iter().all(|call| call["session_id"] == "s1"));
+    }
 }
 
 /// Whether `harness::metrics` reports the tree of `root` complete. It never
@@ -5313,3 +5776,72 @@ mod steer;
 
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
+
+/// Prevents: a conversation that refuses its next message after going back to a
+/// harness that can't read how its last turn was started, and the mode picked in
+/// the chat getting lost on the way through the record.
+#[test]
+fn an_older_harness_reads_a_turn_whose_mode_was_picked() {
+    use crate::skip_permissions::{AskMode, SkipPermissionsSource, TurnSkipPermissions};
+
+    /// The field as the harness read it before a chat's own mode counted.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum SourceBefore {
+        Project,
+        Global,
+        Unresolved,
+    }
+    #[derive(serde::Deserialize)]
+    struct Before {
+        on: bool,
+        source: SourceBefore,
+    }
+
+    let setting = |on, source, mode| TurnSkipPermissions { on, source, mode };
+    for (setting, kept) in [
+        (
+            setting(true, SkipPermissionsSource::Chat, None),
+            json!({ "on": true, "source": "unresolved", "picked_in_chat": true }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Chat, Some(AskMode::Auto)),
+            json!({ "on": false, "source": "unresolved", "mode": "auto", "picked_in_chat": true }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Unresolved, None),
+            json!({ "on": false, "source": "unresolved" }),
+        ),
+        (
+            setting(true, SkipPermissionsSource::Project, None),
+            json!({ "on": true, "source": "project" }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Global, None),
+            json!({ "on": false, "source": "global" }),
+        ),
+    ] {
+        let record = ExtTurnRecord {
+            skip_permissions: Some(setting),
+            ..running("t")
+        };
+        let row = serde_json::to_value(&record).unwrap();
+        assert_eq!(row["skip_permissions"], kept);
+        let before: Before = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(before.on, setting.on);
+        assert!(matches!(
+            (before.source, kept["source"].as_str().unwrap()),
+            (SourceBefore::Project, "project")
+                | (SourceBefore::Global, "global")
+                | (SourceBefore::Unresolved, "unresolved")
+        ));
+        assert_eq!(
+            serde_json::from_value::<ExtTurnRecord>(row).unwrap(),
+            record
+        );
+    }
+    let none = serde_json::to_value(running("t")).unwrap();
+    assert_eq!(none.get("skip_permissions"), None);
+    let none: ExtTurnRecord = serde_json::from_value(none).unwrap();
+    assert_eq!(none.skip_permissions, None);
+}

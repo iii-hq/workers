@@ -718,6 +718,16 @@ impl SessionEntry {
         matches!(self, SessionEntry::Message { .. })
     }
 
+    /// Whether [`SessionMeta::message_count`] counts this entry: a message, but
+    /// for the line of a chat that moved to another agent. It is written right
+    /// after a move, and counting it would say that the new agent ran.
+    pub fn is_counted(&self) -> bool {
+        match self {
+            SessionEntry::Message { message, .. } => is_counted_message(message),
+            SessionEntry::Custom { .. } => false,
+        }
+    }
+
     /// Role of the wrapped message, when this is a `kind: "message"` entry.
     pub fn role(&self) -> Option<Role> {
         match self {
@@ -848,7 +858,19 @@ pub struct SessionMeta {
     pub updated_at: i64,
     /// Number of `kind: "message"` entries (custom entries are
     /// bookkeeping and not counted).
+    // By [`SessionEntry::is_counted`], which leaves out one kind of line.
     pub message_count: u64,
+}
+
+/// The line of a chat that moved to another agent, written by the harness.
+pub const SWITCH_ENTRY: &str = "harness_switch";
+/// The line of a move that failed and left the chat where it was.
+pub const SWITCH_FAILED_ENTRY: &str = "harness_switch_failed";
+
+/// [`SessionEntry::is_counted`] of a message that has no entry yet.
+pub fn is_counted_message(message: &AgentMessage) -> bool {
+    !matches!(message, AgentMessage::Custom { custom_type, .. }
+        if [SWITCH_ENTRY, SWITCH_FAILED_ENTRY].contains(&custom_type.as_str()))
 }
 
 impl SessionMeta {

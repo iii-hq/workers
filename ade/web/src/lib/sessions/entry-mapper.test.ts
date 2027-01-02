@@ -1416,6 +1416,18 @@ describe('entrySegments', () => {
     })
   })
 
+  it('does not repeat the earlier conversation below a move to iii', () => {
+    expect(
+      entrySegments({
+        entry_id: 'e_earlier',
+        custom: {
+          custom_type: 'model_notice',
+          data: { kind: 'earlier_conversation', text: 'The earlier chat.' },
+        },
+      }),
+    ).toEqual([])
+  })
+
   it('hides the registry-changed model_notice from the chat', () => {
     expect(
       entrySegments({
@@ -1823,6 +1835,87 @@ describe('entrySegments', () => {
         custom: { custom_type: 'harness_switch', data: { to: 'claude-code' } },
       }),
     ).toEqual([])
+  })
+
+  const move = (
+    custom_type: string,
+    details: Record<string, unknown>,
+  ): TranscriptItem => ({
+    entry_id: 'e_switch_1',
+    message: {
+      role: 'custom',
+      custom_type,
+      content: [{ type: 'text', text: String(details.message ?? '') }],
+      details,
+      timestamp: 9,
+    },
+  })
+
+  it('keeps a handover one line that changes in place', () => {
+    const ids = { from: 'codex', to: 'opencode', now: 'opencode' }
+    const before = applyEntryUpsert(
+      [],
+      move('harness_switch', {
+        ...ids,
+        state: 'handing_over',
+        message: 'Handing over from Codex to OpenCode.',
+      }),
+    )
+    const after = applyEntryUpsert(
+      before,
+      move('harness_switch', {
+        ...ids,
+        state: 'done',
+        message: 'Handed over from Codex to OpenCode.',
+      }),
+    )
+    expect(before).toMatchObject([
+      {
+        content: 'Handing over from Codex to OpenCode.',
+        harnessSwitch: { handover: { state: 'handing_over' } },
+      },
+    ])
+    expect(after).toHaveLength(1)
+    expect(after[0]).toMatchObject({
+      id: before[0].id,
+      kind: 'harness-switch',
+      content: 'Handed over from Codex to OpenCode.',
+      harnessSwitch: { handover: { state: 'done' } },
+    })
+  })
+
+  it('maps a move that did not happen to a line of its own', () => {
+    expect(
+      entrySegments(
+        move('harness_switch_failed', {
+          from: 'codex',
+          to: 'opencode',
+          now: 'codex',
+          state: 'failed',
+          message: 'Handing over from Codex to OpenCode failed.',
+        }),
+      ),
+    ).toMatchObject([
+      {
+        kind: 'harness-switch',
+        tone: 'warn',
+        content: 'Handing over from Codex to OpenCode failed.',
+        harnessSwitch: { handover: { state: 'failed', moved: false } },
+      },
+    ])
+    // Without a sentence it must not read as a move that worked.
+    expect(
+      entrySegments(
+        move('harness_switch_failed', { from: 'codex', to: 'opencode' }),
+      )[0],
+    ).toMatchObject({ content: 'Handing over from codex to opencode failed' })
+  })
+
+  it('shows the sentence of a move that does not name both sides', () => {
+    for (const type of ['harness_switch', 'harness_switch_failed'])
+      expect(
+        entrySegments(move(type, { to: 'opencode', message: 'It moved.' })),
+      ).toMatchObject([{ kind: 'notice', content: 'It moved.' }])
   })
 })
 

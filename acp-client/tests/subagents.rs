@@ -833,7 +833,7 @@ async fn release_is_busy_while_a_child_works_between_turns() {
     let id = child("child-1");
     ended(&s, &id).await;
     eventually("release goes through once the child ended", || async {
-        release(&s).await == json!({"status": "released"})
+        release(&s).await == json!({"status": "released", "asks": false})
     })
     .await;
     assert_eq!(statuses(&s, &id), [working(), done()]);

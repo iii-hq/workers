@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started, Trusting};
+use crate::cli::chat_mode::ChatMode;
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Entered, Pane};
@@ -320,7 +321,8 @@ impl Worker {
     /// whose account runs in another folder now moves there (`folder.rs`).
     /// One whose turn wants it with or without `--dangerously-skip-permissions`
     /// otherwise than it started continues under the same Claude session id
-    /// with the new flags (`skip.rs`). None of these restarts stops a session
+    /// with the new flags (`skip.rs`), and so does one whose chat was put on
+    /// another mode (`chat_mode.rs`). None of these restarts stops a session
     /// Claude Code is busy in: the turn types into it as it is, and the
     /// restart waits. One that only shows its account's usage limit (an
     /// `idle`, `blocked` job waiting on nothing) is not busy: a move to the
@@ -540,9 +542,11 @@ impl Worker {
         // A session that began outside the Chat, started by the worker for the
         // first time (`adopt.rs`).
         let adopted = self.with(id, |s| s.outside) == Some(true);
-        let limited = self.with(id, |s| s.limited) == Some(true);
-        // Neither runs without permission questions, whatever the turn says.
-        let asks = delegated || limited;
+        let (limited, follows) = self
+            .with(id, |s| (s.limited, s.follows.is_some()))
+            .unwrap_or_default();
+        // None runs without permission questions, whatever the turn says.
+        let asks = delegated || limited || follows;
         let config = self.config.on(folder.as_deref());
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
         if limited && let Some(why) = self.limits_unheld().await {
@@ -629,8 +633,27 @@ impl Worker {
         let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
         // Started before the conversation had limits (`limited.rs`).
         let fits_limits = !limited || launch.as_ref().is_some_and(|l| l.limited);
+        // Or before it was handed over (`handed_over.rs`).
+        let fits_follows = !follows || launch.as_ref().is_some_and(|l| l.follows);
+        // Why no message goes into a Claude Code that began before either.
+        let began_before = if !fits_limits {
+            Some(crate::cli::limited::BEGAN_BEFORE)
+        } else if !fits_follows {
+            Some(crate::cli::handed_over::BEGAN_BEFORE)
+        } else {
+            None
+        };
+        // The mode picked in its chat (`chat_mode.rs`), as the turn says or,
+        // where it doesn't, as the last start had it.
+        let mode_before = launch.as_ref().and_then(|l| l.mode);
+        let chat_mode = (!asks
+            && want.skip_permissions != Some(true)
+            && !crate::cli::chat_mode::in_args(claude_args))
+        .then(|| ChatMode::for_start(want.mode, want.skip_permissions.is_some(), mode_before))
+        .flatten();
+        let fits_chat_mode = launch.is_none() || ChatMode::fits(chat_mode, mode_before, running);
         // What Claude Code takes only when it starts, the session kept.
-        let fits_start = fits_skip && fits_mode && fits_limits;
+        let fits_start = fits_skip && fits_mode && fits_chat_mode && began_before.is_none();
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
@@ -807,11 +830,11 @@ impl Worker {
             tracing::info!(session = %id, ?held, "Claude Code is not seen idle: the turn that failed on its sign-in does not run again on it");
             return Err(EnsureError::SignInHeld(held));
         }
-        if step == Start::Keep && !fits_limits {
-            tracing::info!(session = %id, "Claude Code is busy with work from before the conversation had limits: the message does not go to it");
-            return Err(EnsureError::Failed(
-                crate::cli::limited::BEGAN_BEFORE.into(),
-            ));
+        if step == Start::Keep
+            && let Some(why) = began_before
+        {
+            tracing::info!(session = %id, limited, follows, "Claude Code is busy with work from before what holds the conversation now: the message does not go to it");
+            return Err(EnsureError::Failed(why.into()));
         }
         if step == Start::Keep && adopted {
             tracing::info!(session = %id, "Claude Code is at work in a session that began outside the Chat: the message does not go to it");
@@ -820,7 +843,7 @@ impl Worker {
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
-                skip_changes = !fits_skip, mode_resets = !fits_mode, window_changes = !fits_window, sign_in,
+                skip_changes = !fits_skip, mode_changes = !fits_chat_mode, mode_resets = !fits_mode, window_changes = !fits_window, sign_in,
                 "Claude Code is busy: the message goes to the running session, and the restart waits for a turn that finds it idle"
             );
             // Said once in the Chat, until the restart happens; a move to
@@ -955,10 +978,8 @@ impl Worker {
                         session = %id, %error, %still,
                         "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
                     );
-                    if !fits_limits {
-                        return Err(EnsureError::Failed(
-                            crate::cli::limited::BEGAN_BEFORE.into(),
-                        ));
+                    if let Some(why) = began_before {
+                        return Err(EnsureError::Failed(why.into()));
                     }
                     if adopted {
                         return Err(EnsureError::Failed(crate::cli::adopt::AT_WORK.into()));
@@ -1057,11 +1078,15 @@ impl Worker {
             effort.as_deref(),
             skipping,
         );
-        // The mode the remaining rules give, after a removed mode rule, or in
-        // place of the one a session that began in a terminal was left in:
-        // never beside a mode the flags name already, nor beside the skip
-        // flag (Claude Code then runs in bypass whatever the mode says).
-        if (!fits_mode || adopted)
+        if let Some(mode) = chat_mode {
+            let own = crate::cli::delegated::settings_mode(&target, cwd_path);
+            flags.extend(mode.flags(own.as_deref()));
+        }
+        // The mode the remaining rules give, after a removed mode rule or a
+        // start whose mode nobody could tell: never beside a mode the flags
+        // name already, nor beside the skip flag (Claude Code then runs in
+        // bypass whatever the mode says).
+        if (!fits_mode || adopted || (chat_mode.is_none() && !fits_chat_mode))
             && !crate::cli::skip::in_flags(&flags)
             && !flags
                 .iter()
@@ -1235,6 +1260,9 @@ impl Worker {
             s.bg = Some(new_bg.clone());
             s.claude_session_id = Some(new_claude.clone());
             s.started = true;
+            if !has_transcript {
+                s.earlier = Some(Default::default());
+            }
             s.launch = Some(Launch {
                 version: LAUNCH_VERSION,
                 hooks,
@@ -1252,6 +1280,8 @@ impl Worker {
                 engine_url: own_settings
                     .then(|| self.config.engine_url.clone())
                     .flatten(),
+                follows,
+                mode: if plain_resume { mode_before } else { chat_mode },
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1490,6 +1520,32 @@ impl Worker {
                 true
             }
         };
+        // What is here of it may be from before it was last handed over: it left
+        // while the worker was away, and came back.
+        let came = payload["handed_over_at"].as_i64();
+        let over = came.is_some() && self.with(&session_id, |s| s.handed_over_at) != Some(came);
+        if over && let Err(why) = self.let_go_of(&session_id).await {
+            tracing::warn!(session = %session_id, %why, "turn refused: letting go of what the conversation had here failed");
+            return json!({ "accepted": false, "reason": format!("Claude Code could not start over in this conversation: {why}. Send the message again.") });
+        }
+        self.with(&session_id, |s| {
+            s.whose = Default::default();
+            if over {
+                s.handed_over_at = came;
+            }
+            // One that starts anew works where the chat is now.
+            if let Some(cwd) = payload["cwd"].as_str().filter(|c| !c.is_empty())
+                && s.bg.is_none()
+                && s.claude_session_id.is_none()
+            {
+                s.cwd = cwd.to_string();
+            }
+        });
+        // Which move it is, at once: a restart that did not know would start over
+        // again, without what is said from here.
+        if over && let Err(error) = self.save_now().await {
+            tracing::warn!(session = %session_id, %error, "when the conversation was handed over is not on disk yet; tried again");
+        }
         // The account the harness resolved for this turn (none without tmux),
         // which the stream proxy signs the conversation's requests with.
         let account = crate::cli::accounts::SessAccount::from_turn(&payload);
@@ -1513,6 +1569,9 @@ impl Worker {
                     return json!({ "accepted": false });
                 }
             };
+        if let Err(why) = self.take_chat_mode(&session_id, &payload).await {
+            return json!({ "accepted": false, "reason": why });
+        }
         let limits = self.take_limits(&session_id, &payload);
         let said = self.with(&session_id, |s| keep_said(s, &payload)) == Some(true);
         if created || moved || delegated || limits || said {
@@ -1535,6 +1594,7 @@ impl Worker {
                 .map(str::to_string),
             skip_permissions: crate::cli::skip::from_turn(&payload),
             auto_compact: crate::cli::window::AutoCompact::from_turn(&payload),
+            mode: ChatMode::from_turn(&payload),
         };
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
@@ -1573,6 +1633,8 @@ impl Worker {
                 turn.wake = key.starts_with(WAKE_PREFIX);
                 if turn.wake {
                     s.waking = false;
+                } else {
+                    crate::cli::earlier::begins_at(s, entry_id);
                 }
                 let ended = std::mem::take(&mut s.ended_without_turn);
                 // Claude Code's sign-in error that came before a wake's
@@ -1708,7 +1770,7 @@ impl Worker {
                 tracing::info!(
                     turn = %turn_id, model = ?want.model, effort = ?want.effort,
                     skip_permissions = ?want.skip_permissions,
-                    skip_source = ?crate::cli::skip::source(&payload),
+                    skip_source = ?crate::cli::skip::source(&payload), mode = ?want.mode,
                     retry = payload["retry"] == true, again, "turn"
                 );
                 let (me, sid, tid, message) = (
@@ -1884,14 +1946,43 @@ impl Worker {
                 }
             });
         }
+        // Clear a stopped paste before checking which earlier messages are owed.
+        let mut waited = self.with(id, |s| {
+            let turn = s.turn.as_ref();
+            turn.is_some_and(|t| t.dialog || t.waited.is_some())
+        }) == Some(true);
+        let clear = if let Some(pane) = self.pane(id) {
+            let stopped = || !self.turn_runs(id, &turn_id);
+            let clear = self.clear_prompt(id, &pane, waited, stopped).await;
+            if stopped() {
+                return;
+            }
+            // What was taken back can still be drawn at the next look, and is not
+            // the person's.
+            waited = false;
+            clear
+        } else {
+            true
+        };
+        let earlier = if clear {
+            self.earlier_for(id, &prompt, entry.as_deref()).await
+        } else {
+            None
+        };
+        if !self.turn_runs(id, &turn_id) {
+            // Stopped while they were rendered: typed now, they could run into
+            // the next message.
+            self.with(id, crate::cli::earlier::not_sent);
+            return;
+        }
+        if let Some(earlier) = earlier {
+            prompt = format!("{earlier}\n\n{prompt}");
+        }
         let typed = match self.pane(id) {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
-                let waited = self.with(id, |s| {
-                    let turn = s.turn.as_ref();
-                    turn.is_some_and(|t| t.dialog || t.waited.is_some())
-                }) == Some(true);
-                let clear = self.clear_prompt(id, &pane, waited, stopped).await;
+                // A dialog can open while the earlier messages are rendered.
+                let clear = clear && self.clear_prompt(id, &pane, waited, stopped).await;
                 if stopped() {
                     Ok(Entered::Stopped)
                 } else if !clear {
@@ -1915,6 +2006,9 @@ impl Worker {
             }
             None => Err("no terminal attached".to_string()),
         };
+        if !matches!(typed, Ok(Entered::Pressed | Entered::Theirs)) {
+            self.with(id, crate::cli::earlier::not_sent);
+        }
         match typed {
             Ok(entered @ (Entered::Pressed | Entered::Theirs)) => {
                 // Handed over: a retry of this turn continues the conversation,
@@ -2413,7 +2507,15 @@ impl Worker {
                 tracing::warn!(turn = %turn.id, "the turn's cards are not withdrawn yet; reporting its end anyway");
             }
         }
-        self.send_end(end_report(id, &turn, status, extra)).await;
+        let mut end = end_report(id, &turn, status, extra);
+        if let Some(model) = &model {
+            let name = crate::cli::catalog::model_name(model);
+            end["model"] = json!({ "id": model, "name": name });
+        }
+        if let Some(told) = self.with(id, crate::cli::earlier::told).flatten() {
+            end["earlier"] = json!(told);
+        }
+        self.send_end(end).await;
         // A name the harness did not take goes out again.
         self.queue_name(id, None);
     }
@@ -3486,11 +3588,19 @@ impl Worker {
     }
 
     pub async fn resume_turns(self: &Arc<Self>) {
+        self.resume_turns_of(None).await
+    }
+
+    /// [`Self::resume_turns`], of `only` that conversation. Not of one that may be
+    /// another agent's by now (`whose.rs`).
+    pub(crate) async fn resume_turns_of(self: &Arc<Self>, only: Option<&str>) {
         let ids: Vec<(String, Option<String>)> = {
             let w = self.world();
             w.sessions
                 .values()
                 .filter(|s| s.parent.is_none() && s.turn.is_none())
+                .filter(|s| s.whose == crate::cli::whose::Whose::Ours)
+                .filter(|s| only.is_none_or(|only| only == s.session_id))
                 .map(|s| (s.session_id.clone(), s.bg.clone()))
                 .collect()
         };
@@ -3512,6 +3622,10 @@ impl Worker {
                     continue;
                 }
             };
+            // A turn came meanwhile, for one picked up after the start.
+            if self.with(&id, |s| s.turn.is_some()) == Some(true) {
+                continue;
+            }
             // Messages sent into a turn that the last run had not typed yet.
             self.give_up_untyped_steers(&id).await;
             // Before the turn is told to run: these open none.
@@ -3538,12 +3652,18 @@ impl Worker {
             };
             let on_their_way = self
                 .with(&id, |s| {
+                    if s.turn.is_some() {
+                        return None;
+                    }
                     let mut t = Turn::new(turn_id, now_ms());
                     t.prompt_seen = true;
                     s.turn = Some(t);
-                    !s.steers.is_empty() || !s.behind.is_empty()
+                    Some(!s.steers.is_empty() || !s.behind.is_empty())
                 })
-                .unwrap_or(false);
+                .flatten();
+            let Some(on_their_way) = on_their_way else {
+                continue;
+            };
             let running = match &bg_id {
                 Some(b) if self.with(&id, |s| !s.behind.is_empty()) == Some(true) => {
                     bg::runs_or_asks(&self.claude_config(&id), b).await

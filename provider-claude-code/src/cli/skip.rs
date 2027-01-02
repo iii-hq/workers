@@ -3,9 +3,11 @@
 //! runs its Claude Code with `--dangerously-skip-permissions`.
 //!
 //! - The harness resolves the setting for every `claude-code` turn (the
-//!   conversation's project, else the global Chat setting) and names it in
-//!   the turn: `skip_permissions {on, source}`. A turn without the key comes
-//!   from a harness older than the setting: the flag is not added then.
+//!   permission mode picked in the chat, else the conversation's project,
+//!   else the global Chat setting) and names it in the turn:
+//!   `skip_permissions {on, source, mode?}` (`mode`: `chat_mode.rs`). A turn
+//!   without the key comes from a harness older than the setting: the flag
+//!   is not added then.
 //! - The flag goes after `--settings <file>` and `harness.claude_args`, once:
 //!   `claude_args` that hold it keep it, whatever the turn says (D6). An
 //!   agent's sub-agent never gets it (`delegated.rs`, D5).
@@ -66,7 +68,7 @@ pub fn from_turn(payload: &Value) -> Option<bool> {
     }
 }
 
-/// Where the turn's setting comes from (`project`, `global`), for logs.
+/// Where the turn's setting comes from (`chat`, `project`, `global`), for logs.
 pub fn source(payload: &Value) -> Option<&str> {
     payload["skip_permissions"]["source"].as_str()
 }
@@ -243,8 +245,7 @@ fn runs_as_root() -> bool {
 }
 
 /// What the person can do about a refusal.
-const WHAT_TO_DO: &str =
-    "Turn off Skip permission prompts, or set this project's permission prompts to Ask.";
+const WHAT_TO_DO: &str = "Turn off Skip permission prompts, set this project's permission prompts to Ask, or pick Manual or Auto in this chat.";
 
 /// Why Claude Code would not run without permission questions for a
 /// conversation in `cwd` on the Claude Code folder of `config`, if it would
@@ -414,6 +415,8 @@ pub(crate) mod tests {
             limited: false,
             auto_compact: None,
             engine_url: None,
+            follows: false,
+            mode: None,
         }
     }
 
@@ -879,6 +882,7 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let out = root.join("out");
         std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(root.join("state")).unwrap();
         let script = r#"#!/bin/bash
 PATH=/usr/bin:/bin
 OUT='@OUT@'
@@ -1093,9 +1097,10 @@ esac
         // Off when it is idle: stopped, forgotten by the daemon, resumed
         // with the new flags under the same Claude session id. A harness that
         // could not read the project's setting sends it off (`unresolved`,
-        // D10): the same as off. Its last reply ended with a question (the
-        // job `blocked`, waiting on nothing: QA-3), and an interactive
-        // `claude` is open in the same folder (QA-1): neither holds it.
+        // D10): then it asks (`chat_mode.rs`). Its last reply ended with a
+        // question (the job `blocked`, waiting on nothing: QA-3), and an
+        // interactive `claude` is open in the same folder (QA-1): neither
+        // holds it.
         std::fs::write(out.join("status"), "idle").unwrap();
         std::fs::write(out.join("state"), "blocked").unwrap();
         w.on_turn(turn_from("t3", &cwd, "third", false, "unresolved"))
@@ -1105,7 +1110,7 @@ esac
             lines(&starts),
             [
                 format!("--bg --settings {settings} --dangerously-skip-permissions"),
-                format!("--bg --resume {UUID} --settings {settings}"),
+                format!("--bg --resume {UUID} --settings {settings} --permission-mode default"),
             ]
         );
         let calls_now = lines(&calls);
@@ -1131,7 +1136,8 @@ esac
         );
 
         // The same again: nothing restarts.
-        w.on_turn(turn("t4", &cwd, "fourth", Some(false))).await;
+        w.on_turn(turn_from("t4", &cwd, "fourth", false, "unresolved"))
+            .await;
         eventually("the fourth message", || file(&typed).contains("fourth")).await;
         // A turn of an older harness asks nothing.
         w.on_turn(turn("t5", &cwd, "fifth", None)).await;
@@ -1144,6 +1150,18 @@ esac
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(lines(&starts).len(), 2, "{:?}", lines(&starts));
         assert!(!file(&typed).contains("typed there"));
+
+        // On, then off by a setting that was read: no flag of either kind, so
+        // Claude Code asks as the person's own settings say.
+        w.on_turn(turn("t7", &cwd, "seventh", Some(true))).await;
+        eventually("the seventh message", || file(&typed).contains("seventh")).await;
+        w.on_turn(turn("t8", &cwd, "eighth", Some(false))).await;
+        eventually("the eighth message", || file(&typed).contains("eighth")).await;
+        let resumed = format!("--bg --resume {UUID} --settings {settings}");
+        assert_eq!(
+            lines(&starts)[2..],
+            [format!("{resumed} --dangerously-skip-permissions"), resumed]
+        );
         w.stop();
     }
 

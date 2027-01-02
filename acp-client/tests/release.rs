@@ -131,7 +131,7 @@ async fn release_is_busy_while_the_turn_reports() {
     );
     away.store(false, Ordering::SeqCst);
     eventually("release goes through once the turn is over", || async {
-        release(&s, "s1").await == json!({"status": "released"})
+        release(&s, "s1").await == json!({"status": "released", "asks": false})
     })
     .await;
 }
@@ -149,7 +149,10 @@ async fn release_stops_the_parked_process_before_it_answers_and_clears_the_row()
     assert!(!closed(&s, "t1_after"));
     let n = s.host.calls().len();
 
-    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    assert_eq!(
+        release(&s, "s1").await,
+        json!({"status": "released", "asks": false})
+    );
     assert!(
         closed(&s, "t1_after"),
         "the process's last writes came after the answer"
@@ -200,7 +203,10 @@ async fn release_waits_for_a_process_still_stopping() {
     turn_over(&s, "s1").await;
     assert!(!closed(&s, "t1_after"));
 
-    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    assert_eq!(
+        release(&s, "s1").await,
+        json!({"status": "released", "asks": false})
+    );
     assert!(
         closed(&s, "t1_after"),
         "release answered before the stopping process ended"
@@ -221,7 +227,10 @@ async fn release_with_no_conversation_clears_the_row_and_keeps_its_turn() {
         }),
     );
 
-    assert_eq!(release(&s, "s9").await, json!({"status": "released"}));
+    assert_eq!(
+        release(&s, "s9").await,
+        json!({"status": "released", "asks": false})
+    );
     let row = s.host.state_value(SESSION_SCOPE, "s9").unwrap();
     assert!(row.get("acp_session_id").is_none(), "{row}");
     assert_eq!((&row["fingerprint"], &row["cwd"]), (&json!(""), &json!("")));
@@ -229,7 +238,7 @@ async fn release_with_no_conversation_clears_the_row_and_keeps_its_turn() {
     assert_eq!(row["report"], report);
     assert_eq!(
         release(&s, "s-unknown").await,
-        json!({"status": "released"})
+        json!({"status": "released", "asks": false})
     );
     assert!(s.host.state_value(SESSION_SCOPE, "s-unknown").is_none());
 }
@@ -244,7 +253,7 @@ async fn any_agents_release_frees_the_session() {
     assert_eq!(live_sessions(&s).await, 1);
 
     let answer = release_as(&s, "acp-other::harness::release", "s1").await;
-    assert_eq!(answer, json!({"status": "released"}));
+    assert_eq!(answer, json!({"status": "released", "asks": false}));
     assert_eq!(live_sessions(&s).await, 0);
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
     assert!(row.get("acp_session_id").is_none(), "{row}");
@@ -497,7 +506,10 @@ async fn a_release_keeps_what_the_chat_picked_after_it_began() {
         tokio::time::sleep(slow / 3).await;
         pick("default").await.unwrap()
     });
-    assert_eq!(released.unwrap(), json!({"status": "released"}));
+    assert_eq!(
+        released.unwrap(),
+        json!({"status": "released", "asks": true})
+    );
     let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
     assert_eq!(stored["values"], json!({"mode": "default"}), "{stored}");
 }
@@ -520,7 +532,10 @@ async fn a_release_that_stalled_leaves_what_the_chat_picked_in_its_next_harness(
         let picked = s.host.invoke("acp-other::harness::options::set", set);
         picked.await.unwrap()
     });
-    assert_eq!(released.unwrap(), json!({"status": "released"}));
+    assert_eq!(
+        released.unwrap(),
+        json!({"status": "released", "asks": true})
+    );
     let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
     assert_eq!(stored["values"], json!({"mode": "auto"}), "{stored}");
 }
@@ -546,14 +561,17 @@ async fn a_release_that_cannot_read_the_harness_again_empties_only_its_own_agent
                 _ => Err("session-manager is away".into()),
             }
         });
-        assert_eq!(release(&s, agent).await, json!({"status": "released"}));
+        assert_eq!(
+            release(&s, agent).await,
+            json!({"status": "released", "asks": true})
+        );
         let stored = s.host.state_value(OPTIONS_SCOPE, agent).unwrap();
         assert_eq!(stored["values"], left, "{stored}");
     }
 }
 
 #[tokio::test]
-async fn release_empties_the_chats_options() {
+async fn release_clears_the_options_and_keeps_the_chat_asking() {
     let s = boot(says("ok"), json!({}), fast_run()).await;
     let set = json!({"session_id": "s1", "id": "mode", "value": "auto"});
     s.host
@@ -561,11 +579,15 @@ async fn release_empties_the_chats_options() {
         .await
         .unwrap();
 
-    assert_eq!(release(&s, "s1").await, json!({"status": "released"}));
+    assert_eq!(
+        release(&s, "s1").await,
+        json!({"status": "released", "asks": true})
+    );
     let stored = s.host.state_value(OPTIONS_SCOPE, "s1").unwrap();
     assert_eq!(
         stored,
-        json!({"session_id": "s1", "agent": "fake", "rev": 2, "values": {}, "waiting": [], "picks": []})
+        json!({"session_id": "s1", "agent": "fake", "rev": 2, "values": {}, "waiting": [], "picks": [], "asks": true,
+            "asks_on_full": true})
     );
     let get = json!({"session_id": "s1"});
     let view = s
@@ -575,7 +597,7 @@ async fn release_empties_the_chats_options() {
         .unwrap();
     assert_eq!(
         (&view["chosen"], &view["asks"], &view["rev"]),
-        (&json!(false), &json!(false), &json!(2))
+        (&json!(true), &json!(true), &json!(2))
     );
     assert_eq!(view["options"][0]["value"], "default");
     let told = || {
@@ -590,7 +612,7 @@ async fn release_empties_the_chats_options() {
     })
     .await;
 
-    // Back on the same agent, the chat starts from the settings.
+    // Back on the same agent, the chat starts from the settings, and asks.
     s.turn("s1", "t1", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     assert!(logged(&s, "session/set_config_option").is_empty());
@@ -599,12 +621,72 @@ async fn release_empties_the_chats_options() {
     let gone = json!({"session_id": "s2", "agent": "gone", "rev": 3, "values": {"mode": "plan"},
         "waiting": [], "picks": ["mode"]});
     s.host.set_state_value(OPTIONS_SCOPE, "s2", gone);
-    assert_eq!(release(&s, "s2").await, json!({"status": "released"}));
+    assert_eq!(
+        release(&s, "s2").await,
+        json!({"status": "released", "asks": true})
+    );
     let stored = s.host.state_value(OPTIONS_SCOPE, "s2").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(4), &json!({})));
-    assert_eq!(release(&s, "s3").await, json!({"status": "released"}));
+    assert_eq!(
+        release(&s, "s3").await,
+        json!({"status": "released", "asks": false})
+    );
     assert_eq!(s.host.state_value(OPTIONS_SCOPE, "s3"), None);
     tokio::time::sleep(Duration::from_millis(100)).await;
     let calls = s.host.calls();
     assert!(!calls.iter().any(|(id, _)| id.starts_with("acp-gone::")));
+}
+
+/// For the harness: whether something picked here is stricter than the
+/// chat's permission mode.
+#[tokio::test]
+async fn release_says_whether_the_chat_asked_more_than_its_mode() {
+    let s = boot(says("ok"), json!({}), fast_run()).await;
+    let mode = |mode: &str| {
+        let settings = json!({"settings": {"mode": mode}, "source": "stored"});
+        s.host.answer("approval::get-settings", settings);
+    };
+    let record = |session: &str, more: Value| {
+        let mut record = json!({"session_id": session, "agent": "fake", "rev": 1, "values": {},
+            "waiting": [], "picks": []});
+        for (key, value) in more.as_object().unwrap() {
+            record[key] = value.clone();
+        }
+        s.host.set_state_value(OPTIONS_SCOPE, session, record);
+    };
+    record("none", json!({}));
+    record(
+        "read",
+        json!({"values": {"mode": "read-only"}, "picks": ["mode"]}),
+    );
+    record(
+        "full",
+        json!({"values": {"mode": "agent-full-access"}, "picks": ["mode"]}),
+    );
+    record("kept", json!({"asks": true}));
+    record("lifted", json!({"asks": true, "follow_chat_mode": true}));
+    record("held", json!({"asks": true, "follow_chat_mode": true}));
+    mode("full");
+    for (session, asks) in [
+        ("none", false),
+        ("read", true),
+        ("full", false),
+        ("kept", true),
+        ("lifted", false),
+    ] {
+        let answer = release(&s, session).await;
+        assert_eq!(
+            answer,
+            json!({"status": "released", "asks": asks}),
+            "{session}"
+        );
+    }
+    mode("manual");
+    assert_eq!(release(&s, "held").await["asks"], true);
+    // What a handover left goes on to the chat's next agent.
+    let stored = s.host.state_value(OPTIONS_SCOPE, "held").unwrap();
+    assert_eq!(
+        (&stored["asks"], &stored["follow_chat_mode"]),
+        (&json!(true), &json!(true))
+    );
 }

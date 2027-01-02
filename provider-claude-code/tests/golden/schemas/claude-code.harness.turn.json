@@ -45,6 +45,20 @@
           "null"
         ]
       },
+      "follow_chat_mode": {
+        "default": false,
+        "description": "The conversation was handed over: it asks as the chat's permission mode says from now on (`handed_over.rs`), on every turn of it.",
+        "type": "boolean"
+      },
+      "handed_over_at": {
+        "default": null,
+        "description": "When that was, in ms: what the worker has of the conversation from before is over (`whose.rs`).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "harness": {
         "description": "The conversation's harness (`claude-code`).",
         "type": "string"

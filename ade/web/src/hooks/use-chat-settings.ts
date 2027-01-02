@@ -25,6 +25,7 @@ import {
   parseClaudeAutoCompact,
 } from '@/lib/claude-auto-compact'
 import { getIiiClient } from '@/lib/iii-client'
+import { type NewChats, parseNewChats } from '@/lib/new-chats'
 import {
   type ClaudeCodeSettings,
   parseClaudeCodeSettings,
@@ -167,6 +168,41 @@ const setSkipPermissions = (on: boolean): Promise<void> =>
 const setClaudeAutoCompact = (value: ClaudeAutoCompact): Promise<void> =>
   setClaudeCode('auto_compact', value, { claude_code: { auto_compact: value } })
 
+/* ── new_chats: what a new chat starts on ── */
+
+let newChatsRequest = 0
+/** Counts the changes the harness has stored. */
+let newChatsStored = 0
+
+/**
+ * Shown at once, then the harness's merged answer. Only the latest change
+ * writes its answer; a refused one reads the harness again.
+ */
+async function setNewChats(patch: Partial<NewChats>): Promise<void> {
+  const seq = ++newChatsRequest
+  const was = parseNewChats(state.settings)
+  if (state.settings && was)
+    set({ ...state.settings, new_chats: { ...was, ...patch } })
+  try {
+    const answer = await setChatSettings({ new_chats: patch })
+    newChatsStored += 1
+    if (seq === newChatsRequest) set(answer)
+  } catch (err) {
+    if (seq === newChatsRequest) {
+      if (state.settings && was) set({ ...state.settings, new_chats: was })
+      void getChatSettings().then(
+        (settings) => {
+          if (seq === newChatsRequest) set(settings)
+        },
+        () => {
+          // keep the rolled-back value
+        },
+      )
+    }
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -199,6 +235,15 @@ export interface ChatSettingsApi {
    * shown value restored.
    */
   setAutocompact: (next: GlobalAutocompact) => Promise<void>
+  /** What new chats start on; null until read, and on a harness without it. */
+  newChats: NewChats | null
+  /**
+   * Another number once the harness has stored a change: `newChats` shows it
+   * before, when the harness still answers by the old one.
+   */
+  newChatsStored: number
+  /** A rejection is thrown back with what was there restored. */
+  setNewChats: (patch: Partial<NewChats>) => Promise<void>
   /**
    * Claude Code's settings (claude-code-skip-permissions §1): null until the
    * settings are read, and on a harness without them (D8: every control of
@@ -258,6 +303,9 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
           throw err
         }
       },
+      newChats: parseNewChats(current.settings),
+      newChatsStored,
+      setNewChats,
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
       claudeAutoCompact: parseClaudeAutoCompact(current.settings),
@@ -278,6 +326,7 @@ export function seedChatSettingsForTests(settings: ChatSettings | null): void {
  */
 export function resetChatSettingsForTests(): void {
   stop()
+  newChatsRequest = 0
   claudeCodeRequests.clear()
   set(null)
 }

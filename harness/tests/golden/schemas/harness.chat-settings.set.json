@@ -172,7 +172,7 @@
           },
           "skip_permissions": {
             "default": false,
-            "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it.",
+            "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it, and so does a permission mode picked in the chat.",
             "type": "boolean"
           }
         },

@@ -402,6 +402,7 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
         refused: false,
     };
     finalize_locked(&stack.deps, "s1", &turn, end)

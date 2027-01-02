@@ -150,6 +150,25 @@
         ],
         "description": "The canonical transcript message union. Untagged: the single-variant role tags disambiguate deserialization (assistant/function_result/custom are tried before user so their required fields gate the match)."
       },
+      "AskMode": {
+        "description": "A permission mode picked in the chat with which Claude Code asks.",
+        "oneOf": [
+          {
+            "description": "Claude Code asks the person.",
+            "enum": [
+              "manual"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Claude Code's own auto mode decides what it asks about.",
+            "enum": [
+              "auto"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "AssistantMessage": {
         "properties": {
           "content": {
@@ -1107,6 +1126,13 @@
         "description": "Which level decided a turn's setting.",
         "oneOf": [
           {
+            "description": "Somebody picked a permission mode in this chat: Full skips the prompts, Manual and Auto ask.",
+            "enum": [
+              "chat"
+            ],
+            "type": "string"
+          },
+          {
             "description": "The conversation's project says `on` or `off` (a mode this harness cannot read counts as `off`).",
             "enum": [
               "project"
@@ -1121,7 +1147,7 @@
             "type": "string"
           },
           {
-            "description": "The conversation's project could not be told (its metadata, a parent's, or the projects could not be read): the turn asks (D10).",
+            "description": "The conversation's project could not be told (its metadata, a parent's, or the projects could not be read), or approval-gate did not say which mode its chat is in: the turn asks (D10).",
             "enum": [
               "unresolved"
             ],
@@ -1791,8 +1817,19 @@
         "type": "object"
       },
       "TurnSkipPermissions": {
-        "description": "`skip_permissions {on, source}`: what a `claude-code` turn's payload carries, always (also when `on` is false), and what the verbose `harness::status` shows.",
+        "description": "`skip_permissions {on, source, mode?}`: what a `claude-code` turn's payload carries, always (also when `on` is false), and what the verbose `harness::status` shows.",
         "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AskMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mode picked in this chat, for `source: \"chat\"` with `on: false`: the one Claude Code starts in."
+          },
           "on": {
             "description": "Run Claude Code with `--dangerously-skip-permissions`.",
             "type": "boolean"

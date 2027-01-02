@@ -167,7 +167,7 @@ async fn a_chat_that_ran_and_was_released_is_refused() {
         .host
         .invoke("acp-fake::harness::release", json!({"session_id": "s1"}))
         .await;
-    assert_eq!(released, Ok(json!({"status": "released"})));
+    assert_eq!(released, Ok(json!({"status": "released", "asks": false})));
     let answer = adopt(&s, "s1", "fake-7", &folder(&s)).await;
     assert_eq!(refused(&answer), Some(AdoptRefusal::Started));
     assert!(row(&s).get("acp_session_id").is_none(), "{}", row(&s));
@@ -658,7 +658,7 @@ async fn a_release_forgets_the_adoption() {
         .host
         .invoke("acp-fake::harness::release", json!({"session_id": "s1"}))
         .await;
-    assert_eq!(released, Ok(json!({"status": "released"})));
+    assert_eq!(released, Ok(json!({"status": "released", "asks": false})));
     let row = row(&s);
     assert!(row.get("acp_session_id").is_none(), "{row}");
     assert!(row.get("adopted").is_none(), "{row}");

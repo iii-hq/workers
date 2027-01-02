@@ -579,6 +579,12 @@ async fn claude_code_starts_again_for_the_first_limits_and_gets_no_message_befor
     w.on_turn(turn("t5", &cwd, "fifth", Some(true))).await;
     eventually("the fifth message", || file(&typed).contains("fifth")).await;
     assert_eq!(started().len(), 2);
+    // Nor does the mode picked in its chat.
+    let mut picked = turn("t6", &cwd, "sixth", None);
+    picked["skip_permissions"] = json!({ "on": false, "source": "chat", "mode": "auto" });
+    w.on_turn(picked).await;
+    eventually("the sixth message", || file(&typed).contains("sixth")).await;
+    assert_eq!(started().len(), 2);
     w.save_now().await.unwrap();
     w.stop();
     let next = fake_worker(&root, &[]);

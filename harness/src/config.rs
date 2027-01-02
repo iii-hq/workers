@@ -439,7 +439,8 @@ pub struct ClaudeCodeConfig {
     /// Claude Code runs with `--dangerously-skip-permissions` in the
     /// conversations of every project that inherits it: it edits files, runs
     /// commands and uses tools without asking. Off by default (D1). A
-    /// project's `skip_permissions` overrides it.
+    /// project's `skip_permissions` overrides it, and so does a permission
+    /// mode picked in the chat.
     #[serde(default)]
     pub skip_permissions: bool,
     /// Where a conversation compacts when no Auto-compact size applies to it.

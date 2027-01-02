@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cache::SelectOption;
 use crate::host::Host;
 
 pub const REPORT_FN: &str = "harness::turn::report";
@@ -53,6 +54,37 @@ pub struct Context {
     pub size: u64,
 }
 
+/// What became of the earlier messages of the chat that the agent was owed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Earlier {
+    /// The agent has read them, or there were none.
+    Taken,
+    /// The agent turned the prompt that carried them down.
+    Refused,
+    /// They go with the next prompt.
+    Owed,
+}
+
+/// The model a turn runs on.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Model {
+    /// The one picked in the agent's model option.
+    pub fn picked(option: &SelectOption) -> Option<Model> {
+        let id = option.current.clone().filter(|id| !id.is_empty())?;
+        let name = option.values.iter().find(|(value, _)| *value == id);
+        let name = name.map(|(_, name)| name.clone());
+        let name = name.filter(|name| !name.is_empty() && *name != id);
+        Some(Model { id, name })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Report {
     pub session_id: String,
@@ -75,6 +107,11 @@ pub struct Report {
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+    /// Absent when the agent was owed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
 }
 
 /// The account a turn runs on instead of the one it was given.
@@ -93,7 +130,11 @@ pub struct Failure {
 }
 
 impl Report {
-    pub fn progress(session_id: &str, turn_id: &str, context: Context) -> Report {
+    pub fn progress(
+        session_id: &str,
+        turn_id: &str,
+        context: impl Into<Option<Context>>,
+    ) -> Report {
         Report {
             session_id: session_id.into(),
             turn_id: turn_id.into(),
@@ -101,9 +142,11 @@ impl Report {
             status: None,
             reason: None,
             error_kind: None,
-            context: Some(context),
+            context: context.into(),
             failure: None,
             account: None,
+            model: None,
+            earlier: None,
         }
     }
 
@@ -126,6 +169,8 @@ impl Report {
             context,
             failure: None,
             account: None,
+            model: None,
+            earlier: None,
         }
     }
 
@@ -137,6 +182,16 @@ impl Report {
     /// The report with the account the turn runs on, when not its own.
     pub fn ran_on(self, account: Option<RanOn>) -> Report {
         Report { account, ..self }
+    }
+
+    /// The report with the model the turn runs on and what became of the
+    /// earlier messages.
+    pub fn telling(self, model: Option<Model>, earlier: Option<Earlier>) -> Report {
+        Report {
+            model,
+            earlier,
+            ..self
+        }
     }
 }
 
@@ -238,6 +293,26 @@ mod tests {
             serde_json::to_value(&report).unwrap(),
             json!({"session_id":"s","turn_id":"t","kind":"progress","context":{"used":10,"size":200000}})
         );
+    }
+
+    #[test]
+    fn the_model_is_the_picked_one_with_its_name() {
+        let option = |current: Option<&str>| SelectOption {
+            id: "model".into(),
+            current: current.map(str::to_string),
+            values: vec![
+                ("gpt-6-astra".into(), "GPT-6 Astra".into()),
+                ("plain".into(), "plain".into()),
+            ],
+        };
+        let said = |current| serde_json::to_value(Model::picked(&option(current))).unwrap();
+        assert_eq!(
+            said(Some("gpt-6-astra")),
+            json!({"id": "gpt-6-astra", "name": "GPT-6 Astra"})
+        );
+        assert_eq!(said(Some("plain")), json!({"id": "plain"}));
+        assert_eq!(said(Some("unlisted")), json!({"id": "unlisted"}));
+        assert_eq!(said(None), Value::Null);
     }
 
     #[test]

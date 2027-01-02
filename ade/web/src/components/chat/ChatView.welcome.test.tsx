@@ -96,12 +96,10 @@ describe('a chat that continues a session from its agent’s list', () => {
   it('says the agent keeps the earlier messages, in place of the welcome', () => {
     const html = render(continued)
     expect(html).not.toContain('data-welcome="true"')
-    // No catalogue in this render: the agent reads as its id (the app shows the catalogue's name).
+    // Without a catalogue the built-in agent name stands in.
+    expect(html).toContain('This chat continues “Fix the parser” in OpenCode.')
     expect(html).toContain(
-      'This chat continues “Fix the parser” in acp-opencode.',
-    )
-    expect(html).toContain(
-      'acp-opencode remembers the earlier messages; they are not shown here.',
+      'OpenCode remembers the earlier messages; they are not shown here.',
     )
   })
 

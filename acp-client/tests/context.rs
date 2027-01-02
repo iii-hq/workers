@@ -11,7 +11,7 @@ use acp_client::handoff::Omitted;
 use acp_client::runtime::{RunTimings, SESSION_SCOPE};
 use acp_client::turn::{iii_cli_note, iii_cli_note_before_context};
 use serde_json::{Value, json};
-use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder};
+use support::{HANG, Started, boot, boot_with, eventually, fast_run, path_folder, wants_v2};
 
 fn msg(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
@@ -181,7 +181,7 @@ async fn a_slash_command_defers_the_context_across_a_process_restart() {
     let s = boot(says("ok"), json!({}), idle(300)).await;
     s.host.answer(RENDER, earlier());
     s.turn("s1", "t1", says_text("/review")).await.unwrap();
-    s.completed("s1", "t1").await;
+    assert_eq!(s.completed("s1", "t1").await["earlier"], "owed");
     assert!(renders(&s).is_empty());
     assert_eq!(owed(&s), true);
     idle_stopped(&s).await;
@@ -249,7 +249,9 @@ async fn a_sign_in_error_keeps_the_context_owed() {
     let s = boot(script, json!({}), fast_run()).await;
     s.host.answer(RENDER, earlier());
     s.turn("s1", "t1", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    let signed_out = s.completed("s1", "t1").await;
+    assert_eq!(signed_out["status"], "failed");
+    assert_eq!(signed_out["earlier"], "owed");
     assert_eq!(owed(&s), true);
     s.turn("s1", "t2", json!({})).await.unwrap();
     assert_eq!(s.completed("s1", "t2").await["status"], "completed");
@@ -360,11 +362,108 @@ async fn a_prompt_the_agent_refused_is_not_sent_the_context_again() {
     let s = boot(script, json!({}), fast_run()).await;
     s.host.answer(RENDER, earlier());
     s.turn("s1", "t1", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t1").await["status"], "failed");
+    let turned_down = s.completed("s1", "t1").await;
+    assert_eq!(turned_down["status"], "failed");
+    assert_eq!(turned_down["earlier"], "refused");
     eventually("nothing is owed", || async { owed(&s) == false }).await;
     s.turn("s1", "t2", json!({})).await.unwrap();
-    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    let after = s.completed("s1", "t2").await;
+    assert_eq!(after["status"], "completed");
+    assert_eq!(after["earlier"], Value::Null);
     assert_eq!(prompts(&s), [json!([ctx("EARLIER"), hi()]), json!([hi()])]);
+}
+
+// Prevents: a chat its agent never gets because an error that has nothing to do
+// with its length (an account at its limit, the network) came with the first
+// prompt.
+#[tokio::test]
+async fn any_other_error_keeps_the_context_owed() {
+    let limit = json!({"code": -32603, "message": "Internal error",
+        "data": {"message": "Codex turn failed.", "codexErrorInfo": "usageLimitExceeded"}});
+    let signed_out = json!({"code": -32000, "message": "Authentication required"});
+    for (v2, error, said) in [
+        (false, &limit, false),
+        // Codex writes the reason as an ordinary message first.
+        (false, &limit, true),
+        (true, &limit, true),
+        (false, &signed_out, true),
+        (true, &signed_out, true),
+    ] {
+        let updates = match said {
+            true => json!([msg("You've hit your usage limit.")]),
+            false => json!([]),
+        };
+        let key = if v2 { "idle_error" } else { "error" };
+        let mut script = json!({"prompts": [{"updates": updates, "delay_ms": 30},
+            {"updates": [msg("ok")]}]});
+        script["prompts"][0][key] = error.clone();
+        let mut entry = json!({});
+        if v2 {
+            script["protocol"] = json!(2);
+            entry = wants_v2();
+        }
+        let s = boot(script, entry, fast_run()).await;
+        s.host.answer(RENDER, earlier());
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let failed = s.completed("s1", "t1").await;
+        let case = format!("v2 {v2}, said {said}, {error}");
+        assert_eq!(failed["status"], "failed", "{case}");
+        assert_eq!(failed["earlier"], "owed", "{case}");
+        assert!(
+            s.host.reports("s1").iter().all(|r| r["earlier"] != "taken"),
+            "{case}"
+        );
+        assert_eq!(owed(&s), true, "{case}");
+        s.turn("s1", "t2", json!({})).await.unwrap();
+        assert_eq!(s.completed("s1", "t2").await["earlier"], "taken", "{case}");
+        assert_eq!(
+            prompts(&s),
+            [json!([ctx("EARLIER"), hi()]), json!([ctx("EARLIER"), hi()])],
+            "{case}"
+        );
+        eventually("nothing is owed", || async { owed(&s) == false }).await;
+    }
+}
+
+// Prevents: a chat too long for Codex sent to it again with every message.
+#[tokio::test]
+async fn a_chat_too_long_for_codex_is_not_sent_again() {
+    let error = json!({"code": -32603, "message": "Internal error",
+        "data": {"message": "Codex turn failed.", "codexErrorInfo": "contextWindowExceeded"}});
+    let updates = json!([msg("Codex ran out of room in the model's context window.")]);
+    let script = json!({"prompts": [{"updates": updates, "error": error}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(RENDER, earlier());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["earlier"], "refused");
+    eventually("nothing is owed", || async { owed(&s) == false }).await;
+}
+
+// Prevents: a chat shown as still on its way to an agent that is already
+// answering, for as long as its first turn runs.
+#[tokio::test]
+async fn the_harness_hears_from_the_first_thought_that_the_context_was_read() {
+    let thought = json!({"sessionUpdate": "agent_thought_chunk",
+        "content": {"type": "text", "text": "reading"}});
+    let updates = json!([thought, {"sessionUpdate": "nothing_known"}]);
+    let script = json!({"prompts": [{"delay_ms": 100, "updates": updates}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    s.host.answer(RENDER, earlier());
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    s.completed("s1", "t1").await;
+    let told: Vec<(Value, Value)> = s
+        .host
+        .reports("s1")
+        .iter()
+        .map(|r| (r["kind"].clone(), r["earlier"].clone()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("progress"), json!("taken")),
+            (json!("completed"), json!("taken"))
+        ]
+    );
 }
 
 #[tokio::test]

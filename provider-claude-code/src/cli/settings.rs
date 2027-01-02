@@ -208,6 +208,9 @@ impl Worker {
         if delegated {
             crate::cli::delegated::restrict(&mut settings);
         }
+        if self.with(id, |s| s.follows.is_some()) == Some(true) {
+            crate::cli::handed_over::restrict(&mut settings);
+        }
         if self.with(id, |s| s.limited) == Some(true) {
             let version = self.version_known();
             let blocks = version.and_then(|v| crate::cli::limited::blocks(&v));

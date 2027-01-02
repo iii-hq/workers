@@ -178,7 +178,7 @@
   it, so another client cannot pass for a chat, not through
   `harness::function::call` either. A person who edits a queued message makes it
   theirs. `title` is the title at that moment, without private values, for a
-  chat that is gone. It is not part of `origin`: memory, search, titles, hand-off and
+  chat that is gone. It is not part of `origin`: memory, search, titles and
   question cards treat the message as before. A message without a `sender` is
   not proof that a person wrote it. Needs a session-manager that keeps the
   field; an older one drops it.
@@ -204,6 +204,62 @@
   setting, as iii's own conversations follow it. Where none applies,
   `claude_code.auto_compact` of the Chat settings decides: `"default"`, Claude Code's
   own 400,000 tokens on models with a 1M window, or `"model_limit"`.
+- **A handover can wait for the next message.** `harness::switch` takes `when:
+  "next_message"` with the model, effort, speed and options picked for the new
+  agent. It checks everything a switch does and moves nothing: every client sees
+  the pick as `metadata.pending_handover`, and picking the chat's own harness
+  takes it back. The harness keeps the pick in its own state; the metadata alone
+  hands nothing over. The person's next message then hands the chat over and goes
+  to that agent. If the handover is refused, no message is written and the pick
+  stays; a Stop on the way refuses the message with `send_stopped`.
+  Notifications, other agents' messages and schedules still go to the agent that
+  has the chat, and so does the answer to a question of iii's. The answer to a
+  pick says how much of the chat would go along, and so does
+  `harness::handoff::render` without a `before_entry_id`. Needs a session-manager
+  whose `session::set-harness` takes `set`.
+- **A chat can move to Claude Code and back.** Each Claude Code turn names
+  the move and requires a worker that follows the chat's permission mode.
+  A busy worker can name the commands that keep a chat in place. A pick
+  with an effort its model doesn't offer is refused with `unknown_effort`.
+- **Every switch checks the chat's permission mode.** iii follows the mode
+  directly. Other agents say whether they follow it in `follows_chat_mode`.
+  A stricter pick or a Claude Code project set to Ask takes an Auto or Full
+  chat to Manual. If the new agent may ask less, the switch waits for your
+  confirmation. A pick for the next message shows the same question in
+  `pending.needs_yes`.
+- **A client can tell whether a handover can wait.** `harness::harnesses::list`
+  answers `switch_when: ["next_message"]`. An older harness ignores `when` and
+  moves the chat at once.
+- **A chat whose folder is gone stays with its agent.** `harness::switch` is
+  refused with `folder_gone` and names the folder, before anything is let go.
+- **A chat of iii's own agent can go on with another agent.** `harness::switch`
+  moves it to a harness that takes chats over, under the same conditions as
+  between two other agents. Its messages, calls with their results and answered
+  cards go along; the chat's line says what stays with iii: its profile,
+  own instructions, chosen skills and its own hooks. A chat with a limit of its
+  own on what it may call, or on its tokens or cost, stays, as that limit holds
+  in iii alone. A message that was still on its way when the chat moved is
+  refused as a whole (`harness_mismatch`), and can be sent again.
+  The line names iii's model as the model list does, and by its id when that
+  has no name for it.
+- **iii's own agent takes a chat over from another agent.** `harness::switch` moves
+  a chat to iii, at once or with the next message, and `harness::harnesses::list`
+  says so (`switch_to` of `iii`). iii gets what was there before as text, once: it
+  does not read another agent's calls as its own, in no later turn either, and
+  `/compact` starts from that text. In a chat that went from iii to another agent
+  and back, iii's own first turns are in the text too. It runs on the picked model,
+  else on the one it last had in iii, else on the default of new chats; without any,
+  the message is refused with `no_model` and the chat stays. The chat's permission
+  mode holds from the first turn on. A profile, instructions and skills it had in
+  iii before do not come back, and the chat's line says which.
+- **Standing approvals end when a chat goes to another agent.** What a person
+  always allowed in a chat, and the folders they let it reach, were given to the
+  agent that had it. The chat keeps its folder. A chat with
+  such approvals needs an approval-gate with `approval::clear-grants`.
+  A move to an agent that asks less is confirmed by the gate, like a looser mode.
+  Show the sentence in `needs_yes` and call `approval::confirm-move` when
+  the person agrees. The answer counts once for that question, for up to
+  ten minutes on an immediate move and 24 hours on a pick.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
@@ -533,6 +589,15 @@
   conversation from before that has a real title keeps it, also where an older
   client left its provisional mark on it.
 
+- **A chat's permission mode decides whether Claude Code asks.** The mode picked in a
+  `claude-code` conversation (Manual, Auto or Full, kept by approval-gate) comes before its
+  project's "Permission prompts" and the "Skip permission prompts" switch: a Full that somebody
+  confirmed there skips the prompts, Manual and Auto ask. The switch still decides where nobody picked one. Only what
+  was picked in this conversation itself counts. An
+  approval-gate that fails or doesn't answer within 2 s means that the turn asks. A chat that was
+  handed over goes by its mode anyway, and its turns say what the project says. A turn's
+  `skip_permissions` gets the source `chat` and, for Manual and Auto, `mode`.
+
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with
@@ -576,6 +641,10 @@
   `session_boundary: true`.
 - A copy of a held session (`session::fork`) is held as well: its first
   turn keeps the folder and the functions of the conversation it was copied from.
+- **A hand-off tells an item's lines apart from the headers.**
+  `harness::handoff::render` puts a backslash in front of a line inside an item
+  that reads as the header of one (`[person]`), in messages, replies, calls,
+  results, cards and notices.
 
 ### Added
 
@@ -647,10 +716,22 @@
   another account or shape it is `invalid_input`.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the
   problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
+- **A chat that moves to another agent says how that went.** The
+  `harness_switch` entry of `harness::switch` names both agents with their
+  model, and the account where there are several. It says "handing over" until
+  the new agent has read the earlier messages, then "handed over" with how many
+  messages and calls it got and how many were left out, or that it failed, why,
+  and who has the chat. It also is a plain sentence, for a client that knows
+  nothing of it. A line that could not be written comes with the next message.
+  `harness::turn::report` takes `model` and `earlier` for it, and
+  `harness::handoff::render` answers `messages` and `calls`.
 - `harness::accounts::resolve` answers the default account for a pin whose account is gone.
 - A turn on an account whose removal tmux never answered says that tmux isn't answering.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
   and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
+- **A chat can leave an agent whose worker is gone.** `harness::switch` refused
+  with `release_failed` and `worker_gone: true` can be repeated with
+  `anyway: true`.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
@@ -1015,6 +1096,16 @@
   A sub-agent already left in `error` stays so until it finishes (`done`), unless the
   provider-claude-code with the matching fix writes `working` back on its next transcript
   line.
+- **A refused switch says what really holds the chat.** A sub-agent that has not
+  reported back was called an observer to remove, and removing it lost its
+  result. An open card is named as a question or a permission, also while its
+  turn runs. An archived chat is refused.
+- **The next agent gets the chat as the person sees it.** The harness's own notes
+  to its model went along as the person's words. They stay behind now, and so
+  does any kind of entry the renderer does not know. A message another chat sent
+  is marked as that chat's. Pictures, the agents' own too, go by name; a message
+  with only a picture arrived empty. A reply whose worker stopped halfway goes
+  along, marked as cut off.
 - **A send no longer asks the engine for its function list.** Every send looked
   there for the directory worker, to find a stored default prompt, and waited for
   the answer: a second on a busy engine. The harness's own copy of the registry

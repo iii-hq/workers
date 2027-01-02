@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { LexicalEditor } from 'lexical'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -184,4 +185,17 @@ it('leaves files for its chat to a composer somebody sees', async () => {
   })
   expect(editor()).toContain('seen.txt')
   expect(editor()).not.toContain('behind.txt')
+})
+
+it('a message that comes back with a file in it has no caret yet', async () => {
+  await render({
+    initialText: 'Read it',
+    initialAttachments: [{ ...plan, offset: 0 }],
+  })
+  const { __lexicalEditor } = document.querySelector(
+    '[contenteditable="true"]',
+  ) as HTMLElement & { __lexicalEditor: LexicalEditor }
+  // With one, the editor would take the focus, and start in front of the words.
+  expect(__lexicalEditor.getEditorState()._selection).toBeNull()
+  expect(document.activeElement).toBe(document.body)
 })

@@ -2342,7 +2342,7 @@ impl SessionStore for FsStore {
             None => with_parent(entry, session.leaf.clone()),
         };
         let mut meta = meta;
-        if matches!(entry, SessionEntry::Message { .. }) {
+        if entry.is_counted() {
             meta.message_count += 1;
         }
         meta.updated_at = entry.timestamp();

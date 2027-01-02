@@ -877,7 +877,11 @@ impl Subagents {
         child.tasks.extend(ids);
         let write = match m.written.is_some() {
             true => Write::UpdateResult { entry_id, content },
-            false => Write::User { entry_id, content },
+            false => Write::User {
+                entry_id,
+                content,
+                sender: None,
+            },
         };
         m.written = Some(said);
         if own {

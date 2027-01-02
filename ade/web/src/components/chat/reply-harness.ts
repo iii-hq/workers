@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import { makeCatalogModelKey } from '@/lib/catalog-model-key'
 import { type HarnessCatalog, harnessEntry } from '@/lib/harnesses'
-import type { ModelOption } from '@/types/chat'
+import { CATALOG_MODEL_KEY_SEP, type ModelOption } from '@/types/chat'
 
 /**
  * Who ran a conversation's answers (chat harnesses D7, D13): the chat's
@@ -56,4 +56,33 @@ function modelName(label: string): string {
     .replace(/\b[a-z]/g, (character) => character.toUpperCase())
     .replace(/\bGpt\b/g, 'GPT')
     .replace(/^GPT (?=\d)/, 'GPT-')
+}
+
+/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
+ *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
+export function replyModelName(
+  model: string,
+  providerId: string | null,
+): string {
+  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
+  const bare =
+    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
+  const withoutProvider =
+    providerId && bare.startsWith(`${providerId}/`)
+      ? bare.slice(providerId.length + 1)
+      : bare
+  return withoutProvider.split('/').at(-1) || withoutProvider
+}
+
+/**
+ * The provider that served a reply, from its model id's first segment
+ * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
+ * provider's logo rather than a letter tile. `null` for a bare model id.
+ */
+export function replyProvider(model: string | null | undefined): string | null {
+  // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
+  const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1
+  if (model && keyed > 0) return model.slice(0, keyed)
+  const slash = model?.indexOf('/') ?? -1
+  return model && slash > 0 ? model.slice(0, slash) : null
 }

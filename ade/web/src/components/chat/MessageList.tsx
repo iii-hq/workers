@@ -87,6 +87,7 @@ import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { functionCallGroups } from './function-call-groups'
+import { repliesAroundSwitch } from './HarnessSwitchLine'
 import { imageZoomTarget } from './image-zoom-target'
 import { Message, type SpawnTaskContext } from './Message'
 import { ModelWaitingIndicator } from './ModelWaitingIndicator'
@@ -165,6 +166,8 @@ interface MessageListProps {
   header?: ReactNode
   /** Who started the chat, when no person did: said where it begins. */
   startedBy?: string
+  /** Stands under the last message, above the waiting indicator. */
+  footer?: ReactNode
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -561,6 +564,7 @@ export function MessageList({
   density = 'route',
   header,
   startedBy,
+  footer,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1189,7 +1193,7 @@ export function MessageList({
   )
 
   const hasScrollableContent =
-    messages.length > 0 || Boolean(header) || waitingMounted
+    messages.length > 0 || Boolean(header) || Boolean(footer) || waitingMounted
 
   /* Opening a session lands on the latest exchange before paint. ChatView is
  keyed by conversation id, so every open gets a fresh initializing state;
@@ -1682,6 +1686,7 @@ export function MessageList({
   if (
     messages.length === 0 &&
     header === undefined &&
+    !footer &&
     !isThinking &&
     transcriptHydrated
   ) {
@@ -1839,6 +1844,11 @@ export function MessageList({
               ? changedFilesFromCalls(calls ?? [])
               : undefined
           }
+          switchReplies={
+            m.role === 'system' && m.kind === 'harness-switch'
+              ? repliesAroundSwitch(messages, m.id)
+              : undefined
+          }
           revealOnMount={
             !reducedMotion &&
             m.role === 'assistant' &&
@@ -1940,6 +1950,7 @@ export function MessageList({
                 (key, slot) => <TranscriptSpacer key={key} slot={slot} />,
               )
             : flatRows.map(renderFlatRow)}
+          {footer}
           {waitingMounted ? (
             <div
               className="chat-waiting-slot"

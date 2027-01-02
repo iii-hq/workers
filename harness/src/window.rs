@@ -247,8 +247,10 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
 /// name `session::read-attachment` for this session and their names in place
 /// of their tokens (`known`: those named before the window, from its
 /// compaction record), every persisted [`MESSAGE_ORDER`] applied —
-/// the order the model saw them in — then cut at `tail_start` (compaction
-/// records its tail in that same order). User messages logged after
+/// the order the model saw them in — and the text of a part another agent had
+/// ([`crate::earlier_part`]) put before what came with it, then cut at
+/// `tail_start` (compaction records its tail in that same order). User
+/// messages logged after
 /// `prev_watermark` (while the last reply generated) but before that reply or
 /// its results move after them in a new order: the model answered without
 /// seeing them, its thinking is bound to the prefix it saw, and the request
@@ -273,6 +275,7 @@ pub fn build(
     // Real user messages logged after the previous step's watermark.
     let mut arrived: HashSet<&str> = HashSet::new();
     let mut past_watermark = false;
+    let mut unread = crate::earlier_part::Unread::default();
     let own_reply = own_reply.filter(|own| !dispatched(entries, own));
 
     for (index, entry) in entries.iter().enumerate() {
@@ -311,6 +314,12 @@ pub fn build(
             }
             _ => None,
         };
+        if let Some(moved) = unread.pass(entry, model_message.is_some()) {
+            orders.push(MessageOrder {
+                after: entry.entry_id.clone(),
+                moved,
+            });
+        }
         if let Some(message) = model_message {
             logged_at.insert(entry.entry_id.clone(), index);
             list.push((entry.entry_id.clone(), message));

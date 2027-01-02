@@ -29,6 +29,10 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **The model's button says the level by its name.** "Default (Medium)" is "Medium" there. Where
+  the model doesn't say which level is its default, the button says nothing; the picker still says
+  "Default". Who serves the model and how it is paid for has no button of its own beside it any
+  more: it is the picker's last line.
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
   on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
@@ -83,6 +87,29 @@
   permission mode", its default. In a narrow composer the permission mode keeps its word; it folded
   to a shield before. An older acp-client with no `auto_allow` set still allows every
   request, though the form then shows the new default: update acp-client with the ADE.
+- **A model's name in the picker comes first.** In Line and T3 Code's style it has the row to
+  itself: where two providers serve the same model, the provider stands under the name, and a long
+  name takes a second line. In Classic the provider stays beside it and gives way first.
+- **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
+  one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
+  are starred, and the five that stand first. It does so for every harness. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  one picker for all three: the harnesses in a thin column, their models beside them, and with
+  those the effort, speed and other options of the current model. It searches all harnesses and
+  works by keyboard alone. It says what a switch of harness does to the chat before you click, and why something
+  can't be changed. The separate harness button is gone.
+- **Three styles for the model picker.** Classic is the one you know, with the thin column of
+  harnesses and, where a model has a choice, its context size; on a phone it stays the sheet with
+  each provider's models, and the harnesses stand over them. Line shows harness, model and effort
+  in three columns with one line through what is set, and a dotted one to what you only look at.
+  T3 Code's has T3 Code's own look. Change it in the picker's last line or in Settings › Appearance;
+  it changes at once, and on every device.
+- **The models you use come first.** A harness with many models shows your starred ones, in the
+  order you give them, the ones you used last there, and then the newest of each line. All the
+  others are one row below. You can star as many as you like; Classic shows the first five.
+  A search goes over all.
 - **Settings › Chat › Auto-compact: where Claude Code chats compact** while no size
   applies to all: at 400k, Claude Code's own size on models with a 1M window, or only
   at the model's limit. A size for all chats, a project or one chat now holds for
@@ -154,8 +181,23 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **Hand a chat over with the next message.** Pick another agent and its model in the composer.
+  The pending line names both agents and models, says what goes along and lets you undo the pick.
+  When the new agent may ask less before acting, the chat waits for you to agree. The pick and
+  the question follow the chat across windows.
+- **See how a handover went.** The chat shows one line with the agents, models and the outcome.
+  Open it to see what the new agent received, what stayed behind and why a move failed.
+  If the chat cannot move, the console can offer a new chat with the draft and its files.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A star on every model.** A click on it puts the model among the starred ones, or takes it out.
+  There is no limit of five any more. A star belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
+- **A default model for new chats.** Settings › New chats has the model they start on, with its
+  effort and options, in any harness. A project can have its own. The harness keeps them, so they
+  count on every device and for chats a schedule starts; one on iii also for those of agents and the
+  terminal. Without a default a new chat starts on the model used last, as before. Shows on a
+  harness with `harness::new-chat-model`.
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -163,6 +205,9 @@
   was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
   Open a new chat to change things." (session metadata `held_to_reads`, the
   chat's own id, so a fork doesn't say it).
+- **Which look of a part is drawn is one entry in `configuration`,** so every device follows. The
+  first is `console-model-picker`: `ade:NAME` for one of the console's own looks, `null` while
+  none was chosen.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -180,7 +225,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -196,6 +241,8 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The effort one step up or down with a key.** `Ctrl+Shift+.` goes one level up and
+  `Ctrl+Shift+,` one down, with Control on a Mac too. `⌘⇧/` still goes round in one direction.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by

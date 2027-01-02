@@ -802,7 +802,15 @@ async fn tag(
     patch.unset = SPAWN_LINK_KEYS
         .iter()
         .chain(OWN_NAME_KEYS.iter())
-        .chain([SIDE_CHAT_SUMMARIES, crate::accounts::IN_USE_KEY].iter())
+        .chain(
+            [
+                SIDE_CHAT_SUMMARIES,
+                crate::accounts::IN_USE_KEY,
+                // A session-manager from before the pick copies it.
+                crate::functions::pending_handover::PENDING_KEY,
+            ]
+            .iter(),
+        )
         .map(|key| key.to_string())
         .collect();
     // A kept side chat that is now a conversation still carries its own
@@ -954,6 +962,22 @@ async fn lazy_lock(
         tracing::warn!(session_id, %error, "could not show the side chat's lock");
     }
     Ok(Some(lock))
+}
+
+/// Lock every side chat of `parent` that has none yet, as its first message
+/// would ([`lazy_lock`]), while the conversation still has the turn record that
+/// takes. `false` when one is busy: its own lock is held.
+pub(crate) async fn lock_side_chats(deps: &Deps, parent: &str) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    for chat in side_chats_of(&session, parent).await? {
+        let id = chat.session_id.as_str();
+        // Never waited for: the caller holds the conversation's lock.
+        let Some(_guard) = deps.locks.try_guard(id) else {
+            return Ok(false);
+        };
+        lazy_lock(deps, id, parent).await?;
+    }
+    Ok(true)
 }
 
 fn locked(field: &str, sent: Value, lock: Value) -> HarnessError {

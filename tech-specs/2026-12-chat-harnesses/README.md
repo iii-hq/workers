@@ -88,7 +88,7 @@ Non-goals (later parts):
 - `acp` is an ACP server only (editors into iii); the only ACP client is
   inside `cursor/src/cli.ts`.
 - The Chat's model picker (the ADE's `models-catalog.ts` and
-  `model-picker-catalog.ts`, the app's `RouterApi.kt`) reads llm-router
+  `model-picker/use-picker-bridge.tsx`, the app's `RouterApi.kt`) reads llm-router
   directly: `router::provider::list` for the groups, `router::models::list`
   for the models (name, context window, efforts, vision, …), and observes
   `router::models::on-changed` and `router::provider::on-changed`. llm-router
@@ -459,13 +459,23 @@ describe function:
   account?: { id, source: "session" | "project" | "global" },
                       // a harness with `accounts` (H22): the tmux Claude Code account the turn runs on;
                       // absent when no tmux runs accounts
-  skip_permissions?: { on, source: "project" | "global" | "unresolved" },
+  skip_permissions?: { on, source: "chat" | "project" | "global" | "unresolved", mode?: "manual" | "auto" },
                       // the `claude-code` harness only, on every turn (on: false included): whether Claude
-                      // Code skips its permission prompts. The conversation's project (a sub-agent's or a
+                      // Code skips its permission prompts. The permission mode picked in this very chat
+                      // (approval::get-settings; Full is on, Manual and Auto are off and named in `mode`),
+                      // else the conversation's project (a sub-agent's or a
                       // side chat's is its root conversation's) when its mode is on or off (an unknown
                       // mode is off), else the Chat settings' claude_code.skip_permissions; unresolved
-                      // (on: false, a warning logged, the turn still starts) when the metadata or the
-                      // projects cannot be read. Absent: an older harness
+                      // (on: false, a warning logged, the turn still starts) when approval-gate fails or
+                      // the metadata or the projects cannot be read. With follow_chat_mode only what the
+                      // project or the switch says, never chat. Absent: an older harness
+  follow_chat_mode?: true,
+                      // Claude Code when its describe says follows_chat_mode, on every turn after a switch:
+                      // the chat's permission mode decides in this chat from now on. The worker keeps it; a turn
+                      // that can't fails before the agent gets the message
+  handed_over_at?: number,
+                      // with follow_chat_mode: when the last switch was, in ms. A worker that has the chat
+                      // from before it (the chat left while the worker was away) lets go of what it has
 } -> { accepted: true }
 // Answered once the worker has recorded the turn, before the agent starts. An error, a timeout or an
 // answer without accepted: true means the turn did not start: the harness ends it as failed.
@@ -482,6 +492,8 @@ describe function:
 { session_id, turn_id, harness,
   message,            // the user AgentMessage, as a turn gets it (attachments included)
   user_entry_id,      // the entry the harness appends for it once the worker takes it
+  row?: { message, sender },  // when another chat sent it: `message` above then tells the agent so in
+                      // a line of its own; a worker that writes the entry itself writes this
 } -> { accepted: boolean, reason?: string }
 // Answered before the worker hands the message to its agent. Only accepted: true takes it: the harness
 // then appends it and answers the send merged: true. false, an error or a timeout leaves it to the queue.
@@ -490,7 +502,8 @@ describe function:
 // conversation's background shells and monitors, with acp-client 0.1.9's wire (Part 5)
 
 // <ns>::harness::release: give up the chat before harness::switch moves it, within 15 s; busy answers at once
-{ session_id } -> { status: "released" } | { status: "busy", reason: "turn" | "subagent" }
+{ session_id, moves?: true } -> { status: "released", asks?: boolean } | { status: "busy", reason: "turn" | "subagent" | "background" | "card" | "message", what?: string }
+// asks: the agent asked for more than the chat's permission mode says; absent: unknown
 ```
 
 ### 8. What the harness worker registers
@@ -551,7 +564,7 @@ compare-and-set:
   reason?, result_error?,
   accounts?, retry?, steer?,   // the harness declared them when the turn started (H22, H23, H24)
   account?: { id, source, project_id? },      // the turn's Claude Code account, or the pinned one that is gone
-  skip_permissions?: { on, source },          // a claude-code turn's, as its payload carried it (verbose status)
+  skip_permissions?: { on, source, mode? },   // a claude-code turn's, as its payload carried it (verbose status)
   failure?: { code, retryable, details? } }   // a failed turn's failure: decided by the harness, or reported
 ```
 

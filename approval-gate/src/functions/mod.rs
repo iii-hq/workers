@@ -4,6 +4,7 @@
 //! exercise the exact production code path.
 
 pub mod approve_always;
+pub mod clear_grants;
 pub mod clear_settings;
 pub mod evaluate;
 pub mod filesystem_access_watch;
@@ -12,6 +13,7 @@ pub mod get_pending;
 pub mod get_settings;
 pub mod let_through;
 pub mod list_pending;
+pub mod moves;
 pub mod on_session_deleted;
 pub mod on_turn_completed;
 pub mod purge;
@@ -59,6 +61,14 @@ pub const SET_MODE_ID: &str = "approval::set-mode";
 pub const SET_MODE_DESC: &str =
     "Set the session's permission mode (manual / auto / full). Human/console-only.";
 
+pub const CONFIRM_MOVE_ID: &str = "approval::confirm-move";
+pub const CONFIRM_MOVE_DESC: &str =
+    "Confirm a move to an agent that may ask less. Human/console-only.";
+
+pub const CONFIRMED_MOVE_ID: &str = "approval::confirmed-move";
+pub const CONFIRMED_MOVE_DESC: &str =
+    "Read the confirmation for this chat and harness. With end set to true, take it once.";
+
 pub const ADD_ALWAYS_ALLOW_ID: &str = "approval::add-always-allow";
 pub const ADD_ALWAYS_ALLOW_DESC: &str =
     "Add a function to the session's auto-mode trust list (idempotent). Human/console-only.";
@@ -79,6 +89,9 @@ pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a f
 pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
 
+pub const CLEAR_GRANTS_ID: &str = "approval::clear-grants";
+pub const CLEAR_GRANTS_DESC: &str = "End what a person allowed for good in the session: its 'approve always' grants and the auto-mode trust they added. Keeps the mode and the seeded entries; no write when there is nothing to end. Called by the harness when the session goes to another agent.";
+
 pub const CLEAR_SETTINGS_ID: &str = "approval::clear-settings";
 pub const CLEAR_SETTINGS_DESC: &str =
     "Drop the session's stored settings record (revert to configuration defaults).";
@@ -95,6 +108,7 @@ pub const ON_TURN_COMPLETED_DESC: &str =
 pub struct Deps {
     pub iii: Arc<IIIClient>,
     pub sink: Arc<dyn EventSink>,
+    pub moves: moves::Moves,
     /// Hot-swappable config snapshot, sourced from the `configuration`
     /// worker and reloaded live (see [`crate::configuration`]).
     pub config: ConfigCell,
@@ -152,6 +166,9 @@ where
     .description(description)
 }
 
+// The chat's title and the question the person answered stay out of observers' copies.
+const UNOBSERVED: [&str; 2] = [CONFIRM_MOVE_ID, CONFIRMED_MOVE_ID];
+
 /// Register one typed handler under `id`.
 fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
@@ -165,7 +182,8 @@ fn register<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
-    iii.register_function(id, registration(deps, description, handler));
+    let function = registration(deps, description, handler).observable(!UNOBSERVED.contains(&id));
+    iii.register_function(id, function);
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
@@ -211,6 +229,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        CONFIRM_MOVE_ID,
+        CONFIRM_MOVE_DESC,
+        |d, r| async move { moves::confirm(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        CONFIRMED_MOVE_ID,
+        CONFIRMED_MOVE_DESC,
+        |d, r| async move { moves::confirmed(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         ADD_ALWAYS_ALLOW_ID,
         ADD_ALWAYS_ALLOW_DESC,
         |d, r| async move { add_always_allow::handle(&d, r).await },
@@ -242,6 +274,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         GET_SETTINGS_ID,
         GET_SETTINGS_DESC,
         |d, r| async move { get_settings::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        CLEAR_GRANTS_ID,
+        CLEAR_GRANTS_DESC,
+        |d, r| async move { clear_grants::handle(&d, r).await },
     );
     register(
         iii,
@@ -309,8 +348,9 @@ where
 /// `tests/schemas.rs`; keep in lockstep with `register_all`.
 pub fn catalog() -> Vec<FunctionSpec> {
     use crate::types::{
-        AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearSettingsRequest,
-        ClearSettingsResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
+        AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearGrantsRequest, ClearSettingsRequest,
+        ClearSettingsResponse, ConfirmMoveRequest, ConfirmMoveResponse, ConfirmedMoveRequest,
+        ConfirmedMoveResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
         GetPendingResponse, GetSettingsRequest, GetSettingsResponse, HookInput, HookOutput,
         LetThroughRequest, ListPendingRequest, ListPendingResponse, ResolveRequest,
         ResolveResponse, SetModeRequest, SettingsResponse,
@@ -326,6 +366,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ListPendingRequest, ListPendingResponse>(LIST_PENDING_ID, LIST_PENDING_DESC),
         spec::<GetPendingRequest, Option<GetPendingResponse>>(GET_PENDING_ID, GET_PENDING_DESC),
         spec::<SetModeRequest, SettingsResponse>(SET_MODE_ID, SET_MODE_DESC),
+        spec::<ConfirmMoveRequest, ConfirmMoveResponse>(CONFIRM_MOVE_ID, CONFIRM_MOVE_DESC),
+        spec::<ConfirmedMoveRequest, ConfirmedMoveResponse>(CONFIRMED_MOVE_ID, CONFIRMED_MOVE_DESC),
         spec::<AlwaysAllowMutationRequest, SettingsResponse>(
             ADD_ALWAYS_ALLOW_ID,
             ADD_ALWAYS_ALLOW_DESC,
@@ -337,6 +379,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ApproveAlwaysRequest, SettingsResponse>(APPROVE_ALWAYS_ID, APPROVE_ALWAYS_DESC),
         spec::<LetThroughRequest, SettingsResponse>(LET_THROUGH_ID, LET_THROUGH_DESC),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
+        spec::<ClearGrantsRequest, SettingsResponse>(CLEAR_GRANTS_ID, CLEAR_GRANTS_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
         spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(
             ON_SESSION_DELETED_ID,
@@ -378,7 +421,31 @@ pub fn event_catalog() -> Vec<FunctionSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_namespace;
+    use std::time::Duration;
+
+    use iii_sdk::{Source, errors::Error};
+
+    use super::{CONFIRM_MOVE_ID, CONFIRMED_MOVE_ID, validate_namespace};
+    use crate::testkit::{BootOpts, with_stack};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn neither_side_of_a_move_confirmation_can_be_observed() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for id in [CONFIRM_MOVE_ID, CONFIRMED_MOVE_ID] {
+                let observer = stack
+                    .iii
+                    .observe(Source::function(id), "recorder::on_created");
+                let result = tokio::time::timeout(Duration::from_secs(10), observer.ready())
+                    .await
+                    .expect("the engine answered the observer");
+                assert!(
+                    matches!(&result, Err(Error::Remote { code, .. }) if code == "NOT_OBSERVABLE"),
+                    "{id}: {result:?}"
+                );
+            }
+        })
+        .await;
+    }
 
     #[test]
     fn a_blank_namespace_is_rejected() {

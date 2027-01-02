@@ -140,6 +140,12 @@ pub fn runtime_context_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_runtime_context")
 }
 
+/// The part of the chat that another agent had, as text for this turn and every
+/// later one: `e_<turn_id>_earlier`.
+pub fn earlier_part_entry_id(turn_id: &str) -> String {
+    format!("e_{turn_id}_earlier")
+}
+
 /// A names-only skill correction for one model generation. Redelivery of the
 /// same generation appends to the same transcript entry.
 pub fn skill_update_entry_id(turn_id: &str, generation: u32) -> String {

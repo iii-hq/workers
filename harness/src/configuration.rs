@@ -180,7 +180,7 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
 /// `statement_not_found`; those must propagate as errors instead of being
 /// read as "nothing stored yet", which would seed a default over a stored
 /// operator/override value.
-fn is_not_found(error: &str) -> bool {
+pub(crate) fn is_not_found(error: &str) -> bool {
     // Anchor on the SDK's own rendering instead of scanning the whole string:
     // a remote failure prints as `remote error ({code}): {message}`, and this
     // worker wraps a retried get as

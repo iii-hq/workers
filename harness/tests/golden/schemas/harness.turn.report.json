@@ -3,6 +3,32 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "EarlierPart": {
+        "description": "What became of the earlier part of a chat, which an agent gets with its first message there.",
+        "oneOf": [
+          {
+            "description": "The agent has read it, or there was none.",
+            "enum": [
+              "taken"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent turned the message that carried it down; it is not sent again.",
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent has not read it yet: it comes with the next message. A newer worker's word reads as this.",
+            "enum": [
+              "owed"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ErrorKind": {
         "description": "Why a turn failed, as the worker classified it.",
         "oneOf": [
@@ -23,6 +49,26 @@
             "type": "string"
           }
         ]
+      },
+      "RanModel": {
+        "description": "The model a turn ran on, as its worker's agent names it.",
+        "properties": {
+          "id": {
+            "description": "The model id the agent takes.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its name for a person.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
       },
       "RanOn": {
         "description": "The account a worker ran a turn on instead of the turn's.",
@@ -172,6 +218,17 @@
         "default": null,
         "description": "Tokens in the window, and the window."
       },
+      "earlier": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/EarlierPart"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What became of the earlier part of the chat, while its agent is owed it or once it was sent: the line of a chat that was handed over says \"done\" only then. Absent: nothing was owed, or an older worker."
+      },
       "error_kind": {
         "anyOf": [
           {
@@ -196,6 +253,18 @@
       },
       "kind": {
         "$ref": "#/definitions/ReportKind"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RanModel"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The model the turn runs on."
       },
       "reason": {
         "default": null,

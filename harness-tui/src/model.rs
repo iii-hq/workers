@@ -750,7 +750,11 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
         "model_notice" => {
             let note = field("text").trim_start();
             let hidden = note.is_empty()
-                || data.get("kind").and_then(Value::as_str) == Some("registry-changed")
+                || matches!(
+                    data.get("kind").and_then(Value::as_str),
+                    // The chat's own line of the handover says it.
+                    Some("registry-changed" | "earlier_conversation")
+                )
                 || note.starts_with("<mention_providers>")
                 || note.starts_with("<mentions>");
             if hidden {
@@ -776,6 +780,18 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
                 return None;
             }
             (format!("stopped by the chat “{title}”"), Tone::Warn)
+        }
+        // The entry says it in a sentence of its own; one of before only names
+        // the two agents.
+        "harness_switch" | "harness_switch_failed" => {
+            let said = field("message");
+            let text = if said.trim().is_empty() {
+                format!("Handed over from {} to {}", field("from"), field("to"))
+            } else {
+                said.to_string()
+            };
+            let failed = data.get("state").and_then(Value::as_str) == Some("failed");
+            (text, if failed { Tone::Warn } else { Tone::Info })
         }
         other => (join_label(other, detail), Tone::Info),
     };
@@ -1192,6 +1208,51 @@ mod tests {
             notice.map(|n| (n.key(), n.entry_id())),
             Some(("e1#stop", "e1"))
         );
+    }
+
+    /// Prevents: a bare `harness_switch` in the chat, and a move that failed
+    /// read as one that went well.
+    #[test]
+    fn a_handover_reads_as_a_sentence() {
+        let shown = |entry: Entry| match build_items(&[entry], false).as_slice() {
+            [Item::Notice { text, tone, .. }] => (text.clone(), *tone),
+            other => panic!("one notice, not {} items", other.len()),
+        };
+        let mut old = entry("e1", Value::Null);
+        old.message = None;
+        old.custom = Some(json!({"custom_type": "harness_switch",
+            "data": {"from": "acp-codex", "to": "acp-opencode"}}));
+        assert_eq!(
+            shown(old),
+            (
+                "Handed over from acp-codex to acp-opencode".to_string(),
+                Tone::Info
+            )
+        );
+        for (kind, state, tone) in [
+            ("harness_switch", "handing_over", Tone::Info),
+            ("harness_switch", "done", Tone::Info),
+            ("harness_switch", "failed", Tone::Warn),
+            ("harness_switch_failed", "failed", Tone::Warn),
+        ] {
+            let said = "Handing over from Codex to OpenCode.";
+            let message = json!({"role": "custom", "custom_type": kind,
+                "content": [{"type": "text", "text": said}],
+                "details": {"message": said, "from": "acp-codex", "to": "acp-opencode",
+                    "state": state, "reason": "Two is signed out."}});
+            assert_eq!(shown(entry("e2", message)), (said.to_string(), tone));
+        }
+    }
+
+    /// Prevents: the whole earlier chat announced as a note below the line that
+    /// says how much of it iii got.
+    #[test]
+    fn the_text_iii_got_of_another_agents_part_is_no_line_of_its_own() {
+        let mut note = entry("e1", Value::Null);
+        note.message = None;
+        note.custom = Some(json!({"custom_type": "model_notice",
+            "data": {"kind": "earlier_conversation", "text": "This is the earlier part."}}));
+        assert!(build_items(&[note], false).is_empty());
     }
 
     #[test]

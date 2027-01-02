@@ -43,6 +43,7 @@ import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { profileInUse } from '@/lib/harnesses'
 import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
@@ -405,7 +406,9 @@ export function ConversationRow({
         isSettled={archived || activity === 'inactive'}
         unsentDraft={unsentText}
         modelLabel={view.modelLabel}
-        agentName={conversation.agentProfile?.name}
+        agentName={
+          profileInUse(conversation.harness, conversation.agentProfile)?.name
+        }
         statusDetail={
           activity === 'idle' || activity === 'inactive'
             ? undefined

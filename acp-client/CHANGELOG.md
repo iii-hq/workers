@@ -31,6 +31,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **A chat that asked keeps asking when it moves between ACP agents.**
+  The new agent gets the chat's permission mode when it can follow it.
+  A stricter pick carries over until you pick a mode there, reset the
+  options or put a chat that follows its mode on Full.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -72,6 +76,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
   block of its own after the person's message, for every agent. The description
   declares `said`.
+- **The harness hears when an agent has read the earlier messages of a chat.** A
+  turn's reports say `earlier: taken`, `refused` or `owed`, so a chat that was
+  handed over is shown as handed over only once its new agent has it, and
+  `model { id, name? }`, the model the turn runs on. An error on the prompt that
+  carried them no longer counts as read, also when the agent wrote its reason as
+  a message first, as Codex does at its usage limit: they come again with the
+  next message. Only when the prompt is too long for the agent do they not.
+- A message another chat's agent sends into a running turn is written to the
+  transcript with its sender, and without the line that tells the agent of it.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

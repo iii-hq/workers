@@ -151,7 +151,7 @@ const WEB_FETCH: &str = "web::fetch";
 const AGENT_FETCH: &str = "agent::fetch";
 /// The calls of an ACP agent. acp-client completes one where it is while it
 /// runs: its kind and its arguments can come after its message was scanned.
-const AGENT_CALLS: &str = "agent::";
+pub(crate) const AGENT_CALLS: &str = "agent::";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AttachmentItem {
@@ -453,7 +453,7 @@ const PR_CREATE: &str = "github::pr::create";
 
 /// The real target and arguments of a call block (an `agent_call` wrapper
 /// names its target in `function` and its arguments in `payload`).
-fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
+pub(crate) fn call_target(function_id: &str, arguments: &Value) -> (String, Value) {
     if crate::policy::is_agent_call_name(function_id)
         && let Some(target) = arguments.get("function").and_then(Value::as_str)
     {

@@ -53,7 +53,13 @@ pub async fn handle(deps: &Deps, req: CompactRequest) -> Result<Outcome, Harness
     }
     .on_conversation_account(deps)
     .await;
-    Ok(crate::compaction::run(deps, request, ids::new_compaction_id()).await)
+    let id = ids::new_compaction_id();
+    Ok(
+        match crate::compaction::claim(deps, &request.session_id, &id).await? {
+            Some(running) => crate::compaction::run_claimed(deps, request, id, running).await,
+            None => crate::compaction::run_busy(deps, request, id).await,
+        },
+    )
 }
 
 /// The checks every compaction request passes: a live, existing, writable

@@ -4,17 +4,24 @@
 //! (`skip_permissions {mode}` on its record), and what each turn of the
 //! external harness `claude-code` is told when it starts.
 //!
+//! The permission mode picked in the chat itself (Manual, Auto or Full, kept
+//! by approval-gate) comes before both: a confirmed Full skips the prompts, Manual and
+//! Auto ask, and the turn names which. The switch decides where nobody
+//! picked one.
+//!
 //! The harness only decides and tells (D3): provider-claude-code starts
 //! Claude Code with `--dangerously-skip-permissions` for a turn whose
 //! `skip_permissions.on` is true, and never for a conversation an iii agent
 //! started as its sub-agent (D5). Doubt asks (D10): a turn whose project
 //! cannot be told, or whose project holds a mode this harness cannot read,
-//! is told `on: false`.
+//! is told `on: false`, and so is one whose approval-gate gives no clear
+//! answer.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::accounts_facade::calls::{self, CallError};
 use crate::clients::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -26,6 +33,11 @@ pub const HARNESS: &str = crate::accounts::PROVIDER;
 
 /// The project record's field.
 pub const PROJECT_FIELD: &str = "skip_permissions";
+
+/// approval-gate's read of a chat's permission mode.
+const GATE_FN: &str = "approval::get-settings";
+/// How long a turn waits for it in all; then it asks.
+const GATE_MS: u64 = 2_000;
 
 /// A project's `skip_permissions.mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,17 +122,31 @@ pub fn shown_project_setting(value: &Value) -> Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipPermissionsSource {
+    /// Somebody picked a permission mode in this chat: Full skips the
+    /// prompts, Manual and Auto ask.
+    Chat,
     /// The conversation's project says `on` or `off` (a mode this harness
     /// cannot read counts as `off`).
     Project,
     /// The global Chat setting (no project, or one that inherits).
     Global,
     /// The conversation's project could not be told (its metadata, a
-    /// parent's, or the projects could not be read): the turn asks (D10).
+    /// parent's, or the projects could not be read), or approval-gate did
+    /// not say which mode its chat is in: the turn asks (D10).
     Unresolved,
 }
 
-/// `skip_permissions {on, source}`: what a `claude-code` turn's payload
+/// A permission mode picked in the chat with which Claude Code asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskMode {
+    /// Claude Code asks the person.
+    Manual,
+    /// Claude Code's own auto mode decides what it asks about.
+    Auto,
+}
+
+/// `skip_permissions {on, source, mode?}`: what a `claude-code` turn's payload
 /// carries, always (also when `on` is false), and what the verbose
 /// `harness::status` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -128,6 +154,10 @@ pub struct TurnSkipPermissions {
     /// Run Claude Code with `--dangerously-skip-permissions`.
     pub on: bool,
     pub source: SkipPermissionsSource,
+    /// The mode picked in this chat, for `source: "chat"` with `on: false`:
+    /// the one Claude Code starts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AskMode>,
 }
 
 impl TurnSkipPermissions {
@@ -135,31 +165,143 @@ impl TurnSkipPermissions {
         Self {
             on,
             source: SkipPermissionsSource::Global,
+            mode: None,
         }
     }
 
-    /// What a turn gets when its project cannot be told (D10): it asks.
+    fn chat(picked: Picked) -> Self {
+        let mode = match picked {
+            Picked::Full => None,
+            Picked::Asks(mode) => Some(mode),
+        };
+        Self {
+            on: picked == Picked::Full,
+            source: SkipPermissionsSource::Chat,
+            mode,
+        }
+    }
+
+    /// What a turn gets when its project, or its chat's mode, cannot be told
+    /// (D10): it asks.
     pub fn unresolved() -> Self {
         Self {
             on: false,
             source: SkipPermissionsSource::Unresolved,
+            mode: None,
         }
     }
 }
 
-/// §3's order (pure): the conversation's project when it says `on` or
-/// `off` (or holds a mode this harness cannot read, which is `off`), else
-/// the global value. `project` is `None` for a conversation in no project,
-/// or in one that is gone.
+/// The setting as a turn's record keeps it. A harness from before the chat's own
+/// mode counted doesn't know the source `chat` and could not read the record, so
+/// it finds `unresolved` there, and beside it what it passes over.
+pub(crate) mod stored {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{SkipPermissionsSource, TurnSkipPermissions};
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored {
+        #[serde(flatten)]
+        setting: TurnSkipPermissions,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked_in_chat: bool,
+    }
+
+    pub fn serialize<S: Serializer>(
+        setting: &Option<TurnSkipPermissions>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let stored = setting.map(|mut setting| {
+            let picked_in_chat = setting.source == SkipPermissionsSource::Chat;
+            if picked_in_chat {
+                setting.source = SkipPermissionsSource::Unresolved;
+            }
+            Stored {
+                setting,
+                picked_in_chat,
+            }
+        });
+        stored.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TurnSkipPermissions>, D::Error> {
+        let stored = Option::<Stored>::deserialize(deserializer)?;
+        Ok(stored.map(|stored| {
+            let mut setting = stored.setting;
+            if stored.picked_in_chat {
+                setting.source = SkipPermissionsSource::Chat;
+            }
+            setting
+        }))
+    }
+}
+
+/// The permission mode somebody picked in a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picked {
+    Full,
+    Asks(AskMode),
+}
+
+/// The mode picked in a chat, from what the gate `answer`ed about it. `None`:
+/// nobody picked one. A record alone is no pick: "always allow" writes one
+/// too, with the default mode in it and no `mode_set_at`. Full counts only once
+/// somebody confirmed in this chat that it asks nothing (`full_confirmed_at`): a
+/// console also writes the deployment's default into a chat it opens.
+fn picked_in(answer: &Value) -> Result<Option<Picked>, String> {
+    let settings = &answer["settings"];
+    match answer["source"].as_str() {
+        Some("defaults") => return Ok(None),
+        Some("stored") => {}
+        _ => return Err("the answer does not say whether the chat has settings".into()),
+    }
+    if settings["mode_set_at"].as_i64().unwrap_or(0) <= 0 {
+        return Ok(None);
+    }
+    match settings["mode"].as_str() {
+        Some("full") => {
+            let confirmed = settings["full_confirmed_at"].as_i64().unwrap_or(0) > 0;
+            Ok(confirmed.then_some(Picked::Full))
+        }
+        Some("manual") => Ok(Some(Picked::Asks(AskMode::Manual))),
+        Some("auto") => Ok(Some(Picked::Asks(AskMode::Auto))),
+        _ => Err("the chat has a mode this harness does not know".into()),
+    }
+}
+
+/// The mode somebody picked in this very chat; no other chat's counts. `None`:
+/// nobody did, or no approval-gate runs here.
+async fn picked(deps: &Deps, session_id: &str) -> Result<Option<Picked>, String> {
+    if deps.function_known_absent(GATE_FN).await {
+        return Ok(None);
+    }
+    let payload = json!({ "session_id": session_id });
+    let answer = match calls::call(&deps.iii, GATE_FN, payload, GATE_MS).await {
+        Ok(answer) => answer,
+        Err(CallError::Absent) => return Ok(None),
+        Err(error) => return Err(format!("{error:?}")),
+    };
+    picked_in(&answer)
+}
+
+/// §3's order below the chat's own mode (pure): the conversation's project
+/// when it says `on` or `off` (or holds a mode this harness cannot read,
+/// which is `off`), else the global value. `project` is `None` for a
+/// conversation in no project, or in one that is gone.
 pub fn resolve_with(project: Option<&Project>, global: bool) -> TurnSkipPermissions {
     match project.map(|project| project_mode(&project.skip_permissions)) {
         Some(ProjectMode::On) => TurnSkipPermissions {
             on: true,
             source: SkipPermissionsSource::Project,
+            mode: None,
         },
         Some(ProjectMode::Off) => TurnSkipPermissions {
             on: false,
             source: SkipPermissionsSource::Project,
+            mode: None,
         },
         Some(ProjectMode::Inherit) | None => TurnSkipPermissions::global(global),
     }
@@ -233,10 +375,38 @@ async fn conversation_project(
 }
 
 /// Resolve the setting of a `claude-code` turn of `session_id` that is
-/// starting (§3). Never fails the turn: when the conversation's project
-/// cannot be told (its metadata, a parent's, or the projects cannot be
-/// read), the turn asks (`unresolved`, D10) and a warning is logged.
+/// starting (§3): the mode picked in the chat, else its project's, else the
+/// global one. Never fails the turn: when the conversation's project cannot
+/// be told (its metadata, a parent's, or the projects cannot be read), or
+/// approval-gate is there and does not say the chat's mode in time, the turn
+/// asks (`unresolved`, D10) and a warning is logged.
+///
+/// Not for a chat that was handed over: its turns get [`beside_the_mode`].
 pub async fn resolve(deps: &Deps, session_id: &str, parent: Option<&str>) -> TurnSkipPermissions {
+    let limit = std::time::Duration::from_millis(GATE_MS);
+    let picked = tokio::time::timeout(limit, picked(deps, session_id))
+        .await
+        .unwrap_or_else(|_| Err("no answer in time".into()));
+    match picked {
+        Ok(Some(picked)) => return TurnSkipPermissions::chat(picked),
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(session_id, %error, "skip_permissions: approval-gate did not say the chat's mode; the turn asks");
+            return TurnSkipPermissions::unresolved();
+        }
+    }
+    beside_the_mode(deps, session_id, parent).await
+}
+
+/// What the project and the global switch say, without the mode picked in the
+/// chat. A turn of a chat that was handed over gets this: Claude Code reads the
+/// mode itself at each question there, and a project set to Ask asks on Full
+/// too, which the picked mode would hide.
+pub async fn beside_the_mode(
+    deps: &Deps,
+    session_id: &str,
+    parent: Option<&str>,
+) -> TurnSkipPermissions {
     let (global, projects_file_path) = {
         let cfg = deps.cfg().await;
         (
@@ -368,7 +538,8 @@ mod tests {
                 resolve_with(Some(&on), global),
                 TurnSkipPermissions {
                     on: true,
-                    source: SkipPermissionsSource::Project
+                    source: SkipPermissionsSource::Project,
+                    mode: None
                 }
             );
             for asks in [&off, &unreadable] {
@@ -376,7 +547,8 @@ mod tests {
                     resolve_with(Some(asks), global),
                     TurnSkipPermissions {
                         on: false,
-                        source: SkipPermissionsSource::Project
+                        source: SkipPermissionsSource::Project,
+                        mode: None
                     }
                 );
             }
@@ -385,7 +557,8 @@ mod tests {
                     resolve_with(follows, global),
                     TurnSkipPermissions {
                         on: global,
-                        source: SkipPermissionsSource::Global
+                        source: SkipPermissionsSource::Global,
+                        mode: None
                     }
                 );
             }
@@ -401,6 +574,48 @@ mod tests {
         assert_eq!(
             serde_json::to_value(TurnSkipPermissions::unresolved()).unwrap(),
             json!({ "on": false, "source": "unresolved" })
+        );
+    }
+
+    // Prevents: a record that only an "always allow" wrote taken for a pick,
+    // which would turn the switch off (or, on a default of Full, the prompts)
+    // in a chat where nobody chose; and an answer this harness cannot read
+    // taken for "nobody picked one".
+    #[test]
+    fn only_a_mode_somebody_set_is_a_pick() {
+        let answer = |source: &str, mode: &str, set_at: i64| json!({ "source": source, "settings": { "mode": mode, "mode_set_at": set_at } });
+        for (mode, picked) in [
+            ("manual", Picked::Asks(AskMode::Manual)),
+            ("auto", Picked::Asks(AskMode::Auto)),
+        ] {
+            assert_eq!(picked_in(&answer("stored", mode, 7)), Ok(Some(picked)));
+            assert_eq!(picked_in(&answer("stored", mode, 0)), Ok(None), "{mode}");
+            assert_eq!(picked_in(&answer("defaults", mode, 7)), Ok(None), "{mode}");
+        }
+        for (set_at, confirmed_at, picked) in
+            [(7, 7, Some(Picked::Full)), (7, 0, None), (0, 7, None)]
+        {
+            let mut full = answer("stored", "full", set_at);
+            assert_eq!(picked_in(&full), Ok(None), "an older gate");
+            full["settings"]["full_confirmed_at"] = json!(confirmed_at);
+            assert_eq!(picked_in(&full), Ok(picked), "{full}");
+        }
+        for odd in [
+            answer("stored", "sometimes", 7),
+            answer("elsewhere", "full", 7),
+            json!({ "settings": { "mode": "full", "mode_set_at": 7 } }),
+            json!({ "source": "stored", "settings": { "mode_set_at": 7 } }),
+            Value::Null,
+        ] {
+            assert!(picked_in(&odd).is_err(), "{odd}");
+        }
+        assert_eq!(
+            serde_json::to_value(TurnSkipPermissions::chat(Picked::Full)).unwrap(),
+            json!({ "on": true, "source": "chat" })
+        );
+        assert_eq!(
+            serde_json::to_value(TurnSkipPermissions::chat(Picked::Asks(AskMode::Manual))).unwrap(),
+            json!({ "on": false, "source": "chat", "mode": "manual" })
         );
     }
 }

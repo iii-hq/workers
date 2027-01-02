@@ -226,9 +226,17 @@ impl TranscriptWriter {
                 entry_id,
                 json!({"custom": {"custom_type": "notice", "data": data}}),
             ),
-            Write::User { entry_id, content } => {
+            Write::User {
+                entry_id,
+                content,
+                sender,
+            } => {
                 let message = json!({"role": "user", "content": content, "timestamp": now_ms()});
-                (APPEND, entry_id, json!({"message": message}))
+                let mut row = json!({"message": message});
+                if let Some(sender) = sender {
+                    row["sender"] = sender;
+                }
+                (APPEND, entry_id, row)
             }
             Write::Stream { .. } | Write::Rewrite { .. } => {
                 unreachable!("streams and rewrites go through flush")

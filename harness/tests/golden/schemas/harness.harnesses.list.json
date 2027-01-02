@@ -134,6 +134,10 @@
               "null"
             ]
           },
+          "follows_chat_mode": {
+            "description": "The agent asks as the chat's permission mode says, and a turn with `follow_chat_mode: true` has it do so in a chat that was handed over. Of any other, nobody knows what it does without asking.",
+            "type": "boolean"
+          },
           "icon_svg": {
             "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
             "type": [
@@ -213,6 +217,13 @@
             "type": "string"
           }
         ]
+      },
+      "SwitchWhen": {
+        "description": "When a switch happens.",
+        "enum": [
+          "next_message"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -226,11 +237,19 @@
           "$ref": "#/definitions/HarnessEntry"
         },
         "type": "array"
+      },
+      "switch_when": {
+        "description": "What `harness::switch` takes as `when`. A harness that does not say so ignores `when` and moves the chat at once.",
+        "items": {
+          "$ref": "#/definitions/SwitchWhen"
+        },
+        "type": "array"
       }
     },
     "required": [
       "default",
-      "harnesses"
+      "harnesses",
+      "switch_when"
     ],
     "title": "HarnessesListResponse",
     "type": "object"
