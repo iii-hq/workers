@@ -10,7 +10,7 @@ const PARTS: [(&str, &str); 1] = [("console-model-picker", "Model picker")];
 
 // One entry per part, so two devices can change different ones at once. The
 // looks aren't listed here: workers bring some, and come and go.
-fn entries() -> Vec<Value> {
+fn looks() -> Vec<Value> {
     PARTS
         .iter()
         .map(|(id, name)| {
@@ -31,12 +31,43 @@ fn entries() -> Vec<Value> {
         .collect()
 }
 
+// Harnesses come and go. Keep their choices together so a new harness
+// needs no registration and a missing one keeps its models.
+fn hidden_models() -> Value {
+    json!({
+        "id": "console-hidden-models",
+        "name": "Hidden models",
+        "description": "Models left out of the picker in each harness, on every browser on this engine.",
+        "initial_value": [],
+        "metadata": { "iii_console": "hidden-models" },
+        "schema": {
+            "type": "array",
+            "maxItems": 8192,
+            "uniqueItems": true,
+            "items": {
+                "type": "object",
+                "required": ["harness", "model"],
+                "additionalProperties": false,
+                "properties": {
+                    "harness": { "type": "string", "pattern": "\\S", "maxLength": 128 },
+                    "model": { "type": "string", "pattern": "\\S", "maxLength": 512 }
+                }
+            }
+        }
+    })
+}
+
+fn entries() -> impl Iterator<Item = Value> {
+    looks().into_iter().chain([hidden_models()])
+}
+
 // ensure preserves the value but replaces the schema. Don't take over a
 // custom worker's registration just because it uses the same id.
-fn can_register(id: &str, registered: &[Value]) -> bool {
-    registered
-        .iter()
-        .all(|entry| entry["id"] != id || entry["metadata"]["iii_console"] == MARK)
+fn can_register(ours: &Value, registered: &[Value]) -> bool {
+    registered.iter().all(|entry| {
+        entry["id"] != ours["id"]
+            || entry["metadata"]["iii_console"] == ours["metadata"]["iii_console"]
+    })
 }
 
 pub async fn register_parts(iii: &IIIClient) -> Result<(), String> {
@@ -46,10 +77,10 @@ pub async fn register_parts(iii: &IIIClient) -> Result<(), String> {
         .ok_or("missing configuration list")?;
     for entry in entries() {
         let id = entry["id"].as_str().expect("part entry id");
-        if config_id() == id || !can_register(id, registered) {
+        if config_id() == id || !can_register(&entry, registered) {
             tracing::warn!(
                 id,
-                "look preference unavailable: configuration id already in use"
+                "picker preference unavailable: configuration id already in use"
             );
             continue;
         }
@@ -64,15 +95,15 @@ mod tests {
 
     #[test]
     fn refreshes_only_its_own_entries() {
-        let entries = entries();
+        let entries: Vec<_> = entries().collect();
         for entry in &entries {
             let id = entry["id"].as_str().unwrap();
-            assert!(can_register(id, &[]));
-            assert!(can_register(id, &entries));
+            assert!(can_register(entry, &[]));
+            assert!(can_register(entry, &entries));
             // The file adapter persists metadata but drops schemas on restart.
             let reloaded = json!({"id": id, "metadata": entry["metadata"], "schema": null});
-            assert!(can_register(id, &[reloaded]));
-            assert!(!can_register(id, &[json!({"id": id, "schema": null})]));
+            assert!(can_register(entry, &[reloaded]));
+            assert!(!can_register(entry, &[json!({"id": id, "schema": null})]));
         }
     }
 
@@ -83,8 +114,29 @@ mod tests {
     }
 
     #[test]
+    fn hidden_models_start_empty_and_accept_only_a_bounded_list_of_pairs() {
+        let entry = entries()
+            .find(|e| e["id"] == "console-hidden-models")
+            .unwrap();
+        assert_eq!(entry["metadata"]["iii_console"], "hidden-models");
+        assert_eq!(entry["initial_value"], json!([]));
+        let schema = &entry["schema"];
+        assert_eq!(schema["type"], "array");
+        assert_eq!(schema["maxItems"], 8192);
+        assert_eq!(schema["uniqueItems"], true);
+        let item = &schema["items"];
+        assert_eq!(item["required"], json!(["harness", "model"]));
+        assert_eq!(item["additionalProperties"], false);
+        assert_eq!(item["properties"]["harness"]["maxLength"], 128);
+        assert_eq!(item["properties"]["model"]["maxLength"], 512);
+        let mut other = entry.clone();
+        other["metadata"]["iii_console"] = json!(MARK);
+        assert!(!can_register(&entry, &[other]));
+    }
+
+    #[test]
     fn starts_without_a_choice() {
-        for entry in entries() {
+        for entry in looks() {
             assert_eq!(entry["initial_value"], Value::Null);
             assert_eq!(entry["schema"]["type"], json!(["string", "null"]));
         }
