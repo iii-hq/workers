@@ -141,16 +141,13 @@ fn added_prompt(t: Talk): String {
 // The points of the model step and of the end.
 
 fn vetoed(t: Talk): TurnFailure? = if t.step == 0 { hear("pre_turn", t, {}).denied.map(why => TurnFailure { code: "hook_denied", message: why }) } else { None }
-/// How often the functions of the mesh changed, as far as this process saw.
-resource Changes = memory<Int>() aside
-engine::on-functions-changed ~> () => { Changes.set("", Changes.get("").or(0) + 1) }
 
 /// One reply of the model, with what the hooks add to the question and with those who watch the answer.
 fn hooked_reply(t: Talk): Reply {
   let r = request_of(t, with_list(t, window_before(t)))
   const window = note_inline(t, r)
   if hooks_at("pre_generate").any(h => h.args.inject_prompt == None) {
-    const heard = hear("pre_generate", t, { generate: { system_prompt: r.system_prompt, messages: r.messages, model: r.model, provider: r.provider, functions_generation: Changes.get("").or(0), tools: r.tools, expose: t.options.functions.map(p => p.expose).or("agent_call") } })
+    const heard = hear("pre_generate", t, { generate: { system_prompt: r.system_prompt, messages: r.messages, model: r.model, provider: r.provider, functions_generation: changes(), tools: r.tools, expose: t.options.functions.map(p => p.expose).or("agent_call") } })
     heard.denied ?> { Some(why) => { return { calls: [], text: "", failure: Some({ code: "hook_denied", message: why }) } }, None => {} }
     r = { ..r, system_prompt: heard.input.text_at("generate.system_prompt").or(r.system_prompt), messages: heard.input.items_at("generate.messages"), notes: heard.notes }
   }

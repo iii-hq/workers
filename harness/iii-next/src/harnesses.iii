@@ -32,7 +32,7 @@ fn tidy(d: Json): HarnessCard? = d.and("capabilities", d.get("capabilities").or(
   limits_detail: d.limits_detail.filter(_ => !d.capabilities.limits),
 })
 fn all_described(): HarnessCard[] {
-  const ids = ask("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(SAYS)).unique().sorted()
+  const ids = functions_ending(SAYS)
   const asked = ids.map(id => spawn one_described(id))
   const all = asked.map(a => a.join()).compact().filter(d => d.d.id != III)
   // Two that claim one id: the worker with that name has it, else the first.

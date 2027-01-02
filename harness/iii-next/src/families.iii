@@ -28,7 +28,7 @@ type Owner = { id: String, name: String, prefix: String, fits: Bool, runs: Strin
 const TELLS_ACCOUNTS = "::accounts::describe"
 /// The workers are asked each time, so a family comes and goes with its worker.
 fn owners(): Owner[] {
-  const ids = call("engine::functions::list", {}).items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(TELLS_ACCOUNTS)).unique()
+  const ids = functions_ending(TELLS_ACCOUNTS)
   const asked = ids.map(id => spawn claims_of(id))
   const claims = asked.flat_map(a => a.join())
   const held = claims.map(o => o.id).unique().map(id => {

@@ -15,7 +15,8 @@ const WRITE_EVERY = 120
 /// The prompt with what hooks add to it, which every conversation shares.
 fn prompt_of(t: Talk): Prompt? {
   const added = added_prompt(t)
-  return if added == "" { t.prompt } else { t.prompt.map(p => { ..p, text: "${p.text}${added}".trim() }) }
+  const own = t.prompt.map(p => spelled_out(p))
+  return if added == "" { own } else { own.map(p => { ..p, text: "${p.text}${added}".trim() }) }
 }
 fn request_of(t: Talk, window: Window): Request {
   const tools = tools_for(t)

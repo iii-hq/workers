@@ -1,10 +1,7 @@
 // Why a function may have refused its arguments, told from its request schema.
 
 const MOST_SCHEMA = 8192
-fn schema_of(c: Call): Json? {
-  const info: Json = call("engine::functions::info", { function_ids: [c.function_id], namespace: c.namespace }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return None } }
-  return info.items_at("functions").get(0).then(f => f.get("request_schema"))
-}
+fn schema_of(c: Call): Json? = contract_of(c).get("request_schema")
 type Mended = { call: Call, notes: String[] }
 /// Models write a number, a yes or a list as text now and then. Where the schema wants the value, and the text holds it, the function gets it.
 fn mended(c: Call): Mended {

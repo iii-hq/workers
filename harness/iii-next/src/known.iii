@@ -5,8 +5,20 @@ resource Known = memory<Json>() aside
 resource Changes = memory<Int>() aside
 fn changes(): Int = Changes.get("").or(0)
 
+/// All functions as the engine lists them, kept as long.
+resource Functions = memory<Json[]>() aside
+fn all_functions(): Json[] {
+  Functions.get("") ?> { Some(all) => { return all }, None => {} }
+  const before = changes()
+  const all = ask("engine::functions::list", {}).items_at("functions")
+  if changes() == before { Functions.set("", all) }
+  return all
+}
+fn functions_ending(end: String): String[] = all_functions().map(f => f.text_at("function_id")).compact().filter(id => id.ends_with(end)).unique().sorted()
+
 engine::on-functions-changed ~> () => {
   Changes.set("", changes() + 1)
+  Functions.delete("")
   for id in Known.keys() { Known.delete(id) }
 }
 
