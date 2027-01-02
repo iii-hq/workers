@@ -415,9 +415,8 @@ async fn a_partial_deletion_says_how_to_restore_tracked_files() {
     write(&sub.join("file"), "x");
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(sub.join("probe"), "").is_err() {
-        let err = remove::remove(take(&folder, false), cfg(), None)
-            .await
-            .unwrap_err();
+        let asked = super::super::testing::take(&folder, false);
+        let err = remove::remove(asked, cfg(), None).await.unwrap_err();
         assert_eq!(err.code, "S216");
         assert!(err.message.contains("git restore ."), "{}", err.message);
         sh(&folder, &["restore", "."]);
