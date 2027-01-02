@@ -526,7 +526,7 @@ workers:
         - build
         outputs:
         - dist
-    publish: false
+    publish: true
   context-manager:
     source:
       path: context-manager

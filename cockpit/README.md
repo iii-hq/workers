@@ -264,11 +264,14 @@ chose for the Context, and the last 200 changes, which can still be undone.
   round, in the harness and in the `approval-gate`. One that allows it does not: write the new name. The Dashboard's own
   chat still calls `home::look`, `home::apply`, `home::undo` and `home::show`, which the published apps know how to
   show, so what allows those to it names them so.
+- **`rbac-proxy` and the engine go by exact ids.** If you list a `home::` id in their `forbidden_functions`, add the new
+  one before you update.
 
 | Now | Before |
 |---|---|
 | `cockpit::dashboard::*` | `home::*` |
 | `cockpit::context::*` | `home::context::*` |
+| `cockpit::state::*` | `home::state::*` |
 | `COCKPIT_*`, in a refusal | `HOME_*` |
 
 ## Three functions with another name

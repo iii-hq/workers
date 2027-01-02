@@ -82,3 +82,19 @@ it('leaves a jump where it landed', () => {
   resized()
   expect(move).not.toHaveBeenCalled()
 })
+
+it('holds what was opened, and not the line that it pushes away', () => {
+  const head = document.createElement('button')
+  head.setAttribute('aria-expanded', 'false')
+  let headAt = 20
+  head.getBoundingClientRect = () => new DOMRect(0, headAt, 200, 28)
+  scroller.firstElementChild?.prepend(head)
+  head.click()
+  // The batch opens below its header.
+  lineAt += 56
+  resized()
+  expect(move).not.toHaveBeenCalled()
+  headAt += 30
+  resized()
+  expect(move.mock.calls).toEqual([[30]])
+})
