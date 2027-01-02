@@ -271,6 +271,7 @@ chose for the Context, and the last 200 changes, which can still be undone.
 |---|---|
 | `cockpit::dashboard::*` | `home::*` |
 | `cockpit::context::*` | `home::context::*` |
+| `cockpit::state::*` | `home::state::*` |
 | `COCKPIT_*`, in a refusal | `HOME_*` |
 
 ## Three functions with another name
