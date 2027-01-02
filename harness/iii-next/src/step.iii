@@ -179,6 +179,7 @@ fn tell_end(t: Talk) throws Lost {
   trace_note({ "iii.turn.status": t.status })
   on_turn_completed(t.session_id, t.turn_id, t.status, !more && !waits, load(t.session_id).map(n => open_asks(n)).or(0), t.updated_at, if t.status == Completed || t.partial { t.result } else { None }, t.failure.map(f => put_plainly(f).summary), t.parent, t.parent.map(p => p.session_id), t.context, t.account)
   if !more && !waits { tell_parent(t) }
+  if t.status == Completed && t.depth == 0 { name_conversation(t, !more && !waits) with { wait: false } }
   now_as(t, n => {
     if n.inbox.is_empty() || keeps_waiting(n) {
       const told = { ..n, owed: false, parked: waits }

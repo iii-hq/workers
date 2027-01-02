@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::canonical::{canonical_json, sha256_of_bytes};
+use crate::probe::StandInCall;
 use crate::types::trace::{TraceEvidenceV1, TraceSpanV1, TraceSummaryV1, strip_engine_fields};
 
 /// Everything a scenario's `verify` function may inspect.
@@ -40,6 +41,8 @@ pub struct RunEvidence {
     /// Every `session::on-meta-updated` event of the run's session, in
     /// arrival order (the probe observes it).
     pub meta_updates: Vec<Value>,
+    /// Every call of the fixture's stand-in functions, in arrival order.
+    pub stand_in_calls: Vec<StandInCall>,
 }
 
 /// Compact form published in `playground-result.json`.
@@ -513,6 +516,7 @@ mod tests {
             tree_statuses: Vec::new(),
             router_evidence: Value::Null,
             meta_updates: Vec::new(),
+            stand_in_calls: Vec::new(),
         }
     }
 

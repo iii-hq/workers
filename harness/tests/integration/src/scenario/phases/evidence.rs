@@ -117,6 +117,7 @@ impl ScenarioRunner<'_> {
             tree_statuses: active.tree_statuses.clone(),
             router_evidence: active.router_evidence.clone(),
             meta_updates: services.probe().meta_updates(),
+            stand_in_calls: services.probe().stand_in_calls(),
         }
     }
 

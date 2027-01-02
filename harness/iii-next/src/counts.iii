@@ -1,0 +1,86 @@
+// The provider's own token counts. What a request billed is its exact size. How much of it is the prompt and how much the functions
+// the provider's counter says, once for the same content.
+
+type Count = { tokens: Int, estimator: String }
+/// By the digest of what was counted, and for which model.
+resource Counted = memory<Count>() aside
+const COUNTED_MOST = 2000
+
+fn billed(usage: Json?): Int {
+  const u = usage.or({})
+  return number_at(u, "input") + number_at(u, "cache_read") + number_at(u, "cache_write")
+}
+/// The snapshot with exact numbers, when the provider counted its prompt and its functions before. Else it counts them now, in the
+/// background: nobody waits for that, and the next step has the numbers.
+fn exact(s: Snapshot, system_prompt: String, tools: Json[]): Snapshot {
+  if billed(s.usage) == 0 { return s }
+  const base = counted(s, no_fields())
+  const prompt = counted(s, { system_prompt })
+  const functions = if tools.is_empty() { Some(Count { tokens: base.map(b => b.tokens).or(0), estimator: "" }) } else { counted(s, { tools }) }
+  if base == None || prompt == None || functions == None {
+    count_parts(s, system_prompt, tools) with { wait: false }
+    return s
+  }
+  const none = base.map(b => b.tokens).or(0)
+  return with_counts(s, max(prompt.map(p => p.tokens).or(0) - none, 0), max(functions.map(f => f.tokens).or(0) - none, 0), prompt.map(p => p.estimator).or("provider"))
+}
+fn count_key(s: Snapshot, part: Json): String = digest({ model: s.model, provider: s.provider, part })
+fn counted(s: Snapshot, part: Json): Count? = Counted.get(count_key(s, part))
+/// A provider counts no request without a message. So a small one is in each count, and its own is taken off again.
+fn count_parts(s: Snapshot, system_prompt: String, tools: Json[]) {
+  // Another step may count the same at this moment.
+  const mine = free_turn("counts ${count_key(s, { system_prompt, tools })}") ?> { Some(t) => t, None => { return } }
+  using mine_ = mine then mine_.give()
+  if !count_part(s, no_fields()) { return }
+  const parts: Json[] = if tools.is_empty() { [{ system_prompt }] } else { [{ system_prompt }, { tools }] }
+  parts.at_once(p => count_part(s, p))
+}
+/// False when the provider does not say it. Then the estimates stay.
+fn count_part(s: Snapshot, part: Json): Bool {
+  const key = count_key(s, part)
+  if Counted.get(key) != None { return true }
+  const body: Json = { model: s.model, messages: [{ role: "user", content: said("x"), timestamp: 0 }] }
+  const a = call("router::count_tokens", part.over(body.also("provider", s.provider))) with { timeout: 10000 } ?> { Ok(a) => a, Err(_) => { return false } }
+  const tokens = a.int_at("tokens") ?> { Some(n) => n, None => { return false } }
+  if Counted.len() >= COUNTED_MOST { for k in Counted.keys() { Counted.delete(k) } }
+  Counted.set(key, { tokens, estimator: a.text_at("estimator").or("provider") })
+  return true
+}
+
+/// The messages are what the prompt and the functions leave of the bill. Who wrote how much of them stays as it was estimated, and so
+/// does the part of the summary in the prompt.
+fn with_counts(s: Snapshot, prompt: Int, tools: Int, estimator: String): Snapshot {
+  const total = billed(s.usage)
+  const c = s.categories
+  const roles = ["user", "assistant", "function_result", "custom"]
+  const said_ = roles.map(r => number_at(c, "messages.${r}"))
+  const rest = max(total - prompt - tools, 0)
+  const summary = share(prompt, number_at(c, "summary"), number_at(c, "summary") + number_at(c, "system_prompt"))
+  const parts = spread_over(rest, said_)
+  const messages = roles.indexed().fold(no_fields(), (m, r) => m.and(r.value, parts[r.index]))
+  return { ..s, total, free: max(s.usable - total, 0), estimator: Some(estimator), categories: { system_prompt: prompt - summary, summary, skills: 0, tools, messages, overhead: 0, hook_guidance: 0 } }
+}
+fn share(n: Int, part: Int, of: Int): Int = if of == 0 { 0 } else { n * part / of }
+/// In the proportions of `by`, and together exactly `n`: the largest takes what the division leaves.
+fn spread_over(n: Int, by: Int[]): Int[] {
+  const all = by.sum()
+  if all == 0 { return by.indexed().map(b => if b.index == 0 { n } else { 0 }) }
+  const parts = by.map(b => share(n, b, all))
+  const largest = by.find_index(b => Some(b) == by.max()).or(0)
+  return parts.indexed().map(p => if p.index == largest { p.value + n - parts.sum() } else { p.value })
+}
+
+test "what is spread stays whole" {
+  expect spread_over(100, [1, 1, 1, 0]) == [34, 33, 33, 0] && spread_over(10, [0, 7, 2, 0]) == [0, 8, 2, 0] && spread_over(5, [0, 0, 0, 0]) == [5, 0, 0, 0]
+}
+test "exact numbers take the place of the estimates" {
+  const s = Snapshot {
+    session_id: "s", turn_id: "t", step: 0, timestamp: 1, model: "m", usable: 20000, effective_max_output_tokens: 1000, total: 7000, free: 13000,
+    categories: { system_prompt: 3000, summary: 1000, skills: 0, tools: 500, messages: { user: 1500, assistant: 1000, function_result: 0, custom: 0 }, overhead: 0, hook_guidance: 0 },
+    compacted: true, usage: Some({ input: 1000, cache_read: 9000, output: 50 }), autocompact: threshold_of(None, 20000),
+  }
+  const e = with_counts(s, 6000, 1500, "counter")
+  expect e.total == 10000 && e.free == 10000 && e.estimator == Some("counter")
+  expect e.categories == { system_prompt: 4500, summary: 1500, skills: 0, tools: 1500, messages: { user: 1500, assistant: 1000, function_result: 0, custom: 0 }, overhead: 0, hook_guidance: 0 }
+  expect with_counts(s, 9000, 1500, "counter").categories.int_at("messages.user") == Some(0)
+}

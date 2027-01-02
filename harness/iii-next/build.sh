@@ -1,8 +1,10 @@
 #!/bin/sh
-# Builds the worker, with the prompt and the commit that go into the program.
+# Builds the worker, with the prompt, the page (`../ui`, when it is not built yet) and the commit that go into the program.
 set -e
 cd "$(dirname "$0")"
+[ -d ../ui/dist ] || (cd ../ui && pnpm install --frozen-lockfile && pnpm build)
 mkdir -p dist
+cp ../ui/dist/page.js ../ui/dist/styles.css dist/
 cp ../prompts/default.txt dist/default-prompt.txt
 printf %s "${GIT_SHA:-$(git describe --always --dirty --exclude "*" --abbrev=40 2>/dev/null || echo unknown)}" > dist/commit.txt
 exec "${IIIC:-iiic}" build "$@" .

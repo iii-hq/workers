@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{ScenarioDriver, VerifyFn};
 use crate::expand::{ALLOWED_FUNCTIONS_MARKER, RESPONSE_LANGUAGE_MARKER};
-use crate::fixtures::{ScenarioFixture, ScenarioIntervention};
+use crate::fixtures::{ScenarioFixture, ScenarioIntervention, StandInAnswer};
 use crate::types::frames::{
     AssistantMessage, AssistantMessageEvent, AssistantRoleTag, ContentBlock, ErrorDetails,
     ErrorKind, ErrorShape, RouterChatResponse, StopReason, Usage,
@@ -77,6 +77,7 @@ pub(super) struct Scenario {
     harness_env: Vec<(String, String)>,
     await_target_calls: Option<usize>,
     await_generations: bool,
+    await_meta_update: Option<Value>,
     traces_override: Option<usize>,
     intervention: Option<ScenarioIntervention>,
     agent_files: Vec<(String, String)>,
@@ -114,6 +115,7 @@ impl Scenario {
             harness_env: Vec::new(),
             await_target_calls: None,
             await_generations: false,
+            await_meta_update: None,
             traces_override: None,
             intervention: None,
             agent_files: Vec::new(),
@@ -341,6 +343,14 @@ impl Scenario {
         self
     }
 
+    /// After every terminal turn arrived, additionally await a metadata
+    /// update of the conversation that contains `expected`: what the harness
+    /// writes in the background after a turn (its title) seeds no turn.
+    pub(super) fn await_meta_update(mut self, expected: Value) -> Self {
+        self.await_meta_update = Some(expected);
+        self
+    }
+
     /// Override the floor's session-trace count when the driver formula does
     /// not apply (probe actions tripping call-mode reactions leave no trace).
     pub(super) fn expect_traces(mut self, count: usize) -> Self {
@@ -515,11 +525,21 @@ impl Scenario {
     /// Register `function_id` from the probe before the harness starts,
     /// answering every call with `response`: a stand-in for a worker the
     /// stack does not run (the tmux worker's `tmux::accounts::list`).
-    pub(super) fn stand_in_function(mut self, function_id: &str, response: Value) -> Self {
+    pub(super) fn stand_in_function(self, function_id: &str, response: Value) -> Self {
+        self.stand_in(function_id, StandInAnswer::Fixed(response))
+    }
+
+    /// As [`Self::stand_in_function`], with an answer that follows from the
+    /// call's payload (a token count).
+    pub(super) fn stand_in_answering(self, function_id: &str, answer: fn(&Value) -> Value) -> Self {
+        self.stand_in(function_id, StandInAnswer::Of(answer))
+    }
+
+    fn stand_in(mut self, function_id: &str, answer: StandInAnswer) -> Self {
         self.stand_in_functions
             .push(crate::fixtures::StandInFunction {
                 function_id: function_id.to_string(),
-                response,
+                answer,
             });
         self
     }
@@ -587,6 +607,7 @@ impl Scenario {
             harness_env: self.harness_env,
             await_target_calls: self.await_target_calls,
             await_generations: self.await_generations,
+            await_meta_update: self.await_meta_update,
             traces_override: self.traces_override,
             intervention: self.intervention,
             agent_files: self.agent_files,

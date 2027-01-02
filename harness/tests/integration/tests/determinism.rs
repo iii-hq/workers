@@ -102,6 +102,7 @@ fn evidence(run_id: &str, session_id: &str, turn_id: &str) -> RunEvidence {
         tree_statuses: Vec::new(),
         router_evidence: Value::Null,
         meta_updates: Vec::new(),
+        stand_in_calls: Vec::new(),
     }
 }
 

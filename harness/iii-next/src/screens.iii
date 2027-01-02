@@ -1,0 +1,14 @@
+// What the harness adds to the ADE: the chip of the context, and the cards of its own functions. It is built from `harness/ui`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+enum ScreenError { UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets" }
+
+/// Gives the parts of the harness's own page to the ADE.
+export fn ui_content as "ui-content"(path: String, ..): { content: String, content_type: String } throws ScreenError metadata { internal: true } = path ?> {
+  "harness/page.js" => { content: PAGE, content_type: "text/javascript; charset=utf-8" }
+  "harness/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+  _ => throw UnknownAsset { path }
+}
+ade::ui::asset { kind: "style", path: "harness/styles.css" } ~> ui_content
+ade::ui::asset { kind: "script", path: "harness/page.js" } ~> ui_content
