@@ -409,6 +409,8 @@
   opens like any other, among the best 100 matches (30 before). Conversations archived with
   `session::archive` and side chats stay out, as before. A search also no longer starts over with
   every token another chat streams.
+- **A reload opens the chat again that was open.** The chat pane came up with an empty new chat
+  instead.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
