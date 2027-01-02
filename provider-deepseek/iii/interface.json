@@ -3,8 +3,8 @@
   "worker": "provider-deepseek",
   "source": {
     "iii.worker.yaml": "sha256:125c97724ceb64aaf870f2619bb5ff112302a4ba8112f635ac9adb60e388208c",
-    "src/models.iii": "sha256:b0c1e7714cbd0dad693f228f0b6ef4ec7f5fc25282261f77a33b63a0ad17b642",
-    "src/provider.iii": "sha256:04e26b5fb49887337349e835acf6972c8ccc76cf1d5ca1e9c5f985c0f6dda3ad",
+    "src/models.iii": "sha256:0d7b11ac648f011f9fc2ea684ae3f1d179e18a7a2c3f73ed7a012b05f0a585b5",
+    "src/provider.iii": "sha256:eb305f0f1adeae2862f6deb3f29c917a472fca12ec978249f5425caf52aa196f",
     "icon.svg": "sha256:a614547c41039c0b52fe3a37c369a6a2ea796c5fa4e53ca6701fd73c2c02746a"
   },
   "functions": [

@@ -3,6 +3,8 @@
 import { chat, join, stop, refuse, known, count_messages, ChatRequest, Access, Declaration, Dialect, ClaudeWays, Keeping, Known, Level, Message, Callable, ReplyAs } from provider-base
 
 /// Its name with the router, in `provider::anthropic::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "anthropic"
 fn own(): Access = { url: "https://api.anthropic.com/v1/messages", key: env("ANTHROPIC_API_KEY").or("").trim(), max_tokens: 8192, key_in: "x-api-key" }
 
@@ -43,7 +45,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
       claude: ClaudeWays { keeps: keeping(), eager: true, betas: if binding == None { [] } else { ["thinking-binding-controls-2026-08-01"] }, fast_beta: fast_beta(request.model) },
       watched_by: if env("PROVIDER_ANTHROPIC_CAPTURE_DIR").or("") == "" { None } else { Some("provider::anthropic::keep_request") },
     },
-  })
+  }) with { timeout: A_DAY }
 }
 enum Refusal {
   Unasked "provider/invalid_request" { why: String } says "${why}"

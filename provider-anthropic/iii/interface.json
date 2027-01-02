@@ -4,9 +4,9 @@
   "source": {
     "iii.worker.yaml": "sha256:647ee958490a3631c5b1fb6a94ee7a6651d879840b59f548bce4a55dd1c4e5c7",
     "src/capture.iii": "sha256:373b5aa1d245e619cab41393888740e066202719a657bdceb0d633a1e5386a9c",
-    "src/models.iii": "sha256:908fd3a7101969f2043fc4842da08e60196e8c456f029dd0a54b12820efa0c7b",
+    "src/models.iii": "sha256:af9b21fd6831dade84e60812b406b4417207f8a16e0989b8ebd9f2b1b48683ff",
     "src/prices.iii": "sha256:314841a1440c7734d1151192cff36400ffaa6bc52b8a077cc5e31d704e90b007",
-    "src/provider.iii": "sha256:8622ff21e974e58fed3e1e3e55025259523f0c3429feb62f0a46e602e2899e41",
+    "src/provider.iii": "sha256:e43418eb3001e98147c4f17db4c2ed1f97b48be6c0e6acc48616cf37e8a7430b",
     "src/reply_as.iii": "sha256:5c694493d9c9d7017d9ad0ff851423464a83a370778bd906bff7f2aaecdb2fe1",
     "src/thinking.iii": "sha256:06e2fd5bc8d721521cf9e41a1e86de0cfe8b179eef48db3bc228afb7c4f14b19",
     "icon.svg": "sha256:f83adf8ff239ac33ff28254cee941852b725bb114bcbb533a3cd86840ef0b565"

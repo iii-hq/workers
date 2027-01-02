@@ -3,6 +3,8 @@
 
 import { chat, join, stop, refuse, known, count_messages, ChatRequest, Access, Declaration, Dialect, ClaudeWays, Keeping, Renewal, Renewed, Explained, Known, Level, Message, Callable, ErrorKind } from provider-base
 
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const DEFAULT_API_URL = "https://api.anthropic.com/v1/messages"
 const DEFAULT_MAX_TOKENS = 8192
 /// Anthropic takes the sign-in of a subscription only with this.
@@ -86,7 +88,7 @@ export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: tr
     warnings: ignored.concat(thinks.warnings),
     more: { model: upstream_model(request.model), thinking: thinks.config, output_config: thinks.effort.map(effort => ({ effort })) },
     dialect: dialect(s, request.model),
-  })
+  }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

@@ -44,7 +44,7 @@ export fn transcribe(
   let form: Part[] = [{ name: "file", data: sound, file: "audio.${extension_for(plain)}", type: plain }, { name: "model", text: with_ }, { name: "with_timestamps", text: "true" }]
   if with_.starts_with("saaras") { form.push({ name: "mode", text: Some("transcribe") }) }
   language_code(language) ?> { Some(l) => { form.push({ name: "language_code", text: Some(l) }) }, None => {} }
-  const reply = speech_reply(send({ provider: PROVIDER, route: "/speech-to-text", form, own: own(), timeout_ms: WRITE_PATIENCE }))
+  const reply = speech_reply(send({ provider: PROVIDER, route: "/speech-to-text", form, own: own(), timeout_ms: WRITE_PATIENCE }) with { timeout: WRITE_PATIENCE + 5000 })
   const wire = reply.read<WireTranscript>() ?> { Some(t) => t, None => throw NotDone { why: "provider/bad_response: ${reply.misread<WireTranscript>().or("")}" } }
   const times = wire.timestamps.or({})
   const segments = segments_of(times)
@@ -125,7 +125,7 @@ export fn speak(
   const speaker = voice.map(v => v.trim()).filter(v => v != "").or(if with_.starts_with("bulbul:v2") { "anushka" } else { "shubh" })
   const c = codec(format)?
   const body = SpeechAsk { text: words_, target_language_code: language_code(language).or("en-IN"), speaker, model: with_, speech_sample_rate: c.rate, output_audio_codec: c.name, pace: speed }
-  const reply = speech_reply(send({ provider: PROVIDER, route: "/text-to-speech", body, own: own(), timeout_ms: SPEAK_PATIENCE }))
+  const reply = speech_reply(send({ provider: PROVIDER, route: "/text-to-speech", body, own: own(), timeout_ms: SPEAK_PATIENCE }) with { timeout: SPEAK_PATIENCE + 5000 })
   const wire = reply.read<WireSpeech>() ?> { Some(w) => w, None => throw NotDone { why: "provider/bad_response: ${reply.misread<WireSpeech>().or("")}" } }
   const audio = wire.audios.or([]).find(s => s != "") ?> { Some(s) => s, None => throw NotDone { why: "provider/bad_response: no audio in the reply" } }
   return { model: with_, audio_base64: audio, mime: c.mime, voice: speaker }

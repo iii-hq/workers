@@ -4,6 +4,8 @@
 import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Level } from provider-base
 
 /// Its name with the router, in `provider::llamacpp::..` and in the router's configuration.
+/// The router ends what takes too long. A call would give up after 30 seconds by itself.
+const A_DAY = 86400000
 const PROVIDER = "llamacpp"
 /// Where `llama-server` listens when nobody says otherwise, and where the Llama desktop app does.
 const USUAL = ["http://127.0.0.1:8080/v1/chat/completions", "http://127.0.0.1:9931/v1/chat/completions"]
@@ -35,7 +37,7 @@ const OVERFLOW_HINT = "llama.cpp serves each model with the context size it was 
 /// Stream a llama.cpp server chat completion to `writer_ref`. Most local servers run without a key.
 export fn stream(all request: ChatRequest): { ok: Bool } {
   const warnings = if request.thinking_level == None { [] } else { [BEST_EFFORT] }
-  return chat({ provider: PROVIDER, request, own: own(), warnings, more: template_words(request.thinking_level), dialect: dialect() })
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: template_words(request.thinking_level), dialect: dialect() }) with { timeout: A_DAY }
 }
 /// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
 export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })

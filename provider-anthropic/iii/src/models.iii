@@ -49,7 +49,7 @@ fn models_of(list: Json): Model[] {
 }
 /// Refresh the Anthropic catalog slice from the upstream models endpoint and reconcile it through the router; returns the model count written.
 export fn refresh_models(): Offered metadata { internal: true } {
-  const found = look({ provider: PROVIDER, route: "models?limit=1000", own: own(), headers: Some([{ name: "anthropic-version", value: "2023-06-01" }]) })
+  const found = look({ provider: PROVIDER, route: "models?limit=1000", own: own(), headers: Some([{ name: "anthropic-version", value: "2023-06-01" }]) }) with { timeout: 70000 }
   return offer({ provider: PROVIDER, look: found, models: models_of(found.list.or(null)) })
 }
 
