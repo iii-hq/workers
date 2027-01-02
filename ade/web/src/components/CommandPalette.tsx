@@ -1023,6 +1023,10 @@ export function CommandPalette({
             {registryNotice}
           </div>
         ) : null}
+        <UnreadChats
+          count={chatsAnswered.unread}
+          missed={chatsAnswered.missed}
+        />
         <span role="status" className="sr-only" data-archive-shown="">
           {archiveShown === 0
             ? ''
@@ -1030,10 +1034,6 @@ export function CommandPalette({
               ? '1 archived chat shown. Enter opens it.'
               : `${archiveShown} archived chats shown. Enter opens the first.`}
         </span>
-        <UnreadChats
-          count={chatsAnswered.unread}
-          missed={chatsAnswered.missed}
-        />
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
