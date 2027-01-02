@@ -16,13 +16,13 @@ fn request_of(t: Talk, rows: Row[]): Request {
   const p = t.prompt.or({ text: "", context: "", told: "" })
   const tools = tools_of(t.options.functions)
   const system = "${p.text}\n\n${p.context}"
-  const fit: Json = call("context::assemble", {
+  const fit: Json = ask("context::assemble", {
     messages: rows.map(r => seen(r)).compact(),
     model: { id: t.options.model, provider: t.options.provider },
     system_prompt: system,
     tools,
     options: { lease_key: t.session_id },
-  }) with { timeout: config.router_timeout_ms }
+  }, within: config.router_timeout_ms)
   return { model: t.options.model, provider: t.options.provider, system_prompt: fit.text_at("system_prompt").or(system), messages: fit.items_at("messages"), tools }
 }
 
@@ -31,7 +31,7 @@ fn generate(t: Talk, r: Request): Reply {
   const entry_id = reply_id(t.turn_id, t.step)
   add_message(t.session_id, entry_id, { role: "assistant", content: [], stop_reason: "end", streaming: true, model: r.model, provider: r.provider.or(""), timestamp: now() }, origin_of(t, r))
   const c: Channel<Json> = channel()
-  const asked = spawn ask(t, r, c.writer)
+  const asked = spawn put_to_model(t, r, c.writer)
   const heard = words_for(t.turn_id)
   const frames = c.reader.stream()
   let last: Json = {}
@@ -53,6 +53,8 @@ fn generate(t: Talk, r: Request): Reply {
     }
     halted = heard.take(0) == Some(Halt)
   }
+  // The stop may have come through another process.
+  halted = halted || load(t.session_id).map(n => n.stopped).or(false)
   const failure = if halted { None } else { asked.join() }
   const ended = if halted { "aborted" } else { if failure != None { "error" } else { last.text_at("stop_reason").or("end") } }
   const content = last.items_at("content").filter(b => ended != "aborted" && ended != "error" || b.text_at("type") == Some("text"))
@@ -60,7 +62,7 @@ fn generate(t: Talk, r: Request): Reply {
   return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure }
 }
 /// Gives None when the model answered, and why it did not otherwise. The stream is over when this is.
-fn ask(t: Talk, r: Request, to: Sink<Json>): TurnFailure? {
+fn put_to_model(t: Talk, r: Request, to: Sink<Json>): TurnFailure? {
   using out = to then out.close()
   const text = "${t.prompt.map(p => p.text).or("")}"
   const sections: Json = if text != "" && r.system_prompt.starts_with(text) {
@@ -89,7 +91,7 @@ fn origin_of(t: Talk, r: Request): Json {
 }
 fn digest(j: Json): String = j.canonical().sha256().hex()
 fn write_reply(session_id: String, entry_id: String, what: Json) {
-  call("session::update-message", what.and("session_id", session_id).and("entry_id", entry_id))
+  ask("session::update-message", what.and("session_id", session_id).and("entry_id", entry_id))
 }
 /// The words go on in the last block.
 fn with_more(m: Json, more: String): Json {

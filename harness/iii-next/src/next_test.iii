@@ -29,3 +29,9 @@ test "a stop closes what is open, takes what came before it, and leaves what cam
   expect next({ ..t, calls: [] }) == Take
   expect next({ ..t, calls: [], inbox: [{ ..some_arrival("b"), after_stop: true }] }) == End(Cancelled)
 }
+test "a turn that failed closes what is open before it ends" {
+  const c = some_call("1", New)
+  const t = { ..some_talk(), failure: Some({ code: "x", message: "y" }), calls: [c] }
+  expect next(t) == Close { call: c, how: Interrupted }
+  expect next({ ..t, calls: [] }) == End(Failed)
+}

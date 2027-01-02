@@ -19,6 +19,7 @@ fn next(t: Talk): Do {
   for c in t.calls {
     if c.stage == Done { continue }
     if t.stopped { return Close { call: c, how: Stopped } }
+    if t.failure != None { return Close { call: c, how: Interrupted } }
     if c.stage == Held { return Wait }
     // It may have run. Only what may run twice runs again.
     if c.stage == Began && !c.again { return Close { call: c, how: Interrupted } }

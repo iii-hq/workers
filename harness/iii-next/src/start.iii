@@ -6,7 +6,7 @@ fn start() throws StartError {
 }
 enum StartError { NoQueue { why: String } says "the queue `harness-turn` could not be defined: ${why}" }
 fn define_queue() throws StartError {
-  const rules: Json = { queue: TURNS, config: { "type": "fifo", message_group_field: "session_id", concurrency: config.turn_concurrency, max_retries: 3, backoff_ms: 1000 } }
+  const rules: Json = { queue: TURNS, config: { "type": "fifo", message_group_field: "session_id", concurrency: config.turn_concurrency, max_retries: 3, backoff_ms: 1000, redeliver_on_engine_restart: true } }
   let why = ""
   for _ in 0..60 {
     call("queue::define", rules) with { timeout: 5000 } ?> { Ok(_) => { return }, Err(e) => { why = e.message } }

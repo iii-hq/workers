@@ -10,7 +10,7 @@ fn rows_of(session_id: String): Row[] {
   let all: Row[] = []
   let ask: Json = { session_id, limit: 500, include_custom: true }
   while true {
-    const page: Json = call("session::messages", ask)
+    const page: Json = ask("session::messages", ask)
     all = all.concat(page.items_at("messages").map(m => m.read<Row>()).compact())
     page.text_at("next_cursor") ?> {
       Some(c) => { ask = ask.and("cursor", c) }
@@ -30,13 +30,13 @@ fn seen(r: Row): Json? {
   return if m.text_at("role") == Some("assistant") && m.items_at("content").is_empty() { None } else { Some(m) }
 }
 fn add_message(session_id: String, entry_id: String, message: Json, origin: Json) {
-  call("session::append", { session_id, entry_id, message, origin })
+  ask("session::append", { session_id, entry_id, message, origin })
 }
 fn add_custom(session_id: String, entry_id: String, kind: String, data: Json) {
-  call("session::append", { session_id, entry_id, custom: { custom_type: kind, data } })
+  ask("session::append", { session_id, entry_id, custom: { custom_type: kind, data } })
 }
 fn show_status(session_id: String, status: String, reason: String?) {
   const ask: Json = { session_id, status }
-  call("session::set-status", ask.also("reason", reason))
+  ask("session::set-status", ask.also("reason", reason))
 }
 fn said(text: String): Json = [{ "type": "text", text }]

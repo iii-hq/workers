@@ -28,7 +28,8 @@ export fn send(
   const id = session_id.or("s_${uuid()}")
   // Two sends with one key wait for each other, and the second finds what the first wrote.
   using one = turn("sent ${idempotency_key.or(uuid())}") then one.give()
-  idempotency_key.then(k => call("state::get", { scope: SENT, key: k }).read<Sent>()) ?> {
+  idempotency_key.then(k => sent_before(k, id)) ?> {
+    Some(s) if s.turn_id == "" => throw InvalidRequest { why: "another send with this `idempotency_key` is still on its way; try again" }
     Some(before) => { return { ..before, deduplicated: true } }
     None => {}
   }
@@ -39,6 +40,22 @@ export fn send(
   idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
   return sent
 }
+/// What a send with this key gave before. The first one claims the key, so that another process can not send the same meanwhile. A claim
+/// that nothing came of is free again after a while.
+const CLAIM = 15000
+type Claim = { claimed: Int }
+fn sent_before(key: String, id: String): Sent? {
+  const claim: Json = { claimed: now() }
+  const first = call("state::compare-and-set", { scope: SENT, key, value: claim })
+  if first.bool_at("swapped") == Some(true) { return None }
+  for _ in 0..40 {
+    const there = call("state::get", { scope: SENT, key })
+    there.read<Sent>() ?> { Some(s) => { return Some(s) }, None => {} }
+    if now() - there.int_at("claimed").or(0) > CLAIM && call("state::compare-and-set", { scope: SENT, key, expected: there, value: claim }).bool_at("swapped") == Some(true) { return None }
+    sleep(250)
+  }
+  return Some({ session_id: id, turn_id: "" })
+}
 fn text_sent(message: Json): Json throws SendError = message ?> {
   Text(s) if s.trim() != "" => said(s)
   Object(_) if !message.items_at("content").is_empty() => message.get("content").or([])
@@ -47,37 +64,39 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
 
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?): Sent throws SendError {
-  using mine = turn("talk ${id}") then mine.give()
   const before = load(id)
-  before.filter(t => is_running(t) || t.owed) ?> {
-    Some(t) => {
-      save({ ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) })
-      on_message_queued(id, a.entry_id, a.queued_at, now())
-      return { session_id: id, turn_id: t.turn_id, queued: true }
+  const old = before.map(t => t.options)
+  const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
+  const group = if provider != None || model != None { provider } else { old.then(o => o.provider) }
+  if before == None {
+    const s = session.or(SessionInit {})
+    call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: s.metadata })
+  }
+  let waits = false
+  const t = change_or_new(id, now_there => {
+    waits = now_there.map(t => is_running(t) || t.owed).or(false)
+    if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) }) }
+    const o = over(options, now_there.map(t => t.options), named, group)
+    const t = now_there ?> {
+      Some(t) => fresh(t, o, [a])
+      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }
     }
-    None => {}
-  }
-  const m = model ?> { Some(m) => Some(m), None => before.map(t => t.options.model) }
-  const named = m ?> { Some(m) => m, None => { throw InvalidRequest { why: "a new conversation needs a `model`" } } }
-  const group = if provider != None || model != None { provider } else { before.then(t => t.options.provider) }
-  const o = over(options, before.map(t => t.options), named, group)
-  const s = session.or(SessionInit {})
-  call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: s.metadata })
-  const t = before ?> {
-    Some(t) => fresh(t, o, [a])
-    None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }
-  }
-  go_on(t, Some(preview))
-  save(t)
-  return { session_id: id, turn_id: t.turn_id }
+    go_on(t, Some(preview))
+    return Some(t)
+  })
+  const turn_id = t.map(t => t.turn_id).or("")
+  if !waits { return { session_id: id, turn_id } }
+  on_message_queued(id, a.entry_id, a.queued_at, now())
+  return { session_id: id, turn_id, queued: true, merged: true }
 }
 
+fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
 /// Edit a message that still waits, in its place.
 export fn edit_queued(session_id: String, entry_id: String, message: Json): { updated: Bool } throws SendError {
   const text = text_sent(message)?
   let updated = false
   change(session_id, t => {
-    updated = t.inbox.any(a => a.entry_id == entry_id)
+    updated = t.inbox.any(a => waits_still(a, entry_id))
     return if updated { Some({ ..t, inbox: t.inbox.map(a => if a.entry_id == entry_id { { ..a, message: a.message.and("content", text) } } else { a }) }) } else { None }
   })
   return { updated }
@@ -86,7 +105,7 @@ export fn edit_queued(session_id: String, entry_id: String, message: Json): { up
 export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
   let removed = false
   change(session_id, t => {
-    removed = t.inbox.any(a => a.entry_id == entry_id)
+    removed = t.inbox.any(a => waits_still(a, entry_id))
     return if removed { Some({ ..t, inbox: t.inbox.filter(a => a.entry_id != entry_id) }) } else { None }
   })
   return { removed }
@@ -112,13 +131,13 @@ export fn stop_turn as "stop"(session_id: String, turn_id: String?): { stopping:
   const t = change(session_id, t => {
     stopping = is_running(t) && turn_id.or(t.turn_id) == t.turn_id
     if !stopping { return None }
-    // No step runs while a call is held, so a new one ends the turn.
-    if t.status == Waiting { go_on(t, None) }
-    return Some({ ..t, status: Running, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) })
+    return Some({ ..t, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) })
   })
   t.filter(_ => stopping) ?> {
     Some(t) => {
       words_for(t.turn_id).put(Halt)
+      // No step runs while a call is held, so a new one ends the turn.
+      if t.calls.any(c => c.stage == Held) { go_on(t, None) }
       call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} }
     }
     None => {}
