@@ -8,6 +8,11 @@
  * `setMentionRuntime`; every cache (providers, searches, views) resets.
  */
 
+import {
+  askEngineFunctions,
+  readEngineFunctions,
+  whenFunctionsQuiet,
+} from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import type { JsonValue } from '@/types/injectable-ui'
 import { isValidMentionName } from './token'
@@ -25,8 +30,18 @@ export interface MentionSearchOptions {
   signal?: AbortSignal
 }
 
+/**
+ * What the id of a provider's function contains (`<worker>::mention::get`), so
+ * that the engine can be asked for providers without listing every function.
+ * A provider named otherwise is only found among all of them.
+ */
+export const MENTION_WORD = 'mention'
+
 export interface MentionRuntime {
-  listProviders(): Promise<MentionProvider[]>
+  /** `all`: look through every function, also for a provider named oddly. */
+  listProviders(options?: { all?: boolean }): Promise<MentionProvider[]>
+  /** Resolves when looking through every function holds up no page. */
+  whenQuiet?(): Promise<void>
   search(
     provider: MentionProvider,
     options: MentionSearchOptions,
@@ -34,7 +49,6 @@ export interface MentionRuntime {
   get(provider: MentionProvider, id: string): Promise<MentionView | null>
 }
 
-const FUNCTIONS_LIST_RPC = 'engine::functions::list'
 const SEARCH_TIMEOUT_MS = 4_000
 const GET_TIMEOUT_MS = 8_000
 
@@ -180,15 +194,16 @@ export function parseMentionView(res: unknown): MentionView | null {
 }
 
 export const iiiMentionRuntime: MentionRuntime = {
-  async listProviders() {
-    const client = await getIiiClient()
-    const res = await client.call<unknown>(FUNCTIONS_LIST_RPC, {
-      include_internal: true,
-    })
-    const { providers, conflicts } = parseMentionProviders(res)
+  async listProviders({ all = false } = {}) {
+    const { providers, conflicts } = parseMentionProviders(
+      await (all
+        ? readEngineFunctions()
+        : askEngineFunctions({ search: MENTION_WORD, include_internal: true })),
+    )
     for (const conflict of conflicts) console.warn(`[mentions] ${conflict}`)
     return providers
   },
+  whenQuiet: whenFunctionsQuiet,
   async search(provider, { query, limit, context }) {
     const client = await getIiiClient()
     const res = await client.call<unknown>(

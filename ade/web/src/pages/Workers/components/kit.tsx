@@ -21,6 +21,9 @@ import { Input } from '@/components/shadcn/input'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { cn } from '@/lib/utils'
+// Here, not in the page: worker pages show these parts too, through the
+// configuration panel, whether or not the Workers page was ever opened.
+import '../workers.css'
 
 /* ── Notice ──────────────────────────────────────────────────────────── */
 

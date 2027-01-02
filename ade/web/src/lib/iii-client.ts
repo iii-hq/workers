@@ -23,6 +23,7 @@ import {
   type IIIConnectionState,
   type InitOptions,
   type ISdk,
+  type ObserverState,
   type RegisterFunctionOptions,
   type RemoteFunctionHandler,
   registerWorker,
@@ -60,7 +61,7 @@ export interface ObserveSource {
    * Unset, the target receives the observed function's output itself (the
    * host captures `output` and hands the handler `envelope.output`).
    */
-  capture?: Capture[]
+  capture?: readonly Capture[]
   /**
    * @deprecated iii removed `deliver`; use `capture`. Still accepted from
    * injected UI built against older consoles: `'output'` / `'input'` hand the
@@ -158,12 +159,15 @@ export interface IiiClient {
    *     `foo::${client.browserId}`,
    *   )
    * The observer stays pending until its function registers, so observing a
-   * source whose worker is absent never fails here.
+   * source whose worker is absent never fails here. `onState` hears each
+   * state the engine gives the observer: calls made before `active` do not
+   * reach the target.
    */
   observe(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void
   addConnectionStateListener(
     handler: (state: IIIConnectionState) => void,
@@ -464,6 +468,7 @@ export function wrapSdk(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
@@ -489,6 +494,7 @@ export function wrapSdk(
       options,
     )
     if (field) projections.set(handle.id, field)
+    if (onState) handle.onStateChange((state) => onState(state))
     let active = true
     const disposeObserver = () => {
       if (!active) return

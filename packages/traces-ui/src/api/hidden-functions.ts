@@ -6,10 +6,8 @@
  * page hides these span groups BY DEFAULT; users can unhide them from the
  * funnel menu, and that override persists (`traces.spanFilters.shownGroups`).
  *
- * Separate from `functions-catalog.ts` (the `@`-mention autocomplete):
- * this fetch passes `include_internal: true` — internal plumbing is
- * exactly what tends to be tagged — while the mention catalog must keep
- * internal functions out.
+ * The list is read with `include_internal: true`: internal plumbing is
+ * exactly what tends to be tagged.
  */
 
 import type { EngineConnect } from './engine'
@@ -17,6 +15,32 @@ import type { EngineConnect } from './engine'
 const FUNCTIONS_LIST_RPC = 'engine::functions::list'
 
 export const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set()
+
+const REMEMBERED_KEY = 'iii.traces.hiddenFunctions'
+
+/**
+ * The ids found last time in this browser. A host may answer late (the
+ * function list is large), and until then these groups should not show up
+ * only to go away again.
+ */
+export function rememberedHiddenIds(): ReadonlySet<string> | undefined {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(REMEMBERED_KEY) ?? '')
+    if (Array.isArray(ids))
+      return new Set(ids.filter((id) => typeof id === 'string'))
+  } catch {
+    // no storage, or nothing in it: the first answer decides
+  }
+  return undefined
+}
+
+export function rememberHiddenIds(ids: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(REMEMBERED_KEY, JSON.stringify([...ids]))
+  } catch {
+    // no storage: nothing to remember
+  }
+}
 
 function parseTraceHiddenIds(res: unknown): ReadonlySet<string> {
   if (!res || typeof res !== 'object') return EMPTY_HIDDEN_IDS
@@ -38,9 +62,8 @@ function parseTraceHiddenIds(res: unknown): ReadonlySet<string> {
 
 /**
  * Same ids, whatever the Set instances. A refetch parses a fresh Set even
- * when nothing changed, and react-query's structural sharing only reuses
- * plain objects and arrays — callers that key memos (and the span-filter
- * verdict caches) on the set's identity use this to keep the old instance.
+ * when nothing changed: callers that key memos (and the span-filter verdict
+ * caches) on the set's identity use this to keep the old instance.
  */
 export function sameHiddenIdSet(
   previous: ReadonlySet<string> | undefined,
@@ -52,19 +75,21 @@ export function sameHiddenIdSet(
 }
 
 /**
- * Function ids registered with `trace_hidden: true`. Resolves to the empty
- * set on any failure — the traces page then simply hides nothing by default.
+ * Function ids registered with `trace_hidden: true`. On any failure the ones
+ * found last time, or none: the traces page then hides nothing by default.
  */
 export async function fetchTraceHiddenFunctionIds(
   connect: EngineConnect,
+  listFunctions: () => Promise<unknown> = async () =>
+    (await connect()).call(FUNCTIONS_LIST_RPC, { include_internal: true }),
 ): Promise<ReadonlySet<string>> {
   try {
-    const client = await connect()
-    const res = await client.call<unknown>(FUNCTIONS_LIST_RPC, {
-      include_internal: true,
-    })
-    return parseTraceHiddenIds(res)
+    const answer = await listFunctions()
+    const ids = parseTraceHiddenIds(answer)
+    if (Array.isArray((answer as { functions?: unknown } | null)?.functions))
+      rememberHiddenIds(ids)
+    return ids
   } catch {
-    return EMPTY_HIDDEN_IDS
+    return rememberedHiddenIds() ?? EMPTY_HIDDEN_IDS
   }
 }

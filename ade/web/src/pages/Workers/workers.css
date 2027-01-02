@@ -35,16 +35,19 @@
   min-height: 0;
 }
 
-/* ── header ──────────────────────────────────────────────────────────── */
+/* ── header ──────────────────────────────────────────────────────────────
+   Also the header that waits for the page's code, so nothing moves. */
 
-.wk-surface .wk-header {
+.wk-surface .wk-header,
+[data-pending-page="workers"] > header {
   height: 2.75rem;
   padding-inline: 0.875rem 0.5rem;
   border-bottom: 1px solid var(--color-edge);
   background: var(--color-panel-raised);
 }
 
-.wk-surface .wk-header h1 {
+.wk-surface .wk-header h1,
+[data-pending-page="workers"] > header h1 {
   font-family: var(--font-inter);
   font-size: 13px;
   font-weight: var(--font-weight-medium);
@@ -1407,7 +1410,8 @@
    console's 640px phone breakpoint. A narrow pane on a desktop keeps the
    bar's 32px controls (the container rule above). */
 @media (max-width: 640px) {
-  .wk-header {
+  .wk-header,
+  [data-pending-page="workers"] > header {
     min-height: 56px;
   }
 

@@ -55,6 +55,25 @@ describe('mention providers', () => {
     expect(runtime.listProviders).toHaveBeenCalledTimes(2)
   })
 
+  it('find an oddly named provider among all functions, and keep it after a small load', async () => {
+    const runtime = fakeRuntime({})
+    const odd = { ...kanban, name: 'odd', getFunctionId: 'odd::lookup' }
+    runtime.listProviders.mockImplementation((async ({ all = false } = {}) =>
+      all ? [kanban, odd] : [kanban]) as typeof runtime.listProviders)
+    const names = () =>
+      getMentionProvidersSnapshot().providers.map(({ name }) => name)
+    await loadMentionProviders()
+    expect(names()).toEqual(['kanban'])
+    // A fresh list is no reason to skip it, nor is a small load under way.
+    await Promise.all([
+      loadMentionProviders({ force: true }),
+      loadMentionProviders({ all: true }),
+    ])
+    expect(names()).toEqual(['kanban', 'odd'])
+    await loadMentionProviders({ force: true })
+    expect(names()).toEqual(['kanban', 'odd'])
+  })
+
   it('keep the last good list when a reload fails', async () => {
     const runtime = fakeRuntime({})
     await loadMentionProviders()
@@ -78,6 +97,35 @@ describe('mention views', () => {
     await requestMentionView('calendar', 'x')
     expect(getMentionViewState('calendar', 'x')).toEqual({
       status: 'unknown-provider',
+    })
+  })
+
+  it('look through every function, once no page waits, before saying that nobody provides it', async () => {
+    const odd = { ...kanban, name: 'odd', getFunctionId: 'odd::lookup' }
+    const runtime = fakeRuntime({ u1: { id: 'u1', label: 'Fix login' } })
+    let quiet = () => {}
+    const whenQuiet = vi.fn(
+      () => new Promise<void>((resolve) => (quiet = resolve)),
+    )
+    Object.assign(runtime, { whenQuiet })
+    runtime.listProviders.mockImplementation((async ({ all = false } = {}) =>
+      all ? [kanban, odd] : [kanban]) as typeof runtime.listProviders)
+    const asked = requestMentionView('odd', 'u1')
+    await vi.waitFor(() => expect(whenQuiet).toHaveBeenCalled())
+    expect(getMentionViewState('odd', 'u1')).toEqual({ status: 'loading' })
+    expect(runtime.listProviders).toHaveBeenCalledTimes(1)
+    quiet()
+    await asked
+    expect(getMentionViewState('odd', 'u1')).toMatchObject({ status: 'ready' })
+  })
+
+  it('do not call a provider unknown when the functions could not be read', async () => {
+    const runtime = fakeRuntime({})
+    await loadMentionProviders()
+    runtime.listProviders.mockRejectedValueOnce(new Error('down'))
+    await requestMentionView('calendar', 'x')
+    expect(getMentionViewState('calendar', 'x')).toMatchObject({
+      status: 'error',
     })
   })
 

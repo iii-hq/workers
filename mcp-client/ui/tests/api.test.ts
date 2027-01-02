@@ -73,7 +73,7 @@ describe('createApi', () => {
 
   it('listFunctions keeps mcp:: ids, and one server by exact segment', async () => {
     const ids = ['mcp::linear::whoami', 'mcp::linear-app::whoami', 'mcp-client::servers::list', 'state::get']
-    const { iii } = fakeIii({
+    const { iii, calls } = fakeIii({
       'engine::functions::list': () => ({ functions: ids.map((function_id) => ({ function_id })) }),
     })
     const api = createApi(iii)
@@ -82,6 +82,8 @@ describe('createApi', () => {
       'mcp::linear-app::whoami',
     ])
     expect((await api.listFunctions('linear')).map((f) => f.function_id)).toEqual(['mcp::linear::whoami'])
+    // Never the whole list, which can be megabytes.
+    expect(calls.every(({ payload }) => payload.prefix === 'mcp::')).toBe(true)
   })
 
   it('shareSecret adds mcp-client and keeps every consumer that was there', async () => {

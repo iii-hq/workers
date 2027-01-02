@@ -458,7 +458,7 @@ test('computer picks its judge provider from the judges registered next to the h
   assert.equal(judge.optional, true)
   assert.equal(judge.owner, 'computer::run')
 
-  const { judgeCatalog, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
+  const { judgeCatalog, listJudgeFunctions, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
     'src/configuration-forms/judge-providers.ts',
   )
   const row = (function_id, namespace = 'proj') => ({ function_id, namespace, metadata: { internal: true } })
@@ -478,6 +478,17 @@ test('computer picks its judge provider from the judges registered next to the h
       null,
     ],
   }
+  // Asked in parts, never for every function: the same catalog.
+  const engine = {
+    call: async (_id, { prefix }) => {
+      assert.ok(prefix)
+      return { functions: listed.functions.filter((entry) => String(entry?.function_id).startsWith(prefix)) }
+    },
+  }
+  assert.deepEqual(
+    judgeCatalog(await listJudgeFunctions(engine, 'computer::run'), 'computer::run'),
+    judgeCatalog(listed, 'computer::run'),
+  )
   assert.deepEqual(judgeCatalog(listed, 'computer::run'), {
     namespace: 'proj',
     hub: true,

@@ -13,6 +13,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetPage } from '@/components/ui/SheetNavigation'
 import { EngineIndicator } from '@/components/workspace/EngineIndicator'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
+import { preloadSettingsProps } from '@/lib/screen-code'
 import { tabLimitReachedTitle } from '@/lib/tab-limit'
 import { cn } from '@/lib/utils'
 import {
@@ -184,6 +185,7 @@ export function MobileWorkspaceMenu({
               variant="quiet"
               size="touch"
               aria-pressed={settingsOpen}
+              {...preloadSettingsProps}
               onClick={() => {
                 onOpenChange(false)
                 onToggleSettings()

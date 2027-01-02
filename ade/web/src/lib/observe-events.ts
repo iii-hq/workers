@@ -17,6 +17,7 @@
  * window — never a loop.
  */
 
+import type { Capture } from 'iii-browser-sdk'
 import {
   getIiiClient,
   type IiiClient,
@@ -40,6 +41,8 @@ export interface ObservedSelection {
   args?: Record<string, unknown>
   /** Filters on the call, each with an explicit operator. */
   filters?: Record<string, unknown>
+  /** `[]` when the handler does not read the event. */
+  capture?: Capture[]
   /** The function's namespace when it is not this console's (Compose's). */
   namespace?: string
 }
@@ -80,6 +83,7 @@ export async function subscribeObserved<P = unknown>(
         ...(selection.namespace ? { namespace: selection.namespace } : {}),
         ...(selection.args ? { args: selection.args } : {}),
         ...(selection.filters ? { filters: selection.filters } : {}),
+        ...(selection.capture ? { capture: selection.capture } : {}),
       },
       `${fnId}::${client.browserId}`,
       options.observer,

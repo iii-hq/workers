@@ -11,6 +11,7 @@
 
 import { resolveConfigurationFamily } from '@/lib/configuration-family'
 import { fetchConsoleConfigValue } from '@/lib/console-config'
+import { forgetEngineFunctions } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { isMissingFunction, storeKey } from '@/lib/secrets'
@@ -725,10 +726,16 @@ async function addWorkers(
 ): Promise<StepResult> {
   const before = await installedWorkerNames()
   const missing = workers.filter((worker) => !before.has(worker))
-  if (missing.length === 0) return { note: 'already running' }
+  if (missing.length === 0) {
+    forgetEngineFunctions()
+    return { note: 'already running' }
+  }
   const sources = missing.map((worker) => workerSource(worker, consoleConfig))
   await composeAdd(sources, { report, signal })
   await waitForWorkers(missing, { report, signal })
+  // What comes next asks whether their functions are there: a list from
+  // before the install would say no.
+  forgetEngineFunctions()
   return { note: `${missing.join(', ')} running` }
 }
 

@@ -177,6 +177,8 @@ export function OnboardingWizardHost() {
     () => new Set(),
   )
   const status = useRef<OnboardingStatus | null>(null)
+  /** Somebody asked for setup: opening it by itself must not move them. */
+  const requested = useRef(false)
   const refreshModels = ctx?.refreshModels
   // Setup that asks nothing: `null` until a first run starts it, and again
   // once its notice is dismissed or the wizard takes over.
@@ -239,7 +241,8 @@ export function OnboardingWizardHost() {
         ) {
           // Same default as a manual reopen: past the welcome once setup
           // has been finished.
-          if (state.status === 'completed') setStep('models')
+          if (state.status === 'completed' && !requested.current)
+            setStep('models')
           setOpen(true)
         }
       })
@@ -362,6 +365,7 @@ export function OnboardingWizardHost() {
   useEffect(
     () =>
       onOnboardingWizardRequest((target) => {
+        requested.current = true
         // Someone who finished setup has read the welcome: reopening goes
         // straight to Models.
         const next =

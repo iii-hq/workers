@@ -1,9 +1,4 @@
 {
-  "src/App.tsx": {
-    "shadcn/no-restyle": {
-      "count": 7
-    }
-  },
   "src/components/CommandPalette.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 5

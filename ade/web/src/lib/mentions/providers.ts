@@ -1,13 +1,14 @@
 /**
  * The live set of mention providers, shared by every composer, pill and
  * preview in the tab. Loaded lazily (first reader) and refreshed when it
- * is older than the caller allows or a worker joins/leaves.
+ * is older than the caller allows or the engine's functions change.
  */
 
 import { useEffect, useSyncExternalStore } from 'react'
-import { useWorkersChanged } from '@/hooks/use-workers-changed'
+import { onEngineFunctionsChanged } from '@/lib/engine-functions'
 import {
   getMentionRuntime,
+  MENTION_WORD,
   mentionRuntimeGeneration,
   onMentionRuntimeReset,
 } from './runtime'
@@ -30,7 +31,7 @@ const IDLE: MentionProvidersSnapshot = {
 
 let snapshot: MentionProvidersSnapshot = IDLE
 let loadedAt = 0
-let inflight: Promise<void> | null = null
+let inflight: { all: boolean; done: Promise<boolean> } | null = null
 const listeners = new Set<() => void>()
 
 function publish(next: MentionProvidersSnapshot): void {
@@ -57,49 +58,70 @@ export function findMentionProvider(name: string): MentionProvider | undefined {
   return snapshot.byName.get(name)
 }
 
+/** Providers only a look through every function finds: a small load keeps them. */
+function oddlyNamed(found: readonly MentionProvider[]): MentionProvider[] {
+  const names = new Set(found.map((provider) => provider.name))
+  return snapshot.providers.filter(
+    ({ name, getFunctionId }) =>
+      !names.has(name) && !getFunctionId.toLowerCase().includes(MENTION_WORD),
+  )
+}
+
 /**
  * Load (or refresh) the provider list. Resolves once the list is at most
- * `maxAgeMs` old; concurrent callers share one request. A failed load keeps
- * the last good list.
+ * `maxAgeMs` old, with `false` when it could not be read: a failed load keeps
+ * the last good list. Concurrent callers share one request. `all` looks
+ * through every function the engine has: a big read, so only for somebody who
+ * opened the `@` menu, or for a mention nobody seems to provide.
  */
 export function loadMentionProviders({
   maxAgeMs = PROVIDERS_MAX_AGE_MS,
   force = false,
+  all = false,
 }: {
   maxAgeMs?: number
   force?: boolean
-} = {}): Promise<void> {
+  all?: boolean
+} = {}): Promise<boolean> {
   const fresh = snapshot.status === 'ready' && Date.now() - loadedAt < maxAgeMs
-  if (!force && fresh) return Promise.resolve()
-  if (inflight) return inflight
+  if (!force && !all && fresh) return Promise.resolve(true)
+  if (inflight) {
+    // Forced: the load in flight may be from before the change.
+    return force || (all && !inflight.all)
+      ? inflight.done.then(() => loadMentionProviders({ force, all }))
+      : inflight.done
+  }
   const generation = mentionRuntimeGeneration()
   if (snapshot.status !== 'ready') publish({ ...snapshot, status: 'loading' })
   const request = getMentionRuntime()
-    .listProviders()
+    .listProviders({ all })
     .then(
-      (providers) => {
-        if (generation !== mentionRuntimeGeneration()) return
+      (found) => {
+        if (generation !== mentionRuntimeGeneration()) return false
+        const providers = all ? found : [...found, ...oddlyNamed(found)]
         loadedAt = Date.now()
         publish({
           status: 'ready',
           providers,
           byName: new Map(providers.map((p) => [p.name, p])),
         })
+        return true
       },
       () => {
-        if (generation !== mentionRuntimeGeneration()) return
+        if (generation !== mentionRuntimeGeneration()) return false
         // Retry on the next read instead of caching the failure.
         loadedAt = 0
         publish({
           ...snapshot,
           status: snapshot.providers.length > 0 ? 'ready' : 'error',
         })
+        return false
       },
     )
     .finally(() => {
-      if (inflight === request) inflight = null
+      if (inflight?.done === request) inflight = null
     })
-  inflight = request
+  inflight = { all, done: request }
   return request
 }
 
@@ -122,15 +144,14 @@ export function useMentionProviders(): MentionProvidersSnapshot {
 }
 
 /**
- * Reload the provider list the moment a worker connects, registers, or
- * leaves, so a freshly added worker's `@name` shows up without a refresh.
+ * Reload the provider list when functions come or go, so a freshly added
+ * worker's `@name` shows up without a refresh.
  */
 export function useMentionProviderRefresh(enabled: boolean): void {
-  useWorkersChanged({
-    enabled,
-    fnId: 'ui::mentions::workers-changed',
-    onChange: () => {
+  useEffect(() => {
+    if (!enabled) return
+    return onEngineFunctionsChanged(() => {
       void loadMentionProviders({ force: true })
-    },
-  })
+    })
+  }, [enabled])
 }

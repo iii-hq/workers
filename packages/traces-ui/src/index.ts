@@ -2,6 +2,7 @@ export {
   createEngineTraceSource,
   type EngineClient,
   type EngineConnect,
+  type EngineTraceSourceOptions,
 } from './api/engine'
 export type {
   OtelLog,

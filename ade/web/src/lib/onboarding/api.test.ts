@@ -10,6 +10,12 @@ import {
 } from './api'
 import type { PlanStep } from './plan'
 
+const engineFunctions = vi.hoisted(() => ({ forget: vi.fn() }))
+vi.mock('@/lib/engine-functions', async (original) => ({
+  ...(await original<typeof import('@/lib/engine-functions')>()),
+  forgetEngineFunctions: engineFunctions.forget,
+}))
+
 const call = vi.fn()
 
 /** A fake engine: browser-local handlers plus the observers that target them. */
@@ -209,6 +215,28 @@ describe('runStep add-workers', () => {
 
   const start = (signal = { cancelled: false }) =>
     runStep(addStep, { consoleConfig: null, report, signal })
+
+  it('drops the function list from before the install, once the worker runs', async () => {
+    engineFunctions.forget.mockReset()
+    engineFunctions.forget.mockImplementation(() => order.push('forget'))
+    const done = start()
+    await settle()
+    expect(engineFunctions.forget).not.toHaveBeenCalled()
+    snapshot = { status: 'succeeded', phase: 'done', completed: 1, total: 1 }
+    connected.add('judge')
+    emit('compose::on-operation-progress', {
+      operation_id: operationId(),
+      phase: 'done',
+      terminal: true,
+    })
+    await done
+    expect(order.at(-1)).toBe('forget')
+
+    // Running already, perhaps since a moment ago.
+    engineFunctions.forget.mockClear()
+    await start()
+    expect(engineFunctions.forget).toHaveBeenCalledTimes(1)
+  })
 
   it('observes the operation progress before compose::add and follows its events', async () => {
     const done = start()

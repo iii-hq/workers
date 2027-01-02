@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import { QUOTA_POLL_MS } from '@/lib/backend/provider-quota'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { resetEngineFunctionsForTests } from '@/lib/engine-functions'
 import {
   type ModelLibraryRequest,
   onModelLibraryRequest,
@@ -90,6 +91,7 @@ afterEach(() => {
   root = null
   host = null
   setChatCapabilitiesForTests(null)
+  resetEngineFunctionsForTests()
   seedClaudeAccountsForTests({ usage: null })
   call.mockReset()
   call.mockImplementation(async () => ({}))
@@ -364,19 +366,27 @@ it('reads every minute and on return while visible, one read at a time, until un
     await tick(0)
     expect(reads()).toBe(3)
 
-    // A stalled catalogue: the next minute does not start a second read.
+    // A stalled catalogue: coming back meanwhile does not start a second read.
     let answer: (value: unknown) => void = () => {}
-    call.mockImplementation(
-      (fn: string) =>
-        new Promise((resolve) => {
-          if (fn === 'engine::functions::list') answer = resolve
-        }),
+    call.mockImplementation((fn: string) =>
+      fn === 'engine::functions::list'
+        ? new Promise((resolve) => {
+            answer = resolve
+          })
+        : Promise.resolve({}),
     )
+    const statuses = () =>
+      call.mock.calls.filter(([fn]) => fn === 'provider::antigravity::status')
+        .length
+    const before = statuses()
     await tick(QUOTA_POLL_MS)
     expect(reads()).toBe(4)
-    await tick(QUOTA_POLL_MS)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await tick(5_000)
     expect(reads()).toBe(4)
-    answer({ functions: [] })
+    answer({ functions: [{ function_id: 'provider::antigravity::status' }] })
+    await tick(0)
+    expect(statuses()).toBe(before + 1)
     await tick(QUOTA_POLL_MS)
     expect(reads()).toBe(5)
 

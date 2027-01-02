@@ -58,7 +58,7 @@ III_ENGINE_BIN=$(which iii) COLD_START_ADE_BIN=../target/debug/ade pnpm test:col
 
 It starts both on free ports with a throwaway home, registers 123 made-up page
 files (`cold-start-fixture.ts`: with the ADE's and the engine's own, the 129
-files and 16.4 MB of a console with 89 workers), and opens the page twice per
+files of a console with 89 workers, 16.4 MB before compression), and opens the page twice per
 round in a new browser profile: a first visit, and the same browser again with
 nothing changed. A proxy in front of the ADE counts what really went over the
 wire, and adds 20 ms to every file, as a console on another machine would. So
@@ -72,6 +72,16 @@ also moves the two counts that depend on the order of the worker files, how
 many waited for the one before and how many went ahead of `/vendor/`, by a few;
 their limits leave room for that. `cold-start.json` in the report folder names
 every file sent, largest first.
+
+A second test opens the console on an engine with 7,000 more functions, where
+one `engine::functions::list` answer is about 1.5 MB, and counts what the
+engine socket sends, and how often the page asks for the whole list: when it
+opens, when it is opened again, and while workers start. Opening asks for it
+once at most, for the Traces pane and after everything else (`WHOLE_LISTS`),
+and a starting worker brings none. `SOCKET_LIMITS`, in kB, leave room for less
+than one more list. So a reader that wants every function when a page opens
+fails: ask for the few it needs with `askEngineFunctions`
+(`src/lib/engine-functions.ts`).
 
 To compare two builds, make both with `cargo build --release`: a debug `ade`
 reads `web/dist` from the checkout when it runs, so two debug builds of one
