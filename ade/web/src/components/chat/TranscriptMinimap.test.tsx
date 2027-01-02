@@ -185,11 +185,13 @@ const nextFrame = () => {
 const settle = () => {
   for (let frame = 0; frame < 4; frame++) nextFrame()
 }
-/** Draws the list and waits until its opening veil is gone. */
-const open = (messages: MessageType[], props?: ListProps) => {
+/** Draws the list and waits until its opening veil is gone and its map, a file
+ *  of its own, is there. */
+const open = async (messages: MessageType[], props?: ListProps) => {
   render(messages, props)
   settle()
   act(() => void vi.advanceTimersByTime(1_000))
+  await act(async () => void (await import('./TranscriptMinimap')))
   settle()
 }
 const list = () => host.querySelector('[data-message-list]') as HTMLElement
@@ -215,17 +217,17 @@ const press = (label: string) => {
   settle()
 }
 
-it('has a line per message, and none in a side chat', () => {
-  open(turns(0, 40))
+it('has a line per message, and none in a side chat', async () => {
+  await open(turns(0, 40))
   expect(strips()).toHaveLength(40)
   act(() => root.unmount())
   root = createRoot(host)
-  open(turns(0, 40), { sideChat: true })
+  await open(turns(0, 40), { sideChat: true })
   expect(map()).toBeNull()
 })
 
-it('lights the turns in view, also inside a long reply and for rows never mounted', () => {
-  open(turns(0, 60))
+it('lights the turns in view, also inside a long reply and for rows never mounted', async () => {
+  await open(turns(0, 60))
   // The stack floats at its end: the last reply and its question.
   expect(lit()).toEqual([59])
   scrollTo(0)
@@ -236,8 +238,8 @@ it('lights the turns in view, also inside a long reply and for rows never mounte
   expect(lit()).toEqual([1])
 })
 
-it('jumps land the message 24px under the top and stop following', () => {
-  open(turns(0, 60))
+it('jumps land the message 24px under the top and stop following', async () => {
+  await open(turns(0, 60))
   expect(list().dataset.tailScroll).toBe('following')
   press('Previous turn')
   expect(topOf('u58')).toBe(24)
@@ -248,13 +250,13 @@ it('jumps land the message 24px under the top and stop following', () => {
   expect(topOf('u58')).toBe(24)
 })
 
-it('goes from turn to turn by key, as with the arrows, and stays at the ends', () => {
+it('goes from turn to turn by key, as with the arrows, and stays at the ends', async () => {
   const step: { current: StepToTurn | null } = { current: null }
   const go = (delta: 1 | -1) => {
     act(() => step.current?.(delta))
     settle()
   }
-  open(turns(0, 60), { turnStepRef: step })
+  await open(turns(0, 60), { turnStepRef: step })
   go(-1)
   expect(topOf('u58')).toBe(24)
   go(-1)
@@ -267,8 +269,8 @@ it('goes from turn to turn by key, as with the arrows, and stays at the ends', (
   expect(list().scrollTop).toBe(0)
 })
 
-it('from the keyboard to a message that is not mounted', () => {
-  open(turns(0, 60))
+it('from the keyboard to a message that is not mounted', async () => {
+  await open(turns(0, 60))
   expect(topOf('u0')).toBeUndefined()
   const rail = host.querySelector('[aria-label^="Jump to message"]')
   act(() => (rail as HTMLElement).focus())
@@ -283,8 +285,8 @@ it('from the keyboard to a message that is not mounted', () => {
   expect(topOf('u0')).toBeCloseTo(0)
 })
 
-it('scrolling draws the map, and no row that was there', () => {
-  open(turns(0, 60))
+it('scrolling draws the map, and no row that was there', async () => {
+  await open(turns(0, 60))
   scrollTo(9_000)
   const mounted = new Set(
     [...host.querySelectorAll('.chat-message-stack > [data-message-row]')].map(
@@ -302,7 +304,7 @@ it('scrolling draws the map, and no row that was there', () => {
   expect(maps.length).toBeLessThan(8)
 })
 
-it('a word of a reply does not draw the map', () => {
+it('a word of a reply does not draw the map', async () => {
   const live = (words: number): MessageType => ({
     id: 'live',
     role: 'assistant',
@@ -311,7 +313,8 @@ it('a word of a reply does not draw the map', () => {
     createdAt: 1,
   })
   const history = turns(0, 20)
-  open([...history, live(1)])
+  await open([...history, live(1)])
+  expect(map()).not.toBeNull()
   maps.length = 0
   for (let words = 2; words <= 12; words++) {
     render([...history, live(words)])
