@@ -137,8 +137,14 @@ it('claims no mode without a connection, and reads it once that is back', async 
   expect(get().settings.mode).toBe('auto')
 })
 
-it('retries unavailable defaults for an untouched chat on return', async () => {
-  const empty = { ...base, mode_set_at: 0, source: 'defaults' as const }
+// Prevents: a page that says it asks while the gate lets calls go ahead.
+it('shows what the gate goes by while the defaults cannot be read, and sets them on return', async () => {
+  const empty = {
+    ...base,
+    mode: 'auto' as const,
+    mode_set_at: 0,
+    source: 'defaults' as const,
+  }
   vi.mocked(getApprovalSettings)
     .mockResolvedValueOnce(empty)
     .mockResolvedValueOnce(empty)
@@ -146,15 +152,46 @@ it('retries unavailable defaults for an untouched chat on return', async () => {
   vi.mocked(loadApprovalGateDefaults)
     .mockRejectedValueOnce(notConnectedError())
     .mockResolvedValueOnce({
-      defaultMode: 'auto',
+      defaultMode: 'full',
       allowlist: [],
       functionPolicy: {},
     })
-  vi.mocked(setApprovalMode).mockResolvedValueOnce({ ...base, mode: 'auto' })
+  vi.mocked(setApprovalMode)
+    .mockClear()
+    .mockResolvedValueOnce({ ...base, mode: 'full' })
   const get = await mount()
-  expect(get().settings.mode).toBe('manual')
-  await act(async () => engineReturned())
+  expect(get().loaded).toBe(true)
   expect(get().settings.mode).toBe('auto')
+  expect(setApprovalMode).not.toHaveBeenCalled()
+  await act(async () => engineReturned())
+  expect(get().settings.mode).toBe('full')
+})
+
+it('ends loading when somebody picks a mode while the defaults are written', async () => {
+  const empty = { ...base, mode_set_at: 0, source: 'defaults' as const }
+  vi.mocked(getApprovalSettings)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce({ ...base, mode: 'manual', mode_set_at: 2 })
+  vi.mocked(loadApprovalGateDefaults).mockResolvedValueOnce({
+    defaultMode: 'auto',
+    allowlist: [],
+    functionPolicy: {},
+  })
+  let written = () => {}
+  vi.mocked(setApprovalMode)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        written = () => resolve({ ...base, mode: 'auto' })
+      }),
+    )
+    .mockResolvedValueOnce({ ...base, mode: 'manual', mode_set_at: 2 })
+  const get = await mount()
+  expect(get().loaded).toBe(false)
+  await act(async () => get().setMode('manual'))
+  await act(async () => written())
+  expect(get().loaded).toBe(true)
+  expect(get().settings.mode).toBe('manual')
 })
 
 it('never seeds stored grants with a zero mode timestamp', async () => {

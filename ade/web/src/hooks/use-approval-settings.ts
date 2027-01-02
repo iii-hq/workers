@@ -41,7 +41,12 @@ export function useApprovalSettings(
   const [settings, setSettings] = useState<ApprovalSettings>(
     DEFAULT_APPROVAL_SETTINGS,
   )
-  const [loaded, setLoaded] = useState(!enabled)
+  const [loaded, showLoaded] = useState(!enabled)
+  const isLoaded = useRef(!enabled)
+  const setLoaded = useCallback((now: boolean) => {
+    isLoaded.current = now
+    showLoaded(now)
+  }, [])
   const activeRef = useRef(sessionId)
   const [reads, setReads] = useState(0)
   const retryDefaults = useRef(false)
@@ -51,7 +56,8 @@ export function useApprovalSettings(
   const change = useCallback(async (write: () => Promise<ApprovalSettings>) => {
     const now = changes.current
     retryDefaults.current = false
-    if (loadedSession.current !== activeRef.current) {
+    // It ends a first read that is still under way: another one finishes it.
+    if (!isLoaded.current) {
       loadedSession.current = activeRef.current
       now.owesRead = true
     }
@@ -127,7 +133,6 @@ export function useApprovalSettings(
             }
           } catch (err) {
             if (cancelled || now.begun !== begun) return
-            if (retryDefaults.current) next = DEFAULT_APPROVAL_SETTINGS
             console.error('[approval-settings] initialization failed', err)
           }
           setSettings(next)
@@ -152,7 +157,7 @@ export function useApprovalSettings(
     return () => {
       cancelled = true
     }
-  }, [sessionId, enabled, reads])
+  }, [sessionId, enabled, reads, setLoaded])
 
   const setMode = useCallback(
     async (mode: PermissionMode) => {
