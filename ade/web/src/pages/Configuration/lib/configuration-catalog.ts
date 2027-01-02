@@ -1,4 +1,5 @@
 import { isFormatConfiguration } from '@/lib/date-time-configuration'
+import { isPartConfiguration } from '@/lib/part-entries'
 import type { ConfigurationSchemaView } from '../tabs/WorkersTab/api'
 
 const INTERNAL_CONFIGURATION_IDS = new Set(['coder', 'shell-ui'])
@@ -11,6 +12,8 @@ export function isOperatorConfiguration(
   entry: Pick<ConfigurationSchemaView, 'id' | 'metadata'>,
 ): boolean {
   return (
-    !INTERNAL_CONFIGURATION_IDS.has(entry.id) && !isFormatConfiguration(entry)
+    !INTERNAL_CONFIGURATION_IDS.has(entry.id) &&
+    !isFormatConfiguration(entry) &&
+    !isPartConfiguration(entry)
   )
 }

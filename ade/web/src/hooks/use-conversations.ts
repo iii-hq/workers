@@ -40,6 +40,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
+import type { ProviderOptionSelection } from '@/components/chat/model-picker/lib/types'
 import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -97,6 +98,7 @@ import {
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
   sessionHarnessId,
+  takesProfiles,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
@@ -107,6 +109,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
+import { chatFields, type NewChatStart, namesSpeed } from '@/lib/new-chats'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -417,6 +420,23 @@ export function emptyConversation(
     updatedAt: now,
   }
 }
+
+/** The person chose something of an unsent chat's model: it is theirs now. */
+const picked = (c: Conversation): Conversation =>
+  c.draft && c.seatedBy !== 'picked' ? { ...c, seatedBy: 'picked' } : c
+
+/**
+ * They chose another model: the default's speed and options were for its own.
+ * A speed named among the options came with it, also once they changed the rest.
+ */
+const pickedModel = (c: Conversation): Conversation =>
+  c.draft && (c.seatedBy === 'default' || namesSpeed(c.modelOptions))
+    ? {
+        ...picked(c),
+        speed: loadLastSpeed() ?? DEFAULT_SPEED,
+        modelOptions: undefined,
+      }
+    : picked(c)
 
 /** Nobody has said anything here yet: notices of the chat's own, like one that
     a message was not sent, are no message. */
@@ -1141,6 +1161,20 @@ export function speedFromMetadata(
     : DEFAULT_SPEED
 }
 
+/** What was chosen for the model beside effort and speed; absent = nothing. */
+export function modelOptionsFromMetadata(
+  md: Readonly<Record<string, unknown>>,
+): ProviderOptionSelection[] | undefined {
+  if (!Array.isArray(md.model_options)) return undefined
+  return md.model_options.flatMap((row): ProviderOptionSelection[] => {
+    const { id, value } = (row ?? {}) as Record<string, unknown>
+    return typeof id === 'string' &&
+      (typeof value === 'string' || typeof value === 'boolean')
+      ? [{ id, value }]
+      : []
+  })
+}
+
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
@@ -1148,6 +1182,7 @@ export function metadataFor(
     | 'model'
     | 'thinkingLevel'
     | 'speed'
+    | 'modelOptions'
     | 'titleManual'
     | 'workingDir'
     | 'memoryBank'
@@ -1182,6 +1217,7 @@ export function metadataFor(
     model: _model,
     thinking_level: _thinkingLevel,
     speed: _speed,
+    model_options: _modelOptions,
     // `mode` (ask | agent) is gone; drop it from sessions written before.
     mode: _legacyMode,
     title_manual: _titleManual,
@@ -1200,6 +1236,7 @@ export function metadataFor(
       ? { thinking_level: c.thinkingLevel }
       : {}),
     ...(c.speed && c.speed !== DEFAULT_SPEED ? { speed: c.speed } : {}),
+    ...(c.modelOptions ? { model_options: c.modelOptions } : {}),
     ...(c.titleManual ? { title_manual: true } : {}),
     ...(c.workingDir ? { fs_scope: { root: c.workingDir } } : {}),
     ...(c.memoryBank ? { memory_bank: c.memoryBank } : {}),
@@ -1214,6 +1251,7 @@ export const CONSOLE_METADATA_KEYS = [
   'model',
   'thinking_level',
   'speed',
+  'model_options',
   'title_manual',
   'fs_scope',
   'memory_bank',
@@ -1366,6 +1404,7 @@ function conversationFromMeta(
         ? md.thinking_level
         : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
+    modelOptions: modelOptionsFromMetadata(md),
     workingDir:
       typeof md.fs_scope === 'object' &&
       md.fs_scope !== null &&
@@ -1479,6 +1518,7 @@ export function applyConversationMetadataEvent(
         ? md.thinking_level
         : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
+    modelOptions: modelOptionsFromMetadata(md),
     memoryBank:
       typeof md.memory_bank === 'string' && md.memory_bank.length > 0
         ? md.memory_bank
@@ -1620,11 +1660,17 @@ export function applyCatalogModelFallback(
       like a sent one: only a blank one, or one this page itself seated on a
       model, follows the last pick. */
   keepsModel: (c: Conversation) => boolean = () => false,
+  /** The effort that goes with `draftModel`; null leaves a draft its own. */
+  draftLevel: ThinkingLevel | null = null,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
     // The list is iii's, and another harness's models are never in it.
-    // Foreign drafts get their model from ChatView's starting-model effect.
+    // Foreign drafts get their model from ChatView's starting-model effect,
+    // and one on the default for new chats from the harness.
+    if (c.seatedBy === 'default') return c
+    // Picked by hand: it does not follow the model used last.
+    if (c.seatedBy === 'picked' && c.model && validModels.has(c.model)) return c
     if (c.harness && c.harness !== DEFAULT_HARNESS_ID) return c
     if (c.model && missingNow.has(c.model)) return c
     if (c.draft && c.model && keepsModel(c)) return c
@@ -1637,7 +1683,13 @@ export function applyCatalogModelFallback(
     ) {
       if (c.model === draftModel) return c
       changed = true
-      return { ...c, model: draftModel }
+      return {
+        ...c,
+        model: draftModel,
+        ...(draftLevel === null || c.agentProfile?.reasoningEffort
+          ? {}
+          : { thinkingLevel: draftLevel }),
+      }
     }
     if (c.model && validModels.has(c.model)) {
       if (
@@ -1776,6 +1828,7 @@ export function mergeConversationMeta(
       model: existing.model,
       thinkingLevel: existing.thinkingLevel,
       speed: existing.speed,
+      modelOptions: existing.modelOptions,
       workingDir: existing.workingDir,
       memoryBank: existing.memoryBank,
       systemPrompt: existing.systemPrompt,
@@ -2007,6 +2060,12 @@ export interface ConversationsApi {
   setThinkingLevel: (id: string, level: ThinkingLevel) => void
   /** Persist this session's inference speed and remember it for new chats. */
   setSpeed: (id: string, speed: SpeedLevel) => void
+  /** Persist what this session chose for its model beside effort and speed;
+   *  `undefined` as if nothing ever was. */
+  setModelOptions: (
+    id: string,
+    options: ProviderOptionSelection[] | undefined,
+  ) => void
   /** Point this chat at a named memory bank (null = worker default). */
   setMemoryBank: (id: string, memoryBank: string | null) => void
   /**
@@ -2032,9 +2091,25 @@ export interface ConversationsApi {
    * `model`, `thinkingLevel` and `speed`, and `model` only fills an empty
    * choice. Local only: nothing is written to the server, `legacyHarness`
    * stays, and a repeat (or the metadata event of the switch) changes
-   * nothing.
+   * nothing. `picked`: the person chose it, so the default for new chats
+   * lets it be.
    */
-  setHarness: (id: string, harness: string, model?: ModelId | null) => void
+  setHarness: (
+    id: string,
+    harness: string,
+    model?: ModelId | null,
+    picked?: boolean,
+  ) => void
+  /**
+   * Put an unsent chat nobody touched on the model new chats start on; null
+   * takes one that was on it back to the model used last. `byPerson`: they
+   * asked for this one, so it stays.
+   */
+  seatNewChat: (
+    id: string,
+    start: NewChatStart | null,
+    byPerson?: boolean,
+  ) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
   /**
@@ -2424,6 +2499,10 @@ let tailReaderUnavailable = false
 // socket stays connected. The SDK's 30s default leaves the chat loading until
 // then; use a shorter deadline for these interactive, read-only requests.
 const HYDRATION_READ_TIMEOUT_MS = 5_000
+
+/** The models of a catalogue signature; null while there is none. */
+const offeredNow = (catalogSig: string): ReadonlySet<string> | null =>
+  catalogSig ? new Set(catalogSig.split('\u0001')) : null
 
 /**
  * The model a new chat starts on: the person's last pick while the catalog
@@ -4165,8 +4244,15 @@ export function useConversations(
     // pick so drafts still on it follow the provider default when it arrives.
     const interim = interimModelRef.current
     interimModelRef.current = preferred ? null : fallback
-    const last = loadLastModel()
-    const draftModel = last && valid.has(last) ? last : fallback
+    // Only a stored pick, not the favorite that stands in before there is one.
+    const last = loadLastModel(EMPTY_MODEL_SET)
+    const start = loadLastModel(valid)
+    const draftModel = start && valid.has(start) ? start : fallback
+    // Before any chat was started that is a favorite, which has an effort.
+    const draftLevel =
+      last === null
+        ? (loadLastThinkingLevel(valid) ?? DEFAULT_THINKING_LEVEL)
+        : null
     for (const key of keys) offeredModelsRef.current.add(key)
     // Only the person's own pick waits out its provider's restart (picking
     // saves it as the last model); a draft the page seated on a fallback
@@ -4184,6 +4270,7 @@ export function useConversations(
         draftModel,
         missingNow,
         (c) => isWrittenRef.current(c) && !seatedRef.current.has(c.id),
+        draftLevel,
       )
       if (!preferred) {
         next.forEach((c, i) => {
@@ -4232,18 +4319,20 @@ export function useConversations(
   )
 
   /** A new chat as this browser starts one: its last model, effort and speed. */
-  const startChat = (draft?: NewDraft): Conversation =>
-    emptyConversation(
+  const startChat = (draft?: NewDraft): Conversation => {
+    const offered = offeredNow(catalogSig)
+    return emptyConversation(
       startingModel(
-        loadLastModel(),
-        catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+        loadLastModel(offered),
+        offered,
         preferredModel,
         firstCatalogKey,
       ),
-      loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+      loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
       draft,
       loadLastSpeed() ?? DEFAULT_SPEED,
     )
+  }
   const startChatRef = useRef(startChat)
   startChatRef.current = startChat
   const handToSessionRef = useRef(
@@ -4349,12 +4438,13 @@ export function useConversations(
         return pending.id
       }
       const next = startChatRef.current(draft)
-      if (!loadLastModel() && !preferredModel) seatedRef.current.add(next.id)
+      if (!loadLastModel(offeredNow(catalogSig)) && !preferredModel)
+        seatedRef.current.add(next.id)
       setConversations((list) => [next, ...list])
       setActiveId(next.id)
       return next.id
     },
-    [conversations, activeId, preferredModel, isWritten],
+    [conversations, activeId, preferredModel, catalogSig, isWritten],
   )
 
   const discardDraft = useCallback(
@@ -4396,15 +4486,16 @@ export function useConversations(
   const restoreDraft = useCallback(
     (id: string, draft: { text: string; title?: string }) => {
       if (conversationsRef.current.some((c) => c.id === id)) return
+      const offered = offeredNow(catalogSig)
       const restored: Conversation = {
         ...emptyConversation(
           startingModel(
-            loadLastModel(),
-            catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+            loadLastModel(offered),
+            offered,
             preferredModel,
             firstCatalogKey,
           ),
-          loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+          loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
           // What this browser typed in it since beats the text it was opened with.
           loadDraftText(id) === undefined
             ? { ...draft, placed: true }
@@ -4790,7 +4881,12 @@ export function useConversations(
   const setModel = useCallback(
     (id: string, model: ModelId) => {
       seatedRef.current.delete(id)
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { model }))
+      editMeta(id, (c) =>
+        applyConversationMetadataPatch(
+          c.model === model ? picked(c) : pickedModel(c),
+          { model },
+        ),
+      )
       saveLastModel(model)
     },
     [editMeta],
@@ -4798,7 +4894,9 @@ export function useConversations(
 
   const setThinkingLevel = useCallback(
     (id: string, thinkingLevel: ThinkingLevel) => {
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { thinkingLevel }))
+      editMeta(id, (c) =>
+        picked(applyConversationMetadataPatch(c, { thinkingLevel })),
+      )
       saveLastThinkingLevel(thinkingLevel)
     },
     [editMeta],
@@ -4806,9 +4904,17 @@ export function useConversations(
 
   const setSpeed = useCallback(
     (id: string, speed: SpeedLevel) => {
-      editMeta(id, (c) => applyConversationMetadataPatch(c, { speed }))
+      editMeta(id, (c) => picked(applyConversationMetadataPatch(c, { speed })))
       saveLastSpeed(speed)
     },
+    [editMeta],
+  )
+
+  const setModelOptions = useCallback(
+    (id: string, modelOptions: ProviderOptionSelection[] | undefined) =>
+      editMeta(id, (c) =>
+        picked(applyConversationMetadataPatch(c, { modelOptions })),
+      ),
     [editMeta],
   )
 
@@ -4841,6 +4947,28 @@ export function useConversations(
     [editMeta],
   )
 
+  /** An unsent chat off the default for new chats, on what was used last. */
+  const onLastUsed = useCallback(
+    (c: Conversation): Conversation => {
+      const offered = offeredNow(catalogSig)
+      return {
+        ...c,
+        harness: getHarnessCatalog().default,
+        model: startingModel(
+          loadLastModel(offered),
+          offered,
+          preferredModel,
+          firstCatalogKey,
+        ),
+        thinkingLevel: loadLastThinkingLevel(offered) ?? DEFAULT_THINKING_LEVEL,
+        speed: loadLastSpeed() ?? DEFAULT_SPEED,
+        modelOptions: undefined,
+        seatedBy: undefined,
+      }
+    },
+    [catalogSig, preferredModel, firstCatalogKey],
+  )
+
   const setAgentProfile = useCallback(
     (
       id: string,
@@ -4862,8 +4990,14 @@ export function useConversations(
             }
           : {}),
       }
-      editMeta(id, (conversation) =>
-        applyConversationMetadataPatch(conversation, patch),
+      editMeta(id, (c) =>
+        applyConversationMetadataPatch(
+          // A profile's own model comes without the default's options.
+          agentProfile?.model && c.draft && c.seatedBy === 'default'
+            ? onLastUsed(c)
+            : c,
+          patch,
+        ),
       )
       if (agentProfile?.model) saveLastModel(agentProfile.model)
       if (adoptThinkingLevel && agentProfile) {
@@ -4872,17 +5006,28 @@ export function useConversations(
         )
       }
     },
-    [editMeta],
+    [editMeta, onLastUsed],
   )
 
   const setHarness = useCallback(
-    (id: string, harness: string, model?: ModelId | null) => {
+    (id: string, harness: string, model?: ModelId | null, byPerson = false) => {
       const edit = (c: Conversation): Conversation => {
         if (c.draft) {
           // Same harness, other model: a draft moving onto the harness's own
           // starting model, which is not the person's pick and is not saved as one.
-          return c.harness !== harness || c.model !== (model ?? null)
-            ? { ...c, harness, model: model ?? null }
+          return byPerson ||
+            c.harness !== harness ||
+            c.model !== (model ?? null)
+            ? {
+                ...(byPerson ? pickedModel(c) : c),
+                harness,
+                model: model ?? null,
+                // Another agent may have options of the same name.
+                modelOptions:
+                  conversationHarnessId(c) === harness
+                    ? c.modelOptions
+                    : undefined,
+              }
             : c
         }
         if (conversationHarnessId(c) !== harness) {
@@ -4892,6 +5037,7 @@ export function useConversations(
             model: model ?? null,
             thinkingLevel: DEFAULT_THINKING_LEVEL,
             speed: DEFAULT_SPEED,
+            modelOptions: undefined,
           }
         }
         return !c.model && model ? { ...c, model } : c
@@ -4905,6 +5051,51 @@ export function useConversations(
       patchConversation(id, edit)
     },
     [patchConversation],
+  )
+
+  const seatNewChat = useCallback(
+    (id: string, start: NewChatStart | null, byPerson = false) => {
+      const edit = (c: Conversation): Conversation => {
+        if (!c.draft || !hasOnlyNotices(c)) return c
+        if (!byPerson && (c.seatedBy === 'picked' || c.agentProfile?.model))
+          return c
+        // A profile's own effort counts for more than the default's, and what
+        // the person picked for more than both.
+        const level =
+          byPerson ||
+          (start &&
+            !takesProfiles(getHarnessCatalog(), start.selection.harness))
+            ? undefined
+            : c.agentProfile?.reasoningEffort
+        if (!start)
+          return c.seatedBy === 'default'
+            ? { ...onLastUsed(c), ...(level ? { thinkingLevel: level } : {}) }
+            : c
+        const { harness, model, options } = start.selection
+        const fields = chatFields(options)
+        return {
+          ...c,
+          harness,
+          model,
+          thinkingLevel: level ?? fields.thinkingLevel,
+          speed: fields.speed,
+          modelOptions:
+            fields.modelOptions.length > 0
+              ? [...fields.modelOptions]
+              : undefined,
+          seatedBy: byPerson ? 'picked' : 'default',
+        }
+      }
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
+      )
+      patchConversation(id, edit)
+      if (byPerson && start) {
+        seatedRef.current.delete(id)
+        saveLastModel(start.selection.model)
+      }
+    },
+    [patchConversation, onLastUsed],
   )
 
   const setSkills = useCallback(
@@ -5238,7 +5429,9 @@ export function useConversations(
         // so a provider they chose sticks instead of falling back to a default.
         if (conv.model) saveLastModel(conv.model)
         if (conv.thinkingLevel) saveLastThinkingLevel(conv.thinkingLevel)
-        if (conv.speed) saveLastSpeed(conv.speed)
+        // Not a Fast that is one of the model's options: another model's isn't.
+        if (conv.speed && !namesSpeed(conv.modelOptions))
+          saveLastSpeed(conv.speed)
         // Sent: the session holds its draft now, not this browser nor the
         // layout's seed. Words typed since are handed over by `useUnsentChats`.
         const typed = draftTextsRef.current.get(id)?.trim()
@@ -5684,12 +5877,14 @@ export function useConversations(
     setModel,
     setThinkingLevel,
     setSpeed,
+    setModelOptions,
     setMemoryBank,
     setSessionMetadata,
     setSystemPrompt,
     setAgentProfile,
     setSkills,
     setHarness,
+    seatNewChat,
     setWorkingDir,
     prefillWorkingDir,
     chooseNoProject,

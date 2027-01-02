@@ -75,6 +75,8 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { ModelPickerRow } from './ModelPickerRow'
+import { NewChatsSection } from './NewChatsSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
 
@@ -341,6 +343,7 @@ export function ConsoleSettingsTab({
             }
           />
           <DateTimeRows />
+          <ModelPickerRow />
         </SettingsList>
       </SettingsSection>
 
@@ -394,6 +397,8 @@ export function ConsoleSettingsTab({
       </SettingsSection>
 
       <HarnessesSection onClose={onClose} />
+
+      <NewChatsSection />
 
       <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
         <ProjectDialog

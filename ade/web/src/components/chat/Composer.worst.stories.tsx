@@ -20,7 +20,6 @@ import type {
 } from '@/types/chat'
 import { AgentProfilePicker } from './AgentProfilePicker'
 import { Composer } from './Composer'
-import { HarnessPicker } from './HarnessPicker'
 import type { SystemPromptState } from './system-prompt-selection'
 
 /* break-ui stress harness for the composer tray and toolbar chips (Storybook
@@ -251,14 +250,17 @@ function ComposerCaseView({ c }: { c: ComposerCase }) {
       onSubmit={fn()}
       onStop={fn()}
       harness={harnessId}
-      harnessPicker={
-        <HarnessPicker
-          catalog={c.harnesses}
-          value={harnessId}
-          locked={false}
-          onChange={setHarnessId}
-        />
-      }
+      harnessChoice={{
+        entries: c.harnesses.harnesses,
+        reasonFor: () => null,
+        note: null,
+        onPick: (entry, picked) => {
+          setHarnessId(entry.id)
+          if (picked) setModel(picked)
+          return { asks: false }
+        },
+        onOpen: () => {},
+      }}
       agentPicker={
         <AgentProfilePicker
           systemPrompt={PROMPT}

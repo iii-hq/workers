@@ -3,9 +3,9 @@ import path from 'node:path'
 import { expect, type Locator, type Page, test } from '@playwright/test'
 
 const ANTHROPIC_MODEL_ID = 'claude-sonnet-5-5'
-const ANTHROPIC_MODEL_LABEL = /^sonnet[\s-]+5\.5(?:\s+default)?$/i
+const ANTHROPIC_PICKED = /^model: Sonnet 5\.5,/i
 const OPENAI_MODEL_ID = 'gpt-5.6-luna'
-const OPENAI_MODEL_LABEL = /^gpt[\s-]*5\.6[\s-]*luna(?:\s+default)?$/i
+const OPENAI_PICKED = /^model: GPT-5\.6 Luna,/i
 
 const ANTHROPIC_PROMPT = 'Reply with exactly QUICKSTART_ANTHROPIC_OK and nothing else.'
 const ANTHROPIC_MARKER = 'QUICKSTART_ANTHROPIC_OK'
@@ -20,17 +20,18 @@ function required(name: string): string {
   return value
 }
 
-async function selectModel(page: Page, filter: string, modelLabel: RegExp, pickerLabel: RegExp) {
+async function selectModel(page: Page, filter: string, model: string, picked: RegExp) {
   const modelPicker = page.getByRole('button', { name: /^model(?::|\s|$)/i })
   await expect(modelPicker).toBeEnabled()
   await modelPicker.click()
 
-  const modelMenu = page.getByRole('menu', { name: /^model:/i })
-  await modelMenu.getByRole('combobox', { name: 'filter models' }).fill(filter)
-  const model = modelMenu.getByRole('button', { name: modelLabel })
-  await expect(model).toHaveCount(1)
-  await model.click()
-  await expect(modelPicker).toHaveAccessibleName(pickerLabel)
+  const choice = page.getByRole('dialog', { name: 'Choose model' })
+  await choice.getByRole('combobox', { name: 'Search models...' }).fill(filter)
+  await choice.locator(`[data-model-option="${model}"]`).click()
+  await expect(modelPicker).toHaveAccessibleName(picked)
+  // It stays open for the effort.
+  await page.keyboard.press('Escape')
+  await expect(choice).toHaveCount(0)
 }
 
 async function sendExactMessage(page: Page, chat: Locator, prompt: string, marker: string, modelId: string) {
@@ -67,12 +68,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   await chatTab.click()
   await expect(chatTab).toHaveAttribute('aria-selected', 'true')
 
-  await selectModel(
-    page,
-    'Sonnet 5.5',
-    ANTHROPIC_MODEL_LABEL,
-    /^model:\s*claude[\s-]+sonnet[\s-]+5\.5\s+via\s+anthropic,\s*reasoning effort:/i,
-  )
+  await selectModel(page, 'Sonnet 5.5', `anthropic::${ANTHROPIC_MODEL_ID}`, ANTHROPIC_PICKED)
 
   const firstChat = page.locator('[data-chat-session-id]').first()
   const firstSessionId = await firstChat.getAttribute('data-chat-session-id')
@@ -80,12 +76,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   await sendExactMessage(page, firstChat, ANTHROPIC_PROMPT, ANTHROPIC_MARKER, ANTHROPIC_MODEL_ID)
   await expect(firstChat).toHaveAttribute('data-chat-session-hydrated', 'true')
 
-  await selectModel(
-    page,
-    'GPT-5.6 Luna',
-    OPENAI_MODEL_LABEL,
-    /^model:\s*gpt[\s-]*5\.6[\s-]*luna\s+via\s+openai,\s*reasoning effort:/i,
-  )
+  await selectModel(page, 'GPT-5.6 Luna', `openai::${OPENAI_MODEL_ID}`, OPENAI_PICKED)
   await sendExactMessage(page, firstChat, OPENAI_SWITCH_PROMPT, OPENAI_SWITCH_MARKER, OPENAI_MODEL_ID)
   await expect(firstChat).toHaveAttribute('data-chat-session-id', firstSessionId)
 
@@ -99,12 +90,7 @@ test('switches from Sonnet 5.5 to Luna and starts a new Luna chat', async ({ pag
   if (!secondSessionId) throw new Error('Console did not expose the new persisted session id')
   expect(secondSessionId).not.toBe(firstSessionId)
 
-  await selectModel(
-    page,
-    'GPT-5.6 Luna',
-    OPENAI_MODEL_LABEL,
-    /^model:\s*gpt[\s-]*5\.6[\s-]*luna\s+via\s+openai,\s*reasoning effort:/i,
-  )
+  await selectModel(page, 'GPT-5.6 Luna', `openai::${OPENAI_MODEL_ID}`, OPENAI_PICKED)
   await sendExactMessage(page, secondChat, OPENAI_NEW_CHAT_PROMPT, OPENAI_NEW_CHAT_MARKER, OPENAI_MODEL_ID)
   await expect(secondChat).toHaveAttribute('data-chat-session-hydrated', 'true')
 

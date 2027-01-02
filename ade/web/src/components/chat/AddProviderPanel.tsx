@@ -64,7 +64,7 @@ function ProviderTile({
   )
 }
 
-/** The dashed action of a search result: the Models dialog's own setup look. */
+/** The dashed action of a search result: the Providers dialog's own setup look. */
 const SEARCH_ACTION_CLASS =
   'flex h-control-touch w-full items-center justify-center gap-2 rounded-md border border-dashed border-border px-3 text-sm text-ink-faint hover:bg-surface-hover hover:text-ink dark:border-edge'
 
@@ -99,7 +99,7 @@ export interface AddProviderPanelProps {
   /** Jump to a present provider's configuration once it is installed. */
   onConfigureProvider?: (providerId: string) => void
   /**
-   * Search results mode (the Models dialog's search): only providers whose
+   * Search results mode (the Providers dialog's search): only providers whose
    * name or worker name has every word, under an "Available to add" heading,
    * with no footnote, scroll area or empty and loading states; nothing renders
    * when nothing matches.
@@ -518,7 +518,7 @@ export function AddProviderPanel({
   }
 
   if (searchMode) {
-    // Each match is one more provider column in the Models dialog's grid,
+    // Each match is one more provider column in the Providers dialog's grid,
     // built like a column still to configure: the provider's mark and name,
     // then one dashed action. `contents` lets the columns join that grid.
     return (
