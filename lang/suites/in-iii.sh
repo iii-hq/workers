@@ -7,3 +7,4 @@ W=$1; shift; export IIIC=$W/bins/iiic PATH=$W/bins:$PATH; out=$W/bins/in-iii; mk
 one() { rm -rf "$1/iii/build/$1"; { if [[ -f $1/iii/build.sh ]]; then sh "$1/iii/build.sh" || return; fi; [[ -x $1/iii/build/$1 ]] || "$IIIC" build "$1/iii"; } > "$W/logs/in-iii/$1.log" 2>&1 && cp "$1/iii/build/$1" "$out/$1" && echo "built $1"; }
 export -f one; export W out
 printf '%s\n' "${list[@]}" | xargs -P 3 -I{} bash -c 'one {} || echo "does not build: {}"'
+for t in */iii/tests/*/iii.worker.yaml; do t=${t%/iii.worker.yaml}; "$IIIC" build "$t" > "$W/logs/in-iii/$(echo "$t" | tr / _).log" 2>&1 || echo "does not build: $t"; done

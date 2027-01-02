@@ -3,7 +3,7 @@
 set -euo pipefail
 W=$1 T=$1/tools/lang
 if [[ ! -d $T/zig ]]; then
-  python3 -m venv "$W/venv"; "$W/venv/bin/pip" -q install zstandard; mkdir -p "$T"
+  python3 -m venv "$W/venv"; "$W/venv/bin/pip" -q install zstandard "moto[s3,server]" boto3 iii-sdk; mkdir -p "$T"
   "$W/venv/bin/pip" -q download --no-deps ziglang==0.17.1 -d "$T/wheel"; python3 -m zipfile -e "$T"/wheel/ziglang-*.whl "$T/zig"; chmod +x "$T/zig/ziglang/zig"
 fi
 rm -rf "$T/toolchain"; bash scripts/toolchain.sh "$T/zig/ziglang" "$T/toolchain"

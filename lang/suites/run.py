@@ -80,7 +80,9 @@ def counts(text):
         ok += len(re.findall(r"^ok \d+", text, re.M)); bad += len(re.findall(r"^not ok \d+", text, re.M))
     for a, b in re.findall(r"^(\d+) of (\d+) passed in \d+ ms", text, re.M):  # iiic test
         ok += int(a); bad += int(b) - int(a)
-    names += re.findall(r"^(?:FAILED|failed|NO)\s{2,}(.+)$", text, re.M)
+    for a, b in re.findall(r"^[\w-]+: (\d+) of (\d+) the same$", text, re.M):  # scripts/beside
+        ok += int(a); bad += int(b) - int(a)
+    names += re.findall(r"^(?:DIFFER|FAILED|failed|NO)\s+(.+)$", text, re.M)
     return ok, bad, skip, list(dict.fromkeys(names))
 
 

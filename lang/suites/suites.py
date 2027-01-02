@@ -165,7 +165,7 @@ def scripts(add, root, bins, work, _, more):
 
 def in_iii(iii, root, bins, work):
     out, built = [], bins / "in-iii"
-    lang = {"IIIC": str(bins / "iiic"), "III": str(bins / "iii"), "III_ENGINE_BIN": str(bins / "iii"), "III_BIN": str(bins / "iii"), "III_BINS": str(bins), "WORKERS": str(root), "CHROME": str(work / "bin/chromium"), "STATE": str(bins / "state"), "III_STATE_BIN": str(bins / "state")}
+    lang = {"IIIC": str(bins / "iiic"), "III": str(bins / "iii"), "III_ENGINE_BIN": str(bins / "iii"), "III_BIN": str(bins / "iii"), "III_BINS": str(bins), "WORKERS": str(root), "CHROME": str(work / "bin/chromium"), "STATE": str(bins / "state"), "STORES_PYTHON": str(work / "venv/bin/python"), "PYTHON": str(work / "venv/bin/python"), "GCS_SERVER": str(work / "tools/gcs/fake-gcs-server"), "III_STATE_BIN": str(bins / "state")}
 
     def add(name, run, worker, cwd=root, **more):
         more["env"] = lang | more.get("env", {})
