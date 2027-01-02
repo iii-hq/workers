@@ -205,6 +205,8 @@ export interface HarnessQueuedMessage {
    *  as one); `notification` an observer or system notice; `invoked-agent` a
    *  sub-agent's opening task. Absent on rows parked by an older harness. */
   channel?: HarnessDeliveryChannel
+  /** What queued it (`parseMessageSender`); absent when nothing is known. */
+  sender?: unknown
   queued_at: number
 }
 

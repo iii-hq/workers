@@ -326,7 +326,7 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
 /** Mention tokens read as their item (`@KAN-12`, `@fix login`) when its
  * view is cached — it is, for one just picked from the menu — else as
  * `@<provider>`; a raw `@kanban(id="6ac4…")` makes a useless title. */
-function mentionTitleText(text: string): string {
+export function mentionTitleText(text: string): string {
   const found = findMentions(text)
   if (found.length === 0) return text
   let out = ''
@@ -345,7 +345,7 @@ function mentionTitleText(text: string): string {
 
 /** A `#file(/abs/path/src/a.ts:12-40)` token reads as `@a.ts:12-40`: the
  *  name the pill shows, not a path that fills the whole title. */
-function fileMentionTitleText(text: string): string {
+export function fileMentionTitleText(text: string): string {
   return text.replace(FILE_MENTION_RE, (_token, inner: string) => {
     const ref = parseFileMentionInner(inner)
     const folder = ref.path.endsWith('/')
@@ -1400,6 +1400,7 @@ function conversationFromMeta(
     serverStatusUpdatedAt: meta.updated_at,
     subagentAppearance: decodeSubagentAppearance(md.subagent_display),
     hierarchyResolved: true,
+    forkedFrom: meta.forked_from,
     parentId:
       typeof md.parent_session_id === 'string'
         ? md.parent_session_id
@@ -3891,6 +3892,7 @@ export function useConversations(
               message: event.message,
               custom: event.custom,
               origin: event.origin,
+              sender: event.sender,
             }
             hydrationBuffersRef.current
               .get(sessionId)

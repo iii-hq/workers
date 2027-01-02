@@ -69,6 +69,8 @@ import {
   notificationBindingId,
   observerFiredName,
 } from '@/lib/sessions/entry-mapper'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
+import type { StartedByChat } from '@/lib/started-by'
 import {
   assistantHeaderIds,
   changedFilesFromCalls,
@@ -82,6 +84,7 @@ import type {
 } from '@/types/chat'
 import { useLiveBackgroundCalls } from './background/background-store'
 import { ConversationSkeleton } from './ConversationSkeleton'
+import { ChatName } from './chat-name/ChatName'
 import { withChecklistMarkers } from './checklist/checklist'
 import { hasComposerHandoff } from './composer-handoff'
 import type { WorktreePickerOptions } from './DirectoryPicker'
@@ -97,6 +100,7 @@ import {
   useOffscreenQuestions,
 } from './question-jump'
 import {
+  didScrollUp,
   nextTailScrollTop,
   type PrependScrollMetrics,
   scrollTopAfterPrepend,
@@ -164,7 +168,7 @@ interface MessageListProps {
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
   /** Who started the chat, when no person did: said where it begins. */
-  startedBy?: string
+  startedBy?: string | StartedByChat
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -550,6 +554,9 @@ export function resolveRegistrations(
   return out
 }
 
+const paddingBelow = (element: HTMLElement): number =>
+  Number.parseFloat(getComputedStyle(element).paddingBottom) || 0
+
 export function MessageList({
   messages: rawMessages,
   transcriptHydrated = true,
@@ -622,7 +629,7 @@ export function MessageList({
   // Every reader below sees the one list: todo calls folded into their
   // notices (the checklist strip above the composer shows the list itself).
   const messages = useMemo(
-    () => withChecklistMarkers(rawMessages),
+    () => withChecklistMarkers(withoutRepeatedStops(rawMessages)),
     [rawMessages],
   )
   // Read from the raw transcript: a checklist notice is a system row, which
@@ -940,7 +947,7 @@ export function MessageList({
       )
     }
   })
-  // What the reader chose for a batch, kept here to outlive its time in the
+  // What the reader chose for a batch or a folded message, kept here to outlive its time in the
   // window. Nothing else is remembered: a batch left alone shows what a reload
   // would show.
   const expandedGroupsRef = useRef(new Map<string, boolean>())
@@ -959,10 +966,25 @@ export function MessageList({
     return rect.bottom > box.top && rect.top < box.bottom
   }, [])
 
+  /** The room under the last row while the list is not paused; more is
+   *  added while it is. Null until it was paused once. */
+  const roomBelowRef = useRef<number | null>(null)
+  /** Paused by `holdPlace`: with nothing left below, the list follows again. */
+  const heldRef = useRef(false)
   const transitionTailState = useCallback((next: TailScrollState) => {
+    if (next !== 'paused') heldRef.current = false
     if (tailStateRef.current === next) return
+    if (next === 'paused' && containerRef.current)
+      roomBelowRef.current = paddingBelow(containerRef.current)
     tailStateRef.current = next
     setTailState(next)
+  }, [])
+
+  /** At the tail, not counting the room a paused list adds under its last row. */
+  const isNothingLeftBelow = useCallback((container: HTMLElement) => {
+    const room = paddingBelow(container)
+    const added = room - (roomBelowRef.current ?? room)
+    return tailDistanceFromBottom(container) - added <= TAIL_REARM_DISTANCE_PX
   }, [])
 
   const cancelTailAnimation = useCallback(() => {
@@ -1231,7 +1253,12 @@ export function MessageList({
       const growth = Math.max(0, target - previousTarget)
       previousTarget = target
       noteOpeningLayout()
-      if (tailStateRef.current === 'paused') return
+      if (tailStateRef.current === 'paused') {
+        // The browser takes a folded text out a frame after the click.
+        if (heldRef.current && isNothingLeftBelow(container))
+          transitionTailState('following')
+        return
+      }
       if (!didInitialScrollRef.current || openingRef.current) {
         // Hydration and the veiled settle include late layout (images, rich
         // cards, fonts). Keep the tail pinned with direct writes: nothing
@@ -1257,6 +1284,7 @@ export function MessageList({
     observer.observe(content)
     return () => observer.disconnect()
   }, [
+    isNothingLeftBelow,
     hasScrollableContent,
     noteOpeningLayout,
     scheduleTailFollow,
@@ -1392,8 +1420,23 @@ export function MessageList({
       return
     }
     cancelTailAnimation()
+    heldRef.current = false
     transitionTailState('paused')
   }, [cancelTailAnimation, transitionTailState])
+
+  /* A row the reader opens grows down from where it is: following the tail
+ would push it up, out from under the pointer. With nothing left below, the
+ list follows again. */
+  const holdPlace = useCallback(() => {
+    cancelTailAnimation()
+    transitionTailState('paused')
+    heldRef.current = true
+    requestAnimationFrame(() => {
+      const container = containerRef.current
+      if (container && heldRef.current && isNothingLeftBelow(container))
+        transitionTailState('following')
+    })
+  }, [cancelTailAnimation, isNothingLeftBelow, transitionTailState])
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
@@ -1406,6 +1449,12 @@ export function MessageList({
         mouseHeldRef.current,
       )
       if (nextState === 'paused') cancelTailAnimation()
+      // The scrollbar: a reader who went up keeps the place.
+      if (
+        mouseHeldRef.current &&
+        didScrollUp(lastScrollTopRef.current, currentScrollTop)
+      )
+        heldRef.current = false
       transitionTailState(nextState)
       lastScrollTopRef.current = currentScrollTop
       // A prepend restores against the offset the reader was at, not the
@@ -1503,6 +1552,7 @@ export function MessageList({
     // The scroll up to the card is this button's doing; the scroll handler
     // no longer reads direction, so pause here. Landing on the tail (a card
     // at the very end) re-arms following from the scroll event itself.
+    heldRef.current = false
     transitionTailState('paused')
     scrollRowToCenter(container, approval)
 
@@ -1544,12 +1594,14 @@ export function MessageList({
       if (!card) {
         if (index !== undefined) {
           cancelTailAnimation()
+          heldRef.current = false
           transitionTailState('paused')
           virtualizer.scrollToIndex(index, { align: 'center' })
         }
         return
       }
       cancelTailAnimation()
+      heldRef.current = false
       transitionTailState('paused')
       scrollRowToCenter(container, card)
       // The answer controls first: the card's own header toggle comes before
@@ -1643,6 +1695,7 @@ export function MessageList({
     focusAppliedRef.current = focusMessageId
     cancelTailAnimation()
     didInitialScrollRef.current = true
+    heldRef.current = false
     transitionTailState('paused')
     // The request is handed back below; the row must outlive it to be landed on.
     pinRow(topLevelRowKey(node))
@@ -1830,6 +1883,9 @@ export function MessageList({
           showHeader={m.role === 'assistant' ? headerIds.has(m.id) : undefined}
           waitingOnPerson={awaitingQuestionSet.has(m.id)}
           sessionId={sessionId}
+          messageFolds={expandedGroupsRef.current}
+          onMessageFold={holdPlace}
+          revealed={focusMessageId === m.id}
           copyText={copyText}
           turnDurationMs={
             m.role === 'assistant' ? turnDurationMs(messages, m.id) : null
@@ -2017,7 +2073,7 @@ const HistoryEdgeRow = forwardRef<
   HTMLDivElement,
   {
     history: NonNullable<Conversation['history']>
-    startedBy?: string
+    startedBy?: string | StartedByChat
     onLoadOlder?: () => void
   }
 >(function HistoryEdgeRow({ history, startedBy, onLoadOlder }, ref) {
@@ -2050,9 +2106,20 @@ const HistoryEdgeRow = forwardRef<
           ) : null}
         </span>
       ) : state === 'beginning' ? (
-        <span className="truncate" title={startedBy}>
-          {startedBy ?? 'beginning of conversation'}
-        </span>
+        typeof startedBy === 'object' ? (
+          // Not read out: the other chat's new name is no news of this one.
+          <span aria-live="off" className="flex min-w-0 max-w-full">
+            <span className="shrink-0 whitespace-pre">Started by </span>
+            <ChatName
+              sessionId={startedBy.sessionId}
+              fallbackTitle={startedBy.title}
+            />
+          </span>
+        ) : (
+          <span className="truncate" title={startedBy}>
+            {startedBy ?? 'beginning of conversation'}
+          </span>
+        )
       ) : onLoadOlder ? (
         // The explicit path to older history: the only one when the page is
         // too short to scroll, and a visible promise that nothing loads on

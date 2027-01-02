@@ -19,8 +19,10 @@ import { isNotificationEntryId } from '../../lib/sessions/entry-mapper'
     `e_fire_`, …), which older harnesses send without a channel. */
 export function isPersonQueuedRow(
   row: Pick<QueuedMessagePreview, 'channel'> &
-    Partial<Pick<QueuedMessagePreview, 'id' | 'origin'>>,
+    Partial<Pick<QueuedMessagePreview, 'id' | 'origin' | 'sender'>>,
 ): boolean {
+  // Stop can put these words back into the person's composer after a reconnect.
+  if (row.sender) return false
   if (row.channel !== undefined && row.channel !== 'direct') return false
   if ((row.origin as { notification?: unknown } | undefined)?.notification === true)
     return false

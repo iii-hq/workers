@@ -399,6 +399,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `StatusDot` | 6px dot, `tone` accent/alert/warn/ink, `pulse` (`pulse-dot`, the one glow) | Accent = running |
 | `LiveRegion` | `announcement` `{ seq, text, urgency }` | Announce async results once |
 | `Eyebrow` | Mono caps label, `as`, `size` md/lg | Don't uppercase anything else |
+| `WorkspaceBreadcrumb` | project / parent / this chat in the chat's header (`components/chat/header`, from T3 Code); prose names, 14px / 500, each crumb a button with its own menu | Only the chat's header; a path is a `Breadcrumb` |
 | `Breadcrumb` | Mono path, `items[{ label, onClick?, key? }]` root → current; `separator` (`/`), `emphasizeRoot`; last item is `aria-current="page"`, overflow scrolls | One per `Toolbar`; never repeat the path in a header above it |
 | `Kbd` / `KeyCombo` | Key cap with `shadow-keycap`; `binding` (`Mod+S`) per `platform` | Shortcuts in prose |
 | `ErrorBoundary` | Catches render errors of injected UI | Wrap independently failing regions |

@@ -139,6 +139,24 @@ describe('useAwaitingQuestions', () => {
     expect(seen.map((q) => q.messageId)).toEqual(['fc_2'])
   })
 
+  it("another chat's message answers no card", async () => {
+    const theirs = {
+      ...user('u1'),
+      sender: { kind: 'session', sessionId: 's_other' },
+    } as Message
+    await act(() =>
+      root.render(
+        <Probe
+          backend={{}}
+          sessionId="s"
+          messages={[ask('fc_1', 'q1'), theirs]}
+          waitingOnAnswer={false}
+        />,
+      ),
+    )
+    expect(seen.map((question) => question.questionId)).toEqual(['q1'])
+  })
+
   it('reads nothing while the chat has no question card', async () => {
     const askStates = vi.fn(async () => new Map<string, boolean>())
     await act(() =>

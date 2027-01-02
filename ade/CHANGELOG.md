@@ -64,6 +64,8 @@
   "Working" until its next turn.
 - **A long reply costs less while it is written.** Blocks that are finished keep what was drawn; only
   the last one is read again as text arrives.
+- A pin or an archived chat shows in every open chat list of the tab at once. Two lists side by side
+  each kept their own, and the last one to change saved over the other.
 - **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
   when you go on writing here what you began in the iii app. Before, they moved to the front, and
   so did those of a queued message when you opened it to edit it.
@@ -147,6 +149,13 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **You see which chat sent a message.** One that another chat sent into this chat is folded to
+  one line with that chat's name and its first words, so your own messages stand out. The name opens
+  the chat, and says its title as it is now. Click the line to read the message in place;
+  find in page and "Show in conversation" reach a folded one too. A chat that wrote to itself says
+  so. The Markdown export and the handoff summary name such a message as another chat's, not as
+  yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
+  older messages look as before.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -154,8 +163,19 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **You see which schedule, workflow or worker sent a message.** A grey line names the
+  sender and shows what the message is about. Open it to read the prompt or go to the
+  schedule. A sender this console can't read is named "Unknown sender".
+- **The chat's header says where the chat belongs: project / parent / this chat.** The parent is the
+  chat a sub-agent or a side chat belongs to, the one it was forked from, or the one whose agent
+  started it. A click opens it, and it folds to "…" when there is no room. The project starts a new
+  chat in it. The title opens the chat's menu, the same as in the list, with **Conversation
+  details** in it; a double-click or F2 renames the chat in place. A chat that a schedule started
+  says so behind its title and opens the schedule. The project's chip under the header is gone.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
+- **A message from another chat's agent reads as a message,** with the chat it came from
+  (`harness::tell`). Where iii can't prove who sent it, the line says "Says it is from".
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,
   or type after a pause. Until now the composer stayed as it was when the page was loaded, and the
   next key saved that over the newer text.
@@ -196,6 +216,10 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **You see which chat stopped a run.** "Stopped by Fix login bug", with the name to click, in
+  place of the general notice.
+- **A chat an agent started names the chat it came from.** "Started by Fix login bug", where it
+  begins: the name is that chat's title of now, and opens it.
 - **Undo in the chat list.** Pinning, unpinning and archiving a chat or a project can be taken back
   for five seconds, with Undo at the end of the list or Cmd+Z (Ctrl+Z).
 - **A switch for ACP version 2 with Codex** in the acp-client settings form (`protocol_v2`, on by

@@ -26,6 +26,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { parseMessageSender } from '@/lib/sessions/sender'
 import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
@@ -592,6 +593,7 @@ async function realListQueued(
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,
+    sender: parseMessageSender(row.sender) ?? undefined,
   }))
 }
 

@@ -10,6 +10,28 @@ interface ChatNameProps {
   fallbackTitle?: string
   /** Layout only. */
   className?: string
+  /** In the grey of the words around it, until the pointer is on it. */
+  quiet?: boolean
+}
+
+/**
+ * What a chat is called now, live and shared as its mentions are; its last
+ * known title once it is deleted (`gone`). No title: none is known (yet). No id
+ * reads nothing.
+ */
+export function useChatTitle(
+  sessionId: string | null,
+  fallbackTitle?: string,
+): { title: string | undefined; gone: boolean } {
+  const state = useMentionView('session', sessionId ?? '', { readLive: false })
+  const gone = state.status === 'missing'
+  return {
+    title:
+      (state.status === 'ready' ? state.view.label : gone && state.label) ||
+      fallbackTitle?.trim() ||
+      undefined,
+    gone,
+  }
 }
 
 /**
@@ -24,12 +46,9 @@ export function ChatName({
   sessionId,
   fallbackTitle,
   className,
+  quiet = false,
 }: ChatNameProps) {
-  const state = useMentionView('session', sessionId, { readLive: false })
-  const gone = state.status === 'missing'
-  const known =
-    (state.status === 'ready' ? state.view.label : gone && state.label) ||
-    fallbackTitle?.trim()
+  const { title: known, gone } = useChatTitle(sessionId, fallbackTitle)
   const title = known || (gone ? 'Deleted chat' : 'Chat')
   const nameClass = cn(
     'inline-block min-w-0 max-w-full truncate rounded-xs text-left align-bottom',
@@ -69,7 +88,10 @@ export function ChatName({
         }}
         className={cn(
           nameClass,
-          'cursor-pointer font-medium text-ink underline-offset-2 hover:underline focus-visible:underline',
+          'cursor-pointer underline-offset-2 hover:underline focus-visible:underline',
+          quiet
+            ? 'text-muted-foreground hover:text-ink'
+            : 'font-medium text-ink',
         )}
       >
         {title}

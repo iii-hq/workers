@@ -180,6 +180,7 @@ export function ChatPanel({
     singleConversations,
     missingConversationIds,
     restoreDraft,
+    openConversation,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -640,6 +641,18 @@ export function ChatPanel({
     [createNew, setWorkingDir, showInPane],
   )
 
+  // From the header's breadcrumb. A pinned pane keeps its chat, so there the
+  // new one opens where chats do.
+  const handleCreateInProject = useCallback(
+    (folder: string) => {
+      if (!pinned) return handleProjectAdded(folder)
+      const id = createNew()
+      setWorkingDir(id, folder)
+      openConversation(id)
+    },
+    [pinned, handleProjectAdded, createNew, setWorkingDir, openConversation],
+  )
+
   // The shortcuts reach the pane through the request bus (App dispatches
   // them); a pinned pane leaves the global chat's dialogs alone, and of two
   // unpinned ones only the lead (the one used last) answers.
@@ -688,7 +701,10 @@ export function ChatPanel({
   const requestRemoval = useCallback(
     async (id: string) => {
       if (removalWaitRef.current || previewWaitRef.current) return
-      const conversation = conversations.find((item) => item.id === id)
+      // A pinned column can show a chat that the list no longer has.
+      const conversation = (conversationRecords ?? conversations).find(
+        (item) => item.id === id,
+      )
       if (!conversation) {
         // Already gone (e.g. session::on-deleted): drop only this id's stale
         // preview error so its alert and Try again cannot stick around.
@@ -717,7 +733,7 @@ export function ChatPanel({
         setPreviewError({ id, message: errText(error) })
       }
     },
-    [conversations, performRemoval],
+    [conversationRecords, conversations, performRemoval],
   )
 
   const cancelRemoval = useCallback(() => {
@@ -959,6 +975,9 @@ export function ChatPanel({
             onUpdateSpeed={setSpeed}
             onUpdateWorkingDir={setWorkingDir}
             onStartNewChat={handleNewChat}
+            onCreateInProject={handleCreateInProject}
+            onRemove={requestRemoval}
+            pinned={pinned}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

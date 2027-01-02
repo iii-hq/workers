@@ -1042,6 +1042,38 @@
   line-height: 1.5;
   color: var(--color-ink-faint);
 }
+/* A message from another conversation: its words keep to a frame of their own. */
+[data-iii-ui="harness"] .harness-ui-ask-held {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+[data-iii-ui="harness"] .harness-ui-ask-held-line {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="harness"] .harness-ui-ask-held-body {
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+[data-iii-ui="harness"] .harness-ui-ask-held-body:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
 /* The "Choose one." line with the Skip toggle at its end. */
 [data-iii-ui="harness"] .harness-ui-ask-row {
   display: flex;

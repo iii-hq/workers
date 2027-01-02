@@ -57,6 +57,8 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { peerMessageText } from './peer-message'
+import { parseMessageSender } from './sender'
 import {
   directCallEnvelope,
   heldCall,
@@ -66,6 +68,7 @@ import {
   observerFiredOf,
   wrappedArguments,
 } from './stored-records'
+import { TURN_STOPPED_CUSTOM_TYPE, turnStoppedRow } from './turn-stopped'
 import type { AgentMessage, ContentBlock, TranscriptItem } from './types'
 
 export const COMPACTION_CUSTOM_TYPE = 'compaction'
@@ -181,6 +184,8 @@ function customSegments(
       return [compactionMarker(entryId, data, timestamp)]
     case HARNESS_SWITCH_CUSTOM_TYPE:
       return harnessSwitchDivider(entryId, data, timestamp)
+    case TURN_STOPPED_CUSTOM_TYPE:
+      return turnStoppedRow(entryId, data, timestamp)
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
@@ -985,8 +990,12 @@ export function entrySegments(
               },
         ]
       }
+      const sender = parseMessageSender(item.sender)
+      // Another chat's agent wrote it: a message, though it comes as a notification.
+      const told = sender ? peerMessageText(text, item) : null
       const isNotif =
-        origin?.notification === true || isNotificationEntryId(item.entry_id)
+        told === null &&
+        (origin?.notification === true || isNotificationEntryId(item.entry_id))
       const observerId = isNotif
         ? notificationBindingId(item.entry_id, origin?.binding)
         : undefined
@@ -1004,7 +1013,9 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
-      const split = isReaction ? splitReactionTask(text) : { task: text }
+      const split = isReaction
+        ? splitReactionTask(text)
+        : { task: told ?? text }
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
@@ -1013,6 +1024,7 @@ export function entrySegments(
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(isNotif ? { notification: true } : {}),
         ...(observerId ? { observerId } : {}),
+        ...(sender ? { sender } : {}),
         ...(isReaction ? { reaction: true } : {}),
         ...(isSpawn ? { spawn: true } : {}),
         ...(isValidation ? { validation: true } : {}),
@@ -1572,12 +1584,18 @@ export function applyEntryUpsert(
   // they are the durable truth; optimistic chips only fill the gap.
   segments = segments.map((segment) => {
     if (segment.role !== 'user') return segment
-    if (segment.attachments) return segment
+    if (segment.attachments && segment.sender) return segment
     const existing = messages.find(
       (m): m is UserMessage => m.role === 'user' && m.id === segment.id,
     )
-    if (!existing?.attachments) return segment
-    return { ...segment, attachments: existing.attachments }
+    // An update event names no sender: who sent it does not change.
+    const attachments = segment.attachments ?? existing?.attachments
+    const sender = segment.sender ?? existing?.sender
+    return {
+      ...segment,
+      ...(attachments ? { attachments } : {}),
+      ...(sender ? { sender } : {}),
+    }
   })
 
   if (opts?.streaming) {

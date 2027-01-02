@@ -869,9 +869,13 @@ export function ChatContextPanel({
       // transcript when its entry is in the window; otherwise its tile
       // stays a placeholder that "Show in conversation" still reaches.
       const loaded = new Map<string, Attachment[]>()
+      // A user message another chat or a worker sent: the engine's list may
+      // only go by the role.
+      const received = new Set<string>()
       for (const source of collectChatImageSources(conversation.messages)) {
         const entry = entryIdOfMessage(source.messageId)
         loaded.set(entry, [...(loaded.get(entry) ?? []), source.image])
+        if (source.direction === 'received') received.add(entry)
       }
       const used = new Map<string, number>()
       return items.images.map((image, index) => {
@@ -891,7 +895,9 @@ export function ChatContextPanel({
         )
         return {
           key: `${image.entry_id}:${image.block_index}:${index}`,
-          direction: image.direction,
+          direction: received.has(image.entry_id)
+            ? 'received'
+            : image.direction,
           image: inline,
           attachmentId: image.attachment_id,
           mime: image.mime,

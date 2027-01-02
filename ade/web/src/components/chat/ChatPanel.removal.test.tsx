@@ -172,6 +172,27 @@ describe('ChatPanel contextual delete confirmation', () => {
     },
   )
 
+  // Prevents: Delete that does nothing in a pinned column whose chat was
+  // archived, so that only its record is left.
+  it('asks about a chat that is only among the records', async () => {
+    const now = mocks.useConversationsCtx()
+    mocks.useConversationsCtx.mockReturnValue({
+      ...now,
+      conversations: [parent],
+      conversationRecords: [parent, child],
+    })
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ChatPanel />
+        </TooltipProvider>,
+      ),
+    )
+    await click('Request removal')
+    expect(mocks.getRemovalPreview).toHaveBeenCalledWith(child)
+    expect(dialog()).not.toBeNull()
+  })
+
   it('removes a verified empty leaf without opening a confirmation', async () => {
     mocks.getRemovalPreview.mockResolvedValueOnce({
       id: 'child2',

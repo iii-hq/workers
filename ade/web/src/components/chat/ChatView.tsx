@@ -18,8 +18,6 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
-import { ProjectDot } from '@/components/projects/ProjectDot'
-import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
   TooltipContent,
@@ -191,13 +189,14 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import { heldCall } from '@/lib/sessions/stored-records'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import {
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
-import { startedByLine } from '@/lib/started-by'
+import { startedByChat, startedByLine } from '@/lib/started-by'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -314,6 +313,7 @@ import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
+import { ChatHeader } from './header/ChatHeader'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
@@ -452,6 +452,12 @@ interface ChatViewProps {
    * a started chat's profile cannot be changed.
    */
   onStartNewChat?: (draft: NewChatDraft) => void
+  /** Start a chat in this folder: the project in the header's breadcrumb. */
+  onCreateInProject?: (folder: string) => void
+  /** Ask to delete a chat, this one or its parent, from the header's menus. */
+  onRemove?: (id: string) => void
+  /** The pane is pinned to this chat, so its parent may show beside it. */
+  pinned?: boolean
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (
     id: string,
@@ -588,6 +594,9 @@ export function ChatView({
   onUpdateSpeed,
   onUpdateWorkingDir,
   onStartNewChat,
+  onCreateInProject,
+  onRemove,
+  pinned = false,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -858,6 +867,7 @@ export function ChatView({
     )
   }, [gathered, dismissedPrKeys, linkMetadata])
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const titleRef = useRef<HTMLButtonElement>(null)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
   >(undefined)
@@ -871,6 +881,21 @@ export function ChatView({
           (project) => project.id === conversation.projectId,
         ) ?? null)
       : null
+  // In the header's chips: the folder of a chat that is in a project.
+  const chipFolder = chatProject ? conversation.workingDir : null
+  // A new chat in the project starts in this chat's folder when it is one of
+  // the project's, else in the project's first.
+  const projectFolder = chatProject
+    ? (chatProject.folders.find(
+        (folder) =>
+          conversation.workingDir === folder ||
+          conversation.workingDir?.startsWith(`${folder}/`),
+      ) ?? chatProject.folders[0])
+    : undefined
+  const newChatInProject =
+    onCreateInProject && projectFolder
+      ? () => onCreateInProject(projectFolder)
+      : undefined
   // The folder chip's colour: the chat's project, else (a chat with none
   // yet) the project the chosen folder belongs to.
   const composerProjectColor =
@@ -4318,7 +4343,11 @@ export function ChatView({
         ? null
         : chatFocus.entryId
           ? entryAnchorMessageId(conversation.messages, chatFocus.entryId)
-          : turnAnchorMessageId(conversation.messages, chatFocus.turnId),
+          : turnAnchorMessageId(
+              // What the list shows: a jump to a row it leaves out never lands.
+              withoutRepeatedStops(conversation.messages),
+              chatFocus.turnId,
+            ),
     [chatFocus, conversation.messages],
   )
   /* The transcript is paged: the turn may be above the loaded window. When
@@ -5223,60 +5252,48 @@ export function ChatView({
                 <Sidebar aria-hidden className="size-5 shrink-0" />
               </IconButton>
             ) : null}
-            {/* Who runs this chat (D7): the harness's mark before the title.
- A phone's app bar already carries iii's mark, so there it shows
- only for another harness. */}
-            {harnessUi &&
-            !(phoneViewport && harness.id === DEFAULT_HARNESS_ID) ? (
-              <span
-                role="img"
-                aria-label={`Harness: ${harness.name}`}
-                title={`${harness.name} runs this chat`}
-                data-chat-harness-mark={harness.id}
-                className="flex shrink-0 items-center text-ink-faint"
-              >
-                <HarnessMark harness={harness} />
-              </span>
-            ) : null}
-            <h2
-              className={cn(
-                'min-w-0 truncate font-medium text-ink',
-                // Phone: the chat's name is the screen's title.
-                phoneViewport && 'text-base font-semibold',
-              )}
+            <ChatHeader
+              conversation={conversation}
               title={panelTitle ?? 'Chat'}
-            >
-              {canEditDetails ? (
-                /* The name opens Conversation details (§1.3.4). */
-                <Pressable
-                  onClick={() => openDetails()}
-                  className="max-w-full truncate rounded-sm text-left hover:text-ink"
-                >
-                  {panelTitle ?? 'Chat'}
-                </Pressable>
-              ) : (
-                (panelTitle ?? 'Chat')
-              )}
-            </h2>
-            {/* Beside the title only what sets this chat apart: read-only,
- or an agent other than the default. The model is in the composer. */}
-            {headerAside ? (
-              <>
-                <span className="shrink-0 text-ink-ghost" aria-hidden>
-                  ·
-                </span>
-                <span className="min-w-0 shrink-[2] truncate">
-                  {headerAside}
-                </span>
-              </>
-            ) : null}
+              project={chatProject}
+              /* Who runs this chat (D7): the harness's mark before the
+ title. A phone's app bar already carries iii's mark, so there it
+ shows only for another harness. */
+              mark={
+                harnessUi &&
+                !(phoneViewport && harness.id === DEFAULT_HARNESS_ID) ? (
+                  <span
+                    role="img"
+                    aria-label={`Harness: ${harness.name}`}
+                    title={`${harness.name} runs this chat`}
+                    data-chat-harness-mark={harness.id}
+                    className="mr-2 flex shrink-0 items-center text-ink-faint"
+                  >
+                    <HarnessMark harness={harness} />
+                  </span>
+                ) : null
+              }
+              aside={headerAside}
+              // Phone: the chat's name is the screen's title.
+              prominent={phoneViewport}
+              sidePane={pinned}
+              onNewChatInProject={newChatInProject}
+              onOpenDetails={() => openDetails()}
+              onRename={
+                canEditDetails && conversationsCtx
+                  ? (title) => conversationsCtx.rename(conversation.id, title)
+                  : undefined
+              }
+              onRemove={onRemove}
+              titleRef={titleRef}
+            />
           </div>
         </PageHeader>
       )}
-      {!side && (chatProject || chipAccount || chipAutocompact !== null) ? (
+      {!side && (chipFolder || chipAccount || chipAutocompact !== null) ? (
         /* The chips row under the header (chat-projects §1.3.4): the
-           project and folder chips. The description is not shown here; it
-           lives in Conversation details. */
+           folder of a chat in a project, its account and its size to
+           compact at. */
         <div
           data-chat-header-details=""
           className={cn(
@@ -5284,40 +5301,20 @@ export function ChatView({
             'flex min-w-0 shrink-0 flex-col gap-1.5 pb-2 font-sans dark:border-x',
           )}
         >
-          {chatProject || chipAccount || chipAutocompact !== null ? (
-            /* Pulled out by the chips' own inset so the project's glyph
-               lines up with the title above. */
+          {chipFolder || chipAccount || chipAutocompact !== null ? (
+            /* Pulled out by the chips' own inset so the first one's text
+               lines up with the breadcrumb above. */
             <div className="-ml-1.5 flex min-w-0 flex-wrap items-center gap-1">
-              {chatProject ? (
-                <Pressable
-                  data-project-chip=""
-                  onClick={() =>
-                    requestProjectDialog({
-                      mode: 'edit',
-                      projectId: chatProject.id,
-                    })
-                  }
-                  className="inline-flex h-6 max-w-48 items-center gap-1.5 rounded-sm px-1.5 text-xs text-ink hover:bg-surface-hover"
-                >
-                  <ProjectDot color={chatProject.color} />
-                  <span className="truncate">{chatProject.name}</span>
-                </Pressable>
-              ) : null}
-              {chatProject && conversation.workingDir ? (
+              {chipFolder ? (
                 <span
                   data-folder-chip=""
                   data-keep-mono=""
-                  title={conversation.workingDir}
-                  className="inline-flex h-6 min-w-0 max-w-72 items-center gap-1.5 font-mono text-meta text-ink-faint"
+                  title={chipFolder}
+                  className="inline-flex h-6 min-w-0 max-w-72 items-center px-1.5 font-mono text-meta text-ink-faint"
                 >
-                  {/* A breadcrumb, not a second chip: the project names the
-                      folder's colour, so the path needs no glyph of its own. */}
-                  <span aria-hidden className="text-ink-ghost">
-                    /
-                  </span>
                   <MiddleTruncatePath
-                    path={tildePath(conversation.workingDir)}
-                    title={conversation.workingDir}
+                    path={tildePath(chipFolder)}
+                    title={chipFolder}
                   />
                 </span>
               ) : null}
@@ -5361,6 +5358,8 @@ export function ChatView({
           conversation={conversation}
           onOpenChange={setDetailsOpen}
           initialSection={detailsSection}
+          // Its menu, which is gone by then, opened them; a chip is still there.
+          returnFocusTo={detailsSection ? undefined : titleRef}
           onSave={(draft) =>
             conversationsCtx.saveDetails(conversation.id, draft)
           }
@@ -5408,9 +5407,10 @@ export function ChatView({
                                 ? continuedLine
                                 : undefined
                           }
-                          startedBy={startedByLine(
-                            conversation.sessionMetadata,
-                          )}
+                          startedBy={
+                            startedByChat(conversation.sessionMetadata) ??
+                            startedByLine(conversation.sessionMetadata)
+                          }
                           agentName={conversation.agentProfile?.name}
                           sessionId={conversation.id}
                           spawnContext={{

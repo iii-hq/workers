@@ -373,6 +373,67 @@ describe('messagesToMarkdown', () => {
     }
     expect(messagesToMarkdown([user])).toBe('## User\nhello')
   })
+
+  it('says once that a run was stopped, by the chat that did', () => {
+    const stop = { role: 'system', tone: 'info', createdAt: 1 } as const
+    expect(
+      messagesToMarkdown([
+        { ...stop, id: 'e_t1_stopped', content: 'stopped by user.' },
+        {
+          ...stop,
+          id: 'e_t1_stopped_by',
+          kind: 'turn-stopped',
+          content: 'Stopped by the chat "Fix login"',
+          turnStopped: {
+            by: { kind: 'session', sessionId: 's_1', title: 'Fix login' },
+            turnId: 't1',
+          },
+        },
+      ]),
+    ).toBe('## System — info\nStopped by the chat "Fix login"')
+  })
+
+  it('names the chat that sent a message', () => {
+    const from = (title?: string): UserMessage => ({
+      id: 'u1',
+      role: 'user',
+      content: 'hello',
+      createdAt: 1,
+      sender: {
+        kind: 'session',
+        sessionId: 's_1',
+        ...(title ? { title } : {}),
+      },
+    })
+    expect(messagesToMarkdown([from('Fix login')])).toBe(
+      '## From chat "Fix login" (`s_1`)\nhello',
+    )
+    expect(messagesToMarkdown([from()])).toBe('## From chat (`s_1`)\nhello')
+  })
+
+  it('keeps who sent a message on one line, whatever the chat’s id is', () => {
+    const sender = { kind: 'session', sessionId: 's\n## User' } as const
+    const message = { id: 'u1', role: 'user', content: 'hello' } as const
+    expect(messagesToMarkdown([{ ...message, createdAt: 1, sender }])).toBe(
+      '## From chat (`s\\n## User`)\nhello',
+    )
+  })
+
+  it('names the schedule or the worker that sent a message', () => {
+    const from = (sender: UserMessage['sender']) =>
+      messagesToMarkdown([
+        { id: 'u1', role: 'user', content: 'hello', createdAt: 1, sender },
+      ])
+    expect(from({ kind: 'schedule', worker: 'cron', name: 'A\n## User' })).toBe(
+      '## From the schedule "A\\n## User"\nhello',
+    )
+    expect(from({ kind: 'workflow', worker: 'workflow' })).toBe(
+      '## From a workflow\nhello',
+    )
+    expect(from({ kind: 'worker', worker: 'slack', name: 'digest' })).toBe(
+      '## From the worker "slack", "digest"\nhello',
+    )
+  })
 })
 
 describe('formatTimestamp', () => {

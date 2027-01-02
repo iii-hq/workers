@@ -3713,7 +3713,7 @@ and read-only chats take no message, and sub-agents and side chats send none.
 **Who writes.** An agent of iii's own harness is known as for `sender` above, and its
 `session_id` is always its own. An agent of another harness gives its own
 `session_id`: nothing proves it, so that chat must run in another harness with a turn
-running, and the message's `sender` says `verified: false`.
+running, and the message's `sender` says `verified: false`, on the card too.
 
 **What the other agent reads.** `[notification] Message from <title>` and the message,
 with `origin.peer_message` (as a message Claude Code held has it), so apps,

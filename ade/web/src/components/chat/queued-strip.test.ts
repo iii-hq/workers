@@ -11,6 +11,16 @@ describe('isPersonQueuedRow', () => {
     expect(isPersonQueuedRow({ channel: undefined })).toBe(true)
   })
 
+  it('keeps another sender’s words out of the composer even on a direct row', () => {
+    expect(
+      isPersonQueuedRow({
+        channel: 'direct',
+        sender: { kind: 'session', sessionId: 'other' },
+      }),
+    ).toBe(false)
+    expect(isPersonQueuedRow({ sender: { kind: 'unknown' } })).toBe(false)
+  })
+
   it('hides the harness talking to the agent', () => {
     expect(isPersonQueuedRow({ channel: 'notification' })).toBe(false)
     expect(isPersonQueuedRow({ channel: 'invoked-agent' })).toBe(false)

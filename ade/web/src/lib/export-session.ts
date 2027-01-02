@@ -8,6 +8,8 @@
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import type { MessageSender } from '@/lib/sessions/sender'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import type {
   Attachment,
   Conversation,
@@ -48,10 +50,26 @@ function renderAttachments(attachments: readonly Attachment[]): string {
   return `**Attachments:** ${items.join(', ')}`
 }
 
+/** Titles and names are quoted: they are somebody else's text, and may hold a line break. */
+function senderHeading(sender: MessageSender): string {
+  if (sender.kind === 'session') {
+    const title = sender.title ? `${JSON.stringify(sender.title)} ` : ''
+    // On one line, whatever a chat is called by.
+    const id = JSON.stringify(sender.sessionId).slice(1, -1)
+    return `## From chat ${title}(\`${id}\`)`
+  }
+  if (sender.kind === 'unknown') return '## From an unknown sender'
+  if (sender.kind === 'worker')
+    return `## From the worker ${JSON.stringify(sender.worker)}${sender.name ? `, ${JSON.stringify(sender.name)}` : ''}`
+  return `## From ${sender.name ? `the ${sender.kind} ${JSON.stringify(sender.name)}` : `a ${sender.kind}`}`
+}
+
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
-      const parts: string[] = ['## User', message.content || '_(empty)_']
+      const { sender } = message
+      const from = sender ? senderHeading(sender) : '## User'
+      const parts: string[] = [from, message.content || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
         parts.push('', renderAttachments(message.attachments))
       }
@@ -113,7 +131,7 @@ function renderFunctionCall(message: FunctionCallMessage): string {
 }
 /** Transcript body shared by the single-session and sub-agent exporters. */
 export function messagesToMarkdown(messages: Message[]): string {
-  return messages.map(renderMessage).join('\n\n')
+  return withoutRepeatedStops(messages).map(renderMessage).join('\n\n')
 }
 
 /** One connected worker as reported by `engine::workers::list`. */

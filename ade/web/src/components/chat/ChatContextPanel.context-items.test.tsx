@@ -168,6 +168,31 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(view.querySelector('[data-direction="received"]')).not.toBeNull()
   })
 
+  // Prevents: a picture another chat sent, listed as the person's own.
+  it('calls a picture received when a loaded message names its sender', async () => {
+    const sent: Message = {
+      id: 'e-i1',
+      role: 'user',
+      content: '',
+      createdAt: 1,
+      sender: { kind: 'session', sessionId: 's_1' },
+      attachments: [
+        {
+          id: 'a',
+          name: 'shot.png',
+          size: 1,
+          type: 'image/png',
+          attachmentId: 'img-1',
+        },
+      ],
+    }
+    const view = await render(chat({ messages: [sent] }), { items })
+    const directions = [
+      ...view.querySelectorAll('[data-image-grid] [data-direction]'),
+    ].map((tile) => tile.getAttribute('data-direction'))
+    expect(directions).toEqual(['received', 'received'])
+  })
+
   it('falls back to its own parse of the loaded transcript without them', async () => {
     const say: Message = {
       id: 'e-1:0',

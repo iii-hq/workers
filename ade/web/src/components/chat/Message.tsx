@@ -74,6 +74,12 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import {
+  SentByChatMessage,
+  SentByUnknownMessage,
+  SentByWorkerMessage,
+} from './chat-name/SentByChatMessage'
+import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -170,6 +176,12 @@ interface MessageProps {
    * (showcase, fixtures), where the chips stay display-only.
    */
   sessionId?: string
+  /** What the reader opened of the messages other chats sent, by id. */
+  messageFolds?: Map<string, boolean>
+  /** The reader is about to open or fold one of them. */
+  onMessageFold?: () => void
+  /** A jump is landing on this message: one that is folded opens. */
+  revealed?: boolean
 }
 
 export interface SpawnTaskContext {
@@ -208,6 +220,9 @@ function MessageBody({
   revealOnMount,
   turnDurationMs,
   changedFiles,
+  messageFolds,
+  onMessageFold,
+  revealed,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
@@ -223,6 +238,37 @@ function MessageBody({
         <SpawnTaskMessage message={message} context={spawnContext} />
       ) : message.validation ? (
         <ValidationNudgeMessage message={message} />
+      ) : message.sender ? (
+        <>
+          {message.sender.kind === 'session' ? (
+            <SentByChatMessage
+              message={message}
+              sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          ) : message.sender.kind === 'unknown' ? (
+            <SentByUnknownMessage
+              message={message}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          ) : (
+            <SentByWorkerMessage
+              message={message}
+              sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          )}
+          <ForkMarks messageId={message.id} />
+        </>
       ) : (
         <UserMessage message={message} sessionId={sessionId} />
       )
@@ -313,6 +359,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.turnStopped ? (
+        <TurnStoppedRow by={message.turnStopped.by} sessionId={sessionId} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (

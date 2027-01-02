@@ -4,23 +4,14 @@ import {
   ArchiveRestore,
   ChevronRight,
   Ellipsis,
-  FolderInput,
-  Pencil,
   Pin,
-  PinOff,
   RefreshCw,
-  Trash2,
-  X,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { type ComponentProps, use, useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
-  DropdownMenuRadioGroup,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import {
@@ -28,16 +19,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import {
-  ChatMenuContent,
-  ChatMenuItem,
-  ChatMenuRadioItem,
-  ChatMenuSubContent,
-  ChatMenuSubTrigger,
-} from '@/components/ui/ChatMenu'
+import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
-import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
+import type { ChatProject } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
@@ -46,7 +31,7 @@ import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import { regenerateTitle, useTitleWriting } from '@/lib/title-regeneration'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
-import { ArrangeMenuItems } from './ArrangeMenu'
+import { ConversationMenuItems } from './ConversationMenuItems'
 import {
   COMPACT_ROW_VIEW,
   type ConversationRowView,
@@ -178,8 +163,6 @@ export function ConversationRow({
   const { project } = view
   const handedOffFrom = thread.providerInstanceHistory
   const kindTag = kind ? CONVERSATION_KIND_TAGS[kind] : undefined
-  const PinIcon = pinned ? PinOff : Pin
-  const currentProject = conversation.projectId ?? NO_PROJECT
   const titleWriting = useTitleWriting(conversation)
   const canRegenerate =
     useKnownChatCapabilities().regenerateTitle &&
@@ -288,72 +271,31 @@ export function ConversationRow({
           data-row-menu=""
           className="min-w-44"
         >
-          <ChatMenuItem onClick={() => setRenaming(true)}>
-            <Pencil aria-hidden />
-            Conversation details
-          </ChatMenuItem>
-          {canRegenerate ? (
-            <ChatMenuItem
-              disabled={titleWriting}
-              onClick={() => void regenerateTitle(conversation.id)}
-            >
-              <RefreshCw aria-hidden />
-              {titleWriting ? 'Regenerating…' : 'Regenerate title'}
-            </ChatMenuItem>
-          ) : null}
-          {projects && onMoveToProject && depth === 0 ? (
-            <DropdownMenuSub>
-              <ChatMenuSubTrigger>
-                <FolderInput aria-hidden />
-                Move to project
-              </ChatMenuSubTrigger>
-              <ChatMenuSubContent data-row-menu="" className="min-w-48">
-                <DropdownMenuRadioGroup
-                  value={currentProject}
-                  onValueChange={(value) => {
-                    if (typeof value !== 'string') return
-                    if (value !== currentProject) {
-                      void Promise.resolve(onMoveToProject(value)).catch(
-                        () => undefined,
-                      )
-                    }
-                  }}
-                >
-                  {projects.map((project) => (
-                    <ChatMenuRadioItem key={project.id} value={project.id}>
-                      <ProjectDot color={project.color} />
-                      <span className="truncate">{project.name}</span>
-                    </ChatMenuRadioItem>
-                  ))}
-                  <ChatMenuRadioItem value={NO_PROJECT}>
-                    No project
-                  </ChatMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </ChatMenuSubContent>
-            </DropdownMenuSub>
-          ) : null}
-          <ChatMenuItem disabled={!onTogglePin} onClick={() => onTogglePin?.()}>
-            <PinIcon aria-hidden />
-            {pinned ? 'Unpin' : 'Pin'}
-          </ChatMenuItem>
-          <ArrangeMenuItems
+          <ConversationMenuItems
+            projectId={conversation.projectId}
+            onOpenDetails={() => setRenaming(true)}
+            projects={depth === 0 ? projects : undefined}
+            onMoveToProject={onMoveToProject}
+            pinned={pinned}
+            onTogglePin={onTogglePin}
             move={reorder}
             archived={archived}
             onToggleArchive={onToggleArchive}
-          />
-          <DropdownMenuSeparator className="my-1.5" />
-          {(!card || view.touch) && unsentText && onDiscardDraft ? (
-            <ChatMenuItem
-              onClick={(event) => onDiscardDraft(event.detail === 0)}
-            >
-              <X aria-hidden />
-              Discard draft
-            </ChatMenuItem>
-          ) : null}
-          <ChatMenuItem variant="destructive" onClick={onRemove}>
-            <Trash2 aria-hidden />
-            Delete
-          </ChatMenuItem>
+            onDiscardDraft={
+              (!card || view.touch) && unsentText ? onDiscardDraft : undefined
+            }
+            onRemove={onRemove}
+          >
+            {canRegenerate ? (
+              <ChatMenuItem
+                disabled={titleWriting}
+                onClick={() => void regenerateTitle(conversation.id)}
+              >
+                <RefreshCw aria-hidden />
+                {titleWriting ? 'Regenerating…' : 'Regenerate title'}
+              </ChatMenuItem>
+            ) : null}
+          </ConversationMenuItems>
         </ChatMenuContent>
       </DropdownMenu>
     </span>

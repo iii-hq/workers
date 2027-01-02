@@ -1,6 +1,7 @@
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { ChatSender, MessageSender } from '@/lib/sessions/sender'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -166,6 +167,12 @@ export interface UserMessage extends BaseMessage {
    * from the deterministic `e_fire_*` / `e_expire_*` entry id.
    */
   observerId?: string
+  /**
+   * The chat or the worker that sent it, when the harness saw one do it. Such
+   * a message is not the person's. Absent proves nothing: older messages have
+   * none.
+   */
+  sender?: MessageSender
   /** An observer's task delivered into this session — machine-sent, not typed. */
   reaction?: boolean
   /** A direct `harness::spawn` task seeding this session — machine-sent, not typed. */
@@ -473,6 +480,7 @@ export interface SystemMessage extends BaseMessage {
     | 'skills'
     | 'model-note'
     | 'harness-switch'
+    | 'turn-stopped'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -503,6 +511,8 @@ export interface SystemMessage extends BaseMessage {
   observer?: ObserverFiredData
   /** Present on kind: 'harness-switch'. */
   harnessSwitch?: { from: string; to: string }
+  /** Present on kind: 'turn-stopped': the chat that stopped the run. */
+  turnStopped?: { by: ChatSender; turnId: string | null }
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -851,6 +861,8 @@ export interface Conversation {
    * Absent for root/orchestrator chats. Drives the sidebar tree grouping.
    */
   parentId?: string
+  /** The session `session::fork` copied this one from (`SessionMeta.forked_from`). */
+  forkedFrom?: string
   /** Parent function call that created this sub-agent session. */
   parentFunctionCallId?: string
   /** Spawn depth: 0 = root orchestrator (from `metadata.depth`). */
