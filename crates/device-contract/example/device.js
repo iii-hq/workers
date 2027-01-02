@@ -4,7 +4,11 @@ const output = document.querySelector('output')
 const media = navigator.mediaDevices
 
 async function list() {
-  const devices = await media.enumerateDevices()
+  if (!media) throw new Error('NOT_AVAILABLE: Open the page on localhost or HTTPS.')
+  const devices = await media.enumerateDevices().catch(error => {
+    if (error.name === 'NotAllowedError') throw new Error('PERMISSION_MISSING: Allow the camera.')
+    throw new Error('NOT_AVAILABLE: Check the cameras.')
+  })
   const cameras = devices.filter(d => d.kind === 'videoinput').map(d => ({
     // Until permission the browser hides the id and shows only the default.
     id: d.deviceId || 'default', name: d.label || 'Camera', connected: true,
@@ -90,6 +94,9 @@ async function current({ max_age_ms }) {
   if (max_age_ms != null && (!Number.isInteger(max_age_ms) || max_age_ms < 0)) throw new Error('Give an age in milliseconds.')
   const position = await new Promise((resolve, reject) => {
     navigator.geolocation.getCurrentPosition(resolve, reject, { maximumAge: max_age_ms ?? 0, timeout: 10000 })
+  }).catch(error => {
+    if (error.code === 1) throw new Error('PERMISSION_MISSING: Allow location access.')
+    throw new Error('NOT_AVAILABLE: Check location services.')
   })
   const { latitude, longitude, accuracy } = position.coords
   return { latitude, longitude, accuracy_m: accuracy, measured_at_ms: position.timestamp }

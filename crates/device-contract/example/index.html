@@ -16,8 +16,8 @@
   <output>Give the engine address in ?engine=</output>
   <p>Anyone on this engine can use what you turn on. Close the page to disconnect.</p>
   <label>Camera <input type="checkbox" id="camera" disabled></label>
-  <p>For <code>NOT_ALLOWED_YET</code>, wait <code>retry_after_ms</code> milliseconds.
-    Without that field, wait for a person to allow the photo on the device.</p>
+  <p>For <code>NOT_ALLOWED_YET</code>, <code>retry_after_ms=3000</code> means wait three seconds.
+    Without a time, wait for a person to allow the photo on the device.</p>
   <p><code>WAITS_FOR_PERSON</code> means the device took a picture but sent nothing, so don't ask again.</p>
   <label>Location <input type="checkbox" id="location" disabled></label>
   <label>Notifications <input type="checkbox" id="notifications" disabled></label>

@@ -19,8 +19,20 @@ fn written(function: &FunctionSpec) -> String {
         "request_schema": (function.request)(),
         "response_schema": (function.response)(),
     });
+    if !function.refusals.is_empty() {
+        value["wire_error_schema"] = json!({
+            "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+                "code": { "type": "string" },
+                "message": { "type": "string" }
+            },
+            "not": { "required": ["retry_after_ms"] }
+        });
+    }
     if function.id == CAMERA_CAPTURE {
-        value["error_schemas"] = json!({
+        value["read_error_schemas"] = json!({
             "NOT_ALLOWED_YET": schemars::schema_for!(CaptureDelay),
             "WAITS_FOR_PERSON": schemars::schema_for!(CaptureWait)
         });
@@ -214,10 +226,10 @@ fn every_case_reads_as_the_fixtures_say() {
         seen.insert(id.to_string());
     }
     assert_eq!(seen.len(), FUNCTIONS.len());
-    for case in cases["errors"].as_array().unwrap() {
+    for case in cases["read_errors"].as_array().unwrap() {
         let id = case["function_id"].as_str().unwrap();
         let function = FUNCTIONS.iter().find(|f| f.id == id).unwrap();
-        let error = &case["error"];
+        let error = &case["read"];
         let valid = serde_json::from_value::<Refusal>(error["code"].clone()).is_ok_and(|code| {
             function.refusals.contains(&code)
                 && error["message"].is_string()

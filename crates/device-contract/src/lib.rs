@@ -13,9 +13,11 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Value, json};
 
 mod camera;
+mod refusal;
 mod upload;
 
 pub use camera::*;
+pub use refusal::*;
 pub use upload::*;
 
 use Refusal::{
@@ -76,7 +78,7 @@ pub struct FunctionSpec {
     /// Whether others may observe its calls. Not where the answer or the words
     /// are something of the person's, for one reader.
     pub observable: bool,
-    /// The codes its error can have.
+    /// The codes [`FunctionSpec::read_refusal`] recognizes for this function.
     pub refusals: &'static [Refusal],
     pub request: fn() -> Value,
     pub response: fn() -> Value,
@@ -523,37 +525,4 @@ fn is_unseen(c: char) -> bool {
 pub struct Opened {
     /// False when nothing on the device opens it.
     pub opened: bool,
-}
-
-/// Why a device didn't do it, as the error's `code`. The message says it in
-/// words, with what the person can do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Refusal {
-    /// The system asks the person first, and they haven't said yes.
-    PermissionMissing,
-    /// It can't be done while the device is locked. Nobody unlocks it from
-    /// here.
-    DeviceLocked,
-    /// The system allows it only while the person has the app in front of
-    /// them.
-    AppNotInFront,
-    /// The link isn't a web link. Whoever asked can give one, and the person
-    /// can open the other themselves.
-    LinkNotAllowed,
-    /// The app rang as often as it does in a minute. The same call may ring
-    /// later.
-    TooMany,
-    /// No picture fit and at least one check found nobody.
-    NobodyThere,
-    /// The person hasn't allowed uploads to this origin.
-    UploadNotAllowed,
-    /// Give `retry_after_ms` for a timed limit. Without it a person must
-    /// allow the photo on the device first. See [`CaptureDelay`].
-    NotAllowedYet,
-    /// The device took a picture but sent nothing. Don't ask again.
-    WaitsForPerson,
-    /// The device couldn't do it. A PUT whose answer was lost may have
-    /// succeeded. Check the key with `storage::headObject` before asking again.
-    NotAvailable,
 }

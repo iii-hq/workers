@@ -45,10 +45,17 @@ for (const { function_id, name, response, valid } of cases.responses) {
   const { response_schema } = await schema(function_id)
   assert.equal(ajv.validate(response_schema, response), valid, name + ': ' + ajv.errorsText())
 }
-for (const { function_id, name, error, valid } of cases.errors) {
-  const { error_codes, error_schemas } = await schema(function_id)
-  assert.ok(error_codes.includes(error.code))
-  if (error_schemas[error.code]) assert.equal(ajv.validate(error_schemas[error.code], error), valid, name)
+for (const { function_id, name, read, valid } of cases.read_errors) {
+  const { error_codes, read_error_schemas } = await schema(function_id)
+  assert.ok(error_codes.includes(read.code))
+  const shape = read_error_schemas?.[read.code]
+  if (shape) assert.equal(ajv.validate(shape, read), valid, name)
+}
+for (const { function_id, name, wire, read } of cases.wire_errors) {
+  const { wire_error_schema, read_error_schemas } = await schema(function_id)
+  assert.ok(ajv.validate(wire_error_schema, wire), name)
+  const shape = read_error_schemas?.[read?.code]
+  if (shape) assert.ok(ajv.validate(shape, read), name)
 }
 
 // Chromium supplies one camera. Give it a second name, a failed camera and
@@ -162,21 +169,23 @@ async function exercise(browser, address, origin) {
   }
   await registered([])
   assert.equal(await page.locator('input:checked').count(), 0)
-  for (const code of ['WAITS_FOR_PERSON', 'NOT_ALLOWED_YET', 'retry_after_ms']) {
+  for (const code of ['WAITS_FOR_PERSON', 'NOT_ALLOWED_YET', 'retry_after_ms=3000']) {
     assert.ok(await page.getByText(code, { exact: true }).isVisible())
   }
   await page.check('#camera')
   await registered(ids.slice(0, 2))
   const { cameras } = await call('camera::list')
   assert.ok(cameras[0].connected)
-  async function unavailable(payload) {
+  async function refused(function_id, payload, expected) {
     // Playwright loses the message when the SDK rejects with a plain object.
-    const refusal = await page.evaluate(payload => window.caller.call({
-      function_id: 'camera::capture', namespace: 'laptop', payload,
-    }).then(() => null, error => ({ code: error.code, message: error.message })), payload)
+    const refusal = await page.evaluate(({ function_id, payload }) => window.caller.call({
+      function_id, namespace: 'laptop', payload,
+    }).then(() => null, error => ({ code: error.code, message: error.message })), { function_id, payload })
     assert.equal(refusal?.code, 'invocation_failed')
-    assert.match(refusal.message, /NOT_AVAILABLE/)
+    assert.equal(refusal.message.match(/^([A-Z_]+): \S/)?.[1], expected)
+    assert.ok(ajv.validate((await schema(function_id)).wire_error_schema, refusal))
   }
+  const unavailable = payload => refused('camera::capture', payload, 'NOT_AVAILABLE')
   await unavailable({ require_person: true })
   await unavailable({ upload: { url: 'https://photos.example', headers: { 'Content-Type': 'image/jpeg' } } })
   assert.equal(await page.evaluate(() => window.tracks.length), 0)
@@ -207,6 +216,10 @@ async function exercise(browser, address, origin) {
   for (let i = 0; i < 9; i++) await call('location::current', { max_age_ms: 60000 })
   assert.equal(await log.count(), 10)
   assert.ok((await log.allTextContents()).every(line => line.startsWith('Location sent ')))
+  await page.evaluate(() => {
+    navigator.geolocation.getCurrentPosition = (_, reject) => reject({ code: 1 })
+  })
+  await refused('location::current', {}, 'PERMISSION_MISSING')
   assert.deepEqual(dialogs, [])
   const notice = { id: 'test', title: 'Ready', silent: true }
   assert.equal((await call('notification::show', notice)).shown, true)

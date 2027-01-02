@@ -93,20 +93,14 @@ of a device has one provider.
   for `upload`. Without it, delete the picture at once because there's no way
   to deliver it later.
 - **A limit for everyone.** The person can allow, for example, one photo in
-  30 minutes across all callers. An earlier call gets `NOT_ALLOWED_YET` with
-  `retry_after_ms`, how long to wait in milliseconds, at least one. Without
-  that field a person must allow the photo on the device first. Don't retry
-  on a timer. Leave the field out when no time is known. Never send `null`.
+  30 minutes across all callers. An earlier call gets `NOT_ALLOWED_YET`.
+  Without a known wait a person must allow the photo on the device first.
+  Don't retry on a timer.
   Only pictures that left or may have left count. A lost upload answer counts.
   A waiting photo, a failed camera and `NOBODY_THERE` don't.
   For a yes to one caller the device trusts only an identity the engine stamps
   from a sign-in. Without a signed-in identity the device never remembers a
   yes for one caller. It asks the person each time or refuses.
-- **When the device can't,** the error's `code` says why, and its message says
-  what the person can do: `PERMISSION_MISSING`, `DEVICE_LOCKED`,
-  `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED`, `TOO_MANY`, `NOT_AVAILABLE` or one
-  of `NOBODY_THERE`, `UPLOAD_NOT_ALLOWED`, `NOT_ALLOWED_YET` and
-  `WAITS_FOR_PERSON`. No function unlocks a device.
 - **A notification never rings twice.** The app remembers each `id` it showed,
   with its highest `revision`, for a day at least, also after the person put it
   away. The same or a lower `revision` changes nothing and rings nothing; a
@@ -140,6 +134,26 @@ of a device has one provider.
   `_caller_worker_id` to the calls workers make, so an app that refuses unknown
   fields refuses nearly every call. A request that is none (`invalid` in the
   cases) gets an error in words.
+
+## When a device refuses
+
+No function unlocks a device. Each function's `error_codes` lists its
+refusals. Send the code in `code` and what the person can do in `message`.
+Rust keeps `Error::Remote` and Node keeps a thrown `InvocationError`. The
+browser SDK sends `invocation_failed`. There, start the message with the
+upper-case code, a colon and one space, as in `NOT_AVAILABLE: Check the camera.`
+
+For a timed `NOT_ALLOWED_YET`, put `retry_after_ms=NUMBER` and one space
+before the words, after any code prefix. Use a positive decimal count of
+milliseconds without a sign or leading zeros. Reserve `retry_after_ms` for
+that prefix. For example, the browser sends
+`NOT_ALLOWED_YET: retry_after_ms=3000 Try again later.`
+
+Give `FunctionSpec::read_refusal` the SDK's code and message before formatting.
+Only the result has a `retry_after_ms` field, omitted when the wait is unknown.
+`wire_error_schema` describes the two fields sent. `read_error_schemas` describe
+the camera's two kinds of wait after reading. An unrecognized error stays an
+error. The cases give both `wire` and `read`.
 
 ## An original photo
 

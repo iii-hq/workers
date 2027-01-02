@@ -1,5 +1,5 @@
 {
-  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case. `origins` are the upload addresses set on the device.",
+  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case. `origins` are the upload addresses set on the device. `wire_errors` give the SDK code and message and what the caller reads. A null `read` means an ordinary error. `read_errors` check the value after reading.",
   "requests": [
     {
       "function_id": "camera::capture",
@@ -1515,11 +1515,11 @@
       "valid": true
     }
   ],
-  "errors": [
+  "read_errors": [
     {
       "function_id": "camera::capture",
       "name": "Nobody is in the picture.",
-      "error": {
+      "read": {
         "code": "NOBODY_THERE",
         "message": "Nobody is in the picture."
       },
@@ -1528,7 +1528,7 @@
     {
       "function_id": "camera::capture",
       "name": "This device cannot check for a person.",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "This device cannot check for a person."
       },
@@ -1537,7 +1537,7 @@
     {
       "function_id": "camera::capture",
       "name": "Choose a storage address on this device.",
-      "error": {
+      "read": {
         "code": "UPLOAD_NOT_ALLOWED",
         "message": "Choose a storage address on this device."
       },
@@ -1546,7 +1546,7 @@
     {
       "function_id": "camera::capture",
       "name": "a wait of 3000",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Wait before taking another photo.",
         "retry_after_ms": 3000
@@ -1556,7 +1556,7 @@
     {
       "function_id": "camera::capture",
       "name": "no wait given",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Allow the photo on the device first."
       },
@@ -1565,7 +1565,7 @@
     {
       "function_id": "camera::capture",
       "name": "null instead of leaving out the wait",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Wait before taking another photo.",
         "retry_after_ms": null
@@ -1575,7 +1575,7 @@
     {
       "function_id": "camera::capture",
       "name": "the shortest wait",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Wait before taking another photo.",
         "retry_after_ms": 1
@@ -1585,7 +1585,7 @@
     {
       "function_id": "camera::capture",
       "name": "a wait of -1",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Wait before taking another photo.",
         "retry_after_ms": -1
@@ -1595,7 +1595,7 @@
     {
       "function_id": "camera::capture",
       "name": "a wait of 0",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Wait before taking another photo.",
         "retry_after_ms": 0
@@ -1605,7 +1605,7 @@
     {
       "function_id": "camera::capture",
       "name": "a wait of later",
-      "error": {
+      "read": {
         "code": "NOT_ALLOWED_YET",
         "message": "Wait before taking another photo.",
         "retry_after_ms": "later"
@@ -1615,7 +1615,7 @@
     {
       "function_id": "camera::capture",
       "name": "a failed camera and a picture with nobody in it",
-      "error": {
+      "read": {
         "code": "NOBODY_THERE",
         "message": "Nobody was in a picture."
       },
@@ -1624,7 +1624,7 @@
     {
       "function_id": "camera::capture",
       "name": "every frame was black",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "Check the camera shutter."
       },
@@ -1633,7 +1633,7 @@
     {
       "function_id": "camera::capture",
       "name": "no front camera",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "Choose another camera."
       },
@@ -1642,7 +1642,7 @@
     {
       "function_id": "camera::capture",
       "name": "no back camera, even with a front camera connected",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "Choose another camera."
       },
@@ -1651,7 +1651,7 @@
     {
       "function_id": "camera::capture",
       "name": "the PUT answer was lost",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "Check the key before taking another photo."
       },
@@ -1660,7 +1660,7 @@
     {
       "function_id": "camera::capture",
       "name": "the device took a picture and sent nothing",
-      "error": {
+      "read": {
         "code": "WAITS_FOR_PERSON",
         "message": "Check the device."
       },
@@ -1669,7 +1669,7 @@
     {
       "function_id": "camera::capture",
       "name": "another call while one picture waits",
-      "error": {
+      "read": {
         "code": "WAITS_FOR_PERSON",
         "message": "Check the device."
       },
@@ -1678,7 +1678,7 @@
     {
       "function_id": "camera::capture",
       "name": "the reason stays on the device",
-      "error": {
+      "read": {
         "code": "WAITS_FOR_PERSON",
         "message": "Check the device.",
         "reason": "private"
@@ -1688,7 +1688,7 @@
     {
       "function_id": "camera::capture",
       "name": "no retry while a picture waits",
-      "error": {
+      "read": {
         "code": "WAITS_FOR_PERSON",
         "message": "Check the device.",
         "retry_after_ms": 500
@@ -1698,7 +1698,7 @@
     {
       "function_id": "camera::capture",
       "name": "no picture leaves the device",
-      "error": {
+      "read": {
         "code": "WAITS_FOR_PERSON",
         "message": "Check the device.",
         "content": []
@@ -1708,7 +1708,7 @@
     {
       "function_id": "camera::capture",
       "name": "another app has the camera",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "The camera is busy."
       },
@@ -1717,11 +1717,386 @@
     {
       "function_id": "camera::capture",
       "name": "no pictures during screen sharing",
-      "error": {
+      "read": {
         "code": "NOT_AVAILABLE",
         "message": "Try after screen sharing ends."
       },
       "valid": true
+    }
+  ],
+  "wire_errors": [
+    {
+      "function_id": "camera::capture",
+      "name": "a camera that did not match",
+      "wire": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the cameras and their shutters."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the cameras and their shutters."
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a camera that did not match in the message",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the cameras and their shutters."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the cameras and their shutters."
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a wait of one millisecond",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=1 Try again later."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Try again later.",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a wait of one millisecond in the message",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: retry_after_ms=1 Try again later."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Try again later.",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a timed limit",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=3000 Wait before taking another photo."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": 3000
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a timed limit in the message",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: retry_after_ms=3000 Wait before taking another photo."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait before taking another photo.",
+        "retry_after_ms": 3000
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a person must allow the photo first",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Allow the photo on the device."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Allow the photo on the device."
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a person must allow the photo first in the message",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: Allow the photo on the device."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Allow the photo on the device."
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a picture waits on the device",
+      "wire": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device."
+      },
+      "read": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device."
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a picture waits on the device in the message",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "WAITS_FOR_PERSON: Check the device."
+      },
+      "read": {
+        "code": "WAITS_FOR_PERSON",
+        "message": "Check the device."
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "notifications are ringing too often",
+      "wire": {
+        "code": "TOO_MANY",
+        "message": "Try again in a minute."
+      },
+      "read": {
+        "code": "TOO_MANY",
+        "message": "Try again in a minute."
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "notifications are ringing too often in the message",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "TOO_MANY: Try again in a minute."
+      },
+      "read": {
+        "code": "TOO_MANY",
+        "message": "Try again in a minute."
+      }
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an unknown code",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_A_CAMERA: Check the device."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a similar prefix",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE_NOW: Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a code in the middle",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "Error: NOT_AVAILABLE: Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "lower case",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "not_available: Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no space",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE:Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "two spaces",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE:  Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "two colons",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE:: Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no words",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: "
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a tab",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE:\tTry later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a delay on another refusal",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "WAITS_FOR_PERSON: retry_after_ms=1 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a delay in the wrong place",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: Try later. retry_after_ms=10"
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "two delays",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: retry_after_ms=1 retry_after_ms=2 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "no words after a wait",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: retry_after_ms=1 "
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a missing equals sign",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: retry_after_ms 10 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of 0",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=0 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of 01",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=01 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of +1",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=+1 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of -1",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=-1 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of 18446744073709551616",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=18446744073709551616 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of 1.5",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=1.5 Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of later",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms=later Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "an invalid delay of ",
+      "wire": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "retry_after_ms= Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a different SDK error takes precedence",
+      "wire": {
+        "code": "TIMEOUT",
+        "message": "NOT_AVAILABLE: Try later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a code from another function",
+      "wire": {
+        "code": "TOO_MANY",
+        "message": "Try again later."
+      },
+      "read": null
+    },
+    {
+      "function_id": "camera::capture",
+      "name": "a misplaced delay on a code in the field",
+      "wire": {
+        "code": "NOT_AVAILABLE",
+        "message": "retry_after_ms=3 Try later."
+      },
+      "read": null
     }
   ]
 }

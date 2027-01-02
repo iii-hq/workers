@@ -42,8 +42,9 @@ This page has no sign-in. A camera needs HTTPS or localhost. The browser may
 hide camera names and ids until it has permission. Use in a background tab
 hasn't been tried.
 
-The browser SDK sends handler errors as `invocation_failed`. Read the refusal
-in the message. Close the tab to disconnect.
+The browser SDK sends handler errors as `invocation_failed`. Read the
+[refusal at the start of the message](../README.md#when-a-device-refuses).
+Close the tab to disconnect.
 
 ## Test
 
