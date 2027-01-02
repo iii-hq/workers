@@ -357,6 +357,27 @@ it('retries a failed step read once and leaves a healthy unfolded run alone', as
   expect(status).toHaveBeenCalledTimes(2)
 })
 
+it('asks once more when a running step came without what its session says', async () => {
+  const uid = 'verify#it1'
+  const node = LIVE.node_details[uid]
+  const reply = (step: object) => ({ ...LIVE, node_details: { ...LIVE.node_details, [uid]: { ...node, ...step } } })
+  const gap = reply({ harness_status: undefined })
+  status.mockResolvedValueOnce(gap).mockResolvedValue(reply({ observing: true }))
+  await render()
+  await observerState('active')
+  await click('Check the report')
+  expect(text()).not.toContain('parked')
+  await advance(WORKFLOW_REFRESH_MS)
+  expect(text()).toContain('parked')
+  await advance(120_000)
+  expect(status).toHaveBeenCalledTimes(2)
+  // One that stays away is not asked again and again.
+  status.mockReset().mockResolvedValue(reply({ usage: undefined }))
+  await act(async () => turn())
+  await advance(120_000)
+  expect(status).toHaveBeenCalledTimes(2)
+})
+
 it('moves the times of an unfolded run on without reading', async () => {
   vi.setSystemTime(LIVE.updated_at)
   status.mockResolvedValue(LIVE)

@@ -139,6 +139,19 @@ export function needsLastRead(runId: string): boolean {
   return !!entry && !entry.final && !isLive(entry)
 }
 
+/** Whether the last read of a live run left out what a started step's session
+ *  says: a live read that failed. Figures still growing are no gap. */
+export function hasGaps(runId: string): boolean {
+  const entry = runCache.get(runId)
+  if (!isLive(entry)) return false
+  return Object.values(entry?.snapshot?.node_details ?? {}).some(
+    (node) =>
+      node.session_id != null &&
+      node.started_at != null &&
+      (node.usage == null || (node.state === 'running' && node.harness_status == null)),
+  )
+}
+
 /** A read in flight can predate the event. Only the latest visible row reads again. */
 export async function readWorkflowDetails(iii: Iii, ref: WorkflowRunRef, visible: () => boolean) {
   const pending = inFlight.get(ref.runId)

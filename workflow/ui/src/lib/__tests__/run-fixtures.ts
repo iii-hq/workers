@@ -128,6 +128,7 @@ export const LIVE = {
       started_at: T + 6000,
       last_generate_at: T + 7000,
       session_id: 'wf_r_live_verify#it1@r0',
+      harness_status: 'running',
       usage: {
         input_tokens: 1000,
         output_tokens: 200,

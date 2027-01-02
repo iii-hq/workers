@@ -18,7 +18,7 @@ import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { ChevronRight, MessageSquare, Workflow } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { WorkflowSteps } from '../context-section/steps'
-import { needsLastRead, readWorkflowDetails, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
+import { hasGaps, needsLastRead, readWorkflowDetails, WORKFLOW_REFRESH_MS } from '../context-section/use-runs'
 import { isLiveRun, type WorkflowRunView } from '../lib/run-view'
 import { observeTurns } from './observe'
 import { type Summary, useChatNames, usePage, usePageVisible } from './use-page'
@@ -65,6 +65,7 @@ function Steps({ host, active, run, revision }: RowProps) {
     if (!active || (loaded.current?.revision === revision && loaded.current.attempt === attempt)) return
     let disposed = false
     let timer: number | undefined
+    let filled = false
     const visible = () => !disposed && !document.hidden
     const read = async () => {
       const ref = { runId, at, title: title ?? undefined }
@@ -73,7 +74,10 @@ function Steps({ host, active, run, revision }: RowProps) {
         if (disposed) return
         setView(next)
         setFailed(false)
-        if (needsLastRead(runId)) timer = window.setTimeout(read, WORKFLOW_REFRESH_MS)
+        // A gap is asked about once: the harness may have nothing to say.
+        const again = needsLastRead(runId) || (!filled && hasGaps(runId))
+        filled = true
+        if (again) timer = window.setTimeout(read, WORKFLOW_REFRESH_MS)
         else loaded.current = { revision, attempt }
       } catch {
         if (disposed) return
