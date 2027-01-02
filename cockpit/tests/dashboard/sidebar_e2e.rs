@@ -2,6 +2,7 @@
 //! who each caller is, what every device hears, and what a stop leaves.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -440,11 +441,16 @@ async fn killed_in_the_middle_of_a_change_it_did_it_once_or_not_at_all() {
     let app = live.connect_to_home("iii-desktop-1").await;
     let seen = observe(&app, ON_CHANGED).await;
     let begin = call(&app, IMPORT, brings(mac(), &["chat"])).await.unwrap();
+    let killed = Arc::new(AtomicU64::new(0));
     let sending = tokio::spawn({
-        let app = app.clone();
+        let (app, killed) = (app.clone(), killed.clone());
         async move {
             let mut answers = Vec::new();
             for n in 0..CHANGES {
+                // However fast this machine is, not all are done before it dies.
+                while killed.load(Ordering::SeqCst) < n as u64 / 10 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 let op = json!({ "op": "add", "item": format!("worker:w{n}") });
                 let asked = json!({ "ops": [op], "change_id": format!("c{n}") });
                 loop {
@@ -472,6 +478,7 @@ async fn killed_in_the_middle_of_a_change_it_did_it_once_or_not_at_all() {
         live.start_home();
         live.home_is_there(&app).await;
         kills += 1;
+        killed.store(kills, Ordering::SeqCst);
     }
     let answers = sending.await.unwrap();
     assert!(kills >= 2, "{kills}");
