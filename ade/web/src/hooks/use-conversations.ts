@@ -2650,6 +2650,8 @@ export function useConversations(
   // Every model this page has seen offered: one missing from a later read
   // belongs to a provider that is restarting, not one that is gone.
   const offeredModelsRef = useRef(new Set<ModelId>())
+  /** How often the connection came back. */
+  const [returns, setReturns] = useState(0)
   const [connectionState, setConnectionState] = useState<IIIConnectionState>(
     serverEnabled ? 'connecting' : 'connected',
   )
@@ -3342,6 +3344,10 @@ export function useConversations(
       if (cancelled) return
       off = client.addConnectionStateListener((state) => {
         if (cancelled) return
+        // At once: a draft's save that is due before the next render would
+        // wait in the SDK, and go out on return over another device's words.
+        if (state === 'connected') setReturns((count) => count + 1)
+        else draftBreakRef.current?.lost()
         setConnectionState(state)
         invalidateSessionMetaLookups()
         if (state !== 'connected') {
@@ -5869,6 +5875,7 @@ export function useConversations(
 
   draftBreakRef.current = useDraftAfterBreak({
     connected: serverEnabled ? connectionState === 'connected' : undefined,
+    returns,
     open: () => watchCountsRef.current.keys(),
     touched: () => [
       ...draftTextsRef.current.keys(),

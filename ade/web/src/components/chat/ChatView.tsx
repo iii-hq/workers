@@ -154,6 +154,7 @@ import { onDraftReplaced, useDraftUnclear } from '@/lib/draft-replaced'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
 import {
   CONNECTION_LOST,
+  connectionBreaks,
   isConnectionGone,
   isConnectionLost,
   isNotConnected,
@@ -535,6 +536,9 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  * it waits, also when the person left the chat and came back meanwhile.
  */
 const stops = new Map<string, number>()
+
+const NOT_SENT_OVER_A_BREAK =
+  'The connection was lost while your message was being prepared, so it was not sent. It is back in the composer.'
 
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
@@ -2935,6 +2939,7 @@ export function ChatView({
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
+      const breaksBefore = connectionBreaks()
       // Stop gives back what waits, as it does with the queue.
       const stopped = () => {
         if ((stops.get(conversationId) ?? 0) === stopsBefore) return false
@@ -3431,6 +3436,22 @@ export function ChatView({
         onPatchMessage(conversationId, userMsg.id, {
           attachments: [...(userMsg.attachments ?? []), ...slashChips],
         })
+      }
+
+      // Files take a while, and the connection can break off meanwhile. By now
+      // the chat may have gone on elsewhere, or this very draft was sent there:
+      // the message goes back into the box, and the person decides.
+      if (connectionBreaks() !== breaksBefore) {
+        conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
+          keepRow: false,
+        })
+        restoreDraft(payload)
+        backInComposer.add(userMsg.id)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(NOT_SENT_OVER_A_BREAK, 'warn'),
+        )
+        return
       }
 
       // Mid-stream send (MOT-3837): a turn is already streaming, so the

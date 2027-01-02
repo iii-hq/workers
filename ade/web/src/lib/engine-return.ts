@@ -42,11 +42,13 @@ export function engineReturned(briefly = false): void {
 /** The connection has been gone for a second or more, or the engine behind it
  *  doesn't answer (`EngineDisconnectOverlay`). */
 let gone = false
+let breaks = 0
 const goneListeners = new Set<() => void>()
 
 export function setConnectionGone(isGone: boolean): void {
   if (gone === isGone) return
   gone = isGone
+  if (isGone) breaks += 1
   for (const listener of [...goneListeners]) {
     try {
       listener()
@@ -58,6 +60,9 @@ export function setConnectionGone(isGone: boolean): void {
 }
 
 export const isConnectionGone = () => gone
+
+/** How often it has been gone: whether it broke off while something went on. */
+export const connectionBreaks = () => breaks
 
 /** Run `listener` whenever `isConnectionGone` changes. */
 export const watchConnectionGone = (listener: () => void) => {

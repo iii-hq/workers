@@ -4,6 +4,7 @@ import {
   draftAttachmentIds,
   draftFromMeta,
   hasUnstoredDraftAttachments,
+  placesOf,
   reconcileDraftAttachments,
   withoutPlace,
 } from '@/lib/attachments/draft-attachments'
@@ -70,6 +71,12 @@ const contentOf = ({ text, attachments }: HeldDraft): DraftContent => ({
   files: draftAttachmentIds(attachments),
 })
 
+/** Whether the files stand at the same places in the words. */
+const standAlike = (a: HeldDraft, b: HeldDraft) => {
+  const places = placesOf(b.attachments)
+  return a.attachments.every(({ id, offset }) => offset === places.get(id))
+}
+
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 
 /**
@@ -81,6 +88,8 @@ const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 export function useDraftAfterBreak(drafts: {
   /** `undefined` while the server keeps no drafts. */
   connected: boolean | undefined
+  /** Changes when it came back, also within one render. */
+  returns: number
   /** The chats whose composer is on screen. */
   open: () => Iterable<string>
   /** The chats with something in this tab that was typed or attached here. */
@@ -119,6 +128,8 @@ export function useDraftAfterBreak(drafts: {
   /** Save the chat's draft; resolves once it was tried. */
   save: (id: string) => Promise<unknown>
 }): {
+  /** The connection has just broken off. */
+  lost: () => void
   /** Whether the chat's saves wait. */
   holds: (id: string) => boolean
   /** Resolves once they don't: it is clear what the chat's draft is. */
@@ -286,6 +297,17 @@ export function useDraftAfterBreak(drafts: {
         }
         const step = draftAfterBreak(facts, wasSent)
         let draft = mine
+        // Only the place of a file can differ now: where it was moved counts.
+        const isMovedHere = !standAlike(mine, since.shown)
+        if (step === 'done' && !isMovedHere) {
+          const attachments = [
+            ...(reconcileDraftAttachments(mine.attachments, theirs) ?? []),
+            ...mine.attachments.filter((a) => !a.attachmentId),
+          ]
+          // With the words the places were counted in: a space can differ.
+          if (!standAlike({ ...mine, attachments }, mine))
+            draft = { text: there.text, attachments }
+        }
         if (step === 'take')
           draft = {
             text: there.text,
@@ -309,7 +331,16 @@ export function useDraftAfterBreak(drafts: {
             text,
             attachments: [
               ...(
-                reconcileDraftAttachments(mine.attachments, theirs) ?? []
+                reconcileDraftAttachments(
+                  mine.attachments,
+                  // One both had that is gone here was taken out here.
+                  theirs.filter(
+                    ({ attachmentId: file }) =>
+                      !file ||
+                      facts.here.files.includes(file) ||
+                      !since.confirmed.files.includes(file),
+                  ),
+                ) ?? []
               ).map((chip) => {
                 const isTheirs = theirs.some(
                   ({ attachmentId: file, offset }) =>
@@ -330,7 +361,8 @@ export function useDraftAfterBreak(drafts: {
         }
         const showsAnother =
           draft.text !== mine.text ||
-          !isSameDraft(contentOf(draft), contentOf(mine))
+          !isSameDraft(contentOf(draft), contentOf(mine)) ||
+          !standAlike(draft, mine)
         filled.current.set(id, draft)
         latest.current.settle(id, draft, there, {
           words: meta.draft ?? '',
@@ -344,6 +376,7 @@ export function useDraftAfterBreak(drafts: {
         const isOwed =
           step === 'save' ||
           step === 'join' ||
+          (step === 'done' && isMovedHere) ||
           hasUnstoredDraftAttachments(draft.attachments)
         if (!isOwed) return
         for (let tries = 1; tries <= SAVE_TRIES; tries++) {
@@ -394,18 +427,23 @@ export function useDraftAfterBreak(drafts: {
     [settle],
   )
 
-  const { connected } = drafts
+  const lost = useCallback(() => {
+    // A page that is only starting has nothing to compare.
+    if (!wasConnected.current || offline.current) return
+    offline.current = true
+    isListOld.current = true
+    const { open, touched } = latest.current
+    const onScreen = new Set(open())
+    for (const id of new Set([...onScreen, ...touched()]))
+      note(id, onScreen.has(id) ? 'open' : 'closed')
+  }, [note])
+
+  const { connected, returns } = drafts
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `returns` is a break that began and ended within one render.
   useEffect(() => {
     if (connected === undefined) return
     if (!connected) {
-      // A page that is only starting has nothing to compare.
-      if (!wasConnected.current) return
-      offline.current = true
-      isListOld.current = true
-      const { open, touched } = latest.current
-      const onScreen = new Set(open())
-      for (const id of new Set([...onScreen, ...touched()]))
-        note(id, onScreen.has(id) ? 'open' : 'closed')
+      lost()
       return
     }
     wasConnected.current = true
@@ -414,7 +452,7 @@ export function useDraftAfterBreak(drafts: {
     // A page that loads anew waits for it: what was written in the break is
     // only here.
     holdReload(settleSoon([...breaks.current.keys()]))
-  }, [connected, note, settleSoon])
+  }, [connected, returns, lost, settleSoon])
 
   return useMemo(() => {
     const holds = (id: string) => {
@@ -422,6 +460,7 @@ export function useDraftAfterBreak(drafts: {
       return breaks.current.has(id)
     }
     return {
+      lost,
       holds,
       settled: async (id) => {
         // Another break can have begun by the time this goes on.
@@ -447,5 +486,5 @@ export function useDraftAfterBreak(drafts: {
         isListOld.current = offline.current
       },
     }
-  }, [note, settleSoon])
+  }, [lost, note, settleSoon])
 }

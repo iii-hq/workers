@@ -1027,3 +1027,81 @@ it('keeps the other device’s file in its sentence when that stands in the word
   expect(api.getDraftAttachments('s_1')?.[0]?.offset).toBe(10)
   expect(draft).toBe('Anna: see @attachment(id="plan") here')
 })
+
+it('holds a save that is due in the moment the connection goes', async () => {
+  await start()
+  await type('water the beds')
+  vi.mocked(setSessionDraft).mockClear()
+  await act(async () => {
+    api.setDraftText('s_1', 'water the beds now')
+    connect('disconnected')
+    // Due before the page has drawn the break.
+    vi.advanceTimersByTime(600)
+  })
+  expect(setSessionDraft).not.toHaveBeenCalled()
+  draft = 'buy seeds'
+  await comes()
+  expect(text()).toContain('buy seeds')
+  expect(text()).toContain('now')
+  expect(draft).toBe(text())
+})
+
+it('compares the draft after a break that the page never drew', async () => {
+  await start()
+  await type('water the beds')
+  draft = 'buy seeds'
+  await act(async () => {
+    connect('disconnected')
+    connect('connected')
+  })
+  await wait(4_000)
+  expect(text()).toBe('buy seeds')
+  await type('buy seeds today')
+  expect(draft).toBe('buy seeds today')
+})
+
+const offsets = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
+
+it('follows a file that another device only moved in the words', async () => {
+  draft = 'see @attachment(id="plan") here'
+  files = ['plan']
+  await start()
+  await goes()
+  draft = 'see  here @attachment(id="plan")'
+  await comes()
+  expect(text()).toBe('see  here ')
+  expect(offsets()).toEqual([10])
+  expect(refilled).toHaveBeenCalled()
+  await type('see  here  now')
+  expect(draft).toBe('see  here @attachment(id="plan") now')
+})
+
+it('leaves the composer alone when nothing was moved', async () => {
+  draft = 'see @attachment(id="plan") here'
+  files = ['plan']
+  await start()
+  await goes()
+  await comes()
+  expect(offsets()).toEqual([4])
+  expect(refilled).not.toHaveBeenCalled()
+})
+
+it('does not bring back a file that was taken out here when both wrote', async () => {
+  draft = 'water'
+  files = ['plan']
+  await start()
+  await goes()
+  await act(async () => {
+    api.setDraftAttachments('s_1', [])
+    api.setDraftText('s_1', 'water today')
+  })
+  draft = 'buy seeds'
+  files = ['plan', 'photo']
+  await comes()
+  expect(text()).toBe('buy seeds\n\nwater today')
+  // What the other device added meanwhile stays.
+  expect(api.getDraftAttachments('s_1')?.map((a) => a.attachmentId)).toEqual([
+    'photo',
+  ])
+  expect(files).toEqual(['photo'])
+})

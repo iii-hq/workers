@@ -190,6 +190,27 @@ describe('an Enter while the chat cannot send yet', () => {
     expect(document.body.textContent).toContain('And the peas')
   })
 
+  it('an insert over a break waits for the draft while a queued message is edited', async () => {
+    const onSubmit = vi.fn()
+    const queue = {
+      onEditQueued: vi.fn(),
+      queuedForEdit: [{ id: 'q1', text: 'the queued one', attachments: [] }],
+    }
+    await render(onSubmit, queue)
+    await edit('')
+    await press('ArrowUp')
+    await act(async () => setConnectionGone(true))
+    await act(async () => insertIntoComposer('And the peas', { submit: true }))
+    expect(document.body.textContent).not.toContain('And the peas')
+    await act(async () => setConnectionGone(false))
+    await render(onSubmit, queue)
+    // The queued message goes to the agent, and its copy leaves the box.
+    await render(onSubmit, { ...queue, queuedForEdit: [] })
+    expect(document.body.textContent).not.toContain('the queued one')
+    expect(document.body.textContent).toContain('And the peas')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('an edit of a queued message goes back to the queue', async () => {
     const onSubmit = vi.fn()
     const onEditQueued = vi.fn()

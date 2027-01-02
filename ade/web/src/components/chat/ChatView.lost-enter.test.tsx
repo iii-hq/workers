@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { EMPTY_UPLOAD } from '@/lib/attachments/store'
 import type { ChatBackend } from '@/lib/backend'
 import { insertIntoComposer } from '@/lib/composer-insert'
+import { setConnectionGone } from '@/lib/engine-return'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -86,6 +87,7 @@ const ctx = {
     mocks.draft.attachments = attachments
   },
   saveDraftNow: async () => true,
+  settleUnsentMessage: () => {},
   draftSettled: async () => {},
   shellAvailable: true,
   worktreeAvailable: false,
@@ -467,4 +469,30 @@ it('a Stop puts such a text into the draft instead of sending it', async () => {
   await settle()
   expect(queueMessage).not.toHaveBeenCalled()
   expect(mocks.draft.text).toContain('next step')
+})
+
+// Prevents: a message that goes out late, into a chat where another device has
+// sent the same draft meanwhile.
+it('a message whose file went up over a break comes back instead of going out', async () => {
+  mocks.draft.attachments = [plan]
+  let stored = () => {}
+  mocks.uploadAttachments.mockReturnValueOnce(
+    new Promise((resolve) => {
+      stored = () => resolve(EMPTY_UPLOAD)
+    }),
+  )
+  await show(done)
+  await act(async () => insertIntoComposer('look at this', { focus: false }))
+  await pressEnter()
+  expect(mocks.uploadAttachments).toHaveBeenCalledOnce()
+  await act(async () => setConnectionGone(true))
+  await act(async () => setConnectionGone(false))
+  await act(async () => stored())
+  await vi.waitFor(async () => {
+    await settle()
+    expect(notices().join()).toContain('It is back in the composer')
+  })
+  expect(stream).not.toHaveBeenCalled()
+  expect(mocks.draft.text).toContain('look at this')
+  expect(mocks.draft.attachments).toHaveLength(1)
 })

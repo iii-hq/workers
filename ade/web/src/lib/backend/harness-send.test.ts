@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   getTurnStatus,
   isTurnActive,
+  lastQueued,
   predictedUserEntryId,
   sendTurn,
   stopTurn,
@@ -153,5 +154,33 @@ describe('toSkillOptions', () => {
     expect(toSkillOptions(['review', 'release'])).toEqual({
       skills: ['review', 'release'],
     })
+  })
+})
+
+describe('lastQueued', () => {
+  const waits = (id: string) => ({ queued: [{ entry_id: id }] })
+
+  it('keeps the newer reading when an older one answers later', async () => {
+    let answerOld = (_report: unknown) => {}
+    const old = fakeClient(
+      () =>
+        new Promise((resolve) => {
+          answerOld = resolve
+        }),
+    )
+    const first = getTurnStatus(old, 's-late')
+    await getTurnStatus(
+      fakeClient(() => waits('new')),
+      's-late',
+    )
+    answerOld({ queued: [] })
+    // Whoever asked gets their own answer.
+    expect(await first).toEqual({ queued: [] })
+    expect([...lastQueued('s-late')]).toEqual(['new'])
+    await getTurnStatus(
+      fakeClient(() => ({ queued: [] })),
+      's-late',
+    )
+    expect(lastQueued('s-late').size).toBe(0)
   })
 })

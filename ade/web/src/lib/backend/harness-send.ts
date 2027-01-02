@@ -354,6 +354,9 @@ export const isObserving = (status: HarnessStatusReport): boolean =>
   status.observing ?? status.expects_wake ?? false
 
 const waiting = new Map<string, ReadonlySet<string>>()
+/** Which reading `waiting` is from, by session: answers can overtake. */
+const readings = new Map<string, number>()
+let readingCount = 0
 
 /** The messages that waited in the session when it was last asked. */
 export const lastQueued = (sessionId: string): ReadonlySet<string> =>
@@ -368,11 +371,15 @@ export async function getTurnStatus(
   sessionId: string,
   options?: { timeoutMs: number },
 ): Promise<HarnessStatusReport | null> {
+  readingCount += 1
+  const reading = readingCount
   const status = await client.call<HarnessStatusReport | null>(
     'harness::status',
     { session_id: sessionId, verbose: true },
     ...(options ? [options] : []),
   )
+  if ((readings.get(sessionId) ?? 0) > reading) return status
+  readings.set(sessionId, reading)
   const queued = status?.queued ?? []
   if (queued.length > 0)
     waiting.set(sessionId, new Set(queued.map(({ entry_id: id }) => id)))

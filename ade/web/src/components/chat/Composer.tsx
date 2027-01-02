@@ -784,6 +784,9 @@ export function Composer({
   // Texts of pages that wait beside the draft.
   const ownHeldSendsRef = useRef<string[]>([])
   const heldSendsRef = heldSends ?? ownHeldSendsRef
+  // They waited over a break while a queued message is edited here: they go
+  // into the draft once the box is the draft's again, and never out by themselves.
+  const heldForDraftRef = useRef(false)
   // The person's own send that waits, for the button to show it.
   const [waits, setWaits] = useState(false)
   const setPending = useCallback((next: PendingSubmit | null) => {
@@ -1442,7 +1445,12 @@ export function Composer({
     return onComposerInsert(({ text, submit }) => {
       if (!submit) return
       if (isConnectionGone()) {
-        addToDraft(lexicalEditorRef.current, text)
+        if (browseIdRef.current === null) {
+          addToDraft(lexicalEditorRef.current, text)
+        } else {
+          heldSendsRef.current.push(text)
+          heldForDraftRef.current = true
+        }
         return
       }
       if (sendNowRef.current) {
@@ -1485,16 +1493,27 @@ export function Composer({
     if (!connectionGone) return
     setPending(null)
     claimDraftSend?.()
+    if (browseIdRef.current !== null) {
+      heldForDraftRef.current = heldSendsRef.current.length > 0
+      return
+    }
     for (const text of heldSendsRef.current.splice(0))
       addToDraft(lexicalEditorRef.current, text)
   }, [connectionGone, claimDraftSend, heldSendsRef, setPending])
+  useEffect(() => {
+    if (browseId !== null || !heldForDraftRef.current) return
+    heldForDraftRef.current = false
+    for (const text of heldSendsRef.current.splice(0))
+      addToDraft(lexicalEditorRef.current, text)
+  }, [browseId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
   // opened again, its session still loading; an Enter held by `holdSubmit`)
   // goes the moment it can.
   useEffect(() => {
     if (submitDisabled) return
     const pending = pendingSubmitRef.current
-    const held = model ? heldSendsRef.current.splice(0) : []
+    const held =
+      model && !heldForDraftRef.current ? heldSendsRef.current.splice(0) : []
     for (const text of held.splice(0, pending?.behind ?? 0)) {
       onSubmit({ text, attachments: [] })
     }
