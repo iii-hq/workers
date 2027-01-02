@@ -481,7 +481,6 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::steer::Source;
     use crate::cli::worker::tests_support;
 
     #[test]
@@ -586,6 +585,7 @@ mod tests {
 mod stored_tests {
     use super::*;
     use crate::cli::sess::Turn;
+    use crate::cli::steer::Source;
     use crate::cli::worker::tests_support;
     use std::time::Duration;
 

@@ -102,8 +102,7 @@ pub struct TurnOpts {
     pub limits: Option<FunctionPolicy>,
     /// The turn's message is a person's own (`send::written_by_a_person`).
     /// The worker is told in a conversation with limits, where any other
-    /// message may not be a command of its agent's (`!ls`, `/login`). Of one
-    /// sent into a turn it is told in every conversation ([`steer_locked`]).
+    /// message may not be a command of its agent's (`!ls`, `/login`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
     /// The harness's own worker tells of work its agent already does
@@ -1323,7 +1322,8 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
 /// in the queue before this one, and the send is not the harness's own
 /// worker's (work its agent already runs, see [`from_own_worker`]), the
 /// worker's `<namespace>::harness::steer` gets the message and the entry id
-/// it will have, as a turn gets them. `true` only when the worker took it:
+/// it will have, as a turn gets them, and in every conversation `person: true`
+/// for one a person wrote. `true` only when the worker took it:
 /// the message is then appended now, after the worker's answer, so a refused
 /// one never shows in the transcript ahead of its turn. A refusal, an error
 /// or a timeout leaves the message to the queue. The caller holds the
