@@ -67,6 +67,14 @@ run({
     assert((await s.t.call('state::get', { scope: 'harness_turn', key: session_id })).error, 'nobody else reads it');
     return said(a);
   },
+  // Another worker acts for a conversation: within its limits, never for one that has no turn, and nobody is asked.
+  async call(begin) {
+    const s = await begin([text('hi'), text('hi')]), ran = await ready(s, 'a', 'b'), by = (session_id, function_id) => s.get('harness::function::call', { session_id, call: { id: 'x', function_id, arguments: {} } });
+    const one = await s.send({ message: 'Go.', ...policy({ allow: ['test::a'] }) }), two = await s.send({ message: 'Go.', ...policy(asking) }); await s.end(one.session_id); await s.end(two.session_id);
+    const all = [await by(one.session_id, 'test::a'), await by(one.session_id, 'test::b'), await by(two.session_id, 'test::a'), await by('nobody', 'test::a'), await by(one.session_id, 'harness::state::list')];
+    assert(all.map((r) => r.is_error).join() === 'false,true,true,true,true' && ran.length === 1, JSON.stringify(all)); assert(!(await s.ask('harness::ask::list', { session_id: two.session_id })).asks?.length, 'no card');
+    return all.slice(1).map((r) => r.details.error).join();
+  },
   // One policy stays when a later message brings one that does not ask, and "always" holds for the next turn.
   async stays(begin) {
     const s = await begin([calls(through('c1', 'test::a')), text('one'), calls(through('c2', 'test::a'), through('c3', 'test::b')), text('two')]), ran = await ready(s, 'a', 'b');
