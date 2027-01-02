@@ -3,7 +3,7 @@ import { extname, join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import type { Plugin } from 'vite'
+import type { Plugin, ProxyOptions } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { directPageOrNoOrigin } from './dev-origin'
 import { notice } from './notice'
@@ -11,6 +11,14 @@ import { notice } from './notice'
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
 // (DEFAULT_ENGINE_URL in src/config.rs).
 const ENGINE_URL = process.env.III_ENGINE_URL ?? 'ws://127.0.0.1:49134'
+
+const checkSocketOrigin: ProxyOptions['bypass'] = (req) =>
+  directPageOrNoOrigin(
+    req.headers.origin,
+    typeof req.headers.host === 'string' ? req.headers.host : undefined,
+  )
+    ? undefined
+    : false
 
 /**
  * Dev-only: serve a worker's injected UI from a local build instead of the
@@ -94,6 +102,13 @@ export default defineConfig({
     host: '0.0.0.0',
     allowedHosts: true,
     proxy: {
+      // ADE checks the page's Origin against its Host. Keep both and the path.
+      '/ws/copy-id': {
+        target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
+        ws: true,
+        changeOrigin: false,
+        bypass: checkSocketOrigin,
+      },
       // iii-browser-sdk hits ws(s)://${host}/ws by default; the proxy
       // forwards to the engine WebSocket. In prod the `ade` worker
       // exposes the same /ws contract.
@@ -106,13 +121,7 @@ export default defineConfig({
         // directPageOrNoOrigin); `false` answers 404. The engine refuses a
         // browser Origin on a listener without rbac, so the header is then
         // dropped, as the binary's proxy dials without one.
-        bypass: (req) =>
-          directPageOrNoOrigin(
-            req.headers.origin,
-            typeof req.headers.host === 'string' ? req.headers.host : undefined,
-          )
-            ? undefined
-            : false,
+        bypass: checkSocketOrigin,
         configure: (proxy) => {
           proxy.on('proxyReqWs', (proxyReq) => proxyReq.removeHeader('origin'))
         },

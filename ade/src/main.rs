@@ -219,6 +219,12 @@ async fn main() -> Result<()> {
         (None, None)
     };
 
+    let copy_id = ade::copy_id::load(
+        &workspace.dir().await,
+        &engine_url,
+        iii.namespace().as_deref(),
+    )
+    .await;
     // ade::status is agent-callable: never hand out URL credentials.
     let engine_url_redacted = redact_url(&engine_url);
     functions::register_all(
@@ -227,6 +233,7 @@ async fn main() -> Result<()> {
         &engine_url_redacted,
         ui.clone(),
         workspace.clone(),
+        copy_id.clone(),
     );
 
     // The ADE worker's own injected UI — live port + injectable-UI controls for
@@ -245,7 +252,8 @@ async fn main() -> Result<()> {
     }
 
     let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
-        .with_cloud(ade::cloud::Cloud::from_env());
+        .with_cloud(ade::cloud::Cloud::from_env())
+        .with_copy_id(copy_id);
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 

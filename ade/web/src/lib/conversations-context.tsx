@@ -30,6 +30,11 @@ import {
 } from '@/hooks/use-harness-status'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import {
+  type SavedChatList,
+  useSavedChatList,
+} from '@/hooks/use-saved-chat-list'
+import { useSavedChats } from '@/hooks/use-saved-chats'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
 import {
   isSessionManagerAvailable,
@@ -62,9 +67,10 @@ import {
   refreshProviderModels,
   retryXaiModels,
 } from '@/lib/models-catalog'
+import type { SavedCopy } from '@/lib/saved-copy/store'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
-import type { ModelOption } from '@/types/chat'
+import type { Conversation, ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
 
 const backend = getDefaultBackend()
@@ -140,6 +146,10 @@ interface ConversationsContextValue extends ConversationsApi {
   kanbanAvailable: boolean
   /** Open a chat pinned to this session without replacing the current chat. */
   openConversationInPanel: (sessionId: string) => void
+  /** The last visit's list, until the engine has answered: to look at only. */
+  savedChatList?: SavedChatList | null
+  /** Where the end of a chat from the last visit can be read, or `null`. */
+  savedChats?: (id: string, record?: Conversation | null) => SavedCopy | null
 }
 
 const ConversationsContext = createContext<ConversationsContextValue | null>(
@@ -231,6 +241,27 @@ export function ConversationsProvider({
     backend.id === 'real' && sessionManagerAvailable,
     preferredModel,
   )
+  const {
+    saved: savedChatList,
+    answered,
+    copy,
+    canShow,
+  } = useSavedChatList({
+    directory: api.directory,
+    enabled: backend.id === 'real' && sessionManagerAvailable,
+    connectionState: api.connectionState,
+    loading: api.conversationsLoading,
+    failed: Boolean(api.conversationsError),
+    conversations: api.conversations,
+  })
+  const savedChats = useSavedChats({
+    copy,
+    listed: answered,
+    watchedIds: api.watchedIds,
+    loadErrors: api.conversationLoadErrors,
+    connectionState: api.connectionState,
+    conversations: api.conversations,
+  })
 
   // Hoisted above workspace routes: switching panels must not release a
   // running chat/subagent, but stale offline statuses must not hold a lock.
@@ -451,6 +482,9 @@ export function ConversationsProvider({
 
   const value: ConversationsContextValue = {
     ...api,
+    savedChatList,
+    savedChats: (id, record) =>
+      savedChats && canShow(id, record) ? savedChats : null,
     backend,
     openConversation,
     modelOptions,

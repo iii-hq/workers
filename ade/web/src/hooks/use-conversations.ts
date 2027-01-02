@@ -112,6 +112,7 @@ import {
   mentionDeleted,
   mentionRenamed,
 } from '@/lib/mentions/views'
+import { forgetSavedChats } from '@/lib/saved-copy/current'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -1349,7 +1350,7 @@ export function completePreSendMetaUpdate(
   }
 }
 
-function conversationFromMeta(
+export function conversationFromMeta(
   meta: SessionMeta,
   started = meta.message_count > 0,
   migrationPending = false,
@@ -1962,10 +1963,13 @@ export function withoutUnsentMessage(
   }
 }
 
+export type DirectoryStatus = 'listed' | 'archived' | 'missing' | undefined
+
 export interface ConversationsApi {
   /** The sidebar's conversations (an archived conversation's sessions left
    * out, chat-archive §7). */
   conversations: Conversation[]
+  directory: (id: string, record?: Conversation | null) => DirectoryStatus
   /** Every conversation this client holds, archived ones included: what a
    * pinned panel shows. */
   conversationRecords: Conversation[]
@@ -2007,6 +2011,8 @@ export interface ConversationsApi {
    */
   restoreDraft: (id: string, draft: { text: string; title?: string }) => void
   select: (id: string) => void
+  /** Includes panels that are still loading their first page. */
+  watchedIds: ReadonlySet<string>
   /** Keep one session hydrated and subscribed while a chat panel is mounted. */
   watchConversation: (id: string) => () => void
   rename: (id: string, title: string) => void
@@ -2681,6 +2687,11 @@ export function useConversations(
     new Map<string, ReturnType<typeof setTimeout>>(),
   )
   const directoryRefreshGenerationRef = useRef(0)
+  // Only the latest list, its pages and subsequent events name chats for the copy.
+  const [named, setNamed] = useState(() => new Set<string>())
+  const nameSession = useCallback((id: string) => {
+    setNamed((ids) => (ids.has(id) ? ids : new Set(ids).add(id)))
+  }, [])
   /** Archived roots, parent links and archive times (chat-archive §7):
    * what the sidebar hides; `archiveVersion` follows its `version`. */
   const archiveRef = useRef(emptyArchiveKnowledge())
@@ -2942,6 +2953,12 @@ export function useConversations(
   }, [])
 
   const markConversationMissing = useCallback((id: string) => {
+    setNamed((ids) => {
+      if (!ids.has(id)) return ids
+      const next = new Set(ids)
+      next.delete(id)
+      return next
+    })
     setMissingSessionIds((current) =>
       current.includes(id) ? current : [...current, id],
     )
@@ -3075,6 +3092,7 @@ export function useConversations(
   const loadMoreRef = useRef<Promise<void> | null>(null)
   const loadMoreConversations = useCallback(() => {
     const read = async () => {
+      const generation = directoryRefreshGenerationRef.current
       const began = archiveReadBegins(archiveRef.current)
       const deletesBefore = deletesRef.current.count
       const page = await loadMoreSessions()
@@ -3087,6 +3105,12 @@ export function useConversations(
           !missingSessionLookupGenerationRef.current.has(meta.session_id) &&
           (deletesRef.current.at.get(meta.session_id) ?? 0) <= deletesBefore,
       )
+      // A page asked for before a newer list still shows its chats, but only
+      // the newest answer says what the copy may keep.
+      if (generation === directoryRefreshGenerationRef.current)
+        setNamed(
+          (ids) => new Set([...ids, ...metas.map((meta) => meta.session_id)]),
+        )
       setConversations((prev) => mergeSessionListSnapshot(prev, metas))
     }
     loadMoreRef.current ??= read().finally(() => {
@@ -3404,10 +3428,9 @@ export function useConversations(
                 ),
               })
             })
+            const listedIds = new Set(safeMetas.map((meta) => meta.session_id))
+            setNamed(listedIds)
             if (safeMetas.length > 0) {
-              const listedIds = new Set(
-                safeMetas.map((meta) => meta.session_id),
-              )
               setMissingSessionIds((current) =>
                 current.some((id) => listedIds.has(id))
                   ? current.filter((id) => !listedIds.has(id))
@@ -3521,6 +3544,7 @@ export function useConversations(
       if (cancelled) return
       off = subscribeSessionDirectory(client, {
         onCreated: (event) => {
+          nameSession(event.session_id)
           clearConversationMissing(event.session_id)
           invalidateSessionMetaLookup(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
@@ -3586,6 +3610,7 @@ export function useConversations(
           }
         },
         onMetaUpdated: (event) => {
+          nameSession(event.session_id)
           mentionRenamed(
             'session',
             event.session_id,
@@ -3684,6 +3709,7 @@ export function useConversations(
           }
         },
         onStatusChanged: (event) => {
+          nameSession(event.session_id)
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
           const conversation = conversationsRef.current.find(
@@ -3744,6 +3770,7 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
+          forgetSavedChats([event.session_id])
           tellMentionsOfDelete(conversationsRef.current, event.session_id)
           letUnsentGoRef.current(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
@@ -3792,6 +3819,7 @@ export function useConversations(
   }, [
     serverEnabled,
     clearConversationMissing,
+    nameSession,
     markConversationMissing,
     patchConversation,
     invalidateSessionMetaLookup,
@@ -4257,6 +4285,18 @@ export function useConversations(
     [missingSessionIds],
   )
 
+  const directory = useCallback(
+    (id: string, record?: Conversation | null): DirectoryStatus => {
+      void archiveVersion
+      if (missingConversationIds.has(id)) return 'missing'
+      const archived = record
+        ? conversationInArchivedTree(archiveRef.current, record)
+        : inArchivedTree(archiveRef.current, id)
+      if (archived) return 'archived'
+      return named.has(id) ? 'listed' : undefined
+    },
+    [named, missingConversationIds, archiveVersion],
+  )
   /** A new chat as this browser starts one: its last model, effort and speed. */
   const startChat = (draft?: NewDraft): Conversation =>
     emptyConversation(
@@ -4763,6 +4803,7 @@ export function useConversations(
       for (const deletedId of deletedIds)
         tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
+      if (serverEnabled) forgetSavedChats([...deletedIds])
       for (const deletedId of deletedIds) {
         forgetSingleConversation(deletedId)
         markConversationMissing(deletedId)
@@ -5745,6 +5786,7 @@ export function useConversations(
 
   return {
     conversations: listedConversations,
+    directory,
     conversationRecords: conversations,
     activeId,
     active,
@@ -5766,6 +5808,7 @@ export function useConversations(
     endFirstSend,
     restoreDraft,
     select,
+    watchedIds,
     watchConversation,
     rename,
     saveDetails,

@@ -325,6 +325,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
+import type { SavedEnd } from './SavedChat'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
 import {
   beginStop,
@@ -504,6 +505,8 @@ interface ChatViewProps {
   takesCaret?: boolean
   /** Somebody has written, attached or sent something here. */
   onUsed?: () => void
+  /** The chat's end from the last visit, to read while it loads. */
+  savedEnd?: SavedEnd | null
 }
 
 /** The Judge row while no judge worker's picker is registered. */
@@ -595,6 +598,7 @@ export function ChatView({
   asideSide = 'right',
   takesCaret = true,
   onUsed,
+  savedEnd,
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
@@ -5424,6 +5428,7 @@ export function ChatView({
                             },
                           }}
                           transcriptHydrated={conversation.hydrated !== false}
+                          savedEnd={savedEnd}
                           isThinking={isThinking || showWaitingOnAnswer}
                           waitingOnPerson={showWaitingOnAnswer}
                           turnVisualPhase={turnVisualState.phase}

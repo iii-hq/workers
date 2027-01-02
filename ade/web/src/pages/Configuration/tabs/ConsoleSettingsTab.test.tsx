@@ -71,6 +71,34 @@ afterEach(() => {
   seedChatProjectsForTests(null)
 })
 
+it('keeps chat saving on and explains when the browser refuses the change', async () => {
+  localStorage.setItem('iii-saved-copy', 'on')
+  const row = document.getElementById(GENERAL_ANCHOR.savedCopy)
+  const toggle = row?.querySelector<HTMLElement>('[role="switch"]')
+  expect(toggle?.getAttribute('aria-checked')).toBe('true')
+  const write = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+  try {
+    await act(async () => toggle?.click())
+    expect(localStorage.getItem('iii-saved-copy')).toBe('on')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(row?.querySelector('[role="alert"]')?.textContent).toContain(
+      'Chat saving is still on.',
+    )
+  } finally {
+    write.mockRestore()
+  }
+  await act(async () => toggle?.click())
+  expect(localStorage.getItem('iii-saved-copy')).toBe('off')
+  expect(toggle?.getAttribute('aria-checked')).toBe('false')
+  expect(row?.querySelector('[role="alert"]')).toBeNull()
+  await act(async () => toggle?.click())
+  localStorage.removeItem('iii-saved-copy')
+})
+
 describe('Settings › Chat on a phone (390 px)', () => {
   // The env-p3 acceptance: "Session descriptions" kept its switch label on
   // one line beside a text column squeezed to a letter a line. The row

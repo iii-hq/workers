@@ -44,6 +44,7 @@ interface ListedConversationRowProps {
   failureSeen: boolean
   unsentText: string | undefined
   pinned: boolean
+  saved: boolean
   canPin: boolean
   archived: boolean
   /** The section it can be rearranged in. */
@@ -104,7 +105,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
       onToggleTree={() => actions.toggleTree(id)}
       onTogglePin={canPin ? () => actions.togglePin(id) : undefined}
       onToggleArchive={
-        depth === 0 ? () => actions.toggleArchive(id) : undefined
+        !row.saved && depth === 0 ? () => actions.toggleArchive(id) : undefined
       }
       reorder={
         reorderIn === undefined

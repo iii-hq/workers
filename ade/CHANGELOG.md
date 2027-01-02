@@ -154,6 +154,22 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **The chat list is there at once after a reload.** The browser keeps the list from the last visit
+  and the sidebar shows it, marked "saved 5m", until the engine has answered. A chat can be opened
+  from it, nothing else. Titles, folders and times are kept, never an unsent draft.
+  Keys and passwords with a known shape are masked in the titles.
+  Another project on the same address never shows it; one ADE folder whose engine address leads
+  to another engine counts as the same project until that engine answers. Settings › General ›
+  "Last chats while connecting" turns it off and deletes it. If the browser cannot save
+  the change, the switch stays on and says so.
+- **The chat you were in is there to read at once after a reload**, marked "saved 5m", until it has
+  loaded. The browser keeps up to 30 messages from each of the last ten chats for up to 7 days.
+  Only chats in the saved list of the 200 newest can keep their text. The copy includes what was
+  typed and answered, never calls, their results, files or pictures. Keys and
+  passwords with a known shape are masked. A chat that is deleted or archived leaves it. The same
+  switch turns it off and deletes it.
+- **Saved chats keep up when another chat is open.** When a reply finishes, the console
+  updates the copy in this browser. A hidden tab catches up when you return.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

@@ -19,6 +19,14 @@ import { cloudSocketUrl } from './cloud'
 /** The engine behind this ADE worker's `/ws`. */
 export const HOME_ENGINE_ID = 'home'
 
+/** A build that talks to an engine of its own, not to the ADE worker's. */
+export function engineWsOverride(): string | undefined {
+  const override = import.meta.env?.VITE_ENGINE_WS_URL as string | undefined
+  return typeof override === 'string' && override.length > 0
+    ? override
+    : undefined
+}
+
 /** The engine's own default port (the iii app's `Env.defaultPort`). */
 export const DEFAULT_ENGINE_PORT = 49134
 

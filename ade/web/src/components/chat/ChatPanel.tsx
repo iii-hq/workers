@@ -67,8 +67,8 @@ import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
-import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import { SavedChat, SavedChatPane, useSavedEnd } from './SavedChat'
 import {
   TerminalSessionsButton,
   TerminalSessionsNotice,
@@ -173,6 +173,9 @@ export function ChatPanel({
     connectionState,
     conversationsLoading,
     conversationsError,
+    savedChatList: savedList,
+    savedChats,
+    directory,
     conversationLoadErrors,
     retryConversations,
     conversationsHasMore,
@@ -236,6 +239,15 @@ export function ChatPanel({
     setQuietId(null)
   }
 
+  // The chat this pane waits for, from the last visit, unless somebody has
+  // begun to write in the one that stands in for it.
+  const savedId = waiting ? ownId : displayedId
+  const savedEnd = useSavedEnd(
+    savedId
+      ? savedChats?.(savedId, waiting ? ownConversation : displayedConversation)
+      : null,
+    savedId,
+  )
   useEffect(() => {
     if (!displayedId) return
     return watchConversation(displayedId)
@@ -269,7 +281,8 @@ export function ChatPanel({
     ownKey !== undefined &&
     ownId !== null &&
     !ownConversation &&
-    missingConversationIds.has(ownId)
+    (missingConversationIds.has(ownId) ||
+      (waiting && directory(ownId) === 'archived'))
   useEffect(() => {
     if (ownGone) setOwnId(null)
   }, [ownGone])
@@ -307,7 +320,7 @@ export function ChatPanel({
         givenIdRef.current !== null &&
         activeId !== own &&
         activeId !== givenIdRef.current
-      if (own && !picked && !known && !missingConversationIds.has(own)) return
+      if (own && !picked && !known && !ownGone) return
       if (picked) handedBackRef.current = true
       else if (known && own !== activeId) {
         // Also in a pane that doesn't lead: a phone stays on its list.
@@ -328,8 +341,21 @@ export function ChatPanel({
         return
       }
     }
-    if (activeId && activeId !== own) setOwnId(activeId)
-  }, [ownKey, activeId, select, conversations, missingConversationIds, waiting])
+    // A chat picked from the last visit's list may be gone: following it would
+    // bring back what `ownGone` has just let go.
+    const activeGone =
+      activeId !== null && !active && missingConversationIds.has(activeId)
+    if (activeId && activeId !== own && !activeGone) setOwnId(activeId)
+  }, [
+    ownKey,
+    activeId,
+    active,
+    select,
+    conversations,
+    missingConversationIds,
+    ownGone,
+    waiting,
+  ])
   // Pressing or focusing the pane makes it the lead and its chat active.
   const claimLead = useCallback(() => {
     if (ownKey === undefined || isChatPaneLead(ownKey)) return
@@ -759,7 +785,8 @@ export function ChatPanel({
   // Narrow: one page at a time — the session list, or the open chat.
   // With no active conversation the list is the only meaningful page.
   const showList =
-    !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
+    !pinned &&
+    (!narrow || narrowView === 'list' || !(displayedConversation || savedEnd))
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
   const listedConversations = useConversationsWithNeeds(
@@ -767,10 +794,25 @@ export function ChatPanel({
     backend,
     showList,
   )
+  // Under the last visit's rows: what was started since, less what is gone.
+  const sidebarConversations = useMemo(() => {
+    if (!savedList) return listedConversations
+    const since = listedConversations.filter((each) => !each.draft)
+    const known = new Set(since.map((each) => each.id))
+    return [
+      ...since,
+      ...savedList.conversations.filter(
+        (row) =>
+          !known.has(row.id) &&
+          !missingConversationIds.has(row.id) &&
+          directory(row.id, row) !== 'archived',
+      ),
+    ]
+  }, [savedList, listedConversations, missingConversationIds, directory])
   const showChat =
     pinned ||
     !narrow ||
-    (narrowView === 'chat' && Boolean(displayedConversation))
+    (narrowView === 'chat' && Boolean(displayedConversation || savedEnd))
   // A reply or a failure that landed while the reader was elsewhere stays
   // marked until they open the chat; a phone's list is elsewhere too.
   const onScreen = useMemo(
@@ -825,7 +867,9 @@ export function ChatPanel({
         onOpenFull={(draft) => handleNewChat(draft, { send: false })}
       />
       <ConversationLoadNotice
-        loading={conversationsLoading && connectionState === 'connected'}
+        loading={
+          conversationsLoading && connectionState === 'connected' && !savedList
+        }
         error={
           conversationsError ||
           (displayedId ? conversationLoadErrors?.[displayedId] : null)
@@ -886,7 +930,8 @@ export function ChatPanel({
             }
           >
             <ConversationSidebar
-              conversations={listedConversations}
+              conversations={sidebarConversations}
+              savedAt={savedList?.savedAt}
               modelOptions={modelOptions}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
@@ -940,7 +985,18 @@ export function ChatPanel({
           </PageSidebar>
         ) : null}
 
-        {showChat && displayedConversation ? (
+        {showChat && waiting && savedEnd ? (
+          <SavedChatPane
+            end={savedEnd}
+            title={
+              savedList?.conversations.find((each) => each.id === ownId)
+                ?.title ?? 'Chat'
+            }
+            onBack={narrow ? handleBack : undefined}
+            onClose={onRequestClose}
+            onNewChat={openNewChat}
+          />
+        ) : showChat && displayedConversation ? (
           <ChatView
             key={displayedConversation.id}
             conversation={displayedConversation}
@@ -965,18 +1021,22 @@ export function ChatPanel({
             asideSide={panelSide === 'right' ? 'left' : 'right'}
             takesCaret={opened.caret}
             onUsed={waiting ? keepStandIn : undefined}
+            savedEnd={savedEnd}
           />
-        ) : !narrow || pinned ? (
+        ) : !narrow || pinned || (showChat && savedEnd) ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
-            {pinned &&
-            connectionState === 'connected' &&
-            !(conversationId && missingConversationIds.has(conversationId)) ? (
+            {(savedList && conversationsLoading && displayedId) ||
+            (pinned &&
+              connectionState === 'connected' &&
+              !(
+                conversationId && missingConversationIds.has(conversationId)
+              )) ? (
               <div
                 aria-live="polite"
                 className="min-h-0 flex-1 overflow-hidden"
               >
-                <ConversationSkeleton />
+                <SavedChat end={savedEnd} />
               </div>
             ) : (
               <div className="flex-1 flex flex-col items-center justify-center gap-4">

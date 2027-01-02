@@ -257,6 +257,7 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "harness/src/side_chat/consult/mask.cases.json",
     "crates/attachment-names/fixtures/",
     "judge/assets/marks/",
 )

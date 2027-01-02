@@ -1245,6 +1245,7 @@ function assistantSegments(
           model: message.model,
           ...(message.provider ? { provider: message.provider } : {}),
           stopReason: message.stop_reason,
+          ...(message.streaming ? { unfinished: true } : {}),
           createdAt: message.timestamp,
         })
         break

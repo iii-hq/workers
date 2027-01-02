@@ -228,6 +228,8 @@ export interface AssistantMessage extends BaseMessage {
    */
   provider?: string
   streaming?: boolean
+  /** The transcript still calls it streaming: maybe its writer died. */
+  unfinished?: boolean
   /**
    * Why the provider ended this assistant entry. `function_call` marks an
    * intermediate update that continues into function calls; `end` marks the turn's

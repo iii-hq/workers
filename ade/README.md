@@ -231,6 +231,7 @@ Light and dark themes via `data-theme` + CSS custom properties. Persisted to `lo
 | Function | Input | Output |
 |---|---|---|
 | `ade::status` | `{}` | `{ url, http_port, engine_url, version }` |
+| `ade::copy-id` (internal) | `{}` | `{ id }` — the id a browser keeps its saved chat list and last chats under; `null` without a writable `data_dir` |
 | `ade::workspace::list` | `{}` | `{ tabs: [{ id, name?, columns, screens, sizes, active }], active_tab_id }` |
 | `ade::workspace::open` | `{ screen, session_id?, relative_to?, direction?, sizes?, activate? }` | `{ tab_id, column, placement, screens, sizes, activated }` |
 | `ade::workspace::close` | `{ screen, session_id? }` | `{ tab_ids }` |
@@ -409,6 +410,7 @@ removes it from the entry.
 | `GET /ui/*` | Current bytes for a registered injected UI asset, with `ETag: "<hash>"` (304 on `If-None-Match`). Under `?v=<hash>` with the content's own hash `private, max-age=31536000, immutable`: the browser keeps it. Any other address `no-cache` |
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
 | `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private` and `args_format` from browser registrations, and stamps `metadata.internal` and `observable: false` on `registerfunction`: what a page observes goes to that page alone) |
+| `GET /ws/copy-id` (Upgrade) | One text message, the id of `ade::copy-id` (empty without one), then the end. A socket because it is always a new connection: it says who has the address now. Same `Origin` check as `/ws` |
 | `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
 | `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |

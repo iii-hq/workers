@@ -114,6 +114,8 @@ interface ConversationRowProps {
   onToggleArchive?: () => void
   /** What waits unsent in its composer: its first words, or its files. */
   unsentText?: string
+  /** A saved row can only be opened. */
+  saved?: boolean
   /** `keyboard`: the button had the focus, and is gone with the draft. */
   onDiscardDraft?: (keyboard: boolean) => void
   /** Files dropped on the row, for the chat's composer. */
@@ -149,6 +151,7 @@ export function ConversationRow({
   archived = false,
   onToggleArchive,
   unsentText,
+  saved = false,
   onDiscardDraft,
   onDropFiles,
   view = COMPACT_ROW_VIEW,
@@ -412,19 +415,25 @@ export function ConversationRow({
             : activityLabel
         }
         onThreadClick={onSelect}
-        onStartRename={() => setRenaming(true)}
+        onStartRename={saved ? undefined : () => setRenaming(true)}
         onUnpin={onTogglePin}
         onDiscardDraft={onDiscardDraft}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          // The keyboard's menu key has no place of its own.
-          setMenuAt(
-            e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null,
-          )
-          setMenuOpen(true)
-        }}
+        onContextMenu={
+          saved
+            ? undefined
+            : (e) => {
+                e.preventDefault()
+                // The keyboard's menu key has no place of its own.
+                setMenuAt(
+                  e.clientX || e.clientY
+                    ? { x: e.clientX, y: e.clientY }
+                    : null,
+                )
+                setMenuOpen(true)
+              }
+        }
         onFileDropThreads={onDropFiles}
-        controls={controls}
+        controls={saved ? null : controls}
         controlsHeld={menuOpen}
         tag={
           kindTag ? (
@@ -488,7 +497,7 @@ export function ConversationRow({
           },
         }}
       />
-      {detailsUsed ? (
+      {!saved && detailsUsed ? (
         <RowDetailsDialog
           open={renaming}
           conversation={conversation}

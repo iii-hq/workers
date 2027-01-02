@@ -9,6 +9,7 @@ import {
   publishLiveMentionViews,
 } from '@/lib/mentions/live-views'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { forgetSavedChats } from '@/lib/saved-copy/current'
 import {
   fetchTranscriptTail,
   getSession,
@@ -39,6 +40,7 @@ vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(),
   subscribeSessionTranscript: vi.fn(),
 }))
+vi.mock('@/lib/saved-copy/current', () => ({ forgetSavedChats: vi.fn() }))
 vi.mock('@/lib/worktree-claims', () => ({ releaseConsoleClaimIfAny: vi.fn() }))
 
 const meta = (id: string, parentId?: string): SessionMeta => ({
@@ -156,6 +158,19 @@ describe('useConversations.remove', () => {
     expect(
       vi.mocked(releaseConsoleClaimIfAny).mock.calls.map(([id]) => id),
     ).toEqual(completed.deleted_session_ids)
+  })
+
+  it('takes what is gone out of the saved copy, whoever deleted it', async () => {
+    await act(() => api.remove('child2'))
+    expect(forgetSavedChats).toHaveBeenLastCalledWith([
+      'child2',
+      'grandchild1',
+      'unlisted-descendant',
+    ])
+    await act(async () =>
+      handlers.onDeleted?.({ session_id: 'child1' } as never),
+    )
+    expect(forgetSavedChats).toHaveBeenLastCalledWith(['child1'])
   })
 
   it.each(['here', 'elsewhere'])(

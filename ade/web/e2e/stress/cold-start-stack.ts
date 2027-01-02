@@ -40,6 +40,10 @@ export interface ServedFile {
 
 export interface ColdStartStack {
   url: string
+  /** The ADE itself, without the recording proxy in front. */
+  adePort: number
+  /** The engine itself, for whoever plays another worker. */
+  engineUrl: string
   /** Removed with the stack: browser profiles go here. */
   dir: string
   /** What was served since the last call. */
@@ -60,7 +64,7 @@ async function until(what: string, check: () => Promise<boolean>) {
   throw new Error(`timed out waiting for ${what}`)
 }
 
-async function listen(server: net.Server): Promise<number> {
+export async function listen(server: net.Server): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)
@@ -164,10 +168,72 @@ function recordingProxy(adePort: number) {
   }
 }
 
+/**
+ * A question with an editor's selection, a call with its result, a reply that
+ * was stopped, and the answer. PRIVATE marks what no browser may keep.
+ */
+function madeUpChat(title: string) {
+  const text = (words: string) => [{ type: 'text', text: words }]
+  const reply = { role: 'assistant', model: 'made-up', provider: 'made-up' }
+  return [
+    {
+      role: 'user',
+      content: text(
+        `What grows in ${title}?\n<ide_selection>PRIVATE</ide_selection>`,
+      ),
+      timestamp: 1,
+    },
+    {
+      ...reply,
+      stop_reason: 'function_call',
+      content: [
+        {
+          type: 'function_call',
+          id: 'call-1',
+          function_id: 'shell::exec',
+          arguments: { command: `cat PRIVATE-${title}` },
+        },
+      ],
+      timestamp: 2,
+    },
+    {
+      role: 'function_result',
+      function_call_id: 'call-1',
+      function_id: 'shell::exec',
+      content: text(`PRIVATE result of ${title}`),
+      timestamp: 3,
+    },
+    {
+      ...reply,
+      stop_reason: 'aborted',
+      content: text(`PRIVATE half of a reply about ${title}`),
+      timestamp: 4,
+    },
+    {
+      ...reply,
+      stop_reason: 'end',
+      content: text(
+        `Tomatoes grow in ${title}.\n\n\`\`\`sh\nTOKEN=PRIVATE-0 water\n\`\`\``,
+      ),
+      timestamp: 5,
+    },
+  ]
+}
+
 export async function startColdStartStack(options: {
   engineBin: string
   adeBin: string
   logDir: string
+  /**
+   * The real session-manager with chats of these titles, newest first, in
+   * place of the worker page files.
+   */
+  sessions?: {
+    managerBin: string
+    titles: string[]
+    /** What was said in each; one question when left out. */
+    chat?: (title: string) => unknown[]
+  }
 }): Promise<ColdStartStack> {
   await mkdir(options.logDir, { recursive: true })
   const enginePort = await freePort()
@@ -258,7 +324,7 @@ export async function startColdStartStack(options: {
     ])
     await listening('ade', `ade http listening addr=127.0.0.1:${adePort}`)
 
-    const assets = coldStartAssets()
+    const assets = options.sessions ? [] : coldStartAssets()
     const byPath = new Map(assets.map((asset) => [asset.path, asset]))
     const worker = registerWorker(engineUrl)
     closers.push(() => worker.shutdown())
@@ -275,6 +341,27 @@ export async function startColdStartStack(options: {
         { function_id: 'ade::ui::asset', args: { kind, path: name } },
         'cold-start::ui-content',
       )
+    }
+    if (options.sessions) {
+      await start('session-manager', options.sessions.managerBin, [
+        '--url',
+        engineUrl,
+      ])
+      await listening('session-manager', 'session-manager ready')
+      for (const title of [...options.sessions.titles].reverse()) {
+        const session_id = title.toLowerCase().replaceAll(' ', '-')
+        await worker.call({
+          function_id: 'session::ensure',
+          payload: { session_id, title },
+        })
+        await worker.call({
+          function_id: 'session::append-many',
+          payload: {
+            session_id,
+            messages: (options.sessions.chat ?? madeUpChat)(title),
+          },
+        })
+      }
     }
     let count = 0
     await until('every worker page file to be served', async () => {
@@ -295,6 +382,8 @@ export async function startColdStartStack(options: {
     closers.push(() => proxy.close())
     return {
       url: `http://127.0.0.1:${port}/`,
+      adePort,
+      engineUrl,
       dir,
       take: proxy.take,
       idle: proxy.idle,

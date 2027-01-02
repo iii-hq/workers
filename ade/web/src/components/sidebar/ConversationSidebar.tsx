@@ -75,6 +75,7 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import { shortAge } from '@/lib/short-age'
 import { DEFAULT_SIDEBAR_ROW_LAYOUT } from '@/lib/sidebar-row-layout'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
@@ -164,6 +165,11 @@ interface ConversationSidebarProps {
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
   finishedUnseen?: ReadonlySet<string>
+  /**
+   * The rows are the last visit's, saved at this time: they can be opened, and
+   * nothing here changes them until the engine has answered.
+   */
+  savedAt?: number
   /** Failed chats that were opened since. */
   seenFailures?: ReadonlySet<string>
   /** The model catalog, for the names of the chats' models. */
@@ -295,6 +301,12 @@ function loadListView(): ConversationListView {
   }
 }
 
+/** Short, for a narrow list; the whole sentence is on hover. */
+function savedWords(at: number): string {
+  const age = shortAge(at)
+  return age === 'now' ? 'saved' : `saved ${age}`
+}
+
 export function ConversationSidebar({
   conversations,
   activeId,
@@ -319,10 +331,12 @@ export function ConversationSidebar({
   onNewProject,
   onEditProject,
   finishedUnseen,
+  savedAt,
   seenFailures,
   modelOptions,
   onDropFiles,
 }: ConversationSidebarProps) {
+  const saved = savedAt !== undefined
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
@@ -1088,8 +1102,8 @@ export function ConversationSidebar({
   })
   const saveDetails = onSaveDetails !== undefined
   const moveToProject = onMoveToProject !== undefined && projectsMode
-  const discardDraft = onDiscardDraft !== undefined
-  const dropFiles = onDropFiles !== undefined
+  const discardDraft = !saved && onDiscardDraft !== undefined
+  const dropFiles = !saved && onDropFiles !== undefined
   const rowsCan = useMemo(
     () => ({ saveDetails, moveToProject, discardDraft, dropFiles }),
     [saveDetails, moveToProject, discardDraft, dropFiles],
@@ -1112,6 +1126,7 @@ export function ConversationSidebar({
     }
     const { conversation: c, depth, hasChildren } = row
     const reorderable =
+      !saved &&
       depth === 0 &&
       !group.archived &&
       group.roots.length > 1 &&
@@ -1133,7 +1148,8 @@ export function ConversationSidebar({
         failureSeen={seenFailures?.has(c.id) ?? false}
         unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
-        canPin={!group.archived}
+        saved={saved}
+        canPin={!saved && !group.archived}
         archived={depth === 0 && archivedChats.has(c.id)}
         reorderIn={reorderable ? group.key : undefined}
         dragging={drag?.scope === group.key && drag.id === c.id}
@@ -1155,7 +1171,7 @@ export function ConversationSidebar({
     item: Extract<(typeof items)[number], { kind: 'header' }>,
   ) => {
     const { group } = item
-    const archivable = isProjectGroupKey(group.key)
+    const archivable = isProjectGroupKey(group.key) && !saved
     const reorder =
       archivable && !group.archived && projectOrder.length > 1
         ? reorderFor(
@@ -1189,9 +1205,9 @@ export function ConversationSidebar({
         chatProject={group.chatProject}
         archived={group.archived}
         reorder={reorder}
-        onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateIn={group.archived || saved ? undefined : onCreateInProject}
         menu={
-          group.chatProject ? (
+          group.chatProject && !saved ? (
             <ProjectMenu
               project={group.chatProject}
               // As the list counts a project: its conversations, not the
@@ -1220,7 +1236,11 @@ export function ConversationSidebar({
           ) : undefined
         }
         onCreate={
-          item.project && group.title && onCreateInProject && !group.archived
+          item.project &&
+          group.title &&
+          onCreateInProject &&
+          !group.archived &&
+          !saved
             ? () => onCreateInProject(group.title as string)
             : undefined
         }
@@ -1400,10 +1420,25 @@ export function ConversationSidebar({
       </nav>
 
       <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-4.5">
-        <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
+        <h2 className="shrink-0 font-inter text-base font-medium text-muted-foreground sm:text-sm">
           Chats
         </h2>
-        <div className="flex items-center gap-0.5">
+        {/* In the heading's row, so no row moves when it goes. Always there, or
+ a screen reader doesn't hear it. */}
+        <span
+          role="status"
+          title={
+            saved
+              ? 'The list from your last visit, until the engine answers'
+              : undefined
+          }
+          className="mr-auto min-w-0 truncate text-xs text-muted-foreground"
+        >
+          {saved ? savedWords(savedAt) : null}
+        </span>
+        {/* While it's a copy the view can't be changed: what is chosen may not
+ be known yet, and a change would be saved over it. */}
+        <div className="flex items-center gap-0.5" inert={saved || undefined}>
           {onImport ? (
             <IconButton
               label="Import chats"
@@ -1479,14 +1514,16 @@ export function ConversationSidebar({
                 {/* Every chat is hidden by the kind filter, not missing:
  say so, and put the way back one click away. */}
                 No chats match these filters.
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => changeView(viewDefaults)}
-                >
-                  Clear filters
-                </Button>
+                {saved ? null : (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    className="-ml-2.5"
+                    onClick={() => changeView(viewDefaults)}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </>
             )}
           </div>

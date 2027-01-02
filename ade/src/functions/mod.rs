@@ -40,8 +40,10 @@ pub fn register_all(
     engine_url: &str,
     ui: Option<Arc<UiRegistry>>,
     workspace: Arc<WorkspaceStore>,
+    copy_id: Option<String>,
 ) {
     register_status(iii, port, engine_url);
+    register_copy_id(iii, copy_id);
     register_ui_manifest(iii, ui.clone());
     register_ui_serve(iii, ui);
     working_directory::register(iii);
@@ -54,7 +56,34 @@ pub fn register_all(
     crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
-        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+        "registered ade::status, ade::copy-id, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+    );
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CopyIdInput {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CopyIdOutput {
+    /// `null` when this ADE has no data directory it can write to.
+    pub id: Option<String>,
+}
+
+/// `ade::copy-id` — whose chats a browser saves ([`crate::copy_id`]), over the
+/// engine: only an id that came by the same connection as the chats says that
+/// they are this one's.
+fn register_copy_id(iii: &Arc<IIIClient>, id: Option<String>) {
+    iii.register_function(
+        "ade::copy-id",
+        RegisterFunction::new_async(move |_: CopyIdInput| {
+            let id = id.clone();
+            async move { Ok::<_, Error>(CopyIdOutput { id }) }
+        })
+        .description(
+            "Internal: the id the console keeps this browser's saved chat list under. \
+             It changes with the ADE's data directory, the engine's address and the namespace.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
     );
 }
 

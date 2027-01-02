@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -79,6 +80,8 @@ pub struct AppState {
     pub iii: Option<Arc<IIIClient>>,
     /// The iii Cloud account behind `/cloud/*`; `None` leaves them unmounted.
     pub cloud: Option<Arc<crate::cloud::Cloud>>,
+    /// Whose chats a browser may show from its own copy ([`crate::copy_id`]).
+    pub copy_id: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -94,7 +97,14 @@ impl AppState {
             ui,
             iii,
             cloud: None,
+            copy_id: None,
         }
+    }
+
+    /// The same state with the id browsers keep their copies under.
+    pub fn with_copy_id(mut self, copy_id: Option<String>) -> Self {
+        self.copy_id = copy_id.map(Arc::from);
+        self
     }
 
     /// The same state with the iii Cloud routes on.
@@ -127,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
         .route("/ws", get(proxy::ws_proxy))
+        .route("/ws/copy-id", get(copy_id_handler))
         // The doubled `/ws`: the browser SDK appends `/ws/channels/<id>` to
         // its socket address, which is `<origin>/ws`.
         .route("/ws/ws/channels/{channel_id}", get(proxy::channel_proxy));
@@ -193,6 +204,28 @@ pub fn router(state: AppState) -> Router {
 
 async fn not_found() -> (StatusCode, &'static str) {
     (StatusCode::NOT_FOUND, "not found")
+}
+
+/// `GET /ws/copy-id`: whose chats this browser may show from its own copy, as
+/// one text message (empty: nobody's), then the end.
+///
+/// A socket and not a request, because it is always a new connection. After
+/// another project took over the address, a browser goes on using a connection
+/// to the old one for its requests, and would get the old one's answer.
+/// A page of another site can open a socket too, hence the `Origin` check.
+async fn copy_id_handler(
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> Response {
+    if !crate::origin::socket_admitted(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
+    }
+    ws.on_upgrade(move |mut socket| async move {
+        let id = state.copy_id.as_deref().unwrap_or_default();
+        let _ = socket.send(Message::Text(id.into())).await;
+        let _ = socket.send(Message::Close(None)).await;
+    })
 }
 
 /// `GET /runtime` — connection settings that cannot be baked into the SPA.
@@ -806,6 +839,32 @@ mod tests {
         assert!(value.get("compose_file").is_some());
         assert_eq!(value["engine_url"], "ws://127.0.0.1:1");
         assert!(value["telemetry"]["enabled"].is_boolean());
+    }
+
+    #[tokio::test]
+    async fn the_copy_id_socket_answers_its_own_page_alone() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        for id in [Some("garden".to_string()), None] {
+            let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None)
+                .with_copy_id(id.clone());
+            let (_stop, stopped) = oneshot::channel();
+            let (bound, address) = oneshot::channel();
+            tokio::spawn(serve(0, state, stopped, Some(bound)));
+            let port = address.await.unwrap().port();
+            let ask = |origin: String| async move {
+                let url = format!("ws://127.0.0.1:{port}/ws/copy-id");
+                let mut request = url.into_client_request().unwrap();
+                let origin = HeaderValue::from_str(&origin).unwrap();
+                request.headers_mut().insert(header::ORIGIN, origin);
+                tokio_tungstenite::connect_async(request).await
+            };
+            let (mut socket, _) = ask(format!("http://127.0.0.1:{port}")).await.unwrap();
+            let said = socket.next().await.unwrap().unwrap();
+            assert_eq!(said.to_text().unwrap(), id.unwrap_or_default());
+            assert!(ask("https://elsewhere.example".to_string()).await.is_err());
+        }
     }
 
     #[tokio::test]

@@ -82,7 +82,7 @@ export type ImportResult = {
  * same way, and so a title from an older worker still reads as one.
  */
 
-const INJECTED_TAGS = new Set([
+export const INJECTED_TAGS: ReadonlySet<string> = new Set([
   'system_instruction',
   'system-instruction',
   'system-reminder',
