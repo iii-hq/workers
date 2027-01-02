@@ -1441,8 +1441,9 @@ async fn handle(
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
     validate_rule(req.rule.as_ref())?;
-    validate_collect(&req, effective_once(&req))?;
     let once = effective_once(&req);
+    validate_collect(&req, once)?;
+    validate_count(&req, once)?;
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
     // absolute deadline on every retry and defeat the dedup.
@@ -1987,6 +1988,21 @@ fn validate_collect(req: &ObserveRequest, once: bool) -> Result<(), HarnessError
     Err(HarnessError::InvalidRequest(format!(
         "`collect` has no effect on this observer: {why}"
     )))
+}
+
+/// More than one event and only the first one cannot both be meant. A timer has one.
+fn validate_count(req: &ObserveRequest, once: bool) -> Result<(), HarnessError> {
+    let count = req.lifecycle.as_ref().and_then(|l| l.max_fires);
+    match count.filter(|count| *count > 1) {
+        Some(count) if once && req.function_id != crate::timer::ON_TIMER_FN => {
+            Err(HarnessError::InvalidRequest(format!(
+                "This observer ends at its first event (`once`), so `max_fires: {count}` never \
+                 counts, and nothing is observed. Give `once: false` for up to {count} events, \
+                 or leave `max_fires` out."
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A rule is refused rather than cut: half a request can ask for something else.
@@ -3557,6 +3573,41 @@ pub(crate) mod tests {
         }));
         assert!(all.unknown.is_empty(), "{:?}", all.unknown);
         assert_eq!(all.lifecycle.unwrap().expires_in_ms, Some(60_000));
+    }
+
+    /// Prevents: "every" set up for five hundred events that ends at the first one.
+    #[test]
+    fn a_count_beside_once_is_refused() {
+        let check = |more: Value| {
+            let mut call = json!({ "function_id": STATE_ON_CHANGED_FN });
+            for (name, value) in more.as_object().unwrap() {
+                call[name] = value.clone();
+            }
+            let req = req(call);
+            validate_count(&req, effective_once(&req)).map_err(|e| e.to_string())
+        };
+        let many = json!({ "max_fires": 500 });
+        // Notify me is once unless it says otherwise.
+        for once in [
+            json!({ "lifecycle": many }),
+            json!({ "lifecycle": many, "once": true }),
+            json!({ "lifecycle": { "once": true, "max_fires": 500 } }),
+        ] {
+            let why = check(once).unwrap_err();
+            assert!(
+                why.contains("`once: false`") && why.contains("max_fires: 500"),
+                "{why}"
+            );
+        }
+        for fine in [
+            json!({ "lifecycle": many, "once": false }),
+            json!({ "lifecycle": many, "target": { "function_id": "state::set" } }),
+            json!({ "lifecycle": { "max_fires": 1 } }),
+            json!({ "lifecycle": many, "function_id": crate::timer::ON_TIMER_FN }),
+            json!({}),
+        ] {
+            assert_eq!(check(fine.clone()), Ok(()), "{fine}");
+        }
     }
 
     /// Prevents: an agent that worked an end out wrong and tells the user it is exact.

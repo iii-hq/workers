@@ -170,7 +170,10 @@
   the name `harness::observe` answers with.
 - **`harness::observe` refuses a field it doesn't know** and says where it belongs. An end
   beside `lifecycle` was dropped without a word: the observer never ended, and the agent
-  told the user it did.
+  told the user it did. A `max_fires` above 1 on an observer that ends at its first event
+  is refused too.
+- **The default prompt says what "when", "every" and "until" ask for:** something still to
+  come, to be set up now, and how to find the event.
 - **An observer can collect.** With `collect: true` on `harness::observe`, and by
   itself with a `rule`, a repeating observer that notifies delivers its first
   event at once and what comes right after it together, `{ collected, events }`;
