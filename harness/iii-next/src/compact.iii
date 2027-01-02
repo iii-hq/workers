@@ -114,6 +114,8 @@ fn notice_of(w: Wanted, reason: String, message: String, tone: String): Json {
 
 /// Asks for the summary. It writes nothing, so whoever asked may give up on it.
 fn summed(w: Wanted, window: Window, lines: Line[]): Summed {
+  // One exchange is all that there is, so nothing is left of it that could be summarised.
+  if w.force && !lines.skip(1).any(l => !l.notice && l.message.text_at("role") == Some("user")) { return Small }
   const notices = lines.indexed().filter(l => l.value.notice).map(l => l.index)
   const options: Json = { lease_key: w.session_id, notice_indices: notices }
   const forced = if w.force { options.and("tail_turns", 1).and("preserve_recent_tokens", 0) } else { options }
@@ -225,11 +227,13 @@ fn compact_with(t: Talk, w: Wanted): Concluded throws Lost | Never {
   using held = mine then held.give()
   const going = begun(w)
   const box = words_for(t.turn_id)
-  spawn sum_up(going, window, box)
+  // It runs by itself, so that a stop does not wait for it.
+  sum_up(going, window, t.turn_id) with { wait: false }
   let said_: Summed? = None
   while said_ == None {
     box.take(3000) ?> {
-      Some(Summarised(s)) => { said_ = Some(s) }
+      // One that was given up may still answer.
+      Some(Summarised { id, summed }) if id == w.id => { said_ = Some(summed) }
       Some(Halt) => { said_ = Some(GivenUp) }
       Some(_) => {}
       None => { if now_as(t, n => Some(n))?.compaction_stopped { said_ = Some(GivenUp) } }
@@ -237,7 +241,7 @@ fn compact_with(t: Talk, w: Wanted): Concluded throws Lost | Never {
   }
   return concluded(t, going, window, said_.or(GivenUp))
 }
-fn sum_up(w: Wanted, window: Window, to: Mailbox<Word>) { to.put(Summarised(summed(w, window, lines_of(w.session_id, window)))) }
+fn sum_up(w: Wanted, window: Window, turn_id: String) { words_for(turn_id).put(Summarised { id: w.id, summed: summed(w, window, lines_of(w.session_id, window)) }) }
 
 /// A step that context-manager had to compact to make it fit: the record is written before the model is asked.
 fn note_inline(t: Talk, r: Request): Window {

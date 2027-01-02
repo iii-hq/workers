@@ -69,7 +69,7 @@ fn stored(id: String): Json = call("configuration::get", { id }) ?> {
 fn store(id: String, value: Json) {
   call("configuration::set", { id, value }) ?> {
     Ok(_) => {}
-    Err(e) if e.code.lower() == "not_found" => {
+    Err(e) if e.code == "NOT_REGISTERED" => {
       call("configuration::register", { id, name: "Chat", description: "What the chat clients share.", schema: { "type": "object", additionalProperties: true }, initial_value: value })
     }
     Err(e) => throw e

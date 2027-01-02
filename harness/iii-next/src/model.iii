@@ -1,7 +1,7 @@
 // One reply of the model: what it is asked, and its words as they come.
 
 /// What a step that runs hears from outside: what came of its call, or that the person stopped the turn.
-enum Word { Answered { id: String, came: Came }, Summarised(Summed), Halt }
+enum Word { Answered { id: String, came: Came }, Summarised { id: String, summed: Summed }, Halt }
 fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
 
 type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
