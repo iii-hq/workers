@@ -93,8 +93,9 @@
 - **Providers have a dialog of their own.** Who serves iii's models, their settings and adding
   one: from the picker's +, Settings and ⌘K. "Manage models" is about models alone now: which ones
   are starred, and the five that stand first. It does so for every harness. A model you never use can be
-  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
-  last model lookup stands in xAI's settings.
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses.
+  Every browser on the same engine follows that choice. Each adds its old list once. A chat on a
+  hidden model keeps it. xAI's notice about its last model lookup stands in xAI's settings.
 - **One picker for the harness, the model and its options.** The composer's model button opens
   one picker for all three: the harnesses in a thin column, their models beside them, and with
   those the effort, speed and other options of the current model. It searches all harnesses and
