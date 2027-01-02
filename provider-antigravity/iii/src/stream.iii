@@ -137,24 +137,23 @@ fn ask_in(mut s: Session, run: Run, at: String, tools: Callable[], q: Question):
   const servers = servers_for(tools, q.folder) ?> { Ok(all) => all, Err(e) => { return Failed_ { message: e.message, kind: Transient } } }
   if unwanted(run, s.w) { return WasStopped }
   const args = ["acp", "--disable-telemetry", "--log-file", q.folder.at("agy.log").path]
-  const p = start_program({ bin: at, args, env: agy_env(), folder: q.folder.path }) ?> {
-    Ok(p) => p
+  using id = uuid() then end_program(id)
+  const said = start_program(id, { bin: at, args, env: agy_env(), folder: q.folder.path }) ?> {
+    Ok(said) => said
     // Nobody can answer before this is put right, so it is no moment's trouble.
     Err(e) => { return Failed_ { message: setup_error(e, host()), kind: Permanent } }
   }
   let last: Json? = None
   let why: NoReply? = None
-  converse(mut s, p, run, Question { ..q, servers }) ?> {
+  let p = Talk { id, ended: None, errors: "" }
+  converse(mut s, said, mut p, run, Question { ..q, servers }) ?> {
     Ok(r) => { last = Some(r) }
     Err(AgyRefused { message }) => { why = Some(AgyRefused { message }) }
     Err(AgyDied { message }) => { why = Some(AgyDied { message }) }
     Err(Stopped_) => { why = Some(Stopped_) }
-    Err(e) => { why = Some(AgyDied { message: e.message }) }
   }
   const stopped = unwanted(run, s.w)
-  const errors = errors_of(p) ?> { Ok(t) => t, Err(_) => "" }
-  end_program(p) ?> { Ok(_) => {}, Err(e) => log.warn("agy did not end", { why: e.message }) }
-  return end_of_turn(s, stopped, last, why, errors)
+  return end_of_turn(s, stopped, last, why, p.errors)
 }
 
 test "while agy can not be started a turn says so, and leaves nothing behind" {

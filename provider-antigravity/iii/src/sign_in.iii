@@ -71,7 +71,7 @@ fn begin_one(asked: String, client_ref: String?): SignIn throws AccountError {
   if asked != ONLY && asked != "global" { throw unknown_account(asked) }
   live_sign_in() ?> {
     Some(l) => {
-      ring(l.talk, Stop { replaced: true })
+      ring(l.talk, Stop)
       sign_in_when(l.sign_in.login_id, l.sign_in, CHECK_WITHIN, x => is_over(x.sign_in.state))
     }
     None => {}
@@ -80,11 +80,11 @@ fn begin_one(asked: String, client_ref: String?): SignIn throws AccountError {
   const email = known_identity().email
   known_version(at).filter(too_old) ?> { Some(v) => throw Refuses { code: "failed", message: update_first(v, at) }, None => {} }
   sign_in_may_differ()
-  const r = open_hidden(at) ?> { Ok(r) => r, Err(_) => throw Refuses { code: "failed", message: "${ACCOUNT_NAME}'s sign-in could not start." } }
+  const talk = open_hidden(at) ?> { Some(t) => t, None => throw Refuses { code: "failed", message: "${ACCOUNT_NAME}'s sign-in could not start." } }
   const s = SignIn { login_id: uuid(), harness: PROVIDER, account: ONLY, new: false, shape: PasteCode, state: Starting, version: 1, expires_at_ms: now() + EXPIRES, email }
-  SignIns.set(s.login_id, { sign_in: s, client_ref, talk: r.id, given: 0, taken: 0, listed: true })
+  SignIns.set(s.login_id, { sign_in: s, client_ref, talk, given: 0, taken: 0, listed: true })
   tell_sign_in(s)
-  follow_sign_in(s.login_id, r, before, at) with { wait: false }
+  follow_sign_in(s.login_id, talk, before, at) with { wait: false }
   return s
 }
 fn update_first(version: String, at: String): String = "The Antigravity CLI on ${host()} (${version}) can't be signed in from here: run `${shell_word(at)} update` in a terminal there, then try again."
@@ -113,7 +113,7 @@ fn not_a_code(value: String): String? {
 }
 fn cancel_sign_in(login_id: String): SignInState throws AccountError {
   const l = listed(login_id)
-  ring(l.talk, Stop { replaced: false })
+  ring(l.talk, Stop)
   return sign_in_when(l.sign_in.login_id, l.sign_in, CHECK_WITHIN, x => is_over(x.sign_in.state)).state
 }
 
@@ -135,12 +135,14 @@ fn broken(code: String, message: String): Ending = Broken { state: DidFail, prob
 const RAN_OUT = Ending.Broken { state: Expired, problem: { code: "expired", message: "The sign-in page ran out: get a new link.", retry: NewLink } }
 
 /// Its whole life, and the moment that it is remembered after.
-fn follow_sign_in(login_id: String, r: Running, before: Identity, at: String) {
+fn follow_sign_in(login_id: String, talk: String, before: Identity, at: String) {
   let secrets: String[] = []
-  const end = drive(login_id, r, at, mut secrets)
+  let screen = empty_screen()
+  const end = drive(login_id, talk, at, mut screen, mut secrets)
   const stopped = end == GaveUp
   // agy goes, and its last words may still say how it ended.
-  const last = close_hidden(r)
+  close_hidden(talk, mut screen)
+  const last = read_screen(screen, true)
   sign_in_may_differ()
   if last.exit == Some("0") { forget_account() }
   const final = at_the_end(end, last, secrets, at)
@@ -175,7 +177,7 @@ fn done_with(held: Held): { state: SignInState, problem: Problem? } = held ?> {
   IsRefused => { state: DidFail, problem: Some({ code: "failed", message: "${ACCOUNT_NAME} said it signed in, but this account's sign-in is still refused.", retry: NewLink }) }
 }
 /// Until it says how it ends, somebody stops it, a time runs out, or it leaves.
-fn drive(login_id: String, r: Running, at: String, mut secrets: String[]): Ending {
+fn drive(login_id: String, talk: String, at: String, mut screen: Screen, mut secrets: String[]): Ending {
   let deadline = uptime() + PAGE_WITHIN
   let expires = uptime() + EXPIRES
   let read_at: Int? = None
@@ -187,40 +189,36 @@ fn drive(login_id: String, r: Running, at: String, mut secrets: String[]): Endin
   let asked: Int? = None
   while true {
     const until = min(deadline, read_at.or(deadline))
-    heard(r, min(until - uptime(), STILL_THERE)) ?> {
-      Some(Stop { replaced: _ }) => { return GaveUp }
+    heard(talk, until - uptime()) ?> {
+      Some(Stop) => { return GaveUp }
       Some(Typed { value }) => {
         if state_of(login_id) == Waiting {
           secrets.push(value)
           deadline = uptime() + CHECK_WITHIN
           show(login_id, s => SignIn { ..s, state: Checking, problem: None })
-          type_line(r, value)
+          type_line(talk, mut screen, value)
         }
         SignIns.get(login_id) ?> { Some(l) => SignIns.set(login_id, Live { ..l, taken: l.taken + 1 }), None => {} }
         continue
       }
-      Some(Wrote) => {
-        if has_ended(r) { return SaysDone }
+      Some(Over { exit }) => { screen.exit = Some(exit); return SaysDone }
+      Some(Wrote { data }) => {
+        show_more(mut screen, data)
         came_at = uptime()
         if read_at == None || quiet { read_at = Some(max(came_at + READ_AFTER, may_read)); quiet = false }
         continue
       }
-      None => {}
+      _ => {}
     }
-    if uptime() >= deadline { return out_of_time(login_id, r, secrets) }
-    if read_at.map(t => uptime() < t).or(true) {
-      // The shell worker can go away, and its programs with it.
-      Talks.get(r.id) ?> { Some(t) if uptime() - t.heard_at > STILL_THERE => look_after(r.id, t), _ => {} }
-      if has_ended(r) { return SaysDone }
-      continue
-    }
+    if uptime() >= deadline { return out_of_time(login_id, screen, secrets) }
+    if read_at.map(t => uptime() < t).or(true) { continue }
     const was_quiet = quiet
     read_at = if quiet { None } else { Some(came_at + SILENT_FOR) }
     quiet = !was_quiet
     may_read = uptime() + READ_EVERY
-    let p = screen_of(r, was_quiet)
+    let p = read_screen(screen, was_quiet)
     arriving = links(p.text, p.whole).arriving.map(from => { from, since: arriving.filter(a => a.from == from).map(a => a.since).or(uptime()) })
-    if arriving.map(a => uptime() - a.since >= ARRIVING_MOST).or(false) { p = screen_of(r, true) }
+    if arriving.map(a => uptime() - a.since >= ARRIVING_MOST).or(false) { p = read_screen(screen, true) }
     sign_in_may_differ()
     const said = said_by(p, at)
     const question = if asks(p) { Some(p.text.len()) } else { None }
@@ -237,15 +235,15 @@ fn drive(login_id: String, r: Running, at: String, mut secrets: String[]): Endin
         }
       }
       Nothing => { if same_question { return broken("failed", "agy asked something only a terminal can answer: run `${shell_word(at)} login` on ${host()}.") } }
-      Press { keys } => { if presses < PRESSES { presses += 1; type_line(r, keys) } }
+      Press { keys } => { if presses < PRESSES { presses += 1; type_line(talk, mut screen, keys) } }
       Turned { why } => { return broken("rejected", told_plainly(why, secrets)) }
       NoUse { why } => { return broken("failed", told_plainly(why, secrets)) }
       RanOut => { return RAN_OUT }
     }
   }
 }
-fn out_of_time(login_id: String, r: Running, secrets: String[]): Ending = state_of(login_id) ?> {
-  Starting => broken("failed", last_line(screen_of(r, true)) ?> { Some(l) => "${ACCOUNT_NAME} showed no page to sign in on: ${told_plainly(l, secrets)}", None => "${ACCOUNT_NAME} showed no page to sign in on for ${PAGE_WITHIN / 1000} seconds." })
+fn out_of_time(login_id: String, screen: Screen, secrets: String[]): Ending = state_of(login_id) ?> {
+  Starting => broken("failed", last_line(read_screen(screen, true)) ?> { Some(l) => "${ACCOUNT_NAME} showed no page to sign in on: ${told_plainly(l, secrets)}", None => "${ACCOUNT_NAME} showed no page to sign in on for ${PAGE_WITHIN / 1000} seconds." })
   Checking => broken("failed", "${ACCOUNT_NAME} took too long to check it: get a new link.")
   _ => RAN_OUT
 }
@@ -318,21 +316,21 @@ test "what can not be a code" {
 }
 test "signing in, from the page to the code" {
   SignIns.set("s", { sign_in: { login_id: "s", harness: PROVIDER, account: ONLY, new: false, shape: PasteCode, state: Starting, version: 1, expires_at_ms: 0 }, client_ref: None, talk: "h", given: 0, taken: 0, listed: true })
-  Talks.set("h", Talk { ..NEW_TALK, heard_at: uptime(), screen: Some("".bytes()) })
-  with shell::program::write = (program_id: String, access_key: String, data: String) => { written: 1 }
+  with programs::write = (name) => { taken: true }
   let secrets: String[] = []
   const t = spawn type_and_end()
-  const end = drive("s", { id: "h" }, "/opt/agy", mut secrets)
+  let screen = empty_screen()
+  const end = drive("s", "h", "/opt/agy", mut screen, mut secrets)
   t.join()
   expect end == SaysDone && state_of("s") == Checking && secrets == [PAGE_OF_GOOGLE, "4/abc"]
-  expect screen_of({ id: "h" }, true).answer == "4/abc\nSigned in.\n"
+  expect read_screen(screen, true).answer == "4/abc\nSigned in.\n"
   expect sign_in_summaries().len() == 1
 }
 fn type_and_end() {
-  program_output("h", "p", 0, Some("stdout"), Some(ASKED.bytes().base64()), None, None)
+  ring("h", Wrote { data: ASKED.bytes() })
   while state_of("s") != Waiting { sleep(20) }
   ring("h", Typed { value: "4/abc" })
   while state_of("s") != Checking { sleep(20) }
-  program_output("h", "p", 1, Some("stdout"), Some("4/abc\r\nSigned in.\r\n".bytes().base64()), None, None)
-  program_output("h", "p", 2, None, None, Some(Some(0)), Some(None))
+  ring("h", Wrote { data: "4/abc\r\nSigned in.\r\n".bytes() })
+  ring("h", Over { exit: "0" })
 }

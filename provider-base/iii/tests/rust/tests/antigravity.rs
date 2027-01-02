@@ -311,6 +311,7 @@ impl Both {
         let ours = [
             // It has the functions of `shell`, which run `agy`.
             program("III_IDE_BIN"),
+            built("programs"),
             built("http-client"),
             built("provider-base"),
             built("provider-antigravity"),

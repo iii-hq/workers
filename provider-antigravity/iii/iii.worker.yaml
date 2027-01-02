@@ -11,6 +11,6 @@ scripts:
   start: ./build/provider-antigravity
 dependencies:
   # Runs agy.
-  shell: "latest"
+  programs: "latest"
   provider-base: "latest"
   llm-router: "latest"

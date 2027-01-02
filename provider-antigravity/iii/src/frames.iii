@@ -6,7 +6,7 @@ enum Span { FiveHour "five_hour", Week "week" }
 type ErrorDetails = { usage_limit: Bool, window: Span?, resets_at_ms: Int? }
 type Usage = { input: Int?, output: Int?, cache_read: Int?, reasoning: Int? }
 /// An answer as far as it has come.
-type Said = {
+type Spoken = {
   role: String,
   content: Part[],
   stop_reason: Stop,
@@ -26,21 +26,21 @@ enum Part by "type" {
 }
 /// One thing that is told. Where a part starts or ends comes all there is so far, and in between only what is new.
 enum Frame by "type" {
-  Start "start" { partial: Said }
-  TextStart "text_start" { partial: Said }
+  Start "start" { partial: Spoken }
+  TextStart "text_start" { partial: Spoken }
   TextDelta "text_delta" { delta: String }
-  TextEnd "text_end" { partial: Said }
-  ThinkingStart "thinking_start" { partial: Said }
+  TextEnd "text_end" { partial: Spoken }
+  ThinkingStart "thinking_start" { partial: Spoken }
   ThinkingDelta "thinking_delta" { delta: String }
-  ThinkingEnd "thinking_end" { partial: Said }
-  CallStart "functioncall_start" { partial: Said }
+  ThinkingEnd "thinking_end" { partial: Spoken }
+  CallStart "functioncall_start" { partial: Spoken }
   CallDelta "functioncall_delta" { delta: String, id: String }
-  CallEnd "functioncall_end" { partial: Said }
+  CallEnd "functioncall_end" { partial: Spoken }
   Uses "usage" { usage: Usage }
   Ping "ping"
   Stopped "stop" { stop_reason: Stop, error_message: String? }
-  Done "done" { message: Said }
-  Broke "error" { error: Said }
+  Done "done" { message: Spoken }
+  Broke "error" { error: Spoken }
 }
 
 enum Writes { Nothing_, Text, Thinking }
@@ -52,7 +52,7 @@ fn tell(mut w: Telling, f: Frame) {
   if w.gone { return }
   w.out ?> { Some(out) => { if !out.send(f) { w.gone = true } }, None => { w.told.push(f) } }
 }
-fn said(w: Telling, stop: Stop): Said = { role: "assistant", content: w.content, stop_reason: stop, warnings: if w.warnings.is_empty() { None } else { Some(w.warnings) }, model: w.model, provider: PROVIDER, timestamp: now() }
+fn said(w: Telling, stop: Stop): Spoken = { role: "assistant", content: w.content, stop_reason: stop, warnings: if w.warnings.is_empty() { None } else { Some(w.warnings) }, model: w.model, provider: PROVIDER, timestamp: now() }
 
 fn start_telling(mut w: Telling) {
   if w.started { return }
@@ -99,14 +99,14 @@ fn finish_telling(mut w: Telling, stop: Stop, usage: Usage?) {
   const counted = usage.filter(u => u != Usage {})
   counted ?> { Some(u) => tell(mut w, Uses { usage: u }), None => {} }
   tell(mut w, Stopped { stop_reason: stop })
-  tell(mut w, Done { message: Said { ..said(w, stop), usage: counted } })
+  tell(mut w, Done { message: Spoken { ..said(w, stop), usage: counted } })
   w.over = true
 }
 /// Before anything was told the router tries again, and after that it is the end.
 fn tell_failure(mut w: Telling, message: String, kind: ErrorKind, details: ErrorDetails? = None) {
   if w.over { return }
   end_part(mut w)
-  tell(mut w, Broke { error: Said { ..said(w, Failed), error_message: Some(message), error_kind: Some(kind), error_details: details } })
+  tell(mut w, Broke { error: Spoken { ..said(w, Failed), error_message: Some(message), error_kind: Some(kind), error_details: details } })
   w.over = true
 }
 

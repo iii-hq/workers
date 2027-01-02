@@ -35,6 +35,8 @@ enum ProgramError {
   NotFound "PROGRAM_NOT_FOUND" { why: String } says "${why}",
   NoFolder "PROGRAM_NO_FOLDER" { why: String } says "${why}",
   NotStarted "PROGRAM_NOT_STARTED" { why: String } says "${why}",
+  /// The shell worker, which runs it, is not there.
+  NoShell "PROGRAM_NO_SHELL" { why: String } says "${why}",
 }
 
 const OPEN_WITHIN = 30000
@@ -299,7 +301,7 @@ fn close_program(name: String) {
 }
 fn stop() { Programs.list().at_once(p => end_program(p)) }
 fn trouble(code: String, message: String): ProgramError = code ?> {
-  "function_not_found" | "FUNCTION_NOT_FOUND" => NotStarted { why: "the shell worker, which runs it, is not there" }
+  "function_not_found" | "FUNCTION_NOT_FOUND" => NoShell { why: "the shell worker, which runs it, is not there" }
   "S211" => NoFolder { why: message }
   "S216" if message.contains("No such file") => NotFound { why: message }
   _ => NotStarted { why: message }

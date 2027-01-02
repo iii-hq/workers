@@ -1,47 +1,91 @@
-// A command line in a terminal that nobody sees. `script` gives it one: the terminals of the shell worker can be observed, and this one
-// takes the code that signs somebody in.
+// A command line in a terminal that nobody sees: the terminals of the shell worker can be observed, and this one takes the code that
+// signs somebody in.
 
-/// What can happen to a program in a hidden terminal: it wrote or ended, somebody typed a value, or it is to stop.
-enum Ask { Wrote, Typed { value: String }, Stop { replaced: Bool } }
-fn ring(talk: String, what: Ask) {
-  const bell: Mailbox<Ask> = mailbox("hidden ${talk}")
+/// What can happen to a program in a hidden terminal.
+enum Ask {
+  /// It runs, or could not be started.
+  Begun { runs: Bool }
+  Wrote { data: Bytes }
+  Over { exit: String }
+  /// Somebody typed a value, or it is to stop.
+  Typed { value: String }
+  Stop
+}
+fn ring(id: String, what: Ask) {
+  const bell: Mailbox<Ask> = mailbox("hidden ${id}")
   bell.put(what)
 }
-fn heard(r: Running, within: Int): Ask? {
-  const bell: Mailbox<Ask> = mailbox("hidden ${r.id}")
+fn heard(id: String, within: Int): Ask? {
+  const bell: Mailbox<Ask> = mailbox("hidden ${id}")
   return bell.take(max(within, 1))
 }
-/// What opens a page here are stand-ins that open nothing, and they are found first. The terminal is far wider than any link. `script` of
-/// Linux takes a command as a text, and the one of a Mac takes its words.
-const IN_TERMINAL = "command -v script >/dev/null || exit 127; d=$(mktemp -d \"\${TMPDIR:-/tmp}/iii-sign-in-XXXXXX\") || exit 127; trap 'rm -rf \"$d\"' EXIT; trap 'exit 143' TERM HUP INT; for n in open xdg-open sensible-browser x-www-browser; do printf '#!/bin/sh\\nexit 0\\n' >\"$d/$n\"; chmod 700 \"$d/$n\"; done; export III_BIN=\"$1\" III_SHELL=\"$SHELL\" PATH=\"$d:$PATH:$(dirname \"$1\")\" BROWSER=\"$d/open\" TERM=xterm-256color SHELL=/bin/sh; c='stty rows 50 cols 2000; SHELL=$III_SHELL; b=$III_BIN; unset III_SHELL III_BIN; exec \"$b\" login --no-browser'; if script --version >/dev/null 2>&1; then script -qec \"$c\" /dev/null; else script -q /dev/null /bin/sh -c \"$c\"; fi"
+/// What opens a page here are stand-ins that open nothing, and they are found first.
+const WITHOUT_BROWSER = "d=$(mktemp -d \"\${TMPDIR:-/tmp}/iii-sign-in-XXXXXX\") || exit 127; trap 'rm -rf \"$d\"' EXIT; trap 'exit 143' TERM HUP INT; for n in open xdg-open sensible-browser x-www-browser; do printf '#!/bin/sh\\nexit 0\\n' >\"$d/$n\"; chmod 700 \"$d/$n\"; done; PATH=\"$d:$PATH:$(dirname \"$1\")\" BROWSER=\"$d/open\" \"$1\" login --no-browser"
 
-fn open_hidden(bin: String): Running throws ProgramError {
-  const found = find_program(bin)
-  const p = Program { bin: "/bin/sh", args: ["-c", IN_TERMINAL, "sh", found.file], env: agy_env(), folder: home_path() }
-  return open_program(in_shell(p), p, Some("".bytes()))
+/// Runs it to its end, and tells what comes of it. The terminal is far wider than any link.
+fn run_hidden(id: String, bin: String) {
+  const env_ = passed(agy_env()).merge({ TERM: "xterm-256color" })
+  const said = programs::open({ name: id, program: "/bin/sh", args: ["-c", WITHOUT_BROWSER, "sh", bin], env: env_, keep_env: agy_env().keys(), cwd: home_path(), terminal: { cols: 2000, rows: 50 } }) ?> {
+    Ok(said) => said
+    Err(_) => { ring(id, Begun { runs: false }); return }
+  }
+  while true {
+    said.next(within: 60000) ?> {
+      Ok(Some(Opened)) => ring(id, Begun { runs: true })
+      Ok(Some(Piece { data })) => ring(id, Wrote { data })
+      Ok(Some(Ended { code, signal })) => { ring(id, Over { exit: exit_of(code, signal) }); return }
+      Ok(Some(_)) | Err(NothingYet) => {}
+      Ok(None) | Err(_) => { ring(id, Over { exit: "null" }); return }
+    }
+  }
 }
-/// Types a line. What comes after it answers it.
-fn type_line(r: Running, line: String) {
-  const t = Talks.get(r.id).filter(t => t.ended == None) ?> { Some(t) => t, None => { return } }
-  Talks.set(r.id, Talk { ..t, typed: t.screen.map(s => s.len()).or(0) })
-  // One that is gone is seen where its output is read.
-  call("shell::program::write", { program_id: t.program_id, access_key: t.access_key, data: "${line}\r".bytes().base64() }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => {}, Err(e) => log.warn("agy took no input", { code: e.code }) }
+/// Starts it and answers its name, or None when it does not run.
+fn open_hidden(bin: String): String? {
+  const id = uuid()
+  run_hidden(id, bin) with { wait: false }
+  return if heard(id, 60000) == Some(Begun { runs: true }) { Some(id) } else { None }
 }
-fn has_ended(r: Running): Bool = Talks.get(r.id).map(t => t.ended != None).or(true)
-fn screen_of(r: Running, whole: Bool): Printed {
-  const t = Talks.get(r.id).or(NEW_TALK)
+/// Types a line. One that is gone is seen where its output is read.
+fn type_line(id: String, mut s: Screen, line: String) {
+  s.typed = s.all.len()
+  programs::write({ name: id, text: "${line}\r" }) ?> { Ok(_) => {}, Err(e) => log.warn("agy took no input", { code: e.code }) }
+}
+
+/// All that it wrote. `typed`: where the last value went in, and what comes after it answers it.
+type Screen = { all: Bytes, typed: Int, exit: String? }
+fn empty_screen(): Screen = { all: "".bytes(), typed: 0, exit: None }
+/// How much of a screen is kept: its beginning, where the page is, and its end, where the outcome is.
+const SCREEN_KEPT = 262144
+const SCREEN_HEAD = 65536
+fn show_more(mut s: Screen, data: Bytes) {
+  const all = s.all.concat(data)
+  const over = all.len() - SCREEN_KEPT
+  if over <= 0 { s.all = all; return }
+  let head = SCREEN_HEAD
+  while head > 0 && all.at(head - 1) != 10 { head -= 1 }
+  s.all = all.slice(0, head).concat(all.slice(head + over, all.len()))
+  if s.typed > head { s.typed = max(s.typed - over, head) }
+}
+fn read_screen(s: Screen, whole: Bool): Printed {
   // A character that is not there whole yet is at the end only.
-  const all = t.screen.or("".bytes())
-  let n = all.len()
-  while n > 0 && all.len() - n < 4 && all.slice(0, n).text() == None { n -= 1 }
-  return printed(all.slice(0, n).text().or(""), min(t.typed, n), t.ended, whole || t.ended != None)
+  let n = s.all.len()
+  while n > 0 && s.all.len() - n < 4 && s.all.slice(0, n).text() == None { n -= 1 }
+  return printed(s.all.slice(0, n).text().or(""), min(s.typed, n), s.exit, whole || s.exit != None)
 }
-/// Ends it with all that it started, and gives all that it said.
-fn close_hidden(r: Running): Printed {
-  const t = Talks.get(r.id).or(NEW_TALK)
-  call("shell::program::stop", { program_id: t.program_id, access_key: t.access_key }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => {}, Err(e) => { if t.ended == None { log.warn("the sign-in of agy could not be stopped", { code: e.code }) } } }
-  end_of(r, 2000) ?> { Ok(_) => {}, Err(_) => {} }
-  const p = screen_of(r, true)
-  forget_talk(r.id)
-  return p
+/// Ends it with all that it started, and takes its last words.
+fn close_hidden(id: String, mut s: Screen) {
+  end_program(id)
+  const until = uptime() + 2000
+  while s.exit == None && uptime() < until {
+    heard(id, until - uptime()) ?> { Some(Wrote { data }) => show_more(mut s, data), Some(Over { exit }) => { s.exit = Some(exit) }, _ => {} }
+  }
+}
+
+test "a long screen keeps its beginning and its end" {
+  let s = empty_screen()
+  show_more(mut s, "page\n".bytes())
+  for _ in 0..3 { show_more(mut s, "x".repeat(100000).bytes()) }
+  s.typed = s.all.len()
+  show_more(mut s, "end".bytes())
+  expect s.all.len() == SCREEN_KEPT && read_screen(s, true).text.starts_with("page\nx") && read_screen(s, true).answer == "end"
 }

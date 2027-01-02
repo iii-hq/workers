@@ -174,21 +174,24 @@ enum NoReply {
   AgyDied { message: String } says "${message}"
 }
 const NOT_SETTLED = "agy did not settle after session/cancel"
-fn request(mut s: Session, p: Running, run: Run, method: String, params: Json): Json throws NoReply | ProgramError {
+fn request(mut s: Session, said: Stream<Said>, mut p: Talk, run: Run, method: String, params: Json): Json throws NoReply {
   s.requests += 1
   const id = s.requests
   s.to_write.push({ jsonrpc: "2.0", id, method, params })
   while true {
     // One that is gone does not read any more, and its end is seen below.
-    for m in s.to_write { write_line(p, m.text()) ?> { Ok(_) => {}, Err(_) => {} } }
+    for m in s.to_write { write_line(p.id, m.text()) }
     s.to_write = []
     const wait = wait_for(mut s, run)
     if wait == 0 { continue }
-    const heard = next_line(p, wait)
-    heard ?> {
+    const came = next_line(said, mut p, wait)
+    came ?> {
       Came { line } => on_line(mut s, line, id) ?> { Some(Result { value }) => { return value }, Some(Denied { message }) => throw AgyRefused { message }, None => {} }
       Silence => {}
-      Closed => throw AgyDied { message: how_it_ended(mut s, p, run) }
+      Closed => {
+        const last = p.errors.trim()
+        throw AgyDied { message: "agent exited with ${p.ended.or("")}${if last == "" { "" } else { ": ${last}" }}" }
+      }
     }
   }
 }
@@ -200,29 +203,20 @@ fn wait_for(mut s: Session, run: Run): Int throws NoReply {
   if s.quiet_at.map(by => by <= at).or(false) { cancel(mut s); return 0 }
   return min(LOOK, min(s.quiet_at.or(at + LOOK), s.settles_by.or(at + LOOK)) - at)
 }
-/// agy may close its output and live on, so the time after a cancel counts here too.
-fn how_it_ended(mut s: Session, p: Running, run: Run): String throws NoReply | ProgramError {
-  while true {
-    const wait = wait_for(mut s, run)
-    const how = end_of(p, max(wait, 1))
-    const last = errors_of(p).trim()
-    if how != None { return "agent exited with ${how.or("")}${if last == "" { "" } else { ": ${last}" }}" }
-  }
-}
 type Question = { folder: File, model: String?, instructions: String, prompt: Asked[], servers: Json[] }
 /// The whole conversation with agy, up to its answer to the question.
-fn converse(mut s: Session, p: Running, run: Run, q: Question): Json throws NoReply | ProgramError {
-  request(mut s, p, run, "initialize", {
+fn converse(mut s: Session, said: Stream<Said>, mut p: Talk, run: Run, q: Question): Json throws NoReply {
+  request(mut s, said, mut p, run, "initialize", {
     protocolVersion: 1,
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     clientInfo: { name: "iii-provider-antigravity", version: "0.1.0" },
   })
   const cwd = q.folder.path
-  const begun = request(mut s, p, run, "session/new", if q.instructions.trim() == "" { { cwd, mcpServers: q.servers } } else { { cwd, mcpServers: q.servers, _meta: { antigravity: { systemPrompt: { append: q.instructions } } } } })
+  const begun = request(mut s, said, mut p, run, "session/new", if q.instructions.trim() == "" { { cwd, mcpServers: q.servers } } else { { cwd, mcpServers: q.servers, _meta: { antigravity: { systemPrompt: { append: q.instructions } } } } })
   s.id = begun.get("sessionId").then(i => i.string()).or("")
   if s.id == "" { throw AgyRefused { message: "session/new returned no sessionId" } }
-  q.model ?> { Some(modelId) => { request(mut s, p, run, "session/set_model", { sessionId: s.id, modelId }) }, None => {} }
-  return request(mut s, p, run, "session/prompt", { sessionId: s.id, prompt: q.prompt })
+  q.model ?> { Some(modelId) => { request(mut s, said, mut p, run, "session/set_model", { sessionId: s.id, modelId }) }, None => {} }
+  return request(mut s, said, mut p, run, "session/prompt", { sessionId: s.id, prompt: q.prompt })
 }
 
 // ── how it ended
