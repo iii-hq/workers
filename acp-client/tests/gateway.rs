@@ -530,3 +530,34 @@ async fn a_long_wait_ends_the_turn_with_the_gateways_words_and_time() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     s.manager.shutdown().await;
 }
+
+// Explicit Permission requests settings take precedence even in a Full chat.
+#[tokio::test]
+async fn a_full_only_profile_needs_permission_requests_to_follow_the_chat() {
+    let (dir, mut entry) = as_program("cline");
+    entry["name"] = json!("Cline");
+    entry["args"] = json!(["--acp"]);
+    let script = json!({"answers":{
+        "initialize":{"result":{"protocolVersion":1,"agentCapabilities":{}}},
+        "session/new":{"result":{"sessionId":"one"}}
+    }});
+    let top = json!({"gateway":gateway(),"auto_allow":true,"protocol_v2":false});
+    let mut options = support::options(fast_run(), None);
+    let profiles = dir.path().join("profiles");
+    options.gateway_profiles = Some(profiles.clone());
+    let s = support::boot_with_options(script, entry, top, options).await;
+    s.host
+        .answer(GATE, json!({"settings":{"mode":"full"},"source":"stored"}));
+    s.turn("chat", "first", json!({"model":ASTRA}))
+        .await
+        .unwrap();
+    let done = s.completed("chat", "first").await;
+    assert_eq!(done["status"], "failed");
+    assert_eq!(
+        done["reason"],
+        "Cline uses a gateway model only in a chat on Full, and only while “Permission requests” of ACP agents follows the chat."
+    );
+    assert!(!profiles.exists());
+    assert!(s.log().is_empty());
+    s.manager.shutdown().await;
+}

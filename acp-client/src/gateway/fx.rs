@@ -36,6 +36,7 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     mode_env: None,
     access: super::profile::Access::Manual,
     per_chat: false,
+    gemini: false,
 };
 
 fn launch(env: &mut Env, path: String, model: &Model, _: &str) {

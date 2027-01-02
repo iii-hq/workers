@@ -25,6 +25,7 @@ use crate::cache::AgentCache;
 mod cline;
 mod files;
 pub(crate) mod fx;
+mod gemini;
 mod goose;
 mod kilo;
 mod kimi;

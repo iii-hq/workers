@@ -39,7 +39,12 @@ const ASKS: [&str; 4] = [
 ];
 
 /// Where an agent puts its word, and the gateway looks for the key.
-static SIGNED: [HeaderName; 2] = [header::AUTHORIZATION, HeaderName::from_static("x-api-key")];
+const GOOGLE: HeaderName = HeaderName::from_static("x-goog-api-key");
+static SIGNED: [HeaderName; 3] = [
+    header::AUTHORIZATION,
+    HeaderName::from_static("x-api-key"),
+    GOOGLE,
+];
 
 /// What belongs to one connection, or to whoever keeps cookies.
 static STAYS: [HeaderName; 13] = [
@@ -68,10 +73,36 @@ struct Way {
 /// reaches the gateway, including while the process is stopping.
 type Limit = watch::Sender<Option<String>>;
 
+#[derive(Clone)]
+struct Route {
+    limit: Limit,
+    gemini: Option<Arc<str>>,
+}
+
+impl Route {
+    fn accepts(&self, signed: &HeaderName, path: &str) -> bool {
+        let Some(model) = &self.gemini else {
+            return *signed != GOOGLE && ASKS.contains(&path);
+        };
+        let Some((name, action)) = path
+            .strip_prefix("/v1beta/models/")
+            .and_then(|p| p.rsplit_once(':'))
+        else {
+            return false;
+        };
+        *signed == GOOGLE
+            && name == model.as_ref()
+            && matches!(
+                action,
+                "generateContent" | "streamGenerateContent" | "countTokens"
+            )
+    }
+}
+
 struct State {
     way: RwLock<Option<Arc<Way>>>,
     /// Of each word only its hash.
-    words: Mutex<HashMap<[u8; 32], Limit>>,
+    words: Mutex<HashMap<[u8; 32], Route>>,
     client: reqwest::Client,
 }
 
@@ -145,13 +176,23 @@ impl Relay {
     }
 
     pub(crate) fn pass(&self) -> Result<Pass, String> {
+        self.issue(None)
+    }
+
+    pub(super) fn issue(&self, gemini: Option<Arc<str>>) -> Result<Pass, String> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| "No word could be made.".to_string())?;
         let word: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let word = format!("iii-{word}");
         let mut words = self.state.words.lock().unwrap_or_else(|e| e.into_inner());
         let (notify, limit) = watch::channel(None);
-        words.insert(hash(word.as_bytes()), notify);
+        words.insert(
+            hash(word.as_bytes()),
+            Route {
+                limit: notify,
+                gemini,
+            },
+        );
         Ok(Pass {
             word,
             limit,
@@ -199,7 +240,7 @@ fn refuse(status: StatusCode, why: &str) -> Response<Body> {
 
 impl State {
     /// The header with a word of ours.
-    fn signed(&self, headers: &HeaderMap) -> Option<(HeaderName, Limit)> {
+    fn signed(&self, headers: &HeaderMap) -> Option<(HeaderName, Route)> {
         let words = self.words.lock().unwrap_or_else(|e| e.into_inner());
         SIGNED.iter().find_map(|name| {
             let value = headers.get(name)?.as_bytes();
@@ -227,7 +268,7 @@ async fn read_out(mut body: Incoming) {
 
 async fn answer(state: &State, asked: Request<Incoming>) -> Response<Body> {
     let (asked, body) = asked.into_parts();
-    let Some((signed, limit)) = state.signed(&asked.headers) else {
+    let Some((signed, route)) = state.signed(&asked.headers) else {
         return refuse(
             StatusCode::UNAUTHORIZED,
             "Only an agent the worker started may ask here.",
@@ -238,9 +279,10 @@ async fn answer(state: &State, asked: Request<Incoming>) -> Response<Body> {
         "/chat/completions" => "/v1/chat/completions",
         path => path,
     };
-    if asked.method != Method::POST || !ASKS.contains(&path) {
+    if asked.method != Method::POST || !route.accepts(&signed, path) {
         return refuse(StatusCode::NOT_FOUND, "Only a model can be asked here.");
     }
+    let limit = route.limit;
     let limited = limit.borrow().clone();
     if let Some(reason) = limited {
         read_out(body).await;

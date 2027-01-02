@@ -57,12 +57,14 @@ pub(crate) struct Kind {
     pub(crate) access: Access,
     /// Start a new process with this chat's settings on a model change.
     pub(super) per_chat: bool,
+    pub(super) gemini: bool,
 }
 
 const PROFILES: &[&Kind] = &[
     &super::qwen::PROFILE,
     &super::kimi::PROFILE,
     &super::vibe::PROFILE,
+    &super::gemini::PROFILE,
     &cline::PROFILE,
     &fx::PROFILE,
     &goose::PROFILE,
@@ -87,6 +89,7 @@ impl Kind {
             mode_env: None,
             access: Access::Full,
             per_chat: true,
+            gemini: false,
         }
     }
 
@@ -193,7 +196,11 @@ impl Offer {
         let Some(model) = models.iter().find(|m| pick.includes(m)) else {
             return Ok(None);
         };
-        let pass = self.relay.pass()?;
+        let pass = if kind.gemini {
+            self.relay.issue(Some(Arc::from(model.id.as_str())))?
+        } else {
+            self.relay.pass()?
+        };
         env.insert(WORD.into(), pass.word.clone());
         (kind.launch)(env, path, model, self.relay.url());
         let mut handed = super::handed(pass, None, &[]);

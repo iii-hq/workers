@@ -41,7 +41,7 @@ fn models(query: &str) -> Value {
     let rows: Vec<_> = models.iter().map(|(id, owner)| {
         let picture = *id=="pictures/one";
         let reads = if picture {json!(["text","image"])} else {json!(["text"])};
-        let window = if picture {96000} else {128000};
+        let window = if std::env::var("REAL_AGENT").as_deref()==Ok("gemini"){1_048_576}else if picture {96000} else {128000};
         if query.starts_with("client_version=") {
             json!({"slug":id,"context_window":window,"max_tokens":8192,"visibility":"list","input_modalities":reads,"default_reasoning_level":"low"})
         } else if query == "limit=1000" {
@@ -68,7 +68,10 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
     }
     let mut state = state.lock().unwrap();
     let key = std::env::var("TOLD_GATEWAY_KEY").unwrap();
-    if head.method == Method::POST
+    if path.starts_with("/v1beta/models/") {
+        assert_eq!(head.headers["x-goog-api-key"].to_str().unwrap(), key);
+        assert!(!head.headers.contains_key("authorization"));
+    } else if head.method == Method::POST
         && path.starts_with("/v1/messages")
         && (matches!(std::env::var("REAL_AGENT").as_deref(), Ok("kilo" | "goose"))
             || head.headers.contains_key("x-api-key"))
@@ -104,7 +107,11 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
             .body(Body::from(error.to_string()))
             .unwrap());
     }
-    let (mime, answer) = streams::answer(path, &request);
+    let (mime, answer) = if path.starts_with("/v1beta/models/") {
+        streams::gemini(path, &request)
+    } else {
+        streams::answer(path, &request)
+    };
     Ok(response
         .header("content-type", mime)
         .body(Body::from(answer))

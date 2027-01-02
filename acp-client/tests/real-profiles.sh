@@ -8,6 +8,7 @@ case "$2" in
   qwen) package=@qwen-code/qwen-code version=0.31.1 ;;
   kimi) package=@moonshot-ai/kimi-code version=2.11.0 ;;
   vibe) version=3.2.8 ;;
+  gemini) package=@google/gemini-cli version=0.74.1 ;;
   cline) package=cline version=3.0.77 ;;
   *) exit 2 ;;
 esac

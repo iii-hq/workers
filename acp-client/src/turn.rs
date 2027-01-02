@@ -470,9 +470,10 @@ impl Turn {
             return Err(Failure::Other(why));
         }
         if self.needs_full().await {
-            return Err(Failure::Other(
-                "This agent needs Full to use a gateway model.".into(),
-            ));
+            return Err(Failure::Other(format!(
+                "{} uses a gateway model only in a chat on Full, and only while “Permission requests” of ACP agents follows the chat.",
+                self.entry.name
+            )));
         }
         let cwd = self.folder()?;
         self.placed = self.place().await?;

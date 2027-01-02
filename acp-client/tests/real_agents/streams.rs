@@ -180,6 +180,47 @@ fn messages(stream: bool) -> String {
     ])
 }
 
+pub(super) fn gemini(path: &str, body: &Value) -> (&'static str, String) {
+    let (model, action) = path
+        .strip_prefix("/v1beta/models/")
+        .unwrap()
+        .rsplit_once(':')
+        .unwrap();
+    if action == "countTokens" {
+        return ("application/json", json!({"totalTokens":10}).to_string());
+    }
+    let last = body["contents"]
+        .as_array()
+        .and_then(|messages| messages.last());
+    let call = last.is_some_and(|m| {
+        m["role"] == "user"
+            && m["parts"].to_string().contains("run the marker")
+            && !m.to_string().contains("functionResponse")
+    });
+    let part = if call && has_tools(body) {
+        let name = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["functionDeclarations"].as_array())
+            .flatten()
+            .filter_map(|d| d["name"].as_str())
+            .find(|n| matches!(*n, "run_shell_command" | "shell" | "bash"))
+            .expect("a shell tool");
+        json!({"functionCall":{"name":name,"args":{"command":MAKE,"description":"Write a marker"}}})
+    } else {
+        json!({"text":"Chat answered."})
+    };
+    let data = json!({"candidates":[{"content":{"role":"model","parts":[part]},"finishReason":"STOP","index":0}],
+        "usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14},
+        "modelVersion":model,"responseId":"local-chat"});
+    match action {
+        "streamGenerateContent" => ("text/event-stream", format!("data: {data}\n\n")),
+        "generateContent" => ("application/json", data.to_string()),
+        _ => panic!("unexpected Gemini method {action}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,6 +24,7 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     mode_env: Some("GOOSE_MODE"),
     access: super::profile::Access::Any,
     per_chat: false,
+    gemini: false,
 };
 
 fn provider(speaks: Speaks) -> &'static str {

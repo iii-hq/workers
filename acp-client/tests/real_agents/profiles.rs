@@ -9,6 +9,7 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
         "qwen" => json!({"command":"qwen","args":["--acp","--experimental-skills"]}),
         "kimi" => json!({"command":"kimi","args":["acp"]}),
         "vibe" => json!({"command":"vibe-acp","args":[]}),
+        "gemini" => json!({"command":"gemini","args":["--acp"]}),
         "cline" => json!({"command":"cline","args":["--acp"]}),
         _ => return None,
     })
@@ -63,12 +64,19 @@ async fn gateway_profile() {
             .find(|r| r["id"] == format!("iii-gateway/{id}"))
             .unwrap_or_else(|| panic!("{agent} left out {id}: {listed}"))
     };
+    let gemini = agent == "gemini";
     let vision = agent != "cline";
-    assert_eq!(row("chat")["supports_thinking"], vision);
+    assert_eq!(row("chat")["supports_thinking"], vision && !gemini);
     assert_eq!(row("pictures/one")["supports_vision"], vision);
     assert_eq!(row("chat")["supports_vision"], false);
-    assert_eq!(row("chat")["context_window"], 128000);
-    assert_eq!(row("pictures/one")["context_window"], 96000);
+    assert_eq!(
+        row("chat")["context_window"],
+        if gemini { 1_048_576 } else { 128000 }
+    );
+    assert_eq!(
+        row("pictures/one")["context_window"],
+        if gemini { 1_048_576 } else { 96000 }
+    );
     for mode in ["manual", "auto"] {
         real.on(mode);
         let done = message(&real, mode, "blocked", "chat", false, false).await;
@@ -109,7 +117,12 @@ async fn gateway_profile() {
         let body = posts
             .iter()
             .find_map(|(at, b)| {
-                (at == path && streams::has_tools(b) && b["model"] == id).then_some(b)
+                let requested = if gemini {
+                    at.as_str() == format!("/v1beta/models/{id}:streamGenerateContent")
+                } else {
+                    at == path && b["model"] == id
+                };
+                (requested && streams::has_tools(b)).then_some(b)
             })
             .unwrap_or_else(|| panic!("{agent} did not ask {id} at {path} on {turn}"));
         if picture {
@@ -132,13 +145,23 @@ async fn gateway_profile() {
         }
         if turn == "idle" {
             assert!(
-                has_previous_answer(body),
+                if gemini {
+                    let messages = body["contents"].as_array().unwrap();
+                    messages.iter().any(|m| {
+                        m["role"] == "model" && m["parts"].to_string().contains("Chat answered.")
+                    }) && messages.last().unwrap().to_string().contains("idle")
+                } else {
+                    has_previous_answer(body)
+                },
                 "{agent} lost the answer on restart"
             );
         }
         if turn == "marker" {
             assert!(made(s.folder.path()));
             assert!(posts.iter().any(|(_, b)| {
+                if gemini {
+                    return b["contents"].to_string().contains("functionResponse");
+                }
                 b["messages"]
                     .as_array()
                     .is_some_and(|messages| messages.iter().any(|m| m["role"] == "tool"))

@@ -276,3 +276,55 @@ async fn a_long_wait_belongs_to_one_word_and_retries_stop_here() {
     assert!(other.limit.borrow().is_none());
     served.await.unwrap();
 }
+
+#[tokio::test]
+async fn gemini_uses_the_selected_model_and_its_own_header() {
+    for action in ["generateContent", "streamGenerateContent", "countTokens"] {
+        let (gateway, listener) = gateway().await;
+        let relay = relay(&gateway).await;
+        let pass = relay.issue(Some(Arc::from("pictures/one"))).unwrap();
+        let path = format!("/v1beta/models/pictures/one:{action}");
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let bytes = read_to(&mut socket, "{}").await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            bytes
+        });
+        let answer = ask(&relay, &path)
+            .header("x-goog-api-key", &pass.word)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        let request = served.await.unwrap();
+        assert!(request.starts_with(&format!("POST {path} ")));
+        assert!(request.contains("x-goog-api-key: the-real-key\r\n"));
+        assert!(!request.contains(&pass.word));
+    }
+}
+
+#[test]
+fn gemini_routes_are_separate_from_other_providers() {
+    let route = Route {
+        limit: watch::channel(None).0,
+        gemini: Some(Arc::from("chat")),
+    };
+    for other in [
+        "/v1internal:generateContent",
+        "/v1beta/models/other:generateContent",
+        "/v1beta/models/chat:embedContent",
+        "/v1/responses",
+    ] {
+        assert!(!route.accepts(&GOOGLE, other));
+    }
+    let path = "/v1beta/models/chat:countTokens";
+    assert!(!route.accepts(&header::AUTHORIZATION, path));
+    let ordinary = Route {
+        gemini: None,
+        ..route
+    };
+    assert!(!ordinary.accepts(&GOOGLE, path));
+}
