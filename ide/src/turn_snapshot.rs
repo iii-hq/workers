@@ -31,6 +31,8 @@ use crate::config::DEFAULT_SNAPSHOT_MAX_FILE_BYTES;
 use crate::quiet_git;
 use crate::worktree::free_bytes;
 
+mod seed;
+
 /// Untracked paths a snapshot never takes, on top of the root's own
 /// ignore rules: dependency trees, build output, and the engine's own
 /// runtime state. A file tracked despite a rule here is seeded into the
@@ -284,17 +286,7 @@ impl SnapshotRepo {
                 format!("HEAD:{prefix}")
             };
             if let Ok(tree) = self.plain(&["rev-parse", &spec]).await {
-                let _ = self.git(Some(&index), &["read-tree", tree.trim()]).await;
-                // A seeded entry carries no stat data, so the size check's
-                // `ls-files -m` would hash every tracked file and `add -A`
-                // hash them again. One refresh records the stats instead
-                // (exit 1 just says some files differ).
-                let _ = self
-                    .command(Some(&index))
-                    .args(["update-index", "-q", "--refresh"])
-                    .stdin(Stdio::null())
-                    .output()
-                    .await;
+                self.seed(&index, tree.trim(), prefix.is_empty()).await;
             }
         }
         // Files over the cap stay out of the tree, and out of the index too:

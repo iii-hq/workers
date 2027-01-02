@@ -280,6 +280,10 @@
   begins above it (`shell::fs::grep`, `coder::search`), and a folder that holds
   one is not moved. A command still runs as you, and reads what you can.
 
+- **A new chat starts sooner in a large Git checkout.** The snapshot before its first
+  step starts from what Git already knows about the files, and reads only those that
+  changed. Where that can't be relied on, such as a folder inside the checkout or a
+  sparse index, it reads them all as before.
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for

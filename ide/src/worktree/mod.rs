@@ -47,6 +47,8 @@ pub use disk::{DiskUse, free_bytes};
 #[allow(unused_imports)]
 pub use fast_checkout::{CheckoutCache, Filled};
 #[allow(unused_imports)]
+pub(crate) use index_stat::Index;
+#[allow(unused_imports)]
 pub use overview::{LIST_FN_ID, ListRequest, ListResponse, MadeWorktree, list};
 #[allow(unused_imports)]
 pub use packages::{PACKAGES_FN_ID, PackagesRequest, PackagesResponse, packages};

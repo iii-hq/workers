@@ -50,8 +50,8 @@ const COMPLETED_FN_ID: &str = "shell::turns::on-turn-completed";
 const ADOPT_ROOT_FN_ID: &str = "shell::turns::adopt-root";
 const PRE_TURN_FN_ID: &str = "shell::turns::on-pre-turn";
 const POST_TURN_FN_ID: &str = "shell::turns::on-post-turn";
-/// A cold snapshot hashes every file under the root once; a large tree
-/// takes a while the first time. Fail-open either way.
+/// Without a usable checkout index, a first snapshot can still hash the
+/// whole tree. Let the turn start if that takes too long.
 const SNAPSHOT_TIMEOUT_MS: u64 = 60_000;
 // Every shell call is hooked, not only the file verbs: calls that name no
 // paths (`shell::exec`, pty writes) still tell the observer which
