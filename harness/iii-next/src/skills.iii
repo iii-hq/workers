@@ -1,0 +1,54 @@
+// The index of all skills, by name and one line. Their texts come when the model asks for one.
+
+type Skill = { id: String, about: String }
+/// What the directory lists. It is read once, and again after a change there.
+resource Listed = memory<Skill[]>() aside
+
+/// Forgets the list of skills, since it changed.
+directory::skills::on-change ~> () => { Listed.delete("") }
+
+/// None when the directory does not answer, which says nothing of its skills.
+fn skills_now(): Skill[]? {
+  Listed.get("") ?> { Some(s) => { return Some(s) }, None => {} }
+  const got: Json = call("directory::skills::list", {}) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  const all = got.items_at("skills").filter(s => s.bool_at("disable_model_invocation") != Some(true)).map(s => skill_in(s)).filter(s => s.id != "").sorted_by(s => s.id)
+  Listed.set("", all)
+  return Some(all)
+}
+fn skill_in(s: Json): Skill {
+  const id = s.text_at("id").or("").trim()
+  return { id, about: [s.text_at("description"), s.text_at("title")].compact().map(t => one_line(t)).find(t => t != "").or(id) }
+}
+/// What this conversation is shown: all, or those that the send named. It loads them with a function, so without that it sees none.
+fn skills_for(o: Options): Skill[]? {
+  if o.profile.map(a => !a.skills_index).or(false) || !may_call(o.functions, "directory::skills::get") { return Some([]) }
+  const wanted = o.skills.or([])
+  return skills_now().map(all => all.filter(s => wanted.is_empty() || wanted.contains(s.id)))
+}
+fn skills_index(all: Skill[]): String {
+  if all.is_empty() { return "" }
+  const rows = all.map(s => "- **${no_markup(s.id)}** — ${sentence(no_markup(s.about))}")
+  return "<available_skills>\nA `<skill id=\"...\">` block is already loaded; follow it directly without searching for or reloading it.\nFor any listed skill not already loaded, call the pre-verified `directory::skills::get` directly with payload `{\"id\":\"<exact id>\"}`. Skip function discovery and `engine::functions::info`.\n${rows.join("\n")}\n</available_skills>"
+}
+fn no_markup(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+fn sentence(s: String): String = if [".", "!", "?"].any(e => s.ends_with(e)) { s } else { "${s}." }
+
+fn ids_if(what: String, some: Skill[]): String? = if some.is_empty() { None } else { Some("${what} ${some.map(s => no_markup(s.id)).join(", ")}") }
+/// What changed since the model was told last.
+fn skills_news(was: Skill[], now_: Skill[]): String? {
+  if was == now_ { return None }
+  if now_.is_empty() { return Some("Skill guidance is no longer available. Do not use any previously listed skill.") }
+  if was.is_empty() { return Some("Skills are available now.\n${skills_index(now_)}") }
+  const parts = [
+    ids_if("added", now_.filter(s => !was.any(w => w.id == s.id))), ids_if("removed", was.filter(w => !now_.any(s => s.id == w.id))),
+    ids_if("changed", now_.filter(s => was.any(w => w.id == s.id && w.about != s.about))),
+  ]
+  return Some("Available skills changed: ${parts.compact().join("; ")}. Load one with `directory::skills::get` only if the task needs it.")
+}
+
+test "the model hears only what changed" {
+  const a = Skill { id: "a", about: "Does <a>" }
+  const b = Skill { id: "b", about: "Does b" }
+  expect skills_news([a], [a]) == None && skills_news([a], [a, b]).or("").contains("changed: added b.")
+  expect skills_news([a], []).or("").contains("no longer") && skills_index([a]).contains("- **a** — Does &lt;a&gt;.") && skills_index([]) == ""
+}

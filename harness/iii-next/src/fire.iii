@@ -19,14 +19,6 @@ export fn deliver as "observer::deliver"(all input: Json) metadata { internal: t
   }
 }
 fn owner_of(id: String): Owner? = Owners.get(id) ?> { Some(o) => Some(o), None => ask("state::get", { scope: WATCHED, key: id }).read<Owner>() }
-fn without(j: Json, key: String): Json = j ?> {
-  Object(all) => {
-    let left: Json = {}
-    for e in all.entries() { if e.key != key { left = left.and(e.key, e.value) } }
-    return left
-  }
-  _ => j
-}
 /// Puts a value into an object at a JSON pointer.
 fn put_at(j: Json, pointer: String, v: Json): Json = put_in(j, pointer.split("/").skip(1).map(p => p.replace("~1", "/").replace("~0", "~")), v)
 fn put_in(j: Json, path: String[], v: Json): Json throws Never = path.get(0) ?> { None => v, Some(key) => j.and(key, put_in(j.get(key).or({}), path.skip(1), v)) }

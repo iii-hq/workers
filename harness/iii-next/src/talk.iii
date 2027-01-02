@@ -27,7 +27,20 @@ type Arrival = { id: String, entry_id: String, session_id: String, message: Json
 type TurnFailure = { code: String, message: String, retryable: Bool = false }
 /// What the model is told in its system prompt. It stays as it is for the whole conversation, so that the provider's cache holds:
 /// what changes later is told in a notice, and `told` is what was said last.
-type Prompt = { text: String, context: String, told: String, language: String? }
+type Prompt = {
+  /// The same for every conversation of a profile.
+  text: String,
+  /// Contracts that are there from the start, for a conversation in a folder.
+  preloaded: String?,
+  context: String, told: String, language: String?,
+  /// What was known of each preloaded function, as a digest, and what the model heard since. Empty for one that was not there.
+  contracts: Map<String, String> = {}, stale: String = "",
+  /// The skills that the model was told of last.
+  skills: Skill[]?,
+  /// The send asked for no system prompt.
+  off: Bool = false,
+  ..
+}
 
 type Talk = {
   session_id: String,
