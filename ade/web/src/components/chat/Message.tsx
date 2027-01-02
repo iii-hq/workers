@@ -49,7 +49,7 @@ import {
   splitQuotedMessage,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { FileMessageContext } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { chipsDrawnIn, Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
@@ -62,6 +62,7 @@ import {
   formatTurnDuration,
 } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
+import { useFileOpening } from '@/lib/use-file-opening'
 import {
   type AssistantMessage as AssistantMessageType,
   CATALOG_MODEL_KEY_SEP,
@@ -1110,7 +1111,7 @@ function ReplyFooter({
   const sideReplies = useContext(SideChatRepliesContext)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
-  const openFile = useOpenMessageFile()
+  const { open: openFile, feedback } = useFileOpening()
   const [showAllFiles, setShowAllFiles] = useState(false)
   const visible = showAllFiles
     ? changedFiles
@@ -1118,7 +1119,9 @@ function ReplyFooter({
   const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => void openFile({ path }) : undefined
+  const open = openFile
+    ? (path: string) => openFile({ path, inFolder: true })
+    : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">
@@ -1259,6 +1262,7 @@ function ReplyFooter({
           </TooltipContent>
         </Tooltip>
       ) : null}
+      {feedback}
     </footer>
   )
 }

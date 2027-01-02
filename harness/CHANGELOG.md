@@ -83,6 +83,8 @@
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.
+- The `origin` of a reply's entries names the folder its step worked in (`root`), so a relative
+  path in it still leads to the right file after the conversation moved to another folder.
 - **A conversation's title can be written again.** `harness::regenerate-title
   {session_id}`, internal, reads the whole conversation and answers `renamed`,
   `unchanged` or `superseded`. `metadata.title_writing_at_ms` says while a

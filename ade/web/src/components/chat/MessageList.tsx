@@ -1779,7 +1779,7 @@ export function MessageList({
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
             turnDurationMs={turnDurationMs(messages, summary.id)}
-            changedFiles={changedFilesFromCalls(calls ?? [])}
+            changedFiles={changedFilesFromCalls(calls ?? [], summary.root)}
             revealOnMount={
               !reducedMotion && livePresentationKeys.has(summary.id)
             }
@@ -1836,7 +1836,7 @@ export function MessageList({
           }
           changedFiles={
             m.role === 'assistant'
-              ? changedFilesFromCalls(calls ?? [])
+              ? changedFilesFromCalls(calls ?? [], m.root)
               : undefined
           }
           revealOnMount={

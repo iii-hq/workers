@@ -535,7 +535,7 @@ function lifecycleNotice(
 }
 
 /** The harness wraps every function call in agent_call; unwrap for display. */
-function unwrapFunctionCall(
+export function unwrapFunctionCall(
   block: Extract<ContentBlock, { type: 'function_call' }>,
 ): {
   functionId: string
@@ -1027,6 +1027,11 @@ export function entrySegments(
         sessionId,
         item.elided === true,
       )
+      // Also on the calls: a step without a word still says where it worked.
+      const root = item.origin?.root
+      if (root === null || (typeof root === 'string' && root.startsWith('/'))) {
+        for (const segment of segments) segment.root = root
+      }
       // Hook annotations from the entry origin: which memory bank and
       // memories fed this generate. Tag the first assistant segment so
       // the chat renders one memory chip per reply.

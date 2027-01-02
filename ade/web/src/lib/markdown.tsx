@@ -12,6 +12,7 @@ import {
   useContext,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -23,11 +24,13 @@ import renderMarkdownTree, {
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { FileChoiceMenu } from '@/components/chat/FileChoiceMenu'
 import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { PlacedChip } from '@/components/chat/PlacedChips'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
 import {
@@ -55,14 +58,21 @@ import {
   type FileMentionRef,
   parseFileMentionInner,
 } from '@/lib/file-mention-token'
-import { useOpenMessageFile } from '@/lib/file-navigation'
+import { FilesOpenContext, useOpenMessageFile } from '@/lib/file-navigation'
+import type { SeveralFilesError } from '@/lib/find-chat-file'
 import { inlineCodeKind, inlineFileIconSvg } from '@/lib/inline-code-kind'
 import {
   markdownFileLinkError,
   parseMarkdownFileLink,
+  parseMarkdownFolderLink,
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import {
+  findProsePaths,
+  pathMayFollow,
+  shortPathLabel,
+} from '@/lib/prose-paths'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -76,6 +86,7 @@ import {
   createStreamingMarkdown,
   type ParsedMarkdown,
 } from '@/lib/streaming-markdown'
+import { useFileOpening } from '@/lib/use-file-opening'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -97,18 +108,37 @@ const MENTION_RE = new RegExp(
 )
 
 /* Inline rehype plugin: walks the hast tree and splits any `text` node that
- contains `@fn(<id>)`, `#file(<path>)` or `/skill:<id>` into a mix of
- leftover text + a marker `span` element carrying the mention payload. The
+ contains `@fn(<id>)`, `#file(<path>)`, `/skill:<id>` or a whole path with
+ a line into a mix of leftover text + a marker `span` element carrying the mention payload. The
  actual pill rendering happens in the `span` component override below.
  Code / pre subtrees stay verbatim; anchors are skipped to avoid nesting
  interactive mentions inside links. */
 /** Transform prose mentions into pills while leaving literal code and link labels intact. */
-function rehypeFnMention() {
-  return (tree: Root) => walk(tree)
+function rehypeFnMention({ writing = false } = {}) {
+  return (tree: Root, file: { value?: unknown }) => {
+    const source = typeof file.value === 'string' ? file.value : ''
+    walk(tree, true, writing ? source.length : -1)
+  }
 }
 
-/** Rewrite mention text without creating nested interactive elements or modifying code blocks. */
-function walk(node: Root | Element): void {
+/**
+ * Whether a path may begin where this node does. Markdown cuts
+ * `src/__tests__/a/b.ts:3` or `src/<name>/a/b.ts:3` into pieces, and the last
+ * one only looks like a whole path. `first` is the answer for the start of the
+ * parent.
+ */
+function pathMayBegin(before: RootContent | undefined, first: boolean) {
+  if (!before) return first
+  if (before.type === 'text') return pathMayFollow(before.value)
+  if (before.type === 'element') return before.tagName === 'br'
+  return 'value' in before && /^<br\s*\/?>$/i.test(String(before.value))
+}
+
+/**
+ * Rewrite mention text without creating nested interactive elements or
+ * modifying code blocks. `end` is where a text still being written ends.
+ */
+function walk(node: Root | Element, first: boolean, end: number): void {
   if (
     node.type === 'element' &&
     (node.tagName === 'code' || node.tagName === 'pre' || node.tagName === 'a')
@@ -118,14 +148,18 @@ function walk(node: Root | Element): void {
   const children = node.children as RootContent[]
   for (let i = 0; i < children.length; i++) {
     const child = children[i]
+    const begins = pathMayBegin(children[i - 1], first)
     if (child.type === 'text') {
-      const parts = splitMention(child.value)
+      const last = child.position?.end.offset === end
+      const parts = splitMention(child.value, begins, last)
       if (parts.length > 0) {
         children.splice(i, 1, ...parts)
         i += parts.length - 1
       }
     } else if (child.type === 'element') {
-      walk(child)
+      // A pair of `~` around text is often two home folders: `~/a and ~/b`.
+      const inline = child.tagName === 'em' || child.tagName === 'strong'
+      walk(child, child.tagName !== 'del' && (!inline || begins), end)
     }
   }
 }
@@ -212,8 +246,40 @@ function workerMentionSpans(value: string): MentionSpan[] {
   }))
 }
 
-function splitMention(value: string): Array<Text | Element> {
-  const spans = [...builtinMentionSpans(value), ...workerMentionSpans(value)]
+/* A file named by its whole path and a line. The text stays inside, so where
+ no chat can open it, it reads as it was written. */
+function prosePathSpans(
+  value: string,
+  begins: boolean,
+  unfinished: boolean,
+): MentionSpan[] {
+  // The end of a text still being written may be half a line number.
+  const end = unfinished ? value.replace(/[-–:]$/, '').length : Infinity
+  const found = findProsePaths(value).filter(
+    ({ index, text }) => (begins || index > 0) && index + text.length < end,
+  )
+  return found.map(({ index, text }) => ({
+    index,
+    length: text.length,
+    element: {
+      type: 'element',
+      tagName: 'span',
+      properties: { className: ['prose-path'] },
+      children: [{ type: 'text', value: text }],
+    },
+  }))
+}
+
+function splitMention(
+  value: string,
+  begins: boolean,
+  unfinished: boolean,
+): Array<Text | Element> {
+  const spans = [
+    ...builtinMentionSpans(value),
+    ...workerMentionSpans(value),
+    ...prosePathSpans(value, begins, unfinished),
+  ]
   if (spans.length === 0) return []
   spans.sort((a, b) => a.index - b.index)
   const out: Array<Text | Element> = []
@@ -236,6 +302,11 @@ function splitMention(value: string): Array<Text | Element> {
 const linkClassName =
   'chat-prose-link text-ink underline decoration-1 underline-offset-3 transition-colors'
 
+/** Where somebody can write: a field, the message box, the IDE's editor, which is
+    neither in Chrome, or a page in a frame, which doesn't say. */
+const WRITING =
+  'input, textarea, iframe, [role="textbox"], [contenteditable]:not([contenteditable="false"])'
+
 /**
  * Open a validated local reference and announce recoverable failures beside
  * its label. `look` is what the button wears: a prose `link`, an
@@ -256,12 +327,52 @@ function FileReferenceButton({
   children: ReactNode
   title: string
 }) {
-  const openFile = useOpenMessageFile()
-  const [error, setError] = useState<string | null>(null)
-  const id = useId()
+  const several = useRef<SeveralFilesError>(null)
+  const {
+    open: openFile,
+    feedback,
+    errorId,
+  } = useFileOpening((cause) => {
+    several.current = cause
+  })
+  const button = useRef<HTMLButtonElement>(null)
+  const [choice, setChoice] = useState<{
+    of: SeveralFilesError
+    open: boolean
+  }>()
+  const open = async (path?: string) => {
+    // Somebody who began to write meanwhile, also when they are back by then, no
+    // longer waits for a menu. The focus also moves by itself: a menu that closes
+    // gives it back to its own link.
+    const isWriting = (at: EventTarget | null) =>
+      at instanceof Element && at.closest(WRITING) !== null
+    const focused = document.activeElement
+    let left = false
+    const onFocus = ({ target }: FocusEvent) => {
+      if (target !== focused && isWriting(target)) left = true
+    }
+    document.addEventListener('focusin', onFocus)
+    several.current = null
+    try {
+      await openFile?.(
+        reference && path ? { ...reference, path } : reference,
+        problem,
+      )
+    } finally {
+      document.removeEventListener('focusin', onFocus)
+    }
+    // Taken once: an earlier click that ends later has nothing to show.
+    const cause = several.current
+    several.current = null
+    if (!cause) return
+    const now = document.activeElement
+    if (!left && (now === focused || !isWriting(now)))
+      setChoice({ of: cause, open: true })
+  }
   return (
     <>
       <Pressable
+        ref={button}
         className={cn(
           look === 'link' &&
             'chat-prose-link cursor-pointer text-left break-words text-ink underline decoration-1 underline-offset-3 transition-colors focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-ring',
@@ -271,32 +382,21 @@ function FileReferenceButton({
           className,
         )}
         title={title}
-        aria-describedby={error ? id : undefined}
-        onClick={async () => {
-          setError(null)
-          try {
-            if (problem) throw new Error(problem)
-            if (reference) await openFile?.(reference)
-          } catch (cause) {
-            setError(
-              cause instanceof Error
-                ? cause.message
-                : 'Could not open this file. Try again.',
-            )
-          }
-        }}
+        aria-describedby={errorId}
+        onClick={() => void open()}
       >
-        {children}
+        <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       </Pressable>
-      {error ? (
-        <span
-          id={id}
-          role="alert"
-          className="ml-2 break-words text-xs text-alert"
-        >
-          {error}
-        </span>
+      {choice ? (
+        <FileChoiceMenu
+          choice={choice.of}
+          open={choice.open}
+          onOpenChange={(open) => setChoice({ ...choice, open })}
+          link={button}
+          onChoose={(path) => void open(path)}
+        />
       ) : null}
+      {feedback}
     </>
   )
 }
@@ -344,9 +444,7 @@ function StorageLinkButton({
           })
         }}
       >
-        <InsideStorageLink.Provider value={true}>
-          {children}
-        </InsideStorageLink.Provider>
+        <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       </Pressable>
       {error ? (
         <span
@@ -361,9 +459,9 @@ function StorageLinkButton({
   )
 }
 
-/** Inside a storage link's button: inline code in its label stays code, so
-    `[`iii://storage/…`](iii://storage/…)` is one button, not two nested. */
-const InsideStorageLink = createContext(false)
+/** Inside a link: inline code in its label opens nothing of its own, so
+    `[`src/a.ts:3`](src/a.ts#L3)` is one button, not two nested. */
+const InsideLink = createContext(false)
 
 /** Inline code that is exactly one storage reference (no spaces around or in it). */
 const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
@@ -399,6 +497,16 @@ function MarkdownLink({
   )
 }
 
+function openFileTitle({ path, range }: FileMentionRef): string {
+  if (path.endsWith('/')) return `open ${path} in the IDE`
+  const lines = !range
+    ? ''
+    : range.to === range.from
+      ? `:${range.from}`
+      : `:${range.from}-${range.to}`
+  return `open ${path}${lines} in the IDE (current file on disk)`
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
 function LinkTarget({
@@ -408,7 +516,10 @@ function LinkTarget({
   title,
 }: ComponentPropsWithoutRef<'a'>) {
   const openFile = useOpenMessageFile()
-  const storage = href ? parseStorageLink(href) : null
+  // `urlTransform` drops an address it doesn't support. An empty one would open
+  // this page again, and a file named in the label can still open.
+  if (!href) return <span className={className}>{children}</span>
+  const storage = parseStorageLink(href)
   if (storage) {
     return (
       <StorageLinkButton link={storage} look="link" className={className}>
@@ -416,8 +527,8 @@ function LinkTarget({
       </StorageLinkButton>
     )
   }
-  const ref = href ? parseMarkdownFileLink(href) : null
-  const problem = href ? markdownFileLinkError(href) : null
+  const ref = parseMarkdownFileLink(href) ?? parseMarkdownFolderLink(href)
+  const problem = markdownFileLinkError(href)
   if (openFile && (ref || problem)) {
     return (
       <FileReferenceButton
@@ -425,11 +536,7 @@ function LinkTarget({
         problem={problem}
         look="link"
         className={className}
-        title={
-          ref
-            ? `open ${ref.path}${ref.range ? `:${ref.range.from}-${ref.range.to}` : ''} in the IDE (current file on disk)`
-            : (problem ?? '')
-        }
+        title={ref ? openFileTitle(ref) : (problem ?? '')}
       >
         {children}
       </FileReferenceButton>
@@ -443,7 +550,7 @@ function LinkTarget({
       target="_blank"
       rel="noopener noreferrer"
     >
-      {children}
+      <InsideLink.Provider value={true}>{children}</InsideLink.Provider>
       <ArrowUpRight aria-hidden className="chat-link-arrow size-4" />
     </a>
   )
@@ -490,9 +597,9 @@ function InlineCode({
   rest: ComponentPropsWithoutRef<'code'>
 }) {
   const openFile = useOpenMessageFile()
-  const insideStorageLink = useContext(InsideStorageLink)
+  const insideLink = useContext(InsideLink)
   const storage =
-    text !== null && !insideStorageLink && STORAGE_TOKEN_RE.test(text)
+    text !== null && !insideLink && STORAGE_TOKEN_RE.test(text)
       ? parseStorageLink(text)
       : null
   if (storage) {
@@ -505,7 +612,7 @@ function InlineCode({
     )
   }
   const kind = text === null ? { kind: 'code' as const } : inlineCodeKind(text)
-  if (kind.kind === 'url') {
+  if (kind.kind === 'url' && !insideLink) {
     return (
       <a
         href={kind.href}
@@ -521,7 +628,7 @@ function InlineCode({
       </a>
     )
   }
-  if (kind.kind === 'file') {
+  if (kind.kind === 'folder' || kind.kind === 'file') {
     const code = (
       <code
         // Laid out here, not in `.chat-prose`: worker pages (skill reader,
@@ -534,17 +641,25 @@ function InlineCode({
         )}
         {...rest}
       >
-        <InlineFileMark icon={kind.icon} />
+        {kind.kind === 'folder' ? (
+          <FolderGlyph />
+        ) : (
+          <InlineFileMark icon={kind.icon} />
+        )}
         {children}
       </code>
     )
-    const ref = text ? parseMarkdownFileLink(text) : null
-    if (openFile && ref) {
+    const ref = !text
+      ? null
+      : kind.kind === 'folder'
+        ? parseMarkdownFolderLink(text)
+        : parseMarkdownFileLink(text)
+    if (openFile && ref && !insideLink) {
       return (
         <FileReferenceButton
           reference={ref}
           look="inline-file"
-          title={`open ${ref.path} in the IDE (current file on disk)`}
+          title={openFileTitle(ref)}
         >
           {code}
         </FileReferenceButton>
@@ -566,16 +681,32 @@ function markAll(event: MouseEvent<HTMLElement>) {
   document.getSelection()?.selectAllChildren(event.currentTarget)
 }
 
-/** Make transcript file mentions actionable without turning folder pills into file opens. */
+/** A path with a line in running text: its short name, opening the file. */
+function ProsePathLink({ text }: { text: string }) {
+  const filesOpen = useContext(FilesOpenContext)
+  const ref = findProsePaths(text)[0]?.ref
+  if (!filesOpen || !ref) return text
+  return (
+    <FileReferenceButton
+      reference={ref}
+      look="link"
+      title={`open ${text} in the IDE (current file on disk)`}
+    >
+      {shortPathLabel(ref)}
+    </FileReferenceButton>
+  )
+}
+
+/** Make transcript file and folder mentions actionable. */
 function MarkdownFileMention({ path, range }: FileMentionRef) {
   const openFile = useOpenMessageFile()
   const pill = <FileMentionPill path={path} range={range} />
-  if (!openFile || path.endsWith('/')) return pill
+  if (!openFile) return pill
   return (
     <FileReferenceButton
-      reference={{ path, range }}
+      reference={{ path, range, inFolder: true }}
       look="mention"
-      title={`open ${path} in the IDE (current file on disk)`}
+      title={openFileTitle({ path, range })}
     >
       {pill}
     </FileReferenceButton>
@@ -943,6 +1074,7 @@ const components: Components = {
     if (
       classes.includes('fn-mention') ||
       classes.includes('file-mention') ||
+      classes.includes('prose-path') ||
       classes.includes('skill-mention')
     ) {
       const payload =
@@ -956,6 +1088,9 @@ const components: Components = {
       }
       if (classes.includes('skill-mention')) {
         return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
+      }
+      if (classes.includes('prose-path')) {
+        return <ProsePathLink text={payload} />
       }
       const ref = parseFileMentionInner(payload)
       return <MarkdownFileMention path={ref.path} range={ref.range} />
@@ -1024,6 +1159,7 @@ const urlTransform: UrlTransform = (url, key) =>
   key === 'href' &&
   (parseStorageLink(url) ||
     parseMarkdownFileLink(url) ||
+    parseMarkdownFolderLink(url) ||
     markdownFileLinkError(url))
     ? url
     : defaultUrlTransform(url)
@@ -1070,6 +1206,10 @@ function remarkListValues() {
 
 const remarkPlugins = [remarkGfm, remarkListValues]
 const rehypePlugins = [rehypeChipMarks, rehypeFnMention]
+const rehypePluginsWriting = [
+  rehypeChipMarks,
+  () => rehypeFnMention({ writing: true }),
+]
 
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
@@ -1094,7 +1234,7 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
     children: source,
     urlTransform,
     remarkPlugins,
-    rehypePlugins,
+    rehypePlugins: keep ? rehypePlugins : rehypePluginsWriting,
     components,
   })
   if (keep) {
@@ -1135,7 +1275,8 @@ export function parseMarkdownBlocks(source: string): ParsedMarkdown {
     children: source,
     urlTransform,
     remarkPlugins: [...remarkPlugins, readBlocks],
-    rehypePlugins,
+    // Its end is still being written; a finished block ends in a blank line.
+    rehypePlugins: rehypePluginsWriting,
     components,
   }) as ReactElement<{ children?: ReactNode }>
   const { children } = tree.props

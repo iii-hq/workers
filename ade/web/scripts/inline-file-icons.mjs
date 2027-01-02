@@ -20,8 +20,11 @@ const KEEP = new Set([
   'rust', 'python', 'go', 'java', 'kotlin', 'swift', 'c', 'cpp', 'h', 'hpp', 'csharp', 'ruby', 'php', 'dart', 'lua', 'zig', 'elixir', 'scala',
   'console', 'powershell', 'makefile', 'docker', 'git', 'settings', 'lock', 'key', 'certificate',
   'nodejs', 'npm', 'pnpm', 'yarn', 'bun', 'deno', 'tsconfig', 'vite', 'eslint', 'prettier', 'biome', 'vitest', 'playwright',
-  'image', 'svg', 'audio', 'video', 'font', 'pdf', 'zip', 'csv', 'database', 'graphql', 'prisma', 'terraform', 'wasm', 'diff',
+  'image', 'svg', 'audio', 'video', 'font', 'pdf', 'zip', 'table', 'word', 'powerpoint', 'document', 'database', 'graphql', 'prisma', 'terraform', 'wasm', 'diff',
 ])
+
+/** Files people name that the IDE set has no mark for, and the nearest one. */
+const NEAREST = { ipynb: 'python', epub: 'document', mmd: 'image', mermaid: 'image' }
 
 function readConst(name) {
   const match = new RegExp(`export const ${name}[^=]*= ([^\\n]+)`).exec(source)
@@ -58,7 +61,7 @@ export const INLINE_FILE_ICONS: Readonly<Record<string, { viewBox: string; body:
 export const INLINE_FILE_ICON_BY_NAME: Readonly<Record<string, string>> = ${JSON.stringify(kept(byName))}
 
 /** Extensions (lower-cased, no dot, longest compound first when matching) → icon id. */
-export const INLINE_FILE_ICON_BY_EXT: Readonly<Record<string, string>> = ${JSON.stringify(kept(byExt))}
+export const INLINE_FILE_ICON_BY_EXT: Readonly<Record<string, string>> = ${JSON.stringify(kept({ ...NEAREST, ...byExt }))}
 `
 writeFileSync(join(here, '../src/lib/inline-file-icons.generated.ts'), out)
 console.log(`inline file icons: ${Object.keys(icons).length} marks, ${(out.length / 1024).toFixed(1)} KB`)

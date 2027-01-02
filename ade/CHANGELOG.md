@@ -35,6 +35,9 @@
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
+- **A whole path with a line opens from running text.** Reviews and compilers write
+  `/repo/src/greet.ts:12-15` without backticks. A chat now shows it as `greet.ts:12-15`, with the
+  whole path on hover, and a click opens the file at that line.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
@@ -109,6 +112,9 @@
   already saved. Until it is on, the IDE, Kanban, the microphone and the settings forms workers
   bring stay out of that engine's tabs, and the console says so. Chats, traces, workers and the
   ADE's own settings work as before.
+- **Tables, documents, slides, notebooks and e-books named in a reply open with a click.** A name
+  in backticks such as `data/orders.csv` or `plan.docx` had no mark and stayed plain code. An
+  ending alone, as in "export it as `.csv`", is no longer taken for a file.
 - **"Needs you" in the chat list,** in indigo and with T3 Code's icon, for a chat that waits for
   something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
   approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
@@ -147,6 +153,16 @@
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
   “Morning check”", from the `started_by` the harness records for a worker's send. A saved
   schedule's own chat is listed with the person's chats; other automation keeps to its filter.
+- **A file named with its lines opens there, and a folder opens too.** `src/a.ts:12-15` in backticks, a
+  file named in the label of a link and the files under a reply open with a click. A folder such as
+  `src/lib/` is shown in the IDE's file tree. Needs the `ide` of this version for folders.
+- **A file opens although the IDE isn't there yet.** The first click offers to add the `ide` worker, or
+  to start it when it was stopped, says what comes with it, and opens the file when it is ready.
+- **A file link with a short path opens the file it means.** When an agent writes `gate.ts`, or a path
+  from its package or the repository's root, and nothing is there in the chat's folder, the one file
+  that ends in it is looked for. If several fit, a menu at the link lets you choose.
+  The folders the agent worked in before (a command's `cwd`, `cd` and `git -C`) count too, and when
+  nothing fits there, those of its sub-agents.
 - **Regenerate title.** In a chat's menu in the list, and in Conversation details: a small model
   reads the whole chat and writes its name again. It keeps the name when that still fits, and says
   so. While a name is being written, the first one of a new chat included, a light runs over it in
@@ -286,6 +302,9 @@
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- **A file in the home folder opens from a chat.** `~/.claude/CLAUDE.md` in a reply was looked for
+  inside the chat's folder. It now opens from the home folder of the machine the IDE runs on. Needs
+  the `ide` of this version.
 - The ADE's pages tell the browser not to look up the hosts of their links at rest
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - **The times of a Traces tab no longer show through the tab in front of it.**

@@ -167,10 +167,22 @@ export async function scanMachine(): Promise<ToolScan[]> {
   return Array.isArray(result?.tools) ? result.tools : []
 }
 
-export async function installedWorkerNames(): Promise<Set<string>> {
-  const list = await fetchEngineWorkersList()
+/**
+ * The workers connected in this console's namespace. One engine can serve
+ * several projects, and another one's worker is not installed in this one.
+ */
+export async function installedWorkerNames(options?: {
+  timeoutMs?: number
+}): Promise<Set<string>> {
+  const [client, list] = await Promise.all([
+    getIiiClient(),
+    fetchEngineWorkersList(options),
+  ])
+  // Unset: the console joined the default one.
+  const own = client.connection?.namespace ?? 'default'
   return new Set(
     list.workers
+      .filter((worker) => !worker.namespace || worker.namespace === own)
       .map((worker) => worker.name)
       .filter((name): name is string => typeof name === 'string'),
   )
@@ -435,9 +447,12 @@ function operationProgress(operationId: string): ObservedSource {
  * from another directory (`workers-dev` at the repo root, the harness's
  * file under `harness/`) keeps its project, which fails with "no
  * worker-compose.yaml here". This ADE's own file when its worker reports
- * it; else, with several projects loaded, the one running any of `near` (the workers being removed, or `llm-router` for an add);
- * else the first with a file. `undefined` when the daemon cannot say, in
- * which case compose keeps its default.
+ * it; else, of the projects in the namespace this ADE is connected to (when
+ * none is, of those that name none), the one running any of `near` (the
+ * workers being removed, or `llm-router` for an add); else the first with a
+ * file. `undefined` when the daemon cannot say, in which case compose keeps its
+ * default. Throws when it only has other namespaces' projects: the default may
+ * be one of them.
  */
 async function composeProjectFile(
   near: readonly string[],
@@ -445,28 +460,49 @@ async function composeProjectFile(
   const client = await getIiiClient()
   const own = client.connection?.composeFile
   if (own) return own
+  let list: ComposeList | null
   try {
-    const list = await client.call<ComposeList>(
+    list = await client.call<ComposeList>(
       'compose::list',
       {},
       { timeoutMs: 10_000 },
     )
-    return projectFileFor(list, near)
   } catch {
     return undefined
   }
+  const file = projectFileFor(list, near, client.connection)
+  const others = (list?.projects ?? []).filter((project) => project.file)
+  if (!file && others.length > 0) {
+    throw new Error(
+      `Compose has no project loaded in this console's namespace (${client.connection?.namespace ?? 'default'}), only in others: ${others.map((project) => project.namespace).join(', ')}.`,
+    )
+  }
+  return file
 }
 
 interface ComposeList {
-  projects?: { file?: string; containers?: { container?: string }[] }[]
+  projects?: {
+    file?: string
+    namespace?: string
+    containers?: { container?: string }[]
+  }[]
 }
 
-/** The loaded project running any of `near`, else the first with a file. */
+/** The loaded project running any of `near`, else the first with a file. With
+ * `own`, those of its namespace (unset: `default`) go first, then those that name
+ * none. One that names another namespace is never taken: it is another
+ * project's. */
 export function projectFileFor(
   list: ComposeList | null | undefined,
   near: readonly string[],
+  own?: { namespace?: string },
 ): string | undefined {
-  const projects = (list?.projects ?? []).filter((project) => project.file)
+  const loaded = (list?.projects ?? []).filter((project) => project.file)
+  const same = own
+    ? loaded.filter((one) => one.namespace === (own.namespace ?? 'default'))
+    : []
+  const projects =
+    same.length > 0 ? same : loaded.filter((one) => !own || !one.namespace)
   const owner = projects.find((project) =>
     project.containers?.some(
       (entry) =>
@@ -572,18 +608,25 @@ async function composeAdd(
  * once now and once per `engine::on-workers-changed` event (a worker
  * connected, updated or left).
  */
-async function waitForWorkers(
+export async function waitForWorkers(
   names: readonly string[],
   { report, signal }: Pick<RunContext, 'report' | 'signal'>,
+  /** Looks for a reason to give up, at first and when `source` is called; a
+      throw ends the wait. */
+  giveUp?: { source: ObservedSource; check: () => Promise<void> },
 ): Promise<void> {
   let waiting = [...names]
   await waitForEvents<undefined>({
     handler: 'iii::console::onboarding::workers',
-    sources: [{ function_id: WORKERS_CHANGED_FN }],
+    sources: [
+      { function_id: WORKERS_CHANGED_FN },
+      ...(giveUp ? [giveUp.source] : []),
+    ],
     check: async () => {
       const connected = await installedWorkerNames()
       waiting = names.filter((worker) => !connected.has(worker))
       if (waiting.length === 0) return { value: undefined }
+      await giveUp?.check()
       report({ note: `Waiting for ${waiting.join(', ')} to connect` })
       return null
     },

@@ -28,6 +28,8 @@ const REPLIES: Record<string, string> = {
   'a link defined below':
     'See [docs] and [more][m].\n\nText.\n\n[docs]: https://a.example\n\nText.\n\n[m]: https://b.example\n\nend',
   footnotes: 'A claim[^1].\n\nMore.\n\n[^1]: The note.\n\nend[^1]',
+  'paths with their lines':
+    'See /repo/src/a.ts:12 there.\n\n/repo/src/b.ts:3\n\nend /repo/src/c.ts:15',
   mentions: 'Use @fn(a::b).\n\nRead #file(src/a b.ts) and `x`.\n\nend',
   'windows line ends': 'One.\r\n\r\n- a\r\n- b\r\n\r\nTwo.\r\n\r\nThree.',
 }

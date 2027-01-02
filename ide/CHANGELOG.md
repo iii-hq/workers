@@ -445,6 +445,11 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A folder named in a chat is shown in the file tree.** It is unfolded when it lies in the open
+  workspace, also a hidden one, and opened as the workspace when it doesn't.
+- **A path that begins with `~/` opens.** A file link from a chat opens in the
+  home folder. `shell::workspace::roots`, which the console calls, says where
+  that is (`home`).
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.

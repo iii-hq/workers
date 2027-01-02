@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   deleteAttachment,
+  fetchCallArguments,
   fetchTranscript,
   fetchTranscriptRange,
   fetchTranscriptTail,
@@ -474,6 +475,31 @@ describe('fetchTranscriptTail', () => {
       hasMore: false,
     })
   })
+})
+
+it('fetchCallArguments gives the arguments of the calls in the entries', async () => {
+  const content = [
+    { type: 'text', text: 'Looking' },
+    { type: 'function_call', id: 'c1', function_id: 'f', arguments: { a: 1 } },
+    // As the harness wrapped them once: the payload is JSON text.
+    {
+      type: 'function_call',
+      id: 'c2',
+      function_id: 'shell::exec',
+      arguments: { description: 'Looks', payload: '{"cwd":"/other"}' },
+    },
+  ]
+  const call = vi.fn().mockResolvedValue({
+    messages: [
+      { entry_id: 'e1', message: { role: 'assistant', content } },
+      { entry_id: 'e2', message: { role: 'user', content: [] } },
+    ],
+  })
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  expect([...(await fetchCallArguments('s-1', ['e1', 'e2']))]).toEqual([
+    ['c1', { a: 1 }],
+    ['c2', { cwd: '/other' }],
+  ])
 })
 
 describe('fetchTranscriptRange', () => {

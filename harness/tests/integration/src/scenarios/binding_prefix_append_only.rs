@@ -9,7 +9,8 @@
 //! directory (the runtime aid frozen into the system prompt), makes one more
 //! call and answers. The queue drain and the runtime-context notice must
 //! reach the model as appended messages, never as rewrites. Every assistant
-//! entry's `origin.req` fingerprints the request the router received.
+//! entry's `origin.req` fingerprints the request the router received, and its
+//! `origin.root` keeps naming the folder its step worked in.
 
 use serde_json::json;
 
@@ -148,6 +149,21 @@ pub(super) fn scenario() -> ScenarioFixture {
             last.starts_with("NOTE: the session context changed")
                 && last.contains("Your working directory is /tmp/int-036"),
             "turn 2 step 0 does not end with the runtime-context notice: {last:?}"
+        );
+        // Read back from the session manager, a reply still names the folder it
+        // was written in, also after the session moved on to another.
+        let roots: Vec<_> = run
+            .transcript
+            .iter()
+            .filter(|item| item["message"]["role"] == "assistant")
+            .map(|item| item["origin"].get("root"))
+            .collect();
+        let moved = json!("/tmp/int-036");
+        anyhow::ensure!(
+            roots.len() == 5
+                && roots[..3].iter().all(|root| root.is_some_and(|root| *root != moved))
+                && roots[3..].iter().all(|root| *root == Some(&moved)),
+            "the replies' folders are {roots:?}: turn 2 alone works in {moved}"
         );
         // Each step's stamped `origin.req` is the digest of the request the
         // router actually received.

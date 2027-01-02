@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkProviderKey,
   composeEventProgress,
+  installedWorkerNames,
   judgeFunctionsSignature,
   projectFileFor,
   runStep,
   SignInRequiredError,
   type StepProgress,
+  waitForWorkers,
 } from './api'
 import type { PlanStep } from './plan'
 
@@ -24,11 +26,15 @@ const observers: Observer[] = []
 /** Observers and calls in the order they happened. */
 const order: string[] = []
 const connected = new Set<string>()
+/** Workers of the engine's list that name a namespace, and the console's own. */
+const spaced: { name: string; namespace: string }[] = []
+let connection: { namespace?: string } | undefined
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call,
     browserId: 'tab',
+    connection,
     on: (id: string, handler: (payload: unknown) => void) => {
       handlers.set(`${id}::tab`, handler)
       return () => handlers.delete(`${id}::tab`)
@@ -47,7 +53,7 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/pages/Workers/api/workers', () => ({
   fetchEngineWorkersList: async () => {
     order.push('engine::workers::list')
-    return { workers: [...connected].map((name) => ({ name })) }
+    return { workers: [...[...connected].map((name) => ({ name })), ...spaced] }
   },
 }))
 
@@ -92,6 +98,8 @@ function resetBus() {
   observers.length = 0
   order.length = 0
   connected.clear()
+  spaced.length = 0
+  connection = undefined
 }
 
 const META = {
@@ -442,6 +450,69 @@ describe('runStep add-workers', () => {
       value: true,
       writable: true,
     })
+  })
+})
+
+describe('installedWorkerNames', () => {
+  beforeEach(resetBus)
+
+  it('leaves out a worker of another project on the same engine', async () => {
+    connection = { namespace: 'orchard' }
+    connected.add('state')
+    spaced.push(
+      { name: 'judge', namespace: 'orchard' },
+      { name: 'ide', namespace: 'pantry' },
+    )
+    expect(await installedWorkerNames()).toEqual(new Set(['state', 'judge']))
+  })
+
+  it('takes an unset namespace of its own for the default one', async () => {
+    connected.add('state')
+    spaced.push(
+      { name: 'judge', namespace: 'default' },
+      { name: 'ide', namespace: 'pantry' },
+    )
+    expect(await installedWorkerNames()).toEqual(new Set(['state', 'judge']))
+  })
+})
+
+describe('waitForWorkers with a reason to give up', () => {
+  beforeEach(() => {
+    resetBus()
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('looks at first and when its source is called, not on a timer', async () => {
+    const check = vi.fn(async () => {})
+    const done = waitForWorkers(['ide'], context, {
+      source: { function_id: 'ade::compose::on-changed' },
+      check,
+    })
+    await settle()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(check).toHaveBeenCalledTimes(1)
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await settle()
+    expect(check).toHaveBeenCalledTimes(2)
+    const failed = expect(done).rejects.toThrow('went down')
+    check.mockRejectedValue(new Error('went down'))
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await failed
+    expect(live('ade::compose::on-changed')).toHaveLength(0)
+  })
+
+  it('does not look once the worker is there', async () => {
+    const check = vi.fn(async () => {})
+    const done = waitForWorkers(['ide'], context, {
+      source: { function_id: 'ade::compose::on-changed' },
+      check,
+    })
+    await settle()
+    connected.add('ide')
+    check.mockRejectedValue(new Error('went down'))
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await expect(done).resolves.toBeUndefined()
   })
 })
 
@@ -951,6 +1022,17 @@ describe('runStep add-workers: the compose file', () => {
     )
   })
 
+  it('adds nothing when only other projects are loaded', async () => {
+    connection = { namespace: 'orchard' }
+    call.mockImplementation(
+      answer(() => ({ projects: [{ file: FILE, namespace: 'pantry' }] })),
+    )
+    await expect(runStep(addStep, context)).rejects.toThrow(
+      "no project loaded in this console's namespace (orchard), only in others: pantry.",
+    )
+    expect(call.mock.calls.some(([fn]) => fn === 'compose::add')).toBe(false)
+  })
+
   it('lets compose keep its default when the daemon cannot say', async () => {
     call.mockImplementation(
       answer(() => {
@@ -985,6 +1067,29 @@ describe('projectFileFor', () => {
       '/work/harness/worker-compose.yaml',
     )
     expect(projectFileFor(list, ['llm-router'])).toBe(
+      '/work/harness/worker-compose.yaml',
+    )
+  })
+
+  it('keeps to the projects of its own namespace', () => {
+    const named = (namespace: string, container: string) => ({
+      file: `/${namespace}.yaml`,
+      namespace,
+      containers: [{ container }],
+    })
+    const both = {
+      projects: [named('pantry', 'llm-router'), named('orchard', 'todo')],
+    }
+    const near = ['llm-router']
+    expect(projectFileFor(both, near)).toBe('/pantry.yaml')
+    expect(projectFileFor(both, near, { namespace: 'orchard' })).toBe(
+      '/orchard.yaml',
+    )
+    // All of them are other namespaces' projects: none is taken.
+    expect(projectFileFor(both, near, { namespace: 'cellar' })).toBe(undefined)
+    expect(projectFileFor(both, near, {})).toBe(undefined)
+    // Projects that name none are taken as before.
+    expect(projectFileFor(list, near, { namespace: 'orchard' })).toBe(
       '/work/harness/worker-compose.yaml',
     )
   })
@@ -1122,5 +1227,20 @@ describe('runStep remove-workers', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     await expect(done).resolves.toEqual({ note: 'judge-laya removed' })
     expect(calls('ade::compose::edit')).toBe(0)
+  })
+
+  it('removes nothing when only other projects are loaded', async () => {
+    // A connection without a namespace is in the engine's default one.
+    connection = {}
+    connected.add('judge-laya')
+    call.mockImplementation(async (fn: string) =>
+      fn === 'compose::list'
+        ? { projects: [{ file: '/pantry.yaml', namespace: 'pantry' }] }
+        : null,
+    )
+    await expect(
+      runStep({ kind: 'remove-workers', workers: ['judge-laya'] }, context),
+    ).rejects.toThrow('(default), only in others: pantry.')
+    expect(calls('compose::remove')).toBe(0)
   })
 })
