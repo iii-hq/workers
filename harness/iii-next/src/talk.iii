@@ -88,6 +88,8 @@ type Talk = {
   partial: Bool = false,
   /// No step runs until then.
   wakes_at: Int?,
+  /// Its agent read files, and a ledger says which.
+  reads: Bool = false,
   /// The calls of this turn that failed.
   failing: Failing[] = [],
   /// The turn is over, and not everybody was told yet.
