@@ -158,7 +158,8 @@ pub struct WriteResponse {
     /// Send it with the next write of this widget.
     pub version: u32,
     pub title: String,
-    /// Where it is drawn.
+    /// Where it is drawn. With `context` there is `message` too, for an app that
+    /// has no widgets in the Context.
     // The app reads it here: a change may leave it out.
     pub places: Vec<Place>,
     /// What the person is told that it can do.
@@ -191,10 +192,10 @@ async fn write(worker: Arc<Worker>, caller: Caller, req: WriteRequest) -> Res<Wr
         .await?;
     Ok(WriteResponse {
         version: written.widget.version(),
+        places: written.widget.told_places(),
         widget_id: written.widget.id,
         session_id: written.widget.session_id,
         title: written.widget.title,
-        places: written.widget.places,
         can: written.can,
         push: written.push,
         warnings: written.warnings,
@@ -337,6 +338,7 @@ impl Row {
         Self {
             context: widget.context,
             pushed,
+            places: widget.told_places(),
             version: widget.version(),
             written_ms: widget.now().written_ms,
             kept: widget.dashboard.is_some(),
@@ -346,7 +348,6 @@ impl Row {
             text: widget.text,
             calls: widget.calls,
             observes: widget.observes,
-            places: widget.places,
             trouble: widget.trouble,
         }
     }
@@ -393,22 +394,44 @@ pub struct ListRequest {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListResponse {
-    pub widgets: Vec<Row>,
+    pub widgets: Listed,
     /// This worker's clock, for the age of what was pushed.
     pub now_ms: i64,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Listed {
+    Conversation(Vec<Row>),
+    /// For the iii app alone, which says no conversation: all that there are. It
+    /// forgets what it kept for one that isn't among them.
+    All(Vec<There>),
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct There {
+    pub widget_id: String,
+    pub session_id: String,
+}
+
 async fn list(worker: Arc<Worker>, caller: Caller, _: ListRequest) -> Res<ListResponse> {
-    if caller.agent && caller.session.is_none() {
+    if caller.session.is_none() && (caller.agent || !worker.an_app_asks().await) {
         return Err(bad("this call doesn't say its conversation"));
     }
     let widgets = worker.shelf(move |shelf| {
         let widgets = shelf.list(caller.session.as_deref()).into_iter();
+        if caller.session.is_none() {
+            let there = widgets.map(|widget| There {
+                widget_id: widget.id,
+                session_id: widget.session_id,
+            });
+            return Ok(Listed::All(there.collect()));
+        }
         let rows = widgets.map(|widget| {
             let pushed = shelf.pushes.of(&widget.id).and_then(|slot| slot.pushed());
             Row::of(widget, pushed.map(|pushed| pushed.told()))
         });
-        Ok(rows.collect())
+        Ok(Listed::Conversation(rows.collect()))
     });
     Ok(ListResponse {
         widgets: widgets.await?,

@@ -40,6 +40,23 @@
         },
         "type": "object"
       },
+      "Listed": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/definitions/Row"
+            },
+            "type": "array"
+          },
+          {
+            "description": "For the iii app alone, which says no conversation: all that there are. It forgets what it kept for one that isn't among them.",
+            "items": {
+              "$ref": "#/definitions/There"
+            },
+            "type": "array"
+          }
+        ]
+      },
       "Place": {
         "description": "Where a widget may be drawn.",
         "oneOf": [
@@ -197,6 +214,21 @@
         ],
         "type": "string"
       },
+      "There": {
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "widget_id"
+        ],
+        "type": "object"
+      },
       "Told": {
         "description": "The last of all that was pushed, as others are told it.",
         "properties": {
@@ -283,10 +315,7 @@
         "type": "integer"
       },
       "widgets": {
-        "items": {
-          "$ref": "#/definitions/Row"
-        },
-        "type": "array"
+        "$ref": "#/definitions/Listed"
       }
     },
     "required": [

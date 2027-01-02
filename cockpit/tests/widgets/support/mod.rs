@@ -203,6 +203,10 @@ impl Others for Fake {
         })
     }
 
+    async fn an_app_asks(&self) -> bool {
+        false
+    }
+
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>> {
         self.say(|said| match &said.talks {
             Some(talks) => Ok(talks.get(session_id).cloned()),

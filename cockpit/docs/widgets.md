@@ -239,7 +239,7 @@ Of agents:
 | `cockpit::widgets::write` | `{ source, title, text, calls?, observes?, places?, widget_id?, version?, session_id? }` | `{ widget_id, session_id, version, title, places, can, push?, warnings? }`. `push` has the commands for a script, `{ one, many }`, where the file uses `useData`. With `widget_id` and the `version` that was read it writes the next version; what is left out stays as it was |
 | `cockpit::widgets::read` | `{ widget_id, version?, session_id? }` | The widget with its `source`, the version that is (`of_version`), `trouble`: what went wrong on the person's screen, `pushed`, `now_ms`, this worker's clock, and `out_of_context` |
 | `cockpit::widgets::push` | `{ widget_id, data?, line?, progress?, state?, within_s?, session_id? }`, or `stdin` | `{ at_ms }`, or `{ taken, refused, first_refused? }`: see [above](#keeping-one-up-to-date) |
-| `cockpit::widgets::list` | `{ session_id? }` | `{ widgets, now_ms }`, newest first, without sources and without the `data` of what was pushed. An agent gets those of its conversation |
+| `cockpit::widgets::list` | `{ session_id? }` | `{ widgets, now_ms }`, newest first, without sources and without the `data` of what was pushed. An agent gets those of its conversation. Without a `session_id` it is for the iii app alone, and has `{ widget_id, session_id }` of every widget that there is: a script, another worker and an agent of no known conversation are refused |
 | `cockpit::widgets::remove` | `{ widget_id, session_id? }` | `{ removed }` |
 
 `session_id` is only for an agent that runs outside iii: `printenv
@@ -248,7 +248,8 @@ where a widget can't be drawn: by a screen reader, by an older app, in a
 notification.
 
 `places` says where it was made to be drawn: `message` unless said, `context`,
-`dashboard`, `page`. A page opens beside its conversation, as large as the person
+`dashboard`, `page`. An answer has `message` beside a `context` without `page`, also
+where its agent didn't write it: an app from before the Context draws nothing else. A page opens beside its conversation, as large as the person
 makes it, and has a card there: a small picture of itself with `Open`. Its blocks
 have a `testTag` each, by which they are spoken of; `warnings` says so when none
 has one. The person points at one, to ask for a change or about it, and their
@@ -595,6 +596,20 @@ that has them for a widget gives each widget **one file**, by the engine and the
 id, for all of its places: 16 names and 8 KiB in all, past which it answers `quota`. It goes
 when the widget goes. A script that got something kept and then ends by an error is started
 once more with nothing kept. A host that refuses them leaves the script with a signal.
+
+The script asks for what is kept in the same batch as its first tree, so a host that holds
+the picture until it answered shows the person what they set and nothing before it.
+
+A widget may go while the app is closed. As it connects it asks `cockpit::widgets::list`
+without a `session_id`, and forgets what it kept for the widgets of this engine that it knew
+before it asked and that aren't in the answer. Only in an answer: with the widgets off
+there is none, and they are all still there. To ask is no look at a widget, for the 90 days.
+
+### Samples
+
+[`vectors/widgets-context.json`](../vectors/widgets-context.json) has what this worker
+answers and tells of the widgets in the Context, for an app to hold its own to. A test
+writes it from an engine.
 
 ### When it changes or fails
 

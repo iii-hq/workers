@@ -355,6 +355,19 @@ impl Whole {
             .unwrap()
     }
 
+    /// Where what is known of a widget is kept.
+    fn file(&self, id: &str) -> std::path::PathBuf {
+        let all = std::fs::read_dir(self.folder.path()).unwrap();
+        let within = all.map(|one| one.unwrap().path().join(id).join("widget.json"));
+        let direct = [self.folder.path().join(id).join("widget.json")];
+        let mut files = direct.into_iter().chain(within);
+        files.find(|file| file.is_file()).expect("it is kept")
+    }
+
+    fn about(&self, id: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(self.file(id)).unwrap()).unwrap()
+    }
+
     /// `script`, where `iii` and the ids are.
     fn command(&self, language: &str, script: &str) -> Command {
         let iii = std::env::var("III_ENGINE_BIN").unwrap_or("iii".into());
@@ -449,6 +462,79 @@ async fn nobody_pushes_into_another_conversations_widget() {
     pushed.as_object_mut().unwrap().remove("data");
     assert_eq!(list["widgets"][0]["pushed"], pushed);
     assert!(list["now_ms"].is_i64());
+}
+
+/// Prevents: a widget for the Context that an app from before it draws nowhere,
+/// and a page that is a message too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widget_for_the_context_is_in_the_conversation_for_an_older_app() {
+    let Some(whole) = on_an_engine().await else {
+        return;
+    };
+    for (wrote, told) in [
+        (json!(["context"]), json!(["message", "context"])),
+        (json!(["context", "page"]), json!(["context", "page"])),
+        (json!(["message"]), json!(["message"])),
+    ] {
+        let draft = json!({ "session_id": TALK, "title": "Checkout", "text": "How far", "source": source(&[]), "places": wrote });
+        let written = call(&whole.iii, "cockpit::widgets::write", draft).await;
+        let written = written.unwrap();
+        assert_eq!(written["places"], told);
+        let id = &written["widget_id"];
+        let one = json!({ "widget_id": id, "session_id": TALK });
+        let read = call(&whole.iii, "cockpit::widgets::read", one.clone()).await;
+        assert_eq!(read.unwrap()["places"], told);
+        let list = json!({ "session_id": TALK });
+        let list = call(&whole.iii, "cockpit::widgets::list", list).await;
+        assert_eq!(list.unwrap()["widgets"][0]["places"], told);
+        assert_eq!(whole.about(id.as_str().unwrap())["places"], wrote);
+    }
+}
+
+/// Prevents: a script or an agent that learns of the widgets of every
+/// conversation, and an app that keeps them all by asking which there are.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_app_hears_which_widgets_there_are_and_it_is_no_look_at_them() {
+    let Some(mut whole) = on_an_engine().await else {
+        return;
+    };
+    const LIST: &str = "cockpit::widgets::list";
+    drop(whole.widgets.take());
+    let mut about = whole.about(&whole.id);
+    about["looked_ms"] = json!(about["looked_ms"].as_i64().unwrap() - 40 * 86_400_000);
+    std::fs::write(whole.file(&whole.id), about.to_string()).unwrap();
+    whole.widgets = Some(widgets(&whole.engine.url, &whole.folder).await);
+
+    let marked = json!({ "__harness_session": true });
+    let agent = CallRequest::new(LIST, json!({})).metadata(marked);
+    let script = connect(&whole.engine.url, "code-runner");
+    for refused in [
+        call(&whole.iii, LIST, json!({})).await,
+        call(&script, LIST, json!({})).await,
+        whole.iii.call(agent).await,
+    ] {
+        match refused {
+            Err(Error::Remote { code, .. }) => assert_eq!(code, "bad_request"),
+            other => panic!("{other:?}"),
+        }
+    }
+    let ran = whole
+        .sh("\"$III\" call cockpit::widgets::list --no-follow", "")
+        .await;
+    assert!(!ran.status.success() && !String::from_utf8_lossy(&ran.stdout).contains(&whole.id));
+
+    let app = connect(&whole.engine.url, "ide-apple-1a2b3c4d");
+    let all = call(&app, LIST, json!({})).await.unwrap();
+    let there = json!([{ "widget_id": whole.id, "session_id": TALK }]);
+    assert_eq!(all["widgets"], there);
+    // Nor is reading it, by which `cockpit::open` knows that it is there.
+    let one = json!({ "widget_id": whole.id });
+    let read = call(&app, "cockpit::widgets::read", one.clone()).await;
+    assert_eq!(read.unwrap()["widget_id"], whole.id.as_str());
+    assert_eq!(whole.about(&whole.id)["looked_ms"], about["looked_ms"]);
+    // Opened, it was looked at.
+    call(&app, "cockpit::widgets::open", one).await.unwrap();
+    assert_ne!(whole.about(&whole.id)["looked_ms"], about["looked_ms"]);
 }
 
 /// Prevents: a script whose own input is gone after one push, and one that
@@ -648,6 +734,19 @@ impl Script<'_> {
 
 struct Running(std::process::Child);
 
+/// Of a test that fails nothing goes on either: the script is a group of its own.
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.left().is_empty() {
+            let group = format!("-{}", self.0.id());
+            let _ = Command::new("kill")
+                .args(["-s", "KILL", "--", &group])
+                .status();
+        }
+        let _ = self.0.wait();
+    }
+}
+
 impl Running {
     async fn over(&mut self) -> Option<i32> {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -705,7 +804,10 @@ async fn the_scripts_of_the_guide_go_on_when_the_worker_starts_again() {
         );
         whole.widgets = Some(widgets(&whole.engine.url, &whole.folder).await);
         let mut states = Vec::new();
+        let again = Instant::now();
         let code = loop {
+            let waits = again.elapsed() > Duration::from_secs(60);
+            assert!(!waits, "{text}: the work waits for its widget");
             states.push(whole.read().await["pushed"].clone());
             if let Some(status) = running.0.try_wait().unwrap() {
                 break status.code();
@@ -851,19 +953,6 @@ async fn the_scripts_of_the_guide_say_how_they_ended() {
         let text = script.language;
         // It is stopped, as by the agent: it has the time to say so.
         let mut running = script.start().await;
-/// Of a test that fails nothing goes on either: the script is a group of its own.
-impl Drop for Running {
-    fn drop(&mut self) {
-        if !self.left().is_empty() {
-            let group = format!("-{}", self.0.id());
-            let _ = Command::new("kill")
-                .args(["-s", "KILL", "--", &group])
-                .status();
-        }
-        let _ = self.0.wait();
-    }
-}
-
         script.past(1).await;
         running.signal("TERM").await;
         assert_eq!(running.over().await, Some(1), "{text}");
@@ -922,10 +1011,7 @@ print(spent)
     let call =
         format!("\"$III\" call {PUSH} widget_id=\"$WIDGET\" session_id=\"$TALK\" --print-result");
     let before = memory(worker);
-        let again = Instant::now();
     let many = format!("seq 30000 | sed 's/.*/{{\"line\":\"&\"}}/' | {call}");
-            let waits = again.elapsed() > Duration::from_secs(60);
-            assert!(!waits, "{text}: the work waits for its widget");
     let long = format!(
         "{{ head -c 3000000 /dev/zero | tr '\\0' x; echo; echo '{{\"line\":\"after\"}}'; }} | {call}"
     );

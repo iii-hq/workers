@@ -6,6 +6,7 @@ mod dashboard;
 mod feed;
 mod permissions;
 mod pushing;
+mod samples;
 mod schemas;
 mod support;
 mod titles;

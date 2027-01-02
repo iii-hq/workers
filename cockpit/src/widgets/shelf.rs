@@ -151,6 +151,17 @@ impl Widget {
         format!("widget:{}@{}", self.id, self.version())
     }
 
+    /// `places`, as everybody is told them. An app from before the Context draws a
+    /// widget in its conversation or as a page, and one for neither nowhere.
+    pub fn told_places(&self) -> Vec<Place> {
+        let mut places = self.places.clone();
+        let has = |place| self.places.contains(&place);
+        if has(Place::Context) && !has(Place::Page) && !has(Place::Message) {
+            places.insert(0, Place::Message);
+        }
+        places
+    }
+
     /// It is in the Context of its conversation.
     pub fn in_context(&self) -> bool {
         let wrote = self.places.contains(&Place::Context);

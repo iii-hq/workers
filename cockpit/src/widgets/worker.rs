@@ -276,6 +276,11 @@ yours: update it (`iii call compose::update worker=harness@latest`)"
         Err(refuse(codes::HARNESS_OUTDATED, why))
     }
 
+    /// Whether one of the person's apps makes the call being served.
+    pub async fn an_app_asks(&self) -> bool {
+        self.others.an_app_asks().await
+    }
+
     fn apps(&self) -> MutexGuard<'_, HashMap<String, App>> {
         self.apps.lock().unwrap_or_else(PoisonError::into_inner)
     }

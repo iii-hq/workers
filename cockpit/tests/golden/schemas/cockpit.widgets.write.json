@@ -249,7 +249,7 @@
         "type": "array"
       },
       "places": {
-        "description": "Where it is drawn.",
+        "description": "Where it is drawn. With `context` there is `message` too, for an app that has no widgets in the Context.",
         "items": {
           "$ref": "#/definitions/Place"
         },

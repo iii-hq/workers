@@ -121,7 +121,8 @@ impl Stack {
 
     /// How many widgets there are.
     async fn list(&self) -> usize {
-        let list = call(&self.iii, "cockpit::widgets::list", json!({})).await;
+        let of = json!({ "session_id": self.session_id });
+        let list = call(&self.iii, "cockpit::widgets::list", of).await;
         list.unwrap()["widgets"].as_array().unwrap().len()
     }
 
@@ -534,7 +535,7 @@ async fn beside_an_older_harness_nobody_is_taken_for_the_person() {
     };
     let folder = tempfile::tempdir().unwrap();
     let _widgets = widgets(&engine.url, &folder).await;
-    let app = connect(&engine.url, "app");
+    let app = connect(&engine.url, "ide-android-1a2b3c4d");
     let list = async || match call(&app, "cockpit::widgets::list", json!({})).await {
         Ok(_) => "served".to_string(),
         Err(Error::Remote { code, message, .. }) => {
@@ -616,7 +617,8 @@ async fn a_deleted_conversation_takes_its_widgets_also_off_the_dashboard() {
     change(keep).await;
     // It hears by itself of each change of the Dashboard.
     let is_kept = async || {
-        let list = call(&stack.iii, "cockpit::widgets::list", json!({}))
+        let of = json!({ "session_id": kept["session_id"] });
+        let list = call(&stack.iii, "cockpit::widgets::list", of)
             .await
             .unwrap();
         let list = list["widgets"].as_array().unwrap().clone();
@@ -715,7 +717,8 @@ async fn the_widgets_are_there_while_the_setting_is_on() {
         })
         .await;
         all.push(there("cockpit::widgets::").await);
-        let list = call(&app, "cockpit::widgets::list", json!({})).await;
+        let of = json!({ "session_id": TALK });
+        let list = call(&app, "cockpit::widgets::list", of).await;
         let list = list.unwrap()["widgets"].as_array().unwrap().len();
         assert_eq!(list, all.len() - 1);
         let mut asked = photos_widget();

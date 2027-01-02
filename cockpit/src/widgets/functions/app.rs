@@ -180,7 +180,7 @@ async fn context(worker: Arc<Worker>, _: Caller, req: ContextRequest) -> Res<Con
     let widget = worker.choose(req.widget_id, req.shown, req.open).await?;
     Ok(ContextResponse {
         context: widget.context,
-        places: widget.places,
+        places: widget.told_places(),
     })
 }
 
