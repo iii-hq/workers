@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   /** What a page that is loaded now would find in the composer. */
   saved: '',
   saveDraftNow: vi.fn(),
+  draftSettled: vi.fn(),
   connection: 'connected',
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -41,6 +42,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     getDraftAttachments: () => undefined,
     setDraftAttachments: () => {},
     saveDraftNow: mocks.saveDraftNow,
+    draftSettled: mocks.draftSettled,
     settleUnsentMessage: () => {},
   }),
 }))
@@ -85,6 +87,7 @@ beforeEach(() => {
       mocks.saved = next?.text ?? mocks.draft
       return true
     })
+  mocks.draftSettled.mockReset().mockResolvedValue(undefined)
   PLUMS = { id: `e_idem_${++count}`, text: 'And the plums' }
   said = []
   mocks.connection = 'connected'
@@ -273,6 +276,38 @@ it('a page that goes away in the middle of a Stop has the message', async () => 
   await pass()
   expect(mocks.draft).toBe('And the plums\n\nAnd the pears')
   expect(mocks.saved).toBe(mocks.draft)
+})
+
+it('a Stop after a break saves over what the draft has become, not over what it was', async () => {
+  let settle = () => {}
+  mocks.draftSettled.mockReturnValue(
+    new Promise<void>((resolve) => {
+      settle = resolve
+    }),
+  )
+  await open('And the pears')
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  // Nobody knows yet what another device wrote meanwhile.
+  expect(mocks.saveDraftNow).not.toHaveBeenCalled()
+  expect(removeQueued).not.toHaveBeenCalled()
+  mocks.draft = 'From the phone\n\nAnd the pears'
+  await act(async () => settle())
+  await pass()
+  expect(mocks.saved).toBe('And the plums\n\nFrom the phone\n\nAnd the pears')
+  expect(mocks.draft).toBe(mocks.saved)
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('a draft that stays unclear does not keep the Stop from going out', async () => {
+  mocks.draftSettled.mockReturnValue(new Promise(() => {}))
+  await open()
+  await read([PLUMS])
+  await stop()
+  expect(abortRun).not.toHaveBeenCalled()
+  await pass(2_000)
+  cameBack()
 })
 
 it('a message that had gone to the agent does not stay in the draft', async () => {

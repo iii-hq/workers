@@ -86,6 +86,7 @@ const ctx = {
     mocks.draft.attachments = attachments
   },
   saveDraftNow: async () => true,
+  draftSettled: async () => {},
   shellAvailable: true,
   worktreeAvailable: false,
   memoryAvailable: false,

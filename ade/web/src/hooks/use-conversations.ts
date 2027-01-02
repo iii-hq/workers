@@ -2138,6 +2138,11 @@ export interface ConversationsApi {
     next?: { text: string; attachments: Attachment[] },
   ) => Promise<boolean>
   /**
+   * Resolves once a break in the connection no longer leaves open what the
+   * draft is. Until then nothing is saved, and it can still change.
+   */
+  draftSettled: (id: string) => Promise<void>
+  /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
    * `SessionMeta.draft`. `undefined` when there is nothing to restore.
@@ -5835,6 +5840,11 @@ export function useConversations(
     ],
   )
 
+  const draftSettled = useCallback(
+    async (id: string) => draftBreakRef.current?.settled(id),
+    [],
+  )
+
   catchUpRef.current = useDraftCatchUp({
     enabled: serverEnabled === true && connectionState === 'connected',
     watched: serverWatchedIds,
@@ -6029,6 +6039,7 @@ export function useConversations(
     ensureSession,
     setDraftText,
     saveDraftNow,
+    draftSettled,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

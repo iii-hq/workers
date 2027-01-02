@@ -4074,6 +4074,13 @@ export function ChatView({
     const taking: typeof queued = []
     const takeBack = async (rows: typeof queued) => {
       await online
+      // Over a break another device may have written on: saved before that is
+      // clear, this would go over it.
+      if (rows.length > 0)
+        await Promise.race([
+          conversationsCtx.draftSettled(conversationId),
+          new Promise((resolve) => setTimeout(resolve, STOP_SAVES_DRAFT_MS)),
+        ])
       // Saved first, then taken out: from there on they are in no queue, and
       // the page can go away at any moment. After an outage it reloads.
       taking.push(

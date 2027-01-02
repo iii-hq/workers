@@ -121,6 +121,8 @@ export function useDraftAfterBreak(drafts: {
 }): {
   /** Whether the chat's saves wait. */
   holds: (id: string) => boolean
+  /** Resolves once they don't: it is clear what the chat's draft is. */
+  settled: (id: string) => Promise<void>
   /** The chat's composer comes on screen. */
   opened: (id: string) => void
   /** What the chat's composer showed when the connection went, until it is
@@ -140,9 +142,13 @@ export function useDraftAfterBreak(drafts: {
   /** The list of chats is from before the break. */
   const isListOld = useRef(false)
 
+  const waiting = useRef(new Map<string, (() => void)[]>())
   const forget = useCallback((id: string) => {
     breaks.current.delete(id)
     setDraftUnclear(id, false)
+    const resolvers = waiting.current.get(id) ?? []
+    waiting.current.delete(id)
+    for (const resolve of resolvers) resolve()
   }, [])
   useEffect(
     () => () => {
@@ -410,11 +416,22 @@ export function useDraftAfterBreak(drafts: {
     holdReload(settleSoon([...breaks.current.keys()]))
   }, [connected, note, settleSoon])
 
-  return useMemo(
-    () => ({
-      holds: (id) => {
-        if (offline.current) note(id, 'closed')
-        return breaks.current.has(id)
+  return useMemo(() => {
+    const holds = (id: string) => {
+      if (offline.current) note(id, 'closed')
+      return breaks.current.has(id)
+    }
+    return {
+      holds,
+      settled: async (id) => {
+        // Another break can have begun by the time this goes on.
+        while (holds(id))
+          await new Promise<void>((resolve) => {
+            waiting.current.set(id, [
+              ...(waiting.current.get(id) ?? []),
+              resolve,
+            ])
+          })
       },
       opened: (id) => {
         const box = latest.current.held(id)
@@ -429,7 +446,6 @@ export function useDraftAfterBreak(drafts: {
       listed: () => {
         isListOld.current = offline.current
       },
-    }),
-    [note, settleSoon],
-  )
+    }
+  }, [note, settleSoon])
 }

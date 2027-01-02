@@ -412,10 +412,9 @@ it('does not take what a Stop is about to bring back for another browser’s', a
   const back = 'one\n\nqueued'
   await boot('one')
   await open()
-  await act(async () => connect('reconnecting'))
   const answer = answersLater()
   vi.mocked(getSession).mockClear()
-  await act(async () => connect('connected'))
+  await comeBack()
   expect(getSession).toHaveBeenCalled()
   await act(async () => {
     await api.saveDraftNow('s_1', { text: back, attachments: [] })
@@ -430,6 +429,36 @@ it('does not take what a Stop is about to bring back for another browser’s', a
   await wait(600)
   expect(text()).toBe(back)
   expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', back, [])
+})
+
+it('says when it is clear what the draft is after an outage, and then saves what a Stop brings back', async () => {
+  const back = 'one, two\n\nqueued'
+  await boot('one')
+  await open()
+  await act(async () => connect('reconnecting'))
+  const answer = answersLater()
+  await act(async () => connect('connected'))
+  let isSettled = false
+  await act(async () => {
+    void api.draftSettled('s_1').then(() => {
+      isSettled = true
+    })
+  })
+  expect(isSettled).toBe(false)
+  // Written in another browser during the outage.
+  await answer(session('one, two'))
+  expect(isSettled).toBe(true)
+  expect(text()).toBe('one, two')
+  await act(async () => {
+    expect(await api.saveDraftNow('s_1', { text: back, attachments: [] })).toBe(
+      true,
+    )
+  })
+  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', back, [])
+  // The composer doesn't have it yet, and it is no other browser's.
+  elsewhere(back)
+  await comeBack()
+  expect(text()).toBe('one, two')
 })
 
 it('looks at the first key after a pause, in a window that kept the focus', async () => {
