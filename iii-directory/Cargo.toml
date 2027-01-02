@@ -17,6 +17,7 @@ path = "src/lib.rs"
 [dependencies]
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
+iii-quiet-traces = { path = "../crates/quiet-traces" }
 arc-swap = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
@@ -49,13 +50,17 @@ iii-config-client = { path = "../crates/config-client" }
 judge-contract = { path = "../crates/judge-contract" }
 # Caller-supplied session id from OTel baggage keys the search's per-session
 # resend-avoidance memory. Never a security boundary.
-opentelemetry = { version = "0.32", default-features = false }
+opentelemetry = { version = "0.32", default-features = false, features = ["trace"] }
 # Catalog fingerprint hashing for the search index; kit file digests.
 sha2 = "0.10"
 # Kits: semver ranges for kit refs and worker ranges, three-way merge of
 # locally edited kit files on update.
 semver = "1"
 diffy = "0.4"
+# "My setup" as a file: encrypted with a password, in the format of the `age`
+# program, so that it can be opened without iii too.
+age = { version = "0.13", default-features = false }
+base64 = "0.22"
 # Pinned local-only embedding runtime. Default features include Hub access.
 
 # Local MiniLM retrieval and reranking, built on every target for which ort-sys
@@ -97,6 +102,13 @@ wiremock = "0.6"
 [[test]]
 name = "bdd"
 harness = false
+
+# A setup file's password costs a second of work on purpose. Without this a
+# debug build takes half a minute for it.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

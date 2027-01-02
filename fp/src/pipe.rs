@@ -844,6 +844,7 @@ fn forbidden_unprefixed_step(
         || function_id.starts_with("shell::worktree::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("directory::mine::")
         || matches!(
             function_id,
             "directory::pre-generate"

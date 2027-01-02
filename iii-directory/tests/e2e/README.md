@@ -14,6 +14,10 @@ downloads, the prose error contract (`D110` / `D112` / `D210` / `D310` /
 > longer starts workers from `~/.iii/workers`; the harness needs porting to a
 > Compose project first.
 
+`my-setup.sh` stands by itself and does run: a Compose project in a temporary
+folder, with the released `memory`, `configuration` and `secrets`, and
+`directory::mine::*` from the list to the way back, with a few made-up things.
+
 ## Prerequisites
 
 - Rust toolchain (`cargo` on `$PATH`)

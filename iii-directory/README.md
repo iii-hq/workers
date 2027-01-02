@@ -956,6 +956,11 @@ other adapter.
 | `directory::kits::discard` | `{ plan_id }` — drop a pending plan. |
 | `directory::kits::ignore` | `{ kit, version, ignore? }` — add a version to (or with `ignore: false` remove it from) `ignored_versions`. |
 | `directory::kits::diff` | `{ kit, path }` → `{ base, local, state }` — what the kit installed and what is on disk, for "view my changes". |
+| `directory::mine::list` | *(the person's page only)* What in this iii is the person's own and not a project's or this machine's: standing instructions, what `memory` learned by itself, memories (their number), skills and agent profiles from the home folder, listed settings, names of secrets. Names and places, no contents. `unread` names workers that did not answer. A setting is listed only when it stands in `SETTINGS` (`src/functions/mine.rs`) and differs from the default in its worker's schema; `entry` names the configuration entry it is in. |
+| `directory::mine::save` | *(the person's page only)* `{ ids, browser_settings?, password }` → `{ file, items, left_out }` — the ticked rows of `list` as one file in the format of `age`, encrypted with the password (12 characters or more, kept nowhere). Only listed settings and the names of secrets go along; a text that looks as if it held a key stays out, and `left_out` says where. |
+| `directory::mine::look` | *(the person's page only)* `{ file, password }` — what such a file would change here: each item whole, beside what is here now. Writes nothing. A skill or an agent that is here but can't be read stands in `left_out`, not among the new ones. |
+| `directory::mine::take` | *(the person's page only)* `{ file, password, ids, sum }` — writes what the person ticked. `sum` is the one of the `look` they saw; when the file or what is here differs by now, nothing is written. |
+| `directory::mine::back` | *(the person's page only)* `{ id }` — takes back what the last `take` wrote and deletes what it brought anew. What was changed since stays as it is, and `left` names it. |
 
 Errors: `D510` unknown kit or version, `D511` malformed kit ref, `D512`
 expired or unknown plan, `D513` missing or invalid decisions, `D514` blocked

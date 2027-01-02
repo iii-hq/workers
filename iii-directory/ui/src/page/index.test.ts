@@ -65,8 +65,8 @@ it('lists the bundled base agent as an editable copy-on-write row', async () => 
 /* System prompts are NOT a collection here: they have no authoring surface in
    the console (the chat picker only reads them). Pinned so the tab cannot
    quietly come back. */
-it('browses agent profiles, skills and kits only, in that order', () => {
-  expect(COLLECTIONS.map((c) => c.value)).toEqual(['agents', 'skills', 'kits'])
+it('puts My setup beside Kits', () => {
+  expect(COLLECTIONS.map((c) => c.label)).toEqual(['Agents', 'Skills', 'Kits', 'My setup'])
 })
 
 it('shows only the creation form when a narrow browser starts a new entry', () => {

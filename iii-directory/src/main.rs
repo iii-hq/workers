@@ -137,6 +137,8 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading iii-directory configuration")?;
+    // The engine answered, so the SDK's tracer provider is in place.
+    iii_quiet_traces::install(&functions::mine::UNTRACED);
 
     tracing::info!(
         skills_folder = %cfg.resolved_skills_folder().display(),
