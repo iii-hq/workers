@@ -187,7 +187,11 @@ impl Real {
                 false => label.contains("reject") || label.contains("deny"),
             }
         };
-        let always = labels.iter().any(|l| l.to_lowercase().contains("always"));
+        let always = |l: &String| {
+            let l = l.to_lowercase();
+            l.contains("always") && !l.contains("reject")
+        };
+        let always = labels.iter().any(always);
         assert!(
             !((self.remembers() || self.agent == "goose") && always),
             "no yes for good: {labels:?}"
