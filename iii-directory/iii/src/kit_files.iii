@@ -1,0 +1,226 @@
+// The files of a kit: where they go in the project, what is there now, and how `kits.lock` is written.
+
+const MERGES_BY_HAND = "git"
+/// What a download of a kit holds; the registry says it again in `workers`.
+type KitFile = { path: String, content: String, .. }
+type KitFunction = { id: String, used_by: String[], status: String?, worker: String?, worker_version: String?, description: String? }
+type UpdateAnswer = { kit: String, current: String?, available: String?, latest: String?, major: Bool, deprecation: Deprecation?, not_found: Bool }
+
+fn kit_files(kit: String, version: String, how: String, more: Param[] = []): KitFile[] throws DirectoryError {
+  const path = "/k/${kit}/${how}"
+  const v = kit_answer(path, [Param { name: "version", value: version }].concat(more), engine_version())
+  const body = v ?> { Some(b) => b, None => throw refused("D510 not_found: kit ${quoted(kit)} has no version ${quoted(version)}.") }
+  const whole = each_filled(filled_up(body, { files: [] }), "files", { path: "", content: "" })
+  return whole.get("files").then(f => f.read<KitFile[]>()) ?> { Some(f) => f, None => throw undecoded(path) }
+}
+/// A list that is only shown: without it, it is empty.
+fn kit_functions(kit: String, version: String): KitFunction[] {
+  const v = kit_answer("/k/${kit}/functions", [{ name: "version", value: version }], engine_version()) ?> { Ok(Some(v)) => v, _ => { return [] } }
+  return each_filled(filled_up(v, { functions: [] }), "functions", { id: "", used_by: [] }).get("functions").then(f => f.read<KitFunction[]>()).or([])
+}
+fn kit_readme(kit: String, version: String): String? {
+  const said = ask_registry("/k/${kit}/readme", [Param { name: "version", value: version }].concat([engine_version().map(v => Param { name: "iii_version", value: v })].compact())) ?> { Ok(s) => s, Err(_) => { return None } }
+  return if is_fine(said.status) { Some(said.body) } else { None }
+}
+type Asked_ = { kit: String, version: String, requested: String }
+fn kit_news(asked: Asked_[]): UpdateAnswer[] throws DirectoryError {
+  if asked.is_empty() { return [] }
+  const plain: Json = { kits: asked }
+  const body = engine_version() ?> { Some(v) => { const with_version: Json = { kits: asked, iii_version: v }; with_version }, None => plain }
+  const said = ask_registry("/k/updates", [], body) ?> { Ok(s) => s, Err(_) => throw refused("D520 registry_error: could not reach the registry. Next: retry shortly.") }
+  const answer = json_in(said.body)
+  if said.status == 409 && answer.then(b => words(b, "code")) == Some("incompatible_engine") {
+    EngineVersion.delete("")
+    throw refused("D521 incompatible_engine: ${answer.then(b => words(b, "error")).or("this kit needs a newer iii")}")
+  }
+  if !is_fine(said.status) { throw kit_failure(said.status) }
+  const whole = answer.map(a => each_filled(filled_up(a, { kits: [] }), "kits", { kit: "", major: false, not_found: false }))
+  return whole.then(w => w.get("kits")).then(k => k.read<UpdateAnswer[]>()) ?> { Some(k) => k, None => throw refused("D520 registry_error: could not decode /k/updates: it does not fit") }
+}
+/// A file by what is in it, so one that was read once never changes.
+resource Blobs = memory<String>() aside
+fn blob(sha256: String): String? throws DirectoryError {
+  Blobs.get(sha256) ?> { Some(t) => { return Some(t) }, None => {} }
+  if !sha256.matches(r"^[0-9a-fA-F]{64}$") { return None }
+  const said = ask_registry("/blobs/${sha256}", []) ?> { Ok(s) => s, Err(_) => throw refused("D520 registry_error: could not reach the registry. Next: retry shortly.") }
+  if said.status == 404 { return None }
+  if !is_fine(said.status) { throw kit_failure(said.status) }
+  Blobs.set(sha256, said.body)
+  return Some(said.body)
+}
+fn web_base(): String = trimmed(config.registry_web_url) ?> { Some(w) => w.replace_match("/+$", m => ""), None => registry_base().replace_match("/+$", m => "").replace_match("://api\\.", m => "://") }
+fn kit_page_url(kit: String): String = "${web_base()}/kits/${kit}"
+fn worker_page_url(worker: String): String = "${web_base()}/workers/${worker}"
+
+// ── where a file goes
+
+fn hex_of(text: String): String = text.bytes().sha256().hex()
+fn hex_at(f: File): String? = f.read() ?> { Ok(b) => Some(b.sha256().hex()), Err(_) => None }
+/// The profile of an install path: only `agents/<id>.md`.
+fn profile_at(path: String): String? = path.find_match(r"^agents/(?<id>[^/]+)\.md$").map(m => m.id).filter(id => name_problem(id) == None)
+/// The place of an install path in this project. None for one that leads elsewhere, as a `kits.lock` edited by hand could, and
+/// for the folders of other coding agents.
+fn place_of(path: String): File? {
+  const parts = path.split("/")
+  if path.contains("\\") || parts.any(p => p == "" || p == "." || p == "..") { return None }
+  profile_at(path) ?> { Some(id) => { return Some(agents_root().at("${id}.md")) }, None => {} }
+  if parts[0] != "skills" || parts.len() < 4 || !path.ends_with(".md") { return None }
+  return Some(skills_root().at(path.after("/")))
+}
+/// The profiles keep their names, and the skills of each kit have a folder of their own.
+fn install_path(kit: String, source: String): String? {
+  if source.starts_with("agents/") { return if source.after("/").contains("/") { None } else { Some(source) } }
+  return if source.starts_with("skills/") { Some("skills/${kit}/${source.after("/")}") } else { None }
+}
+fn source_path(kit: String, path: String): String? {
+  if path.starts_with("agents/") { return Some(path) }
+  const own = "skills/${kit}/"
+  return if path.starts_with(own) { Some("skills/${path.slice(own.len(), path.len())}") } else { None }
+}
+fn skill_id(kit: String, source: String): String? = if source.starts_with("skills/") && source.ends_with(".md") { Some("${kit}/${id_of(source.after("/"))}") } else { None }
+fn id_at(kit: String, path: String, source: String): String = profile_at(path) ?> { Some(id) => id, None => skill_id(kit, source).or(path) }
+/// Files of other coding agents, which an older build of this worker wrote. Here they only stay in the lock.
+fn is_native(path: String): Bool = path.starts_with("claude-skills/") || path.starts_with("agents-skills/")
+
+enum LocalIs { Intact "intact", Edited "edited", Missing "missing", Skipped "skipped" }
+/// What a file is now, when it was `sha256` once.
+fn compared_to(sha256: String, local: String?): LocalIs = local ?> { None => Missing, Some(l) => if l == sha256 { Intact } else { Edited } }
+fn is_now(f: LockedFile, local: String?): LocalIs = if f.skipped.or(false) { Skipped } else { compared_to(f.sha256, local) }
+fn here(path: String): String? = place_of(path).then(f => hex_at(f))
+fn text_here(path: String): String? = place_of(path).then(f => f.read_text() ?> { Ok(t) => Some(t), Err(_) => None })
+
+type Served = { source: String, sha256: String, content: String }
+/// What of a download is installed, by its install path.
+fn served(kit: String, files: KitFile[]): Map<String, Served> {
+  let all: Map<String, Served> = map()
+  for f in files {
+    const path = install_path(kit, f.path) ?> { Some(p) => p, None => { continue } }
+    if place_of(path) != None { all.set(path, { source: f.path, sha256: hex_of(f.content), content: f.content }) }
+  }
+  return all
+}
+
+// ── kits.lock
+
+/// The lock for a change: one that can not be read stops the call, or what it says would be lost.
+fn lock_to_change(): KitsLock throws DirectoryError {
+  const f = Project.at("kits.lock")
+  const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => { return NO_KITS }, Err(e) => throw refused("read ${f.path}: ${e.message}") }
+  return lock_from(text) ?> { Ok(l) => l, Err(Refused { why }) => throw refused("${f.path}: ${why}") }
+}
+const LOCK_HEADER = "# kits.lock — kits installed in this project by iii-directory.\n# Commit this file. Edit kits with `iii call directory::download-kit` or the\n# ADE (Agents & Skills → Kits), not by hand.\n"
+/// A text that no reader takes for a number, a date of its own or a mark of YAML.
+fn yaml_word(s: String): String {
+  const plain = s.matches(r"^[A-Za-z0-9^/._][A-Za-z0-9^~/._+ :-]*$") && !s.matches(r"(:$|: |^ | $)") && !s.matches(r"^[0-9+.-][0-9_]*(\.[0-9]*)?([eE][+-]?[0-9]+)?$") && !s.matches(r"^(?i:true|false|null|yes|no|on|off|y|n|\.nan|\.inf|0x[0-9a-f]+|0o[0-7]+)$")
+  return if plain { s } else { "'${s.replace("'", "''")}'" }
+}
+fn lock_text(lock: KitsLock): String {
+  let out = "${LOCK_HEADER}version: 1\n"
+  const kits = kits_of(lock)
+  if kits.is_empty() { out += "kits: {}\n" } else { out += "kits:\n" }
+  for k in kits.entries().sorted_by(e => e.key) {
+    out += "  ${yaml_word(k.key)}:\n    requested: ${yaml_word(k.value.requested)}\n    version: ${yaml_word(k.value.version)}\n    installed_at: ${yaml_word(k.value.installed_at)}\n"
+    const workers = k.value.workers.or(map())
+    out += if workers.is_empty() { "    workers: {}\n" } else { "    workers:\n" }
+    for w in workers.entries().sorted_by(e => e.key) { out += "      ${yaml_word(w.key)}: ${yaml_word(w.value)}\n" }
+    const files = k.value.files.or(map())
+    out += if files.is_empty() { "    files: {}\n" } else { "    files:\n" }
+    for f in files.entries().sorted_by(e => e.key) { out += "      ${yaml_word(f.key)}:\n        sha256: ${yaml_word(f.value.sha256)}\n${if f.value.skipped.or(false) { "        skipped: true\n" } else { "" }}" }
+    const ignored = k.value.ignored_versions.or([])
+    if !ignored.is_empty() { out += "    ignored_versions:\n${ignored.map(v => "    - ${yaml_word(v)}\n").join("")}" }
+  }
+  const removed = lock.removed.or([])
+  return if removed.is_empty() { out } else { "${out}removed:\n${removed.map(k => "- ${yaml_word(k)}\n").join("")}" }
+}
+/// A lock that says nothing is no file.
+fn write_lock(lock: KitsLock) throws DirectoryError {
+  const f = Project.at("kits.lock")
+  if kits_of(lock).is_empty() && lock.removed.or([]).is_empty() {
+    f.remove() ?> { Ok(_) => {}, Err(e) => throw refused("remove ${f.path}: ${e.message}") }
+    return
+  }
+  put(f, lock_text(lock))
+}
+
+// ── the workers that Compose has
+
+type Declared = { container: String, selector: String?, resolved: String?, path: Bool }
+fn compose_file(): File = Project.at(env("III_COMPOSE_FILE").filter(f => f != "").map(f => File { path: f }.name()).or("worker-compose.yaml"))
+fn yaml_at(f: File): Json? = f.read_text() ?> { Ok(t) => yaml_in(t) ?> { Ok(v) => Some(v), Err(_) => None }, Err(_) => None }
+/// By the name of the package. A worker that lies in the project has its container's name.
+fn declared_workers(): Map<String, Declared> {
+  let all: Map<String, Declared> = map()
+  const file = compose_file()
+  const locked = yaml_at(file.folder().at("${stem(file)}.lock")).then(l => l.get("containers"))
+  const containers = yaml_at(file).then(c => c.get("containers")) ?> { Some(Object(c)) => c, _ => { return all } }
+  for c in containers.entries() {
+    const selector = c.value.get("version").then(v => v ?> { Text(t) => Some(t), Int(n) => Some("${n}"), Float(n) => Some("${n}"), _ => None })
+    const package = package_in(words(c.value, "worker").or(c.key), c.key)
+    const from_lock = locked.then(l => l.get(c.key)).then(e => e.get("resolved")).then(r => words(r, "version"))
+    all.set(package.name, { container: c.key, selector, resolved: from_lock ?> { Some(v) => Some(v), None => selector.filter(s => version_of(s) != None) }, path: package.path })
+  }
+  return all
+}
+fn package_in(worker: String, key: String): { name: String, path: Bool } {
+  const w = worker.trim()
+  if w.starts_with("path://") || w.starts_with(".") || w.starts_with("/") { return { name: key, path: true } }
+  return { name: w.replace_match("^package://", m => "").replace_match("@[^@]*$", m => "").split("/").last().or(w), path: false }
+}
+/// A prerelease counts as the release that it leads to, as for Compose. None when one of them is no version.
+fn satisfied(range: String, version: String): Bool? {
+  const v = version_of(version)?
+  return Some(all_met(rules_of(range)?, { ..v, pre: [] }))
+}
+
+// ── merging
+
+enum MergeIs { Clean "clean", Conflicts "conflicts" }
+type Merged = { status: MergeIs, content: String, conflicts: Int }
+resource Merges = folder("data/iii-directory/merges")
+/// What the kit changed put into what was changed here. None when `git` could not do it.
+fn merged(base: String, ours: String, theirs: String): Merged? {
+  if ours == theirs || theirs == base { return Some({ status: Clean, content: ours, conflicts: 0 }) }
+  if ours == base { return Some({ status: Clean, content: theirs, conflicts: 0 }) }
+  const own = Merges.at(uuid())
+  using _files = own then own.remove() ?> { Ok(_) => {}, Err(e) => log.warn("the files of a merge were not removed", { path: own.path, error: e.message }) }
+  own.make_folder() ?> { Ok(_) => {}, Err(_) => { return None } }
+  for f in [{ name: "ours", text: ours }, { name: "base", text: base }, { name: "theirs", text: theirs }] { own.at(f.name).write_text(f.text) ?> { Ok(_) => {}, Err(_) => { return None } } }
+  const args = ["merge-file", "-p", "--diff3", "-L", "yours", "-L", "installed", "-L", "kit", own.at("ours").path, own.at("base").path, own.at("theirs").path]
+  // Somebody's own text goes through: nobody can observe this call.
+  const said = call("shell::program::run", { program: MERGES_BY_HAND, args, timeout_ms: 10000 }) with { timeout: 15000 } ?> { Ok(s) => s, Err(e) => { log.warn("git could not merge", { error: e.message }); return None } }
+  const code = said.get("exit_code").then(c => c.int()).or(255)
+  if code < 0 || code > 127 || said.get("stdout_truncated").then(t => t.bool()).or(false) { return None }
+  return Some({ status: if code == 0 { Clean } else { Conflicts }, content: words(said, "stdout").or(""), conflicts: code })
+}
+fn has_marks(text: String): Bool {
+  let open = false
+  for l in text.split("\n") { if l.starts_with("<<<<<<<") { open = true } else if open && l.starts_with(">>>>>>>") { return true } }
+  return false
+}
+
+test "no install path leads out of the folders" {
+  for bad in ["agents/../x.md", "agents/a/b.md", "agents/A.md", "skills/a/b.md", "skills/a/b/../../../x.md", "skills/a/b/c.txt", "/etc/x.md", "skills/a//b/c.md", "claude-skills/x/SKILL.md", "other/a.md", "agents/a\\b.md"] { expect place_of(bad) == None }
+  expect place_of("agents/team.md") == Some(agents_root().at("team.md")) && place_of("skills/acme/kit/a.md") == Some(skills_root().at("acme/kit/a.md"))
+  expect install_path("acme/kit", "skills/a/SKILL.md") == Some("skills/acme/kit/a/SKILL.md") && install_path("acme/kit", "agents/a/b.md") == None && install_path("acme/kit", "README.md") == None
+  expect source_path("acme/kit", "skills/acme/kit/a.md") == Some("skills/a.md") && skill_id("acme/kit", "skills/a/SKILL.md") == Some("acme/kit/a/index")
+}
+test "a lock that is written is read again" {
+  let workers: Map<String, String> = map()
+  workers.set("kanban", "*")
+  workers.set("shell", ">=1, <2")
+  let files: Map<String, LockedFile> = map()
+  files.set("agents/a.md", { sha256: "123", skipped: None })
+  files.set("skills/acme/t/x.md", { sha256: "1e5", skipped: Some(true) })
+  let kits: Map<String, LockedKit> = map()
+  kits.set("acme/t", { requested: "^1.3", version: "1.3.0", installed_at: "2026-10-08T14:02:11Z", workers: Some(workers), files: Some(files), ignored_versions: Some(["2.0.0"]) })
+  const lock = KitsLock { version: 1, kits: Some(kits), removed: Some(["iii/base"]) }
+  expect lock_from(lock_text(lock)) == lock
+  expect yaml_word("1.3") == "'1.3'" && yaml_word("^1.3") == "^1.3" && yaml_word("2026-10-08T14:02:11Z") == "2026-10-08T14:02:11Z" && yaml_word("no") == "'no'"
+}
+test "the workers of Compose" {
+  compose_file().write_text("containers:\n  kanban:\n    version: ^1.4\n  mine:\n    worker: path://./mine\n  db:\n    worker: package://iii/database@1.0.0\n    version: 1.0.0\n")
+  Project.at("worker-compose.lock").write_text("containers:\n  kanban:\n    resolved:\n      version: 1.4.2\n")
+  const all = declared_workers()
+  expect all.get("kanban").then(d => d.resolved) == Some("1.4.2") && all.get("mine").map(d => d.path) == Some(true) && all.get("database").then(d => d.resolved) == Some("1.0.0")
+  expect satisfied("^1.4", "1.5.0-rc.1") == Some(true) && satisfied("^1.4", "2.0.0") == Some(false) && satisfied("^1.4", "local") == None
+}

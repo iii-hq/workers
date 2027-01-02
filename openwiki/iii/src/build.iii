@@ -1,0 +1,234 @@
+// How a wiki is made, and how it follows its repository.
+
+/// The wikis that are being made or refreshed now: one thing at a time for each, since all of them work in one clone.
+resource Running = memory<Bool>()
+/// How many pages the writers of a wiki have stored.
+resource Stored = memory<Int>()
+
+fn start_wiki(url: String, model: String?, ref: String?, steer: Json?): { wiki_id: String, status: String } throws WikiError {
+  if url == "" { throw NoRepo }
+  const id = uuid()
+  const chosen = model.filter(m => m != "").or(config.model)
+  const at = stamp()
+  save_wiki(Wiki { id, repo_url: url, repo_name: repo_name(url), ref: ref.or(""), commit: "", created_at: at, updated_at: at, page_count: 0, category_count: 0, categories: [], summary: "", model: chosen, steer, generating: true, refresh_schedule: words(config.refresh_default) })
+  save_status(id, Status { phase: "queued", progress: 0.0, message: "Queued" })
+  Running.set(id, true)
+  generate_all(id, url, chosen, ref.or(""), steer) with { wait: false }
+  return { wiki_id: id, status: "queued" }
+}
+/// The whole wiki, from a fresh clone. It owns the mark in `Running`.
+fn generate_all(id: String, url: String, model: String, ref: String, steer: Json?) {
+  Counted.delete(id)
+  Stored.set(id, 0)
+  build(id, url, model, ref, steer) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.error("generation error", { id, error: e.message })
+      note(id, "ERROR: ${e.message}")
+      save_status(id, Status { phase: "error", progress: 0.0, error: e.message }) ?> { Ok(_) => {}, Err(e) => log.error("the status was not written", { id, error: e.message }) }
+    }
+  }
+  Running.delete(id)
+  Stored.delete(id)
+}
+fn build(id: String, url: String, model: String, ref: String, steer: Json?) throws WikiError {
+  const started = stamp()
+  note(id, "Starting generation for ${url} (model=${model})")
+  save_status(id, Status { phase: "cloning", progress: 0.05, message: "Cloning repository" })
+  remove_clone(id)
+  const commit = clone(id, url, ref)
+  Found.delete(id)
+  const job = Job { id, repo: repo_name(url), url, commit, model }
+  // The writers need the commit for the links of their pages.
+  wiki(id)? ?> { Some(w) => save_wiki(Wiki { ..w, repo_name: job.repo, commit, updated_at: stamp() }), None => {} }
+  save_status(id, Status { phase: "inventorying", progress: 0.15, message: "Reading source files" })
+  const files = files_of(id)
+  note(id, "Inventoried ${files.len()} files.")
+  save_status(id, Status { phase: "planning", progress: 0.25, message: "Exploring repo and planning structure" })
+  const readme = ["README.md", "README.mdx", "readme.md", "Readme.md"].map(p => start_of(id, p, 1048576) ?> { Ok(s) => s.content, Err(_) => "" }).find(t => t != "").or("")
+  const hint = docs_index(id, readme) ?> {
+    Some(d) => {
+      note(id, "docs oracle: ${d.count} topics (${d.source})")
+      hint_of(d)
+    }
+    None => ""
+  }
+  const root = new_session(job.repo, id)
+  save_status(id, Status { phase: "generating", progress: 0.3, message: "Agent researching and spawning writers" })
+  const led = lead(job, root, hint) ?> { Ok(l) => Some(l), Err(e) => { note(id, "lead did not finish cleanly (${e.message})"); None } }
+  const base = Wiki { id, repo_url: url, repo_name: job.repo, ref, commit, created_at: started, updated_at: started, page_count: 0, category_count: 0, model, steer, generating: true }
+  // The writers stored their pages, whether their lead came to an end or not.
+  const stored = pages_of(id)
+  const done = if stored.is_empty() { build_page_by_page(job, base, files, root, hint) } else {
+    const how = if led == None { " (lead did not submit nav; grouped by category)" } else { "" }
+    note(id, "Using ${stored.len()} writer-stored page(s)${how}.")
+    const nav = led.map(l => l.navigation).filter(n => !n.is_empty()).or(nav_of_pages(stored))
+    const there = stored.map(e => e.slug)
+    const missing = slugs_in(nav).filter(s => !there.contains(s))
+    if !missing.is_empty() { note(id, "pruned ${missing.len()} unwritten page(s) from the index: ${missing.join(", ")}") }
+    const navigation = pruned(nav, there)
+    const categories = sections(navigation)
+    keep(OUTLINE, id, Outline { navigation, categories, items: stored.map(e => Item { slug: e.slug, title: e.meta.title.or(e.slug), category: e.meta.category.or(""), source_paths: e.meta.source_paths.or([]) }) })
+    Wiki { ..base, page_count: stored.len(), category_count: categories.len(), categories, navigation, summary: led.map(l => l.summary).or("") }
+  }
+  // Who set a schedule meanwhile keeps it.
+  const before = wiki(id)
+  save_wiki(Wiki { ..done, updated_at: stamp(), generating: false, content_hash: content_hash(id), refresh_schedule: before.then(w => w.refresh_schedule).filter(s => s != "").or(words(config.refresh_default)), last_refresh_at: before.then(w => w.last_refresh_at) })
+  save_status(id, Status { phase: "ready", progress: 1.0, message: "Wiki ready" })
+  note(id, "Wiki ready.")
+  lint_of(id) ?> { Ok(l) => if !l.issues.is_empty() { note(id, "lint: ${l.issues.len()} issue(s) flagged") } else {}, Err(e) => note(id, "lint skipped: ${e.message}") }
+}
+fn sections(nav: Nav[]): Category[] = nav.map(n => Category { id: n.title, title: n.title })
+/// Without an agent that leads: a plan first, and then its pages, some at a time.
+fn build_page_by_page(j: Job, base: Wiki, files: Source[], root: String, hint: String): Wiki throws WikiError {
+  const plan = plan_with_agent(j, root, hint) ?> {
+    Ok(p) => p
+    Err(e) => {
+      note(j.id, "harness plan fallback (${e.message})")
+      plan_with_model(j, files) ?> {
+        Ok(p) => p
+        Err(e) => { log.warn("no plan from a model; using the files alone", { error: e.message }); plan_from_files(j, files) }
+      }
+    }
+  }
+  const there = files.map(f => f.path).set()
+  const items = plan.items.map(i => Item { ..i, source_paths: i.source_paths.or([]).filter(p => there.has(p)) })
+  const categories = sections(plan.navigation)
+  keep(OUTLINE, j.id, Outline { navigation: plan.navigation, categories, items })
+  const made = Wiki { ..base, updated_at: stamp(), page_count: items.len(), category_count: categories.len(), categories, navigation: plan.navigation, summary: plan.summary }
+  const before = wiki(j.id)
+  save_wiki(Wiki { ..made, refresh_schedule: before.then(w => w.refresh_schedule), last_refresh_at: before.then(w => w.last_refresh_at) })
+  write_pages(j, items, Around { categories, items, parent: plan.session })
+  return made
+}
+/// A page that fails says so in its place, and the others go on.
+fn write_pages(j: Job, items: Item[], around: Around) throws WikiError {
+  const chosen = resolve(j.model)
+  let done = 0
+  for some in items.chunks(max(1, config.max_parallel)) {
+    const ended = some.at_once(item => write_page_of(Job { ..j, model: chosen.map(c => c.model).or(j.model) }, item, around, chosen))
+    done += ended.len()
+    save_status(j.id, Status { phase: "generating", progress: 0.3 + 0.65 * float(done) / float(items.len()), message: "Generated ${done}/${items.len()} pages", pages_done: done, pages_total: items.len() })
+  }
+}
+fn write_page_of(j: Job, item: Item, around: Around, chosen: Chosen?): Bool {
+  const reads = item.source_paths.or([]).map(p => start_of(j.id, p, 40000) ?> {
+    Ok(s) => Read { path: p, content: s.content, truncated: s.truncated }
+    Err(e) => Read { path: p, content: "(unreadable: ${e.message})", truncated: false }
+  })
+  const from_agent = chosen.then(c => write_with_agent(j, item, around, c) ?> { Ok(w) => Some(w), Err(e) => { note(j.id, "harness fallback for ${item.slug}: ${e.message}"); None } })
+  const page = from_agent ?> {
+    Some(w) => w
+    None => write_with_model(j, item, around, reads) ?> {
+      Ok(w) => w
+      Err(e) => { log.warn("no page from a model; using the files alone", { slug: item.slug, error: e.message }); write_from_files(j, item, around, reads) }
+    }
+  }
+  save_page(j.id, item.slug, page.markdown, page.meta) ?> {
+    Ok(_) => note(j.id, "Wrote ${item.slug} — ${item.title}")
+    Err(e) => note(j.id, "FAILED ${item.slug}: ${e.message}")
+  }
+  return true
+}
+
+/// What a refresh found.
+enum Refreshed { Regenerating "regenerating", UpToDate "up_to_date", InProgress "in_progress" }
+type Refresh = { wiki_id: String, refresh: Refreshed, changed: Change[], pages_affected: String[] }
+fn refresh_wiki(id: String): Refresh throws WikiError {
+  const w = need_wiki(id)
+  if Running.get(id) != None { return { wiki_id: id, refresh: InProgress, changed: [], pages_affected: [] } }
+  Running.set(id, true)
+  const r = look_for_changes(w) ?> { Ok(r) => r, Err(e) => { Running.delete(id); throw e } }
+  // What goes on by itself takes the mark away when it is done.
+  if r.refresh != Regenerating { Running.delete(id) }
+  return r
+}
+fn look_for_changes(was: Wiki): Refresh throws WikiError {
+  const id = was.id
+  // First, so that a schedule goes on also when nothing comes of this.
+  const w = Wiki { ..was, last_refresh_at: stamp() }
+  save_wiki(w)
+  const dir = clone_of(id)
+  const pulled = if dir.exists() { pull(dir.path) } else { None }
+  const commit = pulled ?> {
+    Some(c) => c
+    None => {
+      remove_clone(id)
+      clone(id, w.repo_url, w.ref.or(""))
+    }
+  }
+  Found.delete(id)
+  const before = w.commit.or("")
+  const nothing = Refresh { wiki_id: id, refresh: UpToDate, changed: [], pages_affected: [] }
+  if before != "" && before == commit {
+    note(id, "refresh: HEAD unchanged")
+    return nothing
+  }
+  const pages = pages_of(id)
+  if before == "" || pages.is_empty() { return rebuilt(w) }
+  const changed = changes(dir.path, before, commit) ?> {
+    Ok(c) => c
+    Err(e) => {
+      // The old commit can be gone from the clone. What changed is not known then, and not nothing.
+      note(id, "refresh diff failed (${e.message}); treating as unknown changes")
+      return rebuilt(w)
+    }
+  }
+  const affected = touched(pages, changed.map(c => c.path))
+  note(id, "refresh: ${changed.len()} changed paths -> ${affected.len()} affected pages")
+  if affected.is_empty() {
+    save_wiki(Wiki { ..w, commit, updated_at: stamp() })
+    return Refresh { ..nothing, changed }
+  }
+  const outline = kept_outline(id)?.or(Outline { items: [], categories: w.categories })
+  const items = outline.items.filter(i => affected.contains(i.slug))
+  write_again(w, commit, items, outline) with { wait: false }
+  return { wiki_id: id, refresh: Regenerating, changed, pages_affected: items.map(i => i.slug) }
+}
+fn kept_outline(id: String): Outline? throws WikiError = kept(OUTLINE, id)
+fn rebuilt(w: Wiki): Refresh {
+  generate_all(w.id, w.repo_url, w.model.or(config.model), w.ref.or(""), w.steer) with { wait: false }
+  return { wiki_id: w.id, refresh: Regenerating, changed: [], pages_affected: [] }
+}
+fn write_again(w: Wiki, commit: String, items: Item[], outline: Outline) {
+  again(w, commit, items, outline) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      note(w.id, "refresh error: ${e.message}")
+      save_status(w.id, Status { phase: "error", progress: 0.0, error: e.message }) ?> { Ok(_) => {}, Err(e) => log.error("the status was not written", { id: w.id, error: e.message }) }
+    }
+  }
+  Running.delete(w.id)
+}
+fn again(w: Wiki, commit: String, items: Item[], outline: Outline) throws WikiError {
+  const before = w.content_hash.filter(h => h != "") ?> { Some(h) => h, None => content_hash(w.id) }
+  save_status(w.id, Status { phase: "generating", progress: 0.3, message: "Refreshing ${items.len()} pages" })
+  const job = Job { id: w.id, repo: w.repo_name, url: w.repo_url, commit, model: w.model.or(config.model) }
+  write_pages(job, items, Around { categories: outline.categories.or(w.categories.or([])), items: outline.items, parent: None })
+  const hash = content_hash(w.id)
+  // A schedule can have been set while the pages were written.
+  const schedule = wiki(w.id)? ?> { Some(now_) => now_.refresh_schedule, None => w.refresh_schedule }
+  save_wiki(Wiki { ..w, commit, content_hash: hash, page_count: outline.items.len(), updated_at: stamp(), refresh_schedule: schedule })
+  save_status(w.id, Status { phase: "ready", progress: 1.0, message: if hash == before { "No content change" } else { "Refresh complete" } })
+  note(w.id, "refresh: regenerated ${items.len()} pages (content ${if hash == before { "unchanged" } else { "changed" }})")
+}
+
+/// Nothing runs right after a start, so what is still marked was cut off. Its pages stay.
+fn start() {
+  spawn clean_up()
+  log.info("openwiki worker ready", { model: config.model })
+}
+fn clean_up() {
+  const all = all_wikis() ?> { Ok(a) => a, Err(e) => { log.warn("what a restart cut off was not looked at", { error: e.message }); return } }
+  for w in all {
+    w.refresh_schedule.filter(s => cron_of(s) == None && s != "off" && s != "") ?> { Some(s) => log.warn("this schedule does not run: only the named ones do", { id: w.id, schedule: s }), None => {} }
+    if !w.generating || Running.get(w.id) != None { continue }
+    give_up(w) ?> { Ok(_) => {}, Err(e) => log.warn("a wiki that was cut off stays marked", { id: w.id, error: e.message }) }
+  }
+}
+fn give_up(w: Wiki) throws WikiError {
+  const n = pages_of(w.id).len()
+  save_wiki(Wiki { ..w, generating: false, page_count: n, updated_at: stamp() })
+  save_status(w.id, Status { phase: if n > 0 { "ready" } else { "error" }, progress: if n > 0 { 1.0 } else { 0.0 }, message: "Interrupted by a restart with ${n} page(s). Refresh to complete." })
+  note(w.id, "Reaped orphaned generation (${n} pages on disk).")
+}

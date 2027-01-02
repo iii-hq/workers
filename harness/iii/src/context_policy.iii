@@ -1,0 +1,29 @@
+// Small answers about the context of a model, and the run settings that a person picked in the composer.
+
+
+/// Return the Harness context-pruning policy for a destination model without making a model request.
+export fn context_policy as "context-policy"(model: String, ..): {
+  /// Whether aged function results may be pruned for this model.
+  allow_prune: Bool,
+} metadata { internal: true } = { allow_prune: !binds_thinking(model) }
+
+const MOST_COMPOSER_PAIRS = 16
+/// Stands for an entry with nothing in it; a real pair has a `=`.
+const NO_COMPOSER_ARGS = "none"
+/// The picks for a profile, as `k=v` in the order of their keys. None without an agent or an entry for it.
+fn composer_args_in(metadata: Map<String, Json>, profile_id: String?): String? {
+  const id = profile_id?
+  const entry = metadata.get("profile_args").then(a => a.get(id)).filter(e => is_object(e))?
+  const pairs = fields_of(entry).entries().filter(e => e.key.matches("^[a-z][a-z0-9_]{0,31}$") && e.value.string().map(v => v.matches(r"^[A-Za-z0-9_.,:/@+-]{0,64}$")).or(false))
+  const line = pairs.sorted_by(e => e.key).take(MOST_COMPOSER_PAIRS).map(e => "${e.key}=${e.value.string().or("")}").join(" ")
+  return Some(if line == "" { NO_COMPOSER_ARGS } else { line })
+}
+fn composer_line(args: String): String = if args == NO_COMPOSER_ARGS { "Composer args: none (the person cleared their composer settings)." } else {
+  "Composer args: ${args} (run settings the person picked in this chat's composer). Read them as an `args:` line on a message of theirs that starts a goal; an arg typed in that message wins. They change no work already running."
+}
+
+test "the picks of a profile, in order and only the valid ones" {
+  const m = fields_of({ profile_args: { p: { b: "2", a: "1", "B": "x", c: "no blank" }, q: {} } })
+  expect composer_args_in(m, Some("p")) == Some("a=1 b=2") && composer_args_in(m, Some("q")) == Some("none") && composer_args_in(m, Some("r")) == None
+  expect !context_policy("claude-code/claude-opus-5-5").allow_prune && context_policy("openai::small").allow_prune
+}

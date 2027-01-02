@@ -1,0 +1,47 @@
+// JSON documents on the disk, at paths of the settings that can change while the worker runs.
+
+/// The whole disk: the paths come from the settings, and a change of one counts at once.
+resource Disk = folder("/")
+
+enum PathProblem { NoFilePath { why: String } says "${why}" }
+/// `key`: the setting that the path comes from.
+fn document_path(raw: String, key: String): String throws PathProblem {
+  if raw.trim() == "" { throw NoFilePath { why: "${key} must not be empty" } }
+  const path = settled_path(raw)
+  if path.ends_with("/..") || path.replace_match(r"/+$", m => "") == "" { throw NoFilePath { why: "${key} must name a file: ${path}" } }
+  return path
+}
+fn on_disk(path: String): File = Disk.at(path.replace_match(r"^/+", m => ""))
+/// None when there is no file.
+fn read_document(path: String): String? throws FileError = on_disk(path).read_text() ?> {
+  Ok(text) => Some(text)
+  Err(NoFile) => None
+  Err(e) => throw e
+}
+/// Puts it in place at once, and makes its folder when there is none.
+fn write_document(path: String, value: Json) throws FileError {
+  const f = on_disk(path)
+  f.folder().make_folder()
+  f.write_text("${pretty_json(value)}\n")
+}
+/// Moves a file, also to another disk.
+fn move_document(from: String, to: String) throws FileError {
+  const source = on_disk(from)
+  const target = on_disk(to)
+  target.folder().make_folder()
+  source.move(target) ?> {
+    Ok(_) => {}
+    Err(_) => {
+      target.write(source.read())
+      source.remove()
+    }
+  }
+}
+fn pretty_json(j: Json, indent: String = ""): String throws Never {
+  const inner = "${indent}  "
+  return j ?> {
+    Object(f) if !f.is_empty() => "{\n${f.entries().map(e => "${inner}${quoted(e.key)}: ${pretty_json(e.value, inner)}").join(",\n")}\n${indent}}"
+    List(l) if !l.is_empty() => "[\n${l.map(x => "${inner}${pretty_json(x, inner)}").join(",\n")}\n${indent}]"
+    _ => j.text()
+  }
+}

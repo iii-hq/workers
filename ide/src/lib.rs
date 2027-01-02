@@ -17,6 +17,7 @@ pub mod job_events;
 pub mod jobs;
 pub mod observed;
 pub mod path;
+pub mod program;
 pub mod pty;
 pub mod scode;
 pub mod target;

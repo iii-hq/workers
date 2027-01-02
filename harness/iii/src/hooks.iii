@@ -1,0 +1,363 @@
+// The chain of a hook point: who observes it, in which order, and what their answers make of the turn.
+
+enum HookPoint { PreTurn "pre_turn", PreGenerate "pre_generate", PostGenerate "post_generate", PreCall "pre_call", PostCall "post_call", PostTurn "post_turn" }
+fn hook_function(p: HookPoint): String = p ?> {
+  PreTurn => ON_PRE_TURN
+  PreGenerate => ON_PRE_GENERATE
+  PostGenerate => ON_POST_GENERATE
+  PreCall => ON_PRE_CALL
+  PostCall => ON_POST_CALL
+  PostTurn => ON_POST_TURN
+}
+/// Whether a hook that fails denies. A validator that fails does too: a result must never pass unseen.
+fn closes_on_failure(p: HookPoint): Bool = p != PostGenerate && p != PostCall
+
+/// What an observer of a hook asks for. Unknown fields are refused.
+type HookArgs = {
+  functions: String[]?, sessions: String[]?, payload: Json?, result_into: String?, retry_prompt: String?, priority: Int?, timeout_ms: Whole?,
+  on_error: String?, inject_prompt: String?, input: String[]?,
+}
+/// One hook. `target`: the function that it runs, which also settles the order and names who holds a call.
+type HookBinding = { observer_id: String, point: HookPoint, target: String, filters: Json, args: HookArgs, fail_closed: Bool }
+resource HookBindings = memory<HookBinding>() aside
+enum HookRefused { ConfigError "CONFIG_ERROR" { why: String } says "${why}" }
+const HOOK_TIMEOUT = 5000
+/// For all the hooks of one point.
+const CHAIN_WITHIN = 600000
+
+/// Who starts to observe. The engine is asked for the target and the filters, which an observer's own arguments don't have; a hook that
+/// nobody can name must not join: it would guard nothing.
+type ObserverTarget = { function_id: String, .. }
+type ObserverInfo = { target: ObserverTarget, filters: Json?, .. }
+fn observer_info(id: String): ObserverInfo? = call("engine::observers::get", { id }) with { timeout: HOOK_TIMEOUT, namespace: "default" } ?> {
+  Ok(v) => v.read<ObserverInfo>()
+  Err(e) => {
+    log.warn("the engine does not know an observer", { observer: id, error: e.message })
+    None
+  }
+}
+fn hook_joins(point: HookPoint, id: String, asked_: Json): Unit throws HookRefused {
+  const args = asked_.read<HookArgs>() ?> { Some(a) => a, None => throw ConfigError { why: "invalid hook args: ${asked_.misread<HookArgs>().or("they do not fit")}" } }
+  const closed = args.on_error ?> {
+    None => closes_on_failure(point)
+    Some("fail_closed") => true
+    Some("fail_open") => false
+    Some(other) => throw ConfigError { why: "invalid on_error `${other}`" }
+  }
+  const info = observer_info(id) ?> { Some(i) => i, None => throw ConfigError { why: "the engine did not say what this observer runs" } }
+  HookBindings.set(id, { observer_id: id, point, target: info.target.function_id, filters: info.filters.or({}), args, fail_closed: closed })
+}
+/// Why the arguments of a validator can't be used.
+fn hook_args_misread(args: Json): String? {
+  const misread = args.misread<HookArgs>()
+  if misread != None { return misread.map(m => "invalid hook args: ${m}") }
+  const on_error = args.text_at("on_error")
+  return if on_error == None || on_error == Some("fail_closed") || on_error == Some("fail_open") { None } else { Some("invalid on_error `${on_error.or("")}`") }
+}
+/// The hooks of a point in their order: by priority, then by target.
+fn hooks_of(point: HookPoint): HookBinding[] =
+  HookBindings.keys().sorted().map(k => HookBindings.get(k)).compact().filter(b => b.point == point).sorted_by(b => b.target).sorted_by(b => b.args.priority.or(0))
+
+// ── which hooks a call has
+
+fn globs_take(globs: String[]?, name: String): Bool {
+  const all = globs.or([])
+  return all.is_empty() || all.map(g => glob_pattern(g)).compact().any(p => p.fits(name))
+}
+/// Which function ids of `functions` count in this namespace. A namespace that can't be read holds in all: a gate must rather be asked too often.
+fn ids_for(glob: String, namespace: String): String? {
+  const stray = glob.starts_with("/") || split_pattern(glob.replace_match("^/+", m => "")).id.starts_with("/")
+  const p = split_pattern(glob.replace_match("^/+", m => ""))
+  const id = p.id.replace_match("^/+", m => "")
+  const space = if stray { Some("") } else { p.namespace }
+  if space == None { return Some(id) }
+  if id == "" { return Some("*") }
+  if space.map(s => s == "" || s.matches(r"[*?\[{]")).or(false) { return Some(id) }
+  return if space == Some(namespace) { Some(id) } else { None }
+}
+fn hook_takes(b: HookBinding, namespace: String, id: String): Bool {
+  const globs = b.args.functions.or([])
+  if globs.is_empty() { return true }
+  const ids = globs.map(g => ids_for(g, namespace)).compact()
+  return !ids.is_empty() && [id].concat(sandbox_aliases(id)).concat(old_spellings(namespace, id)).any(name => globs_take(Some(ids), name))
+}
+/// Whether a hook that runs `target` is asked for calls of `id`.
+fn is_asked_for(point: HookPoint, target: String, id: String): Bool = hooks_of(point).any(b => b.target == target && hook_takes(b, resolve_namespace(id), id))
+fn approval_gate_bound(): Bool = hooks_of(PreCall).any(b => b.target == APPROVAL_GATE_ID)
+const FILESYSTEM_ACCESS_WATCH = "approval::filesystem-access-watch"
+/// The boundary of a call that reaches files: the workspace where somebody watches such calls and can ask the person, else the worker's own roots.
+fn filesystem_boundary(id: String, options: TurnOptions?): FilesystemBoundary {
+  if options.map(o => o.keeps_to_folder()).or(false) { return FilesystemBoundary::Workspace }
+  const reaches = if carries_scoped_steps(id) { "shell::exec" } else { id }
+  return effective_boundary(config.filesystem_boundary, if is_asked_for(PostCall, FILESYSTEM_ACCESS_WATCH, reaches) { FilesystemBoundary::Workspace } else { FilesystemBoundary::ConfiguredRoots })
+}
+
+// ── one hook
+
+/// What a hook changes. Only what it names.
+type Changes = {
+  system_prompt: String?, append_messages: Json[], arguments: Json??, content: ContentBlock[]?, details: Json??, is_error: Bool?, root: String?,
+  annotations: Map<String, Json>,
+}
+enum HookSays { Goes(Changes), Denies(String), Holds(Changes) }
+fn no_changes(): Changes = { append_messages: [], annotations: map() }
+fn said_by(answer: Json): HookSays = answer.text_at("decision") ?> {
+  Some("deny") => HookSays::Denies(answer.text_at("reason").or("denied by hook"))
+  Some("hold") => HookSays::Holds(changes_in(answer))
+  _ => HookSays::Goes(changes_in(answer))
+}
+fn changes_in(answer: Json): Changes {
+  const m = answer.get("mutations").or({})
+  return {
+    system_prompt: m.text_at("system_prompt"), append_messages: m.get("append_messages").filter(a => is_list(a)).map(a => a.items()).or([]),
+    arguments: m.get("arguments").map(a => Some(a)), content: m.get("content").then(c => c.read<ContentBlock[]>()), details: m.get("details").map(d => Some(d)),
+    is_error: m.bool_at("is_error"), root: m.text_at("fs_scope.root"), annotations: fields_of(answer.get("annotations").or(null)),
+  }
+}
+/// What failed in a chain of a point: its own time, or the hook.
+fn asked_late(point: HookPoint): String = "${hook_function(point)} chain timed out"
+enum Heard_ { Value(Json), Failure(String) }
+/// Calls the target of one observer, whatever its filters say: they were asked before. `until`: when the chain's time is up.
+fn through_hook(b: HookBinding, payload: Json, until: Int): Heard_ {
+  const left = until - uptime()
+  if left <= 0 { return Failure(asked_late(b.point)) }
+  const point = "${b.point}"
+  return call(hook_function(b.point), payload) with {
+    through: b.observer_id, timeout: min(b.args.timeout_ms.map(t => int(t)).or(HOOK_TIMEOUT), left), baggage: { "iii.tag.kind": "harness.hook", "iii.hook.point": point },
+  } ?> {
+    Ok(v) => Value(v)
+    Err(e) => Failure(if e.code == "TIMEOUT" { "hook ${b.target} timed out" } else { "hook ${b.target} failed: ${in_words(e.code, e.message)}" })
+  }
+}
+fn on_hook_failure(b: HookBinding, why: String): HookSays {
+  log.warn(if b.fail_closed { "hook failed closed (deny)" } else { "hook failed open (skip)" }, { target: b.target, message: why })
+  return if b.fail_closed { HookSays::Denies(why) } else { HookSays::Goes(no_changes()) }
+}
+fn ask_hook(b: HookBinding, input: Json, until: Int): HookSays = through_hook(b, for_hook(b, input), until) ?> {
+  Value(v) => said_by(v)
+  Failure(why) => on_hook_failure(b, why)
+}
+
+/// What a hook gets in any case.
+const ENVELOPE = ["point", "session_id", "turn_id", "step", "depth", "metadata", "own_namespace", "agent_id"]
+/// The input, or only what the hook reads of it.
+fn for_hook(b: HookBinding, input: Json): Json {
+  const paths = b.args.input ?> { Some(p) => p, None => { return input } }
+  const own: Json = fields_of(input).filter((k, v) => ENVELOPE.contains(k))
+  return paths.fold(own, (out, path) => copied(input, out, path.split(".").filter(s => s != "")))
+}
+fn copied(from: Json, to: Json, steps: String[]): Json throws Never {
+  const first = steps.first() ?> { Some(s) => s, None => { return from } }
+  const each = first.ends_with("[]")
+  const name = if each { first.slice(0, first.len() - 2) } else { first }
+  const child = from.get(name) ?> { Some(c) => c, None => { return to } }
+  const base: Json = fields_of(to)
+  if !each { return base.and(name, copied(child, to.get(name).or(null), steps.skip(1))) }
+  if !is_list(child) { return base }
+  const before_ = to.get(name).or(null).items()
+  let out: Json[] = []
+  for item in child.items() { out.push(copied(item, if before_.len() == child.items().len() { before_[out.len()] } else { null }, steps.skip(1))) }
+  return base.and(name, out)
+}
+
+// ── what hooks are told
+
+fn hook_envelope(point: HookPoint, r: TurnRecord, step: Int): Json {
+  const own: Json = { point: "${point}", session_id: r.session_id, turn_id: r.turn_id, step, depth: r.depth, own_namespace: own_namespace() }
+  const with_meta = own.also("metadata", r.options.metadata).also("agent_id", r.options.agent.map(a => a.id))
+  return if point == PreGenerate { with_meta.also("recall_context", r.recall_context).also("parent", r.parent).also("parent_session_id", r.display_parent_session_id) } else { with_meta }
+}
+fn call_input(point: HookPoint, r: TurnRecord, c: PreCall): Json {
+  const told: Json = { id: c.call_id, function_id: c.function_id, namespace: c.namespace, implicit_namespace: resolve_namespace(c.function_id), arguments: c.arguments }
+  return hook_envelope(point, r, c.step).and("call", if point == PreCall { told.also("description", c.description) } else { told })
+}
+fn expose_of(r: TurnRecord): ExposeMode = r.options.functions.map(f => f.exposed()).or(AgentCall)
+/// The hooks that take part, by their sessions and their filters.
+fn taking_part(point: HookPoint, input: Json): HookBinding[] =
+  hooks_of(point).filter(b => globs_take(b.args.sessions, input.text_at("session_id").or("")) && filters_fit(b.filters, { input, output: input }))
+fn chain_end(): Int = uptime() + CHAIN_WITHIN
+
+// ── the points
+
+/// None, or why the turn must not begin.
+fn run_pre_turn(r: TurnRecord, step: Int): String? = first_denial(PreTurn, hook_envelope(PreTurn, r, step))
+fn first_denial(point: HookPoint, input: Json): String? execution { in_order } {
+  const until = chain_end()
+  for b in taking_part(point, input) {
+    ask_hook(b, input, until) ?> { Denies(why) => { return Some(why) }, _ => {} }
+  }
+  return None
+}
+/// They only watch.
+fn run_post_generate(r: TurnRecord, step: Int, message: Json) { first_denial(PostGenerate, hook_envelope(PostGenerate, r, step).and("generated", { message })) }
+
+enum PreGenerateOutcome {
+  Proceed { system_prompt: String?, append_messages: Json[], annotations: Map<String, Json> }
+  Vetoed { why: String }
+}
+/// Each hook sees what those before it made of the prompt and the messages. `entries`: of the conversation, for the memory's own hook.
+fn run_pre_generate(r: TurnRecord, step: Int, base_prompt: String?, messages: Json[], functions_generation: Int, tools: AgentFunction[], entries: LoadedEntry[]): PreGenerateOutcome execution { in_order } {
+  const generate: Json = { system_prompt: base_prompt.or(""), messages, model: r.options.model, provider: r.options.provider.or(""), functions_generation, tools, expose: expose_of(r) }
+  const input = hook_envelope(PreGenerate, r, step).and("generate", generate)
+  const until = chain_end()
+  let prompt: String? = None
+  let appended: Json[] = []
+  let annotations: Map<String, Json> = map()
+  for b in taking_part(PreGenerate, input).filter(b => filled(b.args.inject_prompt) == None) {
+    const now_: Json = { system_prompt: if prompt != None { prompt } else { base_prompt.or("") }, messages: messages.concat(appended) }
+    ask_generate_hook(b, input.and("generate", now_.over(generate)), entries, until) ?> {
+      Denies(why) => { return Vetoed { why } }
+      Goes(c) => {
+        if c.system_prompt != None { prompt = c.system_prompt }
+        appended = appended.concat(c.append_messages)
+        annotations = annotations.merge(c.annotations)
+      }
+      Holds(_) => {}
+    }
+  }
+  return Proceed { system_prompt: if prompt != None { prompt } else { base_prompt }, append_messages: appended, annotations }
+}
+/// The memory's hook gets what was sent before, and its answer is kept as the proof of what it may learn from. Nobody else does.
+fn ask_generate_hook(b: HookBinding, input: Json, entries: LoadedEntry[], until: Int): HookSays {
+  const told = input.and("recall_context", input.get("recall_context").map(c => c.without("extraction_history")).or(null))
+  const plain_ = if input.get("recall_context") == None { input } else { told }
+  if !is_memory_hook(b, input) { return ask_hook(b, plain_, until) }
+  const payload = with_extraction_history(for_hook(b, plain_), entries)
+  return through_hook(b, payload, until) ?> {
+    Value(v) => {
+      acknowledge_extraction(payload, v, entries)
+      said_by(v)
+    }
+    Failure(why) => {
+      forget_memory_owner(input)
+      on_hook_failure(b, why)
+    }
+  }
+}
+
+enum PreCallOutcome {
+  Continue { arguments: Json, annotations: Map<String, Json> }
+  Deny { why: String }
+  Held { held_by: String, arguments: Json, annotations: Map<String, Json> }
+}
+/// `after`: a hook that held this call let it go. Only those after it are asked then; none when it is no longer there.
+fn run_pre_call(r: TurnRecord, c: PreCall, after: String?): PreCallOutcome execution { in_order } {
+  const input = call_input(PreCall, r, c).also("limited", flag(r.options.functions.map(f => f.asks()).or(false)))
+  const asked_ = taking_part(PreCall, input.also("resume_after", after)).filter(b => hook_takes(b, c.namespace, c.function_id))
+  const until = chain_end()
+  let arguments = c.arguments
+  let annotations: Map<String, Json> = map()
+  for b in later_hooks(asked_, after) {
+    ask_hook(b, input.and("call", input.get("call").or({}).and("arguments", arguments)), until) ?> {
+      Denies(why) => { return Deny { why } }
+      Goes(m) => {
+        m.arguments ?> { Some(a) => { arguments = a.or(null) }, None => {} }
+        annotations = annotations.merge(m.annotations)
+      }
+      Holds(m) => return Held { held_by: b.target, arguments: m.arguments.map(a => a.or(null)).or(arguments), annotations: annotations.merge(m.annotations) }
+    }
+  }
+  return Continue { arguments, annotations }
+}
+fn later_hooks(all: HookBinding[], after: String?): HookBinding[] = after ?> {
+  None => all
+  Some(holder) => all.find_index(b => b.target == holder) ?> { Some(i) => all.skip(i + 1), None => [] }
+}
+
+/// What a call gave, as it goes into the conversation.
+type ResultData = { content: ContentBlock[], is_error: Bool, details: Json }
+enum PostCallOutcome {
+  /// `root`: the folder in which the session goes on.
+  Kept_ { result: ResultData, annotations: Map<String, Json>, root: String? }
+  HeldBack { held_by: String, annotations: Map<String, Json> }
+}
+fn run_post_call(r: TurnRecord, c: PreCall, result: ResultData): PostCallOutcome execution { in_order } {
+  const input = call_input(PostCall, r, c)
+  const first: Json = { function_call_id: c.call_id, function_id: c.function_id }
+  const asked_ = taking_part(PostCall, input.and("result", first.over(result))).filter(b => hook_takes(b, c.namespace, c.function_id))
+  const until = chain_end()
+  let now_ = result
+  let annotations: Map<String, Json> = map()
+  let root: String? = None
+  for b in asked_ {
+    const told: Json = now_
+    ask_hook(b, input.and("result", first.over(told)), until) ?> {
+      Denies(_) => {}
+      Holds(_) => return HeldBack { held_by: b.target, annotations }
+      Goes(m) => {
+        now_ = { content: m.content.or(now_.content), is_error: m.is_error.or(now_.is_error), details: m.details.map(d => d.or(null)).or(now_.details) }
+        // Only a worker that reaches files moves the folder, and only for a call of this engine.
+        if m.root != None && is_scoped_function(c.function_id) && is_scoped_function(b.target) && c.namespace == resolve_namespace(c.function_id) { root = m.root }
+        annotations = annotations.merge(m.annotations)
+      }
+    }
+  }
+  return Kept_ { result: now_, annotations, root }
+}
+
+/// `prompt`: what the agent is told in the place of the usual words.
+type PostTurnDeny = { reason: String, prompt: String? }
+fn run_post_turn(r: TurnRecord, step: Int, result: Json): PostTurnDeny? execution { in_order } {
+  const input = hook_envelope(PostTurn, r, step).and("result", result)
+  const until = chain_end()
+  for b in taking_part(PostTurn, input) {
+    const denied_ = b.args.payload ?> {
+      Some(template) => validated(b, inject_at(template, b.args.result_into.or("/value"), result), until)
+      None => ask_hook(b, input, until) ?> { Denies(why) => Some(PostTurnDeny { reason: why, prompt: retry_prompt(b, why, "") }), _ => None }
+    }
+    if denied_ != None { return denied_ }
+  }
+  return None
+}
+/// A plain function as the validator: its answer says whether the result is valid.
+fn validated(b: HookBinding, payload: Json, until: Int): PostTurnDeny? = through_hook(b, payload, until) ?> {
+  Value(v) => verdict_in(v) ?> {
+    Some(true) => None
+    Some(false) => {
+      const reason = "result rejected by validator ${b.target}"
+      Some({ reason, prompt: retry_prompt(b, reason, v.text_at("value_preview").or("")) })
+    }
+    None => Some({ reason: "validator ${b.target} returned no verdict (expected `valid` or a pipe receipt)" })
+  }
+  Failure(why) => on_hook_failure(b, why) ?> { Denies(reason) => Some({ reason }), _ => None }
+}
+/// Of `{ valid }`, or of a pipe's receipt: one with steps that was not cut short went through.
+fn verdict_in(v: Json): Bool? {
+  const valid = v.bool_at("valid")
+  if valid != None { return valid }
+  const cut_short = v.bool_at("short_circuited")
+  return if cut_short != None { cut_short.map(c => !c) } else if v.get("steps").map(s => is_list(s)).or(false) { Some(true) } else { None }
+}
+fn retry_prompt(b: HookBinding, reason: String, value: String): String? = b.args.retry_prompt.map(t => t.replace("{reason}", reason).replace("{value}", value))
+
+// ── what hooks put into the prompt without being asked
+
+fn static_injections(r: TurnRecord, step: Int): HookBinding[] {
+  const generate: Json = { model: r.options.model, provider: r.options.provider.or(""), expose: expose_of(r) }
+  let kept: HookBinding[] = []
+  for b in taking_part(PreGenerate, hook_envelope(PreGenerate, r, step).and("generate", generate)) {
+    // The same one twice adds its text once.
+    if filled(b.args.inject_prompt) != None && !kept.any(k => { ..k, observer_id: "" } == { ..b, observer_id: "" }) { kept.push(b) }
+  }
+  return kept
+}
+fn with_static_prompts(hooks: HookBinding[], prompt: String?): String? =
+  hooks.map(b => b.args.inject_prompt).compact().fold(prompt, (base, text) => Some(base.filter(p => p != "").map(p => "${p}\n\n${text}").or(text)))
+
+test "a hook gets only the fields that it reads" {
+  const input: Json = { point: "pre_generate", session_id: "s", generate: { model: "m", tools: [{ name: "a", d: 1 }, { name: "b", d: 2 }], system_prompt: "long" } }
+  const b = HookBinding { observer_id: "o", point: PreGenerate, target: "t", filters: {}, args: { input: Some(["generate.tools[].name", "generate.model", "nope.x"]) }, fail_closed: true }
+  expect for_hook(b, input) == { point: "pre_generate", session_id: "s", generate: { tools: [{ name: "a" }, { name: "b" }], model: "m" } }
+}
+test "a hook is asked for the calls that its globs name" {
+  const b = HookBinding { observer_id: "o", point: PreCall, target: "t", filters: {}, args: { functions: Some(["laptop/shell::*", "sandbox::exec"]) }, fail_closed: true }
+  expect hook_takes(b, "laptop", "shell::exec") && !hook_takes(b, "default", "shell::exec") && hook_takes(b, "default", "sandbox-libkrun::exec")
+  expect ids_for("*/shell::x", "default") == Some("shell::x") && ids_for("laptop/", "default") == Some("*")
+  expect later_hooks([b, { ..b, target: "u" }], Some("t")).map(h => h.target) == ["u"] && later_hooks([b], Some("gone")) == []
+}
+test "an answer without a verdict is none" {
+  expect verdict_in({ valid: false, steps: [] }) == Some(false) && verdict_in({ steps: [] }) == Some(true) && verdict_in({ short_circuited: true }) == Some(false) && verdict_in({ ok: 1 }) == None
+  const wrong: Json = { on_error: "maybe" }
+  const unknown: Json = { nope: 1 }
+  expect hook_args_misread(wrong) == Some("invalid on_error `maybe`") && hook_args_misread(unknown) != None && hook_args_misread(HookArgs {}) == None
+}

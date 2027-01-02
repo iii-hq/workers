@@ -1,0 +1,85 @@
+// What `acp-<agent>::harness::describe`, `models` and `commands` answer, from what is known alone: no process starts for it.
+
+type StateOfAgent = { state: String, detail: String? }
+fn state_of(e: Entry, k: Known?): StateOfAgent {
+  const c = k ?> { Some(c) => c, None => { return { state: "soon", detail: "Checking the agent" } } }
+  return c.status ?> {
+    Ready => { state: "ready", detail: None }
+    Missing => { state: "install", detail: c.detail }
+    SignedOut => { state: "sign_in", detail: Some(c.detail.or(sign_in_detail(c, e))) }
+    Broken => { state: "soon", detail: failed_detail(e, c.detail) }
+  }
+}
+/// A built-in that fails may be another program with the same name, so this says how to turn it off.
+fn failed_detail(e: Entry, detail: String?): String? {
+  if !e.builtin { return detail }
+  missing_adapter(e) ?> { Some(m) => { return Some(m) }, None => {} }
+  let off = "Turn it off with `\"agents\": {\"${e.key}\": {\"disabled\": true}}`."
+  fallback_of(e) ?> {
+    Some(f) => { off = "Through `npx`, the first start downloads `${f.package}` from npm; a slow, offline or blocked download fails it. Install it with `npm install -g ${package_name(f.package)}`, and the next recheck runs it. ${off}" }
+    None => {}
+  }
+  return Some(detail ?> { Some(d) => "${d} ${off}", None => off })
+}
+fn usable_efforts(k: Known?): Choice[] = k.then(c => effort_of(c)).map(e => e.values).or([]).filter(c => EFFORTS.contains(c.value))
+
+fn described(e: Entry, k: Known?): Json {
+  const description = k.then(c => c.agent_info) ?> {
+    Some(i) => "${i.title.or(i.name)}${i.version.map(v => " ${v}").or("")}, over ACP"
+    None => "`${command_line(e)}`, over ACP"
+  }
+  const s = state_of(e, k)
+  const has_compact = k.then(c => c.available_commands).or([]).any(c => is(c, "name", "compact"))
+  let out: Json = {
+    id: harness_id(e), worker: "acp-client", name: e.name, description, state: s.state,
+    capabilities: {
+      model: k.then(c => model_of(c)) != None, effort: !usable_efforts(k).is_empty(), profiles: false, attachments: true, compact: has_compact,
+      stop: true, switch_from: true, switch_to: true, steer: e.protocol == 2 && k.then(c => c.v2_refused) != Some(true), said: true,
+    },
+  }
+  s.detail ?> { Some(d) => { out = out.and("detail", d) }, None => {} }
+  account_family(e) ?> { Some(f) => { out = out.and("account_family", f) }, None => {} }
+  return out
+}
+fn models_of(e: Entry, k: Known?): Json {
+  const provider = harness_id(e)
+  const model = k.then(c => model_of(c))
+  const current = model.then(m => m.current)
+  const efforts = usable_efforts(k)
+  let group: Json = { id: provider, display_name: e.name }
+  current ?> { Some(c) => { group = group.and("default_model", c) }, None => {} }
+  k.then(c => effort_of(c)).then(x => x.current).filter(v => EFFORTS.contains(v)) ?> { Some(v) => { group = group.and("default_thinking_level", v) }, None => {} }
+  const reasoning_efforts: Json[] = efforts.map(c => effort_row(c))
+  const thinking_off = efforts.any(c => c.value == "off")
+  let rows: Json[] = []
+  for c in model.map(m => m.values).or([]) {
+    let r: Json = { id: c.value, provider, display_name: c.name, supports_thinking: !efforts.is_empty(), supports_thinking_off: thinking_off, reasoning_efforts, supports_vision: k.map(c => c.caps.prompt_image).or(false) }
+    // Only the window of the current model is known.
+    if current == Some(c.value) { k.then(x => x.context_size) ?> { Some(s) => { r = r.and("context_window", s) }, None => {} } }
+    rows.push(r)
+  }
+  return { providers: [group], models: rows }
+}
+fn effort_row(c: Choice): Json {
+  const r: Json = { effort: c.value, description: c.name }
+  return r
+}
+fn commands_of(k: Known?): Json {
+  let rows: Json[] = []
+  for c in k.then(c => c.available_commands).or([]) {
+    const name = words(c, "name").or("").replace_match("^/+", m => "")
+    if name == "" { continue }
+    const r: Json = { name, description: words(c, "description").or("") }
+    rows.push(r.and_some("input_hint", words(c.get("input").or(null), "hint").map(h => text_json(h))))
+  }
+  return { commands: rows }
+}
+
+test "what an agent is" {
+  const e = Entry { key: "x", name: "X", command: "x", args: ["s"], env: map(), mode: None, cwd: None, disabled: false, builtin: false, protocol: 1 }
+  expect described(e, None).get("detail") == Some("Checking the agent") && described(e, None).get("description") == Some("`x`, over ACP")
+  const model: Json = { id: "m", category: "model", type: "select", currentValue: "a", options: [{ value: "a", name: "A" }, { value: "b" }] }
+  const k = Known { ..took_session(unknown("f"), { configOptions: [model] }), context_size: 9 }
+  expect list_at(models_of(e, Some(k)), "models").map(m => m.get("context_window")) == [Some(9), None]
+  expect state_of({ ..e, builtin: true }, Some({ ..k, status: Broken, detail: "no" })).detail == Some("no Turn it off with `\"agents\": {\"x\": {\"disabled\": true}}`.")
+}

@@ -17,6 +17,19 @@ export event skills_changed as "skills::on-change"(
   /// `kit`: the applied plan.
   plan_id: String? = None,
 )
+/// Called when kit state changes: a plan is created or discarded ({ op: "plan" | "discard", kit, plan_id }), an apply makes progress or finishes ({ op: "progress", plan_id, steps } / { op: "apply", kit, plan_id }), or an update check finds a different set of available updates ({ op: "updates" }). Observe it; filter on input.op or input.plan_id.
+export event kits_changed as "kits::on-change"(
+  /// `plan` and `discard` (a plan created or discarded), `progress` (an apply's steps so far), `apply` (an apply landed) or `updates` (the set of available kit updates changed).
+  op: String,
+  kit: String? = None,
+  plan_id: String? = None,
+  /// `plan`, `apply`: `install`, `update` or `remove`.
+  kind: String? = None,
+  /// `progress`: the apply's steps.
+  steps: ApplyStep[]? = None,
+  /// `progress`: the error that stopped the apply.
+  error: String? = None,
+)
 /// Called after a directory::skills::download or auto-download that wrote at least one system prompt, or a directory::system-prompts::update, create, or delete. Also called with { op: "external" } when a watched system-prompts root changes on disk outside this worker. Observe it; filter on input.op or input.name.
 export event prompts_changed as "system-prompts::on-change"(
   /// `create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).

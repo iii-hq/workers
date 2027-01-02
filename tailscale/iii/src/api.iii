@@ -39,7 +39,7 @@ fn api_once(s: ApiSettings, r: ApiCall, token: String): ApiAnswer throws Failed 
     Err(e) => throw Failed { why: "unavailable: reading the admin API's answer failed: ${e.message}" }
   }
   if text.trim() == "" { return { status: code, body: null } }
-  return json_of(text) ?> {
+  return text.json() ?> {
     Some(body) => { status: code, body }
     None if says_json && good => throw Failed { why: "api_error: the admin API answered ${code} with malformed JSON" }
     None => { status: code, body: text }

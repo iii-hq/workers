@@ -1,0 +1,74 @@
+// What came of a side chat: each conclusion with the message that it was said in. The messages are numbered in a notice, so that the
+// prompt that a person reads stays the fixed one, and the numbers in the reply become entry ids.
+
+const SUMMARY_SOURCES_KEY = "side_chat_summary_sources"
+const SIDE_CHAT_SUMMARY_ITEMS = "side_chat_summary_items"
+const SUMMARY_NOTICE_KIND = "side-chat-summary"
+const SUMMARY_PROMPT = "Summarize what we concluded in this side conversation for the main conversation, in at most five short lines. Plain text, no preamble."
+const SUMMARIES_KEPT = 20
+const MOST_SOURCES = 40
+
+/// One conclusion of a side chat.
+type SideChatSummaryItem = {
+  text: String,
+  /// The message of the side chat it was said in, the person's or the agent's. Absent when the agent did not say which.
+  entry_id: String?,
+}
+type SummaryRead = { summary: String, items: SideChatSummaryItem[] }
+type SpokenText = { who: String, text: String }
+fn spoken_text(e: LoadedEntry): SpokenText? {
+  const m = e.message?
+  const text = if m.role == User { { who: "person", text: words_of(m.content) } } else if m.role == Assistant { { who: "you", text: joined(m.content) } } else { return None }
+  return if text.text.trim() == "" { None } else { Some(text) }
+}
+fn own_entries(entries: LoadedEntry[], fork: String?): LoadedEntry[] = entries.skip(fork.then(id => entries.find_index(e => e.entry_id == id)).map(at => at + 1).or(0))
+/// A picture alone counts too. No notification, and no summary that was asked for.
+fn is_from_the_person(e: LoadedEntry): Bool = e.message.map(m => m.role == User).or(false) && e.origin == None && spoken_text(e).map(s => s.text != SUMMARY_PROMPT).or(true)
+fn summary_sources(own: LoadedEntry[], summaries: String[]): String[] {
+  const told = own.filter(e => !summaries.contains(e.entry_id) && spoken_text(e).map(s => s.text != SUMMARY_PROMPT).or(false)).map(e => e.entry_id)
+  return told.skip(max(told.len() - MOST_SOURCES, 0))
+}
+fn sources_of(r: TurnRecord): String[]? = r.options.metadata.then(m => m.get(SUMMARY_SOURCES_KEY)).then(v => v.read<String[]>())
+/// On the first step of the turn, once.
+fn summary_notice(r: TurnRecord, step: Int, entries: LoadedEntry[]): String? {
+  if step != 0 { return None }
+  const sources = sources_of(r)?
+  const prefix = notice_entry_prefix(r.turn_id, 0)
+  if entries.any(e => e.entry_id.starts_with(prefix) && custom_data(e).text_at("kind") == Some(SUMMARY_NOTICE_KIND)) { return None }
+  // One that a compaction took out keeps its number and is not named.
+  const lines = sources.indexed().map(s => entries.find(e => e.entry_id == s.value).then(e => spoken_text(e)).map(t => "\n[${s.index + 1}] ${t.who}: ${first_of_line(t.text)}")).compact()
+  return Some("Write each conclusion on a line of its own, and end the line with the number of the message it was said in, in square brackets, like [3]. If nothing was concluded, write one line that says so and end it with [0]. The messages of this side conversation:${lines.join("")}")
+}
+fn first_of_line(text: String): String {
+  const line = one_line(text)
+  return if line.char_count() > 120 { "${line.chars().take(120).join("")}…" } else { line }
+}
+/// None for a turn that was asked without items.
+fn summary_read(r: TurnRecord, reply: LoadedEntry): SummaryRead? {
+  const sources = sources_of(r)?
+  return Some(conclusions(spoken_text(reply)?.text, sources))
+}
+fn conclusions(reply: String, sources: String[]): SummaryRead {
+  const lines = reply.lines().map(l => numbered_line(l.trim().replace_match("^[-*•]+", _ => "").trim_start())).filter(l => l.text != "")
+  return { summary: lines.map(l => l.text).join("\n"), items: lines.filter(l => l.number != Some(0)).map(l => SideChatSummaryItem { text: l.text, entry_id: l.number.then(n => sources.skip(n - 1).first()) }) }
+}
+/// A line without the number at its end; of `[3, 5]` the first counts.
+fn numbered_line(line: String): { text: String, number: Int? } {
+  const m = line.match_all(r"^(?P<said>.*)\[(?P<first>\s*[0-9]{1,9})\s*(,\s*[0-9]{1,9}\s*)*\]\s*(?P<stop>\.?)$").first() ?> { Some(m) => m, None => return { text: line, number: None } }
+  const text = m.said.trim_end()
+  return { text: if text.matches("[.!?]$") { text } else { "${text}${m.stop}" }, number: m.first.trim().int() }
+}
+/// Without the replies that `side_chat_summaries` no longer names.
+fn stored_summaries(known: Json?, kept: String[], entry_id: String, one: SummaryRead): Json =
+  known.filter(k => is_object(k)).or({}).and(entry_id, one).only(kept)
+fn only(j: Json, keys: String[]): Json {
+  let out: Json = {}
+  for e in fields_of(j).entries() { if keys.contains(e.key) { out = out.and(e.key, e.value) } }
+  return out
+}
+
+test "each line of a summary with where it was said" {
+  const r = conclusions("- Use the new key [2].\nDone! [1, 2]\nNo number\nNothing was concluded [0]", ["e_1", "e_2"])
+  expect r.items == [{ text: "Use the new key.", entry_id: Some("e_2") }, { text: "Done!", entry_id: Some("e_1") }, { text: "No number", entry_id: None }]
+  expect r.summary == "Use the new key.\nDone!\nNo number\nNothing was concluded"
+}

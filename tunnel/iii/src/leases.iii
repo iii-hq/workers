@@ -25,11 +25,18 @@ fn ends_at(l: Lease): Int = l.expires_at.time().or(0)
 /// Without a fraction when there is none, as the leases of before have it.
 fn moment(ms: Int): String = if ms.mod(1000) == 0 { ms.iso().replace(".000Z", "Z") } else { ms.iso() }
 
+resource Owned = memory<FileLock>() aside
+/// No other process may use these leases while this one lives. One that is ending gets half a second.
+fn own_leases() throws Unfit {
+  Data.make_folder() ?> { Ok(_) => {}, Err(e) => throw Unfit { why: "lease persistence: ${e.message}" } }
+  const l = Data.at("${state_file(in_force().state_path).name().replace_match(r"\.[^.]*$", "")}.lock").lock(500) ?> { Ok(l) => l, Err(e) => throw Unfit { why: "lease persistence: ${e.message}" } }
+  l ?> { Some(l) => Owned.set("", l), None => throw Unfit { why: "lease persistence: another process uses these leases" } }
+}
 fn load_leases() throws Unfit {
   Data.make_folder() ?> { Ok(_) => {}, Err(e) => throw Unfit { why: "lease persistence: ${e.message}" } }
   const f = state_file(in_force().state_path)
   const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => "[]", Err(e) => throw Unfit { why: "lease persistence: ${e.message}" } }
-  const all: Lease[] = json_in(text).filter(j => j.misread<Lease[]>() == None).then(j => j.read<Lease[]>()) ?> { Some(l) => l, None => throw Unfit { why: "invalid persisted leases" } }
+  const all: Lease[] = text.json().filter(j => j.misread<Lease[]>() == None).then(j => j.read<Lease[]>()) ?> { Some(l) => l, None => throw Unfit { why: "invalid persisted leases" } }
   const wrong = all.any(l => !is_id(l.consumer_id) || !targets_of(in_force()).has(l.tunnel_id) || !l.lease_id.matches("^[0-9a-fA-F-]{32,36}$") || l.expires_at.time() == None)
   if wrong || all.len() > in_force().max_leases || all.map(l => "${l.consumer_id}\n${l.tunnel_id}").unique().len() < all.len() || all.map(l => l.lease_id).unique().len() < all.len() {
     throw Unfit { why: "invalid request: persisted lease identities or targets are invalid" }

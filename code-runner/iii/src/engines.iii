@@ -1,5 +1,5 @@
-// The two sandboxes: V8 isolates for Node, and CPython on WebAssembly for Python. Both are native programs of other people,
-// and the language has neither. `guest` is the one place where they belong.
+// The two sandboxes, V8 isolates for Node and CPython on WebAssembly for Python, are in the worker `code-engine`, in Rust.
+// `guest` is the only way to it. What the code in them asks of the mesh comes back to `guest.iii`.
 
 /// Which engine backs a runtime. Only `node` and `python` are accepted.
 enum Lang { Node "node", Python "python" }
@@ -8,13 +8,40 @@ fn name_of(lang: Lang): String = lang ?> { Node => "node", Python => "python" }
 enum Ask {
   /// Runs code in the runtime, which is made when it is not there yet, and stays until `Close`.
   Eval { code: String, payload: Json?, timeout_ms: Int }
+  /// Node: as `Eval`, and keeps the function that the code returns, as the handler of this id.
+  Define { handler: String, code: String, timeout_ms: Int }
+  /// Node: calls a handler, also while other code of this runtime waits for something.
+  Invoke { handler: String, payload: Json, timeout_ms: Int }
   Close
 }
 /// What code said. That it failed is an answer too: its own message is then at the end of `stderr`.
-type Said = { result: Json, stdout: String, stderr: String, failed: Bool }
+type Said = { result: Json, stdout: String, stderr: String, failed: Bool, .. }
+const SILENT = Said { result: null, stdout: "", stderr: "", failed: false }
 
+/// `runtime` is the name that only this worker and code-engine know, and never the `runtime_id` of a caller.
 fn guest(lang: Lang, runtime: String, ask: Ask): Said throws RunnerError {
-  throw EngineFailed { why: "the ${name_of(lang)} engine is not part of this worker; the one in Rust has it" }
+  const limits = { heap_mb: int(config.heap_mb), external_mb: int(config.external_mb), scratch_mb: int(config.scratch_mb), scratch_files: int(config.scratch_files), scratch_root: config.scratch_root }
+  return ask ?> {
+    Eval { code, payload, timeout_ms } => asked("eval", { runtime, lang, limits, code, payload, timeout_ms }, timeout_ms)
+    Define { handler, code, timeout_ms } => asked("define", { runtime, lang, limits, handler, code, timeout_ms }, timeout_ms)
+    Invoke { handler, payload, timeout_ms } => asked("invoke", { runtime, handler, payload, timeout_ms }, timeout_ms)
+    Close => asked("close", { runtime }, 5000)
+  }
+}
+/// The engine stops code at its time itself. Who waits here waits a little longer, to hear of it.
+const GRACE = 5000
+fn asked(what: String, input: Json, timeout_ms: Int): Said throws RunnerError = call("code-engine::${what}", input) with { timeout: timeout_ms + GRACE } ?> {
+  Ok(answer) => if what == "close" { SILENT } else { answer.read<Said>() ?> { Some(said) => said, None => throw EngineFailed { why: "code-engine gave an answer that is none" } } }
+  Err(e) => throw engine_error(e.code, e.message)
+}
+fn engine_error(code: String, why: String): RunnerError = code ?> {
+  "code-engine::timeout" | "TIMEOUT" => TimedOut
+  "code-engine::resource_exhausted" => ResourceExhausted { why }
+  "code-engine::invalid_request" => InvalidRequest { why }
+  // Whose id it was is for the caller of `guest` to say.
+  "code-engine::runtime_gone" => Expired { id: "" }
+  "function_not_found" => EngineFailed { why: "the worker code-engine, which runs the code, is not there" }
+  _ => EngineFailed { why }
 }
 
 enum RunnerError {
@@ -27,4 +54,11 @@ enum RunnerError {
   HandlerError "code-runner::handler_error" { why: String } says "${why}"
   ResourceExhausted "code-runner::resource_exhausted" { why: String } says "${why}"
   EngineFailed "code-runner::engine" { why: String } says "${why}"
+}
+
+test "what goes wrong in an engine" {
+  expect engine_error("code-engine::timeout", "x") == TimedOut
+  expect engine_error("code-engine::resource_exhausted", "memory") == ResourceExhausted { why: "memory" }
+  expect engine_error("code-engine::runtime_gone", "") == Expired { id: "" }
+  expect engine_error("other", "why") == EngineFailed { why: "why" }
 }

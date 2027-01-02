@@ -1,0 +1,127 @@
+// The functions of the mesh, with their contracts, kept at hand for the turns. It is read anew when functions or workers come, change or go.
+
+/// `generation` goes up only when what a model sees of a function changed: a notice for nothing would cost the prompt cache of the provider.
+type Catalog = {
+  functions: FunctionDescriptor[],
+  generation: Int,
+  /// Every id that the engine knows, the internal ones too: only whether it is there.
+  all_ids: Set<String>,
+  print: String,
+  /// Goes up with each change, also of an internal id.
+  changes: Int,
+}
+resource CatalogNow = memory<Catalog>() aside
+const CATALOG_TURN = "the catalog of functions"
+/// What the engine takes in one `engine::functions::info`.
+const MOST_CONTRACTS = 32
+
+fn functions_now(): Catalog = CatalogNow.get("").or({ functions: [], generation: 0, all_ids: set([]), print: print_of([]), changes: 0 })
+/// True only when the catalog was read and does not have it. Without one the caller calls, as if it were there.
+fn function_known_absent(id: String): Bool {
+  const c = functions_now()
+  return c.generation > 0 && !c.all_ids.has(id) && !c.functions.any(f => f.function_id == id)
+}
+fn find_function(namespace: String, id: String): FunctionDescriptor? = functions_now().functions.find(f => f.function_id == id && f.namespace == namespace)
+
+fn named_in(f: FunctionDescriptor): String = "${f.namespace}/${f.function_id}"
+fn contract_text(f: FunctionDescriptor): String = [f.namespace, f.function_id, f.description.or(""), f.parameters.map(p => p.text()).or("")].map(t => quoted(t)).join(",")
+fn print_of(functions: FunctionDescriptor[]): String = functions.map(f => contract_text(f)).sorted().join("\n").sha256().hex()
+fn contract_digest(f: FunctionDescriptor): Int = contract_text(f).sha256().hex().take(8).int_of(16).or(0)
+/// A digest for each function that the policy offers. Two of these tell a contract that changed or left from one that only joined.
+fn offered_digests(c: Catalog, policy: CompiledPolicy): Int[] = c.functions.filter(f => offers_in(policy, f.namespace, f.function_id)).map(f => contract_digest(f)).sorted().unique()
+
+/// Both halves go in at once. Without `all_ids`, those from before stay, but for the public ones that just left.
+fn put_catalog(functions: FunctionDescriptor[], all_ids: Set<String>?) {
+  const old = functions_now()
+  const ids = all_ids.filter(s => s.len() > 0) ?> {
+    Some(s) => s
+    None => {
+      const gone = old.functions.map(f => f.function_id).filter(id => !functions.any(f => f.function_id == id))
+      old.all_ids.list().filter(id => !gone.contains(id)).set()
+    }
+  }
+  const print = print_of(functions)
+  if print == old.print && ids == old.all_ids { return }
+  CatalogNow.set("", { functions, generation: if print == old.print { old.generation } else { old.generation + 1 }, all_ids: ids, print, changes: old.changes + 1 })
+}
+
+/// Which contracts are read again. `EveryContract`: what was known stays where a reading fails.
+enum Hydration { NewContracts, EveryContract }
+/// An event does not say which contract changed. When no id came or went, an existing one was registered again, and all are read.
+fn hydration_for(old: Catalog, functions: FunctionDescriptor[], all_ids: Set<String>?): Hydration {
+  const ids = all_ids.filter(s => s.len() > 0) ?> { Some(s) => s, None => { return NewContracts } }
+  return if ids == old.all_ids && functions.map(f => named_in(f)).set() == old.functions.map(f => named_in(f)).set() { EveryContract } else { NewContracts }
+}
+fn with_contracts(functions: FunctionDescriptor[], how: Hydration): FunctionDescriptor[] {
+  const known = functions_now().functions.filter(f => f.parameters != None).key_by(f => named_in(f))
+  const carried = functions.map(f => if f.parameters == None { { ..f, parameters: known.get(named_in(f)).then(k => k.parameters) } } else { f })
+  const wanted = functions.filter(f => f.parameters == None && (how == EveryContract || !known.has(named_in(f))))
+  let read: Map<String, FunctionDescriptor> = map()
+  for g in wanted.group_by(f => f.namespace).entries() {
+    for ids in g.value.map(f => f.function_id).chunks(MOST_CONTRACTS) {
+      for d in read_contracts(g.key, ids) { read.set("${g.key}/${d.function_id}", d) }
+    }
+  }
+  return carried.map(f => read.get(named_in(f)) ?> { Some(d) => { ..f, parameters: d.parameters }, None => f })
+}
+/// One by one with an engine that does not take many.
+fn read_contracts(namespace: String, ids: String[]): FunctionDescriptor[] = functions_info_batch(namespace, ids) ?> {
+  Some(all) => all
+  None => ids.map(id => functions_info(namespace, id)).compact()
+}
+fn reload_catalog(how: Hydration?): Int {
+  using t = turn(CATALOG_TURN) then t.give()
+  const functions = functions_list()
+  const ids = all_function_ids()
+  learn_sandbox_adapter(sandbox_router_adapter())
+  put_catalog(with_contracts(functions, how.or(hydration_for(functions_now(), functions, ids))), ids)
+  return functions.len()
+}
+/// After a worker said what it has: it can have new contracts under the same ids.
+fn refresh_catalog() {
+  const count = reload_catalog(Some(EveryContract))
+  log.debug("function-registry cache refreshed", { count })
+}
+/// At the start. The ids go in first, so that turns can begin before the contracts are read.
+fn seed_catalog() {
+  put_catalog(functions_list(), all_function_ids())
+  const count = reload_catalog(Some(NewContracts))
+  log.info("seeded function-registry cache", { count })
+}
+
+/// Internal: refresh the cached function-registry snapshot when functions are registered, re-registered or unregistered (an observer of engine::on-functions-changed).
+export fn on_functions_change as "on-functions-change"(
+  /// Engine event tag (advisory; the handler re-fetches the full list).
+  event: String?,
+  ..
+): { ok: Bool } metadata { internal: true } {
+  const count = reload_catalog(None)
+  log.debug("function-registry cache refreshed", { count })
+  return { ok: true }
+}
+engine::on-functions-changed ~> on_functions_change
+
+test "the catalog counts only what a model sees" {
+  const f: FunctionDescriptor = { function_id: "a::b", namespace: "default", parameters: Some({ type: "object" }) }
+  put_catalog([f], Some(["a::b", "x::watch"].set()))
+  expect functions_now().generation == 1 && function_known_absent("c::d") && !function_known_absent("x::watch")
+  put_catalog([f], Some(["a::b"].set()))
+  expect functions_now().generation == 1 && functions_now().changes == 2 && function_known_absent("x::watch")
+  put_catalog([{ ..f, description: Some("new") }], None)
+  expect functions_now().generation == 2
+  put_catalog([], None)
+  expect function_known_absent("a::b")
+}
+test "a contract is read again when the same ids were told of" {
+  const f: FunctionDescriptor = { function_id: "a::b", namespace: "default" }
+  const old: Catalog = { functions: [f], generation: 1, all_ids: ["a::b"].set(), print: "", changes: 1 }
+  expect hydration_for(old, [f], Some(["a::b"].set())) == EveryContract && hydration_for(old, [f], None) == NewContracts
+  expect hydration_for(old, [], Some(["a::b"].set())) == NewContracts
+}
+
+/// What is known of the functions at one moment. `internal_ids`: whatever the engine has, for the question whether an id is there.
+type FunctionsSnapshot = { functions: FunctionDescriptor[], internal_ids: Set<String> }
+fn functions_snapshot(): FunctionsSnapshot {
+  const c = functions_now()
+  return { functions: c.functions, internal_ids: c.all_ids }
+}

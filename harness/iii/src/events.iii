@@ -111,9 +111,17 @@ enum CompactionCause {
 fn source_of(c: CompactionCause): String = c ?> { ByCommand => "command", ByThreshold => "auto", Inline => "auto_inline", AtLimit => "limit" }
 type CompactFailure = { kind: String, message: String, error_details: ErrorDetails? }
 
-/// An observer of a turn must not be `harness::spawn`: a delivery never makes an agent. GAP: who starts to observe is known by its id only, and not by the
-/// function that it would run, so nothing is refused here yet.
-fn refuse_spawning(observer_id: String) {}
+/// A delivery never makes an agent. `joins` knows who observes by its id only, so the engine is asked what it would run; when the engine does not say, the
+/// observer is refused too. To become `joins (id, asked, to)` once the language has it.
+fn refuse_spawning(observer_id: String) throws HarnessError {
+  const target = observer_info(observer_id).map(o => o.target.function_id) ?> {
+    Some(t) => t
+    None => throw Dependency { why: "the engine does not say what the observer `${observer_id}` runs" }
+  }
+  if target == "harness::spawn" {
+    throw rejected("FORBIDDEN", "harness::spawn is not an observer target: delivery never creates an agent. Spawn children directly and watch what they write.", {})
+  }
+}
 
 // ── ready
 

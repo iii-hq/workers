@@ -1,0 +1,332 @@
+// Towards a goal in one call: the judge chooses each step from what the page shows. The text for a field comes from the
+// caller, and never from the judge. What was chosen is done only while the element still is what the judge saw.
+
+enum RunStatus {
+  /// The judge chose DONE and its completion check rated the goal complete on the page. Verify on `page`; it is the judge's reading, not proof.
+  Finished "done"
+  /// The judge found no operation that makes progress.
+  Blocked "blocked"
+  /// Three executed steps in a row changed nothing.
+  Stalled "stalled"
+  /// A field must be typed and no `inputs` entry matches it: type it with `browser::act` (or rerun with `inputs`), then run again.
+  TextNeeded "needs_text"
+  MaxSteps "max_steps"
+  Deadline "deadline"
+  /// No usable judge (not deployed, no provider, or failing). Drive with `browser::elements` + `browser::act`; `page` is the current table.
+  JudgeUnavailable "judge_unavailable"
+}
+type RunStep = {
+  /// CLICK, TYPE_TEXT, SELECT, SCROLL_UP, SCROLL_DOWN or WAIT.
+  operation: String,
+  ref: String?,
+  label: String?,
+  /// The option chosen (SELECT).
+  option: String?,
+  /// The judge's probability for the executed choice.
+  probability: Float,
+  page_changed: Bool,
+  /// Why the action was refused or failed; the page was re-read and the judge asked again.
+  error: String?,
+  judge_ms: Int,
+}
+type NeedsText = {
+  ref: String,
+  label: String,
+  /// The `inputs` keys the run was given, none of which matched this field.
+  input_keys: String[],
+}
+type RunEnd = { status: RunStatus, reason: String?, needs_text: NeedsText? }
+/// What the judge chose, and how sure it was.
+type Decision = { operation: String, element: Element?, option: String?, probability: Float }
+type Run = { steps: RunStep[], page: Controls, asked: Int, looked_again: Bool }
+
+const RUN_TIME = 30000
+const JUDGE_TIME = 10000
+const STALL = 3
+/// A question with options takes 255 at most.
+const MOST_OPTIONS = 250
+
+/// Drive the page toward a goal in one call (fill and submit a form, log in, pick filters, step through a wizard): each step reads the visible controls, asks the judge worker which operation (click, type, select, scroll, wait, done, blocked) and which element, acts, and waits for the requests the action started, until the judge says done or blocked, a field needs text you did not give in `inputs`, nothing changes three times, or the step/time budget runs out. State the goal as the end state to reach ("logged in: the dashboard shows"), not the clicks. Returns the steps taken and the final page table; read it before reporting success, done is the judge's reading, not proof (a login can end on an error). Without a judge worker it returns status judge_unavailable with the page table: drive with browser::elements and browser::act instead.
+export fn run(
+  session_id: String,
+  /// The end state to reach, as the page would show it ("logged in: the dashboard shows", "the bug is saved and listed"), not the clicks to make. Name every value the outcome needs.
+  goal: String,
+  /// Text for fields the goal needs filled: `{"email": "…", "password": "…"}`. A key reaches a field by its `n` ref, by its label (case, accents and punctuation ignored: `email` for "E-mail"), by what the field is (input type, `name`, `autocomplete`: `password` for a password field labelled "Senha"), or as the only key the label contains. Only the keys are shown to the judge.
+  inputs: Map<String, String> = map(),
+  /// Most actions to execute (default 10, at most 60).
+  max_steps: Count?,
+  /// Whole-run budget in ms (default 30000), clamped to `max_timeout_ms`.
+  timeout_ms: Count?,
+): {
+  status: RunStatus,
+  reason: String?,
+  /// Executed actions, in order.
+  steps: RunStep[],
+  needs_text: NeedsText?,
+  /// The page as the run left it (`browser::elements` shape).
+  page: Controls,
+  judge_requests: Int,
+  elapsed_ms: Int,
+} throws BrowserError {
+  const p = writable(session_id, "browser::run")
+  if goal.trim() == "" { throw failed("run needs a goal") }
+  const began = uptime()
+  const end = began + time_for(Some(int(timeout_ms.or(RUN_TIME))))
+  const most = held(int(max_steps.or(10)), 1, 60)
+  const provider = session_judge()
+  let r = Run { steps: [], page: settled_controls(p), asked: 0, looked_again: false }
+  let over: RunEnd? = None
+  while over == None {
+    const next = one_step(p, r, goal, inputs, most, end, provider)
+    r = next.run
+    over = next.over
+  }
+  touch(session_id)
+  const e = over ?> { Some(e) => e, None => over_as(Blocked) }
+  return { status: e.status, reason: e.reason, steps: r.steps, needs_text: e.needs_text, page: r.page, judge_requests: r.asked, elapsed_ms: uptime() - began }
+}
+fn over_as(status: RunStatus, reason: String? = None): RunEnd = { status, reason, needs_text: None }
+
+type Next = { run: Run, over: RunEnd? }
+/// Asks the judge once, and does at most one thing. What is done is never done twice.
+fn one_step(p: Page, was: Run, goal: String, inputs: Map<String, String>, most: Int, end: Int, provider: String?): Next throws BrowserError {
+  // To ask again after a page that changed costs a question, and no step.
+  if was.steps.len() >= most || was.asked >= 2 * most { return { run: was, over: Some(over_as(MaxSteps)) } }
+  const left = end - uptime()
+  if left < 100 { return { run: was, over: Some(over_as(Deadline)) } }
+  const r = Run { ..was, asked: was.asked + 1 }
+  const began = uptime()
+  const d = decided(r, goal, inputs, min(left, JUDGE_TIME), provider) ?> { Ok(d) => d, Err(e) => return { run: r, over: Some(over_as(JudgeUnavailable, Some(e.message))) } }
+  const judge_ms = uptime() - began
+  if d.operation == "DONE" { return finished(p, r) }
+  if d.operation == "BLOCKED" { return { run: r, over: Some(over_as(Blocked)) } }
+  const text = if d.operation == "TYPE_TEXT" { d.element.then(e => text_for(e, inputs)) } else { None }
+  if d.operation == "TYPE_TEXT" && text == None { return { run: r, over: Some(asks_text(d, inputs)) } }
+  if repeats_nothing(r.steps, d) { return { run: r, over: Some(over_as(Stalled, Some("the judge chose ${d.operation} again after it changed nothing"))) } }
+  d.element ?> {
+    Some(e) => {
+      const fresh = settled_controls(p)
+      if fresh.elements.find(x => x.ref == e.ref) != Some(e) { return { run: { ..r, page: fresh }, over: None } }
+    }
+    None => {}
+  }
+  const since = now()
+  const error = did(p, d, text) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  const page = after_step(p, d.operation, since, end)
+  const step = RunStep {
+    operation: d.operation, ref: d.element.map(e => e.ref), label: d.element.map(e => e.label), option: d.option,
+    probability: d.probability, page_changed: !same_controls(page, r.page), error, judge_ms,
+  }
+  const steps = r.steps.concat([step])
+  return { run: { ..r, steps, page }, over: if stalled(steps) { Some(over_as(Stalled)) } else { None } }
+}
+/// The goal is reached only on the page that the judge saw. When it is another one by now, the judge looks once more.
+fn finished(p: Page, r: Run): Next throws BrowserError {
+  const over = Next { run: r, over: Some(over_as(Finished)) }
+  if r.looked_again { return over }
+  const fresh = settled_controls(p)
+  return if same_controls(fresh, r.page) { over } else { { run: { ..r, page: fresh, looked_again: true }, over: None } }
+}
+fn asks_text(d: Decision, inputs: Map<String, String>): RunEnd = {
+  status: TextNeeded, reason: None,
+  needs_text: d.element.map(e => NeedsText { ref: e.ref, label: e.label, input_keys: inputs.keys().sorted() }),
+}
+fn did(p: Page, d: Decision, text: String?) throws BrowserError {
+  const m = Move { action: "", button: None, click_count: None, ref: d.element.map(e => e.ref), x: None, y: None, text: None, option: None, key: None, delta_x: None, delta_y: None, x2: None, y2: None }
+  d.operation ?> {
+    "CLICK" => { const _d = perform(p, { ..m, action: "click" }) }
+    "TYPE_TEXT" => { const _d = perform(p, { ..m, action: "type", text }) }
+    "SELECT" => { const _d = perform(p, { ..m, action: "select", option: d.option }) }
+    "SCROLL_DOWN" => { const _d = perform(p, { ..m, action: "scroll", delta_y: Some(560.0) }) }
+    "SCROLL_UP" => { const _d = perform(p, { ..m, action: "scroll", delta_y: Some(-560.0) }) }
+    _ => sleep(150)
+  }
+}
+/// The page, once what the step asked the network for is there. Before that, a form still says "Signing in…".
+fn after_step(p: Page, operation: String, since: Int, end: Int): Controls throws BrowserError {
+  const quiet = operation ?> {
+    "CLICK" | "SELECT" => network_quiet(p, since, end)
+    "WAIT" => network_quiet(p, since - NETWORK_TIME, end)
+    _ => true
+  }
+  const page = settled_controls(p)
+  return { ..page, busy: page.busy || !quiet }
+}
+/// Tries again for a moment, while a navigation puts another document there.
+fn settled_controls(p: Page): Controls throws BrowserError {
+  for _ in 0..9 {
+    controls_of(p) ?> { Ok(c) => return c, Err(_) => sleep(100) }
+  }
+  return controls_of(p)
+}
+fn same_controls(a: Controls, b: Controls): Bool = a.url == b.url && a.busy == b.busy && a.text == b.text && a.elements == b.elements && a.can_scroll_up == b.can_scroll_up && a.can_scroll_down == b.can_scroll_down
+
+// ── the network after a step
+
+/// A request is of the step when it starts within this.
+const NETWORK_START = 150
+/// So long nothing must run, for one request can lead to the next.
+const NETWORK_QUIET = 250
+const NETWORK_TIME = 5000
+fn pending(id: String, since: Int): Int = Requests.keys(id).count(k => Requests.get(id, k).map(r => r.started >= since).or(false))
+/// Waits for the requests that started since then. False when some still run after five seconds, as a stream does.
+fn network_quiet(p: Page, since: Int, end: Int): Bool {
+  const most = min(uptime() + NETWORK_TIME, end)
+  if !until_page(p, min(NETWORK_START, most - uptime()), _ => pending(p.id, since) > 0) { return true }
+  while until_page(p, most - uptime(), _ => pending(p.id, since) == 0) {
+    if !until_page(p, min(NETWORK_QUIET, most - uptime()), _ => pending(p.id, since) > 0) { return true }
+  }
+  return false
+}
+
+// ── the question
+
+/// One element that an operation can be done to, and for SELECT the option.
+type Candidate = { key: String, element: Element, option: String? }
+const WITH_ELEMENT = ["CLICK", "SELECT", "TYPE_TEXT"]
+fn candidates(page: Controls, operation: String): Candidate[] {
+  const all = operation ?> {
+    "CLICK" => page.elements.filter(e => e.operations.contains("click")).map(e => Candidate { key: e.ref, element: e, option: None })
+    "TYPE_TEXT" => page.elements.filter(e => e.operations.contains("type")).map(e => Candidate { key: e.ref, element: e, option: None })
+    "SELECT" => page.elements.filter(e => e.operations.contains("select")).flat_map(e => e.options.or([]).indexed().map(o => Candidate { key: "${e.ref}:${o.index + 1}", element: e, option: Some(o.value) }))
+    _ => []
+  }
+  return all.take(MOST_OPTIONS)
+}
+fn operations(page: Controls): { name: String, about: String }[] {
+  let all: { name: String, about: String }[] = [{ name: "BLOCKED", about: "No supported operation can progress." }]
+  if candidates(page, "CLICK").len() > 0 { all.push({ name: "CLICK", about: "Click an element, button, menu option, autocomplete suggestion, or calendar day." }) }
+  all.push({ name: "DONE", about: "Every requirement is visibly satisfied." })
+  if page.can_scroll_down { all.push({ name: "SCROLL_DOWN", about: "Scroll down" }) }
+  if page.can_scroll_up { all.push({ name: "SCROLL_UP", about: "Scroll up" }) }
+  if candidates(page, "SELECT").len() > 0 { all.push({ name: "SELECT", about: "Select an observed dropdown value." }) }
+  if candidates(page, "TYPE_TEXT").len() > 0 { all.push({ name: "TYPE_TEXT", about: "Enter or replace text in an editable field, with a value from state.inputs or the goal." }) }
+  all.push({ name: "WAIT", about: "Wait for the page to update" })
+  return all
+}
+type Entry = { key: String, value: Json }
+/// An object whose names only the page knows.
+fn object(all: Entry[]): Json {
+  let m: Map<String, Json> = map()
+  for e in all { m.set(e.key, e.value) }
+  return m
+}
+fn target_question(operation: String): String = "${operation.lower()}_target"
+/// What to do next, whether it is done, and for each operation which element it would take. So one question is enough.
+fn evaluation(goal: String, r: Run, inputs: Map<String, String>): Json {
+  const rules = embed("texts/next_action.txt")
+  let questions: Json = {
+    operation: { type: "choice", instructions: "Goal: ${goal}\n\n${rules}", criteria: object(operations(r.page).map(o => Entry { key: o.name, value: o.about })) },
+    complete: { type: "noul", instructions: "Goal: ${goal}\n\n${embed("texts/complete.txt")}" },
+  }
+  for o in WITH_ELEMENT {
+    const all = candidates(r.page, o)
+    // One alone is the answer already, and some providers can not answer a question with one option.
+    if all.len() < 2 { continue }
+    const q: Json = {
+      type: "choice", instructions: "Goal: ${goal}\nOperation: ${o}\n\n${rules}\n\n${embed("texts/target.txt")}",
+      criteria: object(all.map(c => Entry { key: c.key, value: described_candidate(c) })),
+    }
+    questions = plus(questions, object([{ key: target_question(o), value: q }]))
+  }
+  return {
+    id: "step", questions,
+    state: {
+      page: { url: r.page.url, title: r.page.title, text: r.page.text, loading: r.page.busy },
+      elements: r.page.elements, recent_actions: r.steps.skip(max(r.steps.len() - 10, 0)).map(s => told_step(s)),
+      // Their values can be secret, and the page shows what was typed.
+      inputs: inputs.keys().sorted(),
+    },
+  }
+}
+fn described_candidate(c: Candidate): Json {
+  const e = c.element
+  const element = c.option ?> { Some(o) => "[${e.ref}] ${e.label} → ${o}", None => "[${e.ref}] ${e.role} ${e.label}" }
+  let out: Json = { element, current_value: e.value.or(""), role: e.role }
+  e.checked ?> { Some(v) => { out = plus(out, { checked: v }) }, None => {} }
+  e.selected ?> { Some(v) => { out = plus(out, { selected: v }) }, None => {} }
+  e.expanded ?> { Some(v) => { out = plus(out, { expanded: v }) }, None => {} }
+  return out
+}
+fn told_step(s: RunStep): Json {
+  const on = s.ref.map(r => " [${r}] ${s.label.or("")}${s.option.map(o => " → ${o}").or("")}").or("")
+  const error: Json = s.error ?> { Some(e) => e, None => null }
+  return { action: "${s.operation}${on}", page_changed: s.page_changed, error }
+}
+
+// ── the answer
+
+fn decided(r: Run, goal: String, inputs: Map<String, String>, within: Int, provider: String?): Decision throws JudgeError = decision(ask_judge(evaluation(goal, r, inputs), within, provider), r.page)
+/// A DONE that the second question does not confirm becomes the next likeliest. Small judges say DONE when a form is full.
+fn decision(answers: Json, page: Controls): Decision throws JudgeError {
+  const c = chosen_of(answers.get("operation"), operations(page).map(o => o.name))
+  const operation = if c.choice == "DONE" && !is_complete(answers) { likeliest_but(c, "DONE") } else { c.choice }
+  const probability = c.probabilities.get(operation).or(0.0)
+  if !WITH_ELEMENT.contains(operation) { return { operation, element: None, option: None, probability } }
+  const all = candidates(page, operation)
+  const target = if all.len() == 1 { None } else { Some(chosen_of(answers.get(target_question(operation)), all.map(a => a.key))) }
+  const key = target.map(t => t.choice).or(all[0].key)
+  const one = all.find(a => a.key == key).or(all[0])
+  return { operation, element: Some(one.element), option: one.option, probability: target.then(t => t.probabilities.get(key)).or(1.0) }
+}
+fn is_complete(answers: Json): Bool = answers.get("complete").then(a => a.get("noul")).then(n => n.float()).map(p => p >= 0.5 && p <= 1.0).or(false)
+fn likeliest_but(c: Choice, not: String): String {
+  let best = not
+  let most = -1.0
+  for e in c.probabilities.entries().filter(e => e.key != not).sorted_by(e => e.key) { if e.value >= most { best = e.key; most = e.value } }
+  return best
+}
+/// To do again what changed nothing could send a refused login a second time.
+fn repeats_nothing(steps: RunStep[], d: Decision): Bool {
+  const last = steps.last() ?> { Some(s) => s, None => return false }
+  return !last.page_changed && last.operation != "WAIT" && last.operation == d.operation && last.ref == d.element.map(e => e.ref) && last.option == d.option
+}
+fn stalled(steps: RunStep[]): Bool = steps.len() >= STALL && steps.skip(steps.len() - STALL).all(s => !s.page_changed && s.operation != "WAIT")
+
+// ── the text of a field
+
+/// The letter without its accent.
+fn bare(c: String): String {
+  const at = "áàâãäéèêëíìîïóòôõöúùûüçñ".chars().index_of(c) ?> { Some(i) => i, None => return c }
+  return "aaaaaeeeeiiiiooooouuuucn".slice(at, at + 1)
+}
+/// Only its letters and figures: `E-mail` is `email`.
+fn plain_word(s: String): String = s.lower().chars().map(c => bare(c)).filter(c => c.matches(r"^[a-z0-9]$")).join("")
+/// The caller's text for a field, by the first rule that fits exactly one key. When two fit one rule, somebody has to ask.
+fn text_for(e: Element, inputs: Map<String, String>): String? {
+  inputs.get(e.ref) ?> { Some(t) => return Some(t), None => {} }
+  const keys = inputs.entries().map(i => { key: plain_word(i.key), text: i.value }).filter(k => k.key != "")
+  const label = plain_word(e.label)
+  const hint = e.autocomplete.or("")
+  const kind = [e.input_type.or(""), e.name.or(""), hint].concat(hint.replace("-", " ").split(" ")).map(s => plain_word(s)).filter(s => s != "")
+  for rule in 1..4 {
+    const fit = keys.filter(k => rule ?> {
+      1 => k.key == label
+      2 => kind.contains(k.key)
+      _ => label != "" && (label.contains(k.key) || k.key.contains(label))
+    })
+    if fit.len() > 0 { return if fit.len() == 1 { Some(fit[0].text) } else { None } }
+  }
+  return None
+}
+
+fn field(ref: String, label: String): Element = { ref, role: "textbox", label, value: None, checked: None, selected: None, expanded: None, operations: ["type"], input_type: None, name: None, autocomplete: None, options: None, more_options: None }
+fn shown(elements: Element[]): Controls = { url: "http://a", title: "", busy: false, text: "", can_scroll_up: false, can_scroll_down: false, elements, omitted: 0, generation: 1 }
+fn texts(j: Json): Map<String, String> = j.read<Map<String, String>>().or(map())
+test "the text of a field" {
+  expect text_for(field("n1", "E-mail"), texts({ email: "a" })) == Some("a")
+  expect text_for(field("n1", "E-mail"), texts({ n1: "b", email: "a" })) == Some("b")
+  expect text_for({ ..field("n1", "Senha"), autocomplete: Some("current-password") }, texts({ password: "x" })) == Some("x")
+  expect text_for(field("n1", "Endereço"), texts({ endereco: "x" })) == Some("x")
+  expect text_for(field("n1", "First and last name"), texts({ first: "x", last: "y" })) == None
+  expect text_for(field("n1", "Phone"), texts({ email: "x" })) == None
+}
+test "an unconfirmed end becomes the next likeliest step, and one target is not asked for" {
+  const page = shown([{ ..field("n1", "Save"), operations: ["click"] }])
+  const said: Json = { operation: { choice: "DONE", probabilities: { BLOCKED: 0.1, CLICK: 0.3, DONE: 0.5, WAIT: 0.1 }, confidence: 0.5 }, complete: { noul: 0.2 } }
+  const d = decision(said, page)
+  expect d.operation == "CLICK"
+  expect d.element.map(e => e.ref) == Some("n1")
+  expect d.probability == 1.0
+  expect decision(plus(said, { complete: { noul: 0.9 } }), page).operation == "DONE"
+}

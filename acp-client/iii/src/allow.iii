@@ -1,0 +1,119 @@
+// What a permission level allows with no card, read from the request of the agent: the kind of the call and the paths that it
+// declares, with those that it named for the call before. This is no sandbox: the agent's own rules stay the boundary, and this
+// only decides whether a person is asked. Where a path cannot be looked at, the person is asked.
+
+/// The paths that running calls named, by session and call. `all` is false when one of them could not be read.
+type NamedPaths = { all: Bool, paths: String[] }
+fn named_key(session: String?, call_: Json): String? = words(call_, "toolCallId").map(id => "${session.or("")}\n${id}")
+fn note_paths(mut named: Map<String, NamedPaths>, session: String?, u: Json) {
+  const key = named_key(session, u) ?> { Some(k) => k, None => { return } }
+  if ["completed", "failed", "cancelled"].contains(words(u, "status").or("")) { named.delete(key); return }
+  // A piece of content on v2 is one item and no list.
+  const one: Json = [u.get("content").or(null)]
+  const seen: Json = if is(u, "sessionUpdate", "tool_call_content_chunk") { { content: one } } else { u }
+  const before = named.get(key)
+  declared(seen) ?> {
+    Some(paths) => { if !paths.is_empty() && before.map(b => b.all).or(true) { named.set(key, { all: true, paths: before.map(b => b.paths).or([]).concat(paths).unique() }) } }
+    None => named.set(key, { all: false, paths: [] })
+  }
+}
+/// The paths of a call's locations and diffs. None when one of them has no path: then not all its files are known.
+fn declared(c: Json): String[]? {
+  const locations = plain_list(c, "locations")?
+  const content = plain_list(c, "content")?
+  let out: String[] = []
+  for l in locations { out.push(words(l, "path")?) }
+  for d in content.filter(d => is(d, "type", "diff")) {
+    const changes = plain_list(d, "changes")?
+    for x in changes {
+      out.push(words(x, "path")?)
+      if present(x, "oldPath") != None { out.push(words(x, "oldPath")?) }
+    }
+    if changes.is_empty() || present(d, "path") != None { out.push(words(d, "path")?) }
+  }
+  return Some(out)
+}
+fn plain_list(c: Json, key: String): (Json[])? = present(c, key) ?> { None => Some([]), Some(v) => if is_list(v) { Some(v.items()) } else { None } }
+
+/// The option to answer with, when the level allows the request with no card.
+fn allowed(level: AutoAllow, params: Json, folder: Folder?, named: Map<String, NamedPaths>): String? = level ?> {
+  Off => None
+  All => allow_option(params)
+  // `allow_always` could end the asking about a later change outside the folder.
+  Edits => if allows_edit(params, folder, named) { option_of(params, "allow_once") } else { None }
+}
+fn allows_edit(params: Json, folder: Folder?, named: Map<String, NamedPaths>): Bool {
+  const c = params.get("toolCall").or(null)
+  const kind = words(c, "kind").or("")
+  if ["read", "search"].contains(kind) { return true }
+  if !["edit", "delete", "move"].contains(kind) { return false }
+  const f = folder ?> { Some(f) => f, None => { return false } }
+  const paths = declared(c).or([])
+  if paths.is_empty() { return false }
+  const before = named_key(words(params, "sessionId"), c).then(k => named.get(k)).or({ all: true, paths: [] })
+  return before.all && stay_in(f, paths.concat(before.paths).unique())
+}
+const INSIDE = `
+folder=$1; id=$2; shift 2
+now=$(stat -Lc '%d:%i' -- "$folder" 2>/dev/null || stat -Lf '%d:%i' "$folder" 2>/dev/null) || exit 4
+[ -d "$folder" ] && [ "$now" = "$id" ] || exit 4
+command -v find >/dev/null 2>&1 || exit 4
+resolved() {
+  p=$1; rest=
+  while :; do
+    if [ -e "$p" ]; then
+      r=$(readlink -f -- "$p" 2>/dev/null || realpath "$p" 2>/dev/null) || return 1
+      [ -n "$r" ] || return 1
+      [ "$r" = / ] && r=
+      printf '%s%s' "$r" "$rest"; return 0
+    fi
+    [ -L "$p" ] && return 1
+    b=\${p##*/}; [ "$b" = .. ] && return 1
+    rest="/$b$rest"; p=\${p%/*}; [ -n "$p" ] || p=/
+  done
+}
+kept() {
+  case $1 in "$folder"/?*) ;; *) return 1 ;; esac
+  case "\${1#"$folder"}/" in */.[gG][iI][tT]/*) return 1 ;; esac
+  at=$1
+  while :; do
+    [ -f "$at/HEAD" ] && [ -d "$at/objects" ] && [ -d "$at/refs" ] && return 1
+    [ "$at" = "$folder" ] && return 0
+    at=\${at%/*}
+  done
+}
+for path in "$@"; do
+  real=$(resolved "$path") || exit 4
+  b=\${path##*/}
+  if [ "$b" = .. ]; then name=$real; else
+    up=\${path%/*}; [ -n "$up" ] || up=/
+    name=$(resolved "$up")/$b || exit 4
+  fi
+  kept "$real" && kept "$name" || exit 4
+  [ -z "$(find "$real" -prune -type f -links +1 2>/dev/null)" ] || exit 4
+done
+echo inside`
+/// A path without what would follow a link at its end.
+fn plain_path(p: String): String = "/${p.split("/").filter(x => x != "" && x != ".").join("/")}"
+/// Whether every path, and what it leads to, is in the folder that the process started in, is no file of a repository's own
+/// (a hook that is written there would run later, with nobody asked), and has no other name elsewhere.
+fn stay_in(f: Folder, paths: String[]): Bool {
+  if f.path == "/" || paths.any(p => !p.starts_with("/") || p.matches("[\\x00-\\x1f\\x7f]") || p.split("/").any(x => x.lower() == ".git")) { return false }
+  return script(INSIDE, [f.path, f.id].concat(paths.map(p => plain_path(p))), map(), 15000) ?> { Ok(out) => out.trim() == "inside", Err(_) => false }
+}
+
+test "what a request names" {
+  expect declared({ locations: [{ path: "/a" }], content: [{ type: "diff", path: "/b", changes: [{ path: "/c", oldPath: "/d" }] }] }) == Some(["/a", "/c", "/d", "/b"])
+  expect declared({ locations: [{}] }) == None && declared({ content: "x" }) == None
+  let named: Map<String, NamedPaths> = map()
+  note_paths(mut named, Some("s"), { toolCallId: "c", locations: [{ path: "/a" }] })
+  note_paths(mut named, Some("s"), { toolCallId: "c", content: [{ type: "diff" }] })
+  expect named.get("s\nc") == Some({ all: false, paths: [] })
+  note_paths(mut named, Some("s"), { toolCallId: "c", status: "completed" })
+  expect named.is_empty()
+  const request: Json = { toolCall: { kind: "execute" }, options: [{ optionId: "a", kind: "allow_always" }] }
+  expect allowed(Edits, request, None, named) == None && allowed(All, request, None, named) == Some("a") && allowed(Off, request, None, named) == None
+  const read: Json = { toolCall: { kind: "read" }, options: [{ optionId: "a", kind: "allow_always" }] }
+  expect allowed(Edits, read, None, named) == None
+  expect !stay_in({ path: "/w", id: "1:1" }, ["/w/.GIT/hooks/x"]) && !stay_in({ path: "/w", id: "1:1" }, ["x"]) && plain_path("//a/./b/") == "/a/b"
+}

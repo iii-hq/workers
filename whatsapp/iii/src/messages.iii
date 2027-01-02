@@ -1,0 +1,312 @@
+// Messages of the Cloud API: texts, templates, reactions, places, contacts, and what has buttons.
+
+type ChatId = String where it.len() >= 1 && it.char_count() <= 136
+type Words = String where it.char_count() >= 1 && it.char_count() <= 4096
+type Words1024 = String where it.char_count() >= 1 && it.char_count() <= 1024
+type TemplateName = String where it.matches("^[a-z0-9_]{1,512}$")
+type Language = String where it.matches("^[A-Za-z0-9_]{1,32}$")
+type Latitude = Float where it >= -90.0 && it <= 90.0
+type Longitude = Float where it >= -180.0 && it <= 180.0
+type MediaId = String where it.matches("^[0-9]{1,128}$")
+
+fn text_body(to: To, text: String, preview_url: Bool): Json throws WaError {
+  if text.trim() == "" || text.char_count() > 4096 { throw plain("text must contain 1..4096 characters") }
+  return addressed(to, { type: "text", text: { body: text, preview_url } })
+}
+/// Submit one Cloud API text message; requires an open customer service window and never retries automatically
+export fn send_text as "cloud::messages::send_text"(
+  chat_id: String, text: Words, preview_url: Bool = false,
+  /// Optional Meta message ID to quote as a contextual reply.
+  reply_to_message_id: MessageRef?,
+  /// Optional expected recipient identity hash for Meta identity-change checks.
+  recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_kept(message(chat_id, text_body({ chat_id, reply_to_message_id, recipient_identity_key_hash }, text, preview_url), "text", text))
+
+fn template_body(to: To, name: String, language: String, components: Json[]): Json throws WaError {
+  const all: Json = components
+  if components.any(c => !is_object(c)) { throw plain("template components must be objects") }
+  if "${all}".len() > 65536 { throw plain("template components exceed 65536 bytes") }
+  return addressed(to, { type: "template", template: { name, language: { code: language }, components } })
+}
+/// Submit one existing approved Cloud API template; delivery is reported by webhook and sends are never retried automatically
+export fn send_template as "cloud::messages::send_template"(chat_id: String, name: TemplateName, language: Language, components: Json[] = [], reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_kept(message(chat_id, template_body({ chat_id, reply_to_message_id, recipient_identity_key_hash }, name, language, components), "template", "[Template: ${name} (${language})]"))
+
+enum ProductPolicy { Strict "STRICT", CloudApiFallback "CLOUD_API_FALLBACK" }
+/// Send an approved marketing template via the dedicated marketing_messages endpoint. Defaults to STRICT routing; fallback requires explicit CLOUD_API_FALLBACK. Meta enforces template category and account onboarding. No worker retries; delivery via webhook.
+export fn send_marketing_template as "cloud::messages::send_marketing_template"(chat_id: ChatId, name: TemplateName, language: Language, components: Json[] = [], product_policy: ProductPolicy = Strict, message_activity_sharing: Bool?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  const body = template_body({ chat_id, reply_to_message_id, recipient_identity_key_hash }, name, language, components) ?> { Ok(b) => b, Err(_) => throw bad("Invalid marketing template fields") }
+  const more: Json = message_activity_sharing ?> { Some(s) => { product_policy, message_activity_sharing: s }, None => { product_policy } }
+  return send_kept({ chat: chat_id, body: more.over(body), kind: "template", preview: "[Marketing template: ${name}]", endpoint: "marketing_messages" })
+}
+
+// ── read, typing, reactions
+
+fn message_ref(id: String): String throws WaError {
+  if id == "" || id.len() > 512 || has_space(id) || has_control(id) { throw bad("message_id must contain 1..512 bytes without whitespace or control characters") }
+  return id
+}
+fn mark(message_id: String, more: Json): { success: Bool } throws WaError {
+  const r = running()
+  const body: Json = { messaging_product: "whatsapp", status: "read", message_id: message_ref(message_id) }
+  if ask(r, sent_to("${r.cloud.phone_number_id}/messages", more.over(body))).get("success") != Some(true) { throw answer_lost(Post, "Cloud API returned no successful action acknowledgement") }
+  return { success: true }
+}
+/// Mark a received Cloud API message as read. Uses the original message_id from the messages webhook. No automatic retry.
+export fn mark_read as "cloud::messages::mark_read"(message_id: MessageRef): { success: Bool } throws WaError misread (why) => Bad { why: MISFIT } = mark(message_id, {})
+/// Mark the received message as read and display a text typing indicator. Meta dismisses it after a reply or 25 seconds. No automatic retry.
+export fn typing as "cloud::messages::typing"(message_id: MessageRef): { success: Bool } throws WaError misread (why) => Bad { why: MISFIT } = mark(message_id, { typing_indicator: { type: "text" } })
+
+/// An emoji may be many characters: skin tones, flags and joined ones.
+fn check_emoji(emoji: String) throws WaError {
+  if emoji.len() > 128 { throw bad("emoji must be an emoji sequence of at most 128 UTF-8 bytes (worker limit), or empty to remove") }
+  if !emoji.matches("^[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27FF}\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2194}-\\x{21FF}\\x{2300}-\\x{23FF}\\x{2B00}-\\x{2BFF}\\x{3030}\\x{303D}\\x{3297}\\x{3299}\\x{20E3}\\x{200D}\\x{FE0F}\\x{FE0E}0-9#*\\x{E0020}-\\x{E007F}]*$") { throw bad("emoji must contain only an emoji sequence, or be empty to remove a reaction") }
+  if emoji != "" && !emoji.matches("[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27FF}\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2194}-\\x{21FF}\\x{2300}-\\x{23FF}\\x{2B00}-\\x{2BFF}\\x{3030}\\x{303D}\\x{3297}\\x{3299}\\x{20E3}]") { throw bad("emoji must contain an emoji") }
+}
+/// Apply or remove an emoji reaction to a received Cloud message. Meta rejects targets older than 30 days, deleted targets and reaction targets. Returns acceptance only; reactions emit sent status, not delivered/read. No automatic retry.
+export fn send_reaction as "cloud::messages::send_reaction"(chat_id: ChatId, message_id: MessageRef, emoji: String, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  message_ref(message_id)
+  check_emoji(emoji)
+  const body = as_bad(() => addressed({ chat_id, reply_to_message_id: None, recipient_identity_key_hash }, { type: "reaction", reaction: { message_id, emoji } }))
+  return send_kept(message(chat_id, body, "reaction", emoji))
+}
+/// Send a Cloud API location within the customer service window. Coordinates are required, including zero. Returns acceptance only; delivery comes by webhook. No automatic retry.
+export fn send_location as "cloud::messages::send_location"(chat_id: ChatId, latitude: Latitude, longitude: Longitude, name: String?, address: String?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  field_text("name", said(name), 1024, false)
+  field_text("address", said(address), 1024, false)
+  const body = as_bad(() => addressed({ chat_id, reply_to_message_id, recipient_identity_key_hash }, { type: "location", location: { latitude, longitude, name: told(name), address: told(address) } }))
+  return send_kept(message(chat_id, body, "location", said(name)))
+}
+
+// ── contacts
+
+type ContactName = { formatted_name: String, first_name: String?, last_name: String?, middle_name: String?, suffix: String?, prefix: String? }
+type CountryCode = String where it.matches("^[A-Z]{2}$")
+type ContactAddress = { street: String?, city: String?, state: String?, zip: String?, country: String?, country_code: CountryCode?, type: String? }
+type ContactEmail = { email: String, type: String? }
+type ContactPhone = { phone: String?, wa_id: String?, type: String? }
+type ContactUrl = { url: String, type: String? }
+type ContactOrg = { company: String?, department: String?, title: String? }
+type Contact = { name: ContactName, addresses: ContactAddress[]?, birthday: String?, emails: ContactEmail[]?, org: ContactOrg?, phones: ContactPhone[]?, urls: ContactUrl[]? }
+
+fn is_email(s: String): Bool = s.matches("^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$") && !s.matches("\\.\\.|^\\.|\\.@")
+fn display_url(url: String) throws WaError {
+  const fits = url.len() <= 2048 && !has_space(url) && !has_control(url) && web_of(url).map(u => ["http", "https"].contains(u.scheme) && !u.user).or(false)
+  if !fits { throw bad("url must be an absolute HTTP(S) display URL without embedded credentials, at most 2048 bytes") }
+}
+fn check_contact(c: Contact) throws WaError {
+  field_text("formatted_name", c.name.formatted_name, 1024, true)
+  for f in [named("first_name", said(c.name.first_name)), named("last_name", said(c.name.last_name)), named("middle_name", said(c.name.middle_name)), named("suffix", said(c.name.suffix)), named("prefix", said(c.name.prefix))] { field_text(f.name, f.value, 1024, false) }
+  if told(c.birthday).map(b => !b.matches("^\\d{4}-\\d{2}-\\d{2}$") || b.date() == None).or(false) { throw bad("birthday must be a valid YYYY-MM-DD date") }
+  if c.emails.or([]).any(e => !is_email(e.email)) { throw bad("contact email must be an email address") }
+  for u in c.urls.or([]) { display_url(u.url) }
+  for p in c.phones.or([]) {
+    const id = said(p.wa_id)
+    if id != "" && (id.contains(".") || (recipient(id) ?> { Ok(_) => false, Err(_) => true })) { throw bad("contact wa_id must be an international numeric WhatsApp user ID") }
+  }
+}
+/// Send 1..257 structured contacts within the customer service window. Contact JSON is capped at 65536 bytes by the worker. Metadata display depends on the recipient device. Returns acceptance only; no automatic retry.
+export fn send_contacts as "cloud::messages::send_contacts"(chat_id: ChatId, contacts: Contact[], reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(contacts.len() > 0 && contacts.len() <= 257)
+  const all: Json = contacts
+  if "${all}".len() > 65536 { throw bad("contacts exceed the worker limit of 65536 JSON bytes") }
+  for c in contacts { check_contact(c) }
+  const body = as_bad(() => addressed({ chat_id, reply_to_message_id, recipient_identity_key_hash }, { type: "contacts", contacts }))
+  return send_kept(message(chat_id, body, "contacts", contacts[0].name.formatted_name))
+}
+
+// ── what has buttons
+
+enum HeaderKind { TextHeader "text", ImageHeader "image", VideoHeader "video", DocumentHeader "document" }
+type InteractiveHeader = { type: HeaderKind, text: String?, media_id: MediaId? }
+type ReplyButton = { id: String, title: String }
+/// What all of them say besides their buttons.
+type Around = { to: To, text: String, header: InteractiveHeader?, footer: String? }
+
+fn header_body(h: InteractiveHeader): Json throws WaError {
+  const text = said(h.text)
+  const media = said(h.media_id)
+  if h.type == TextHeader {
+    if media != "" { throw bad("a text header cannot contain media_id") }
+    field_text("header.text", text, 60, true)
+    return { type: "text", text }
+  }
+  if text != "" || !media.matches("^[0-9]{1,128}$") { throw bad("media headers require a numeric media_id and cannot contain text or hosted links") }
+  let out: Map<String, Json> = map()
+  out.set("type", "${h.type}")
+  out.set("${h.type}", { id: media })
+  return out
+}
+/// Only a single product may go without a text.
+fn interactive(a: Around, kind: String, most: Int, action: Json): Json throws WaError {
+  field_text("text", a.text, most, kind != "product")
+  field_text("footer", said(a.footer), 60, false)
+  let out: Map<String, Json> = map()
+  a.header ?> { Some(h) => out.set("header", header_body(h)), None => {} }
+  out.set("type", kind)
+  out.set("action", action)
+  if a.text != "" { out.set("body", { text: a.text }) }
+  if said(a.footer) != "" { out.set("footer", { text: a.footer }) }
+  return as_bad(() => addressed(a.to, { type: "interactive", interactive: out }))
+}
+fn send_interactive(a: Around, kind: String, most: Int, action: Json): SentMessage throws WaError = send_kept(message(a.to.chat_id, interactive(a, kind, most, action), "interactive", a.text))
+
+/// `kind`: what Meta calls a button here, `reply` or `quick_reply`.
+fn button_bodies(buttons: ReplyButton[], kind: String): Json[] throws WaError {
+  if buttons.len() < 1 || buttons.len() > 3 { throw bad("buttons must contain 1..3 entries") }
+  for b in buttons {
+    field_text("button.id", b.id, 256, true)
+    if b.id.trim() != b.id { throw bad("button.id must not have leading or trailing whitespace") }
+    field_text("button.title", b.title, 20, true)
+  }
+  if buttons.map(b => b.id).unique().len() < buttons.len() || buttons.map(b => b.title).unique().len() < buttons.len() { throw bad("button IDs and titles must be unique") }
+  return buttons.map(b => {
+    let out: Map<String, Json> = map()
+    out.set("type", kind)
+    out.set(kind, { id: b.id, title: b.title })
+    return out
+  })
+}
+fn url_action(display_text: String, url: String): Json throws WaError {
+  field_text("display_text", display_text, 20, true)
+  display_url(url)
+  return { name: "cta_url", parameters: { display_text, url } }
+}
+/// Send 1..3 interactive reply buttons with unique IDs and labels within the customer service window. Optional header supports text or an uploaded media ID. Returns acceptance only; no automatic retry.
+export fn send_buttons as "cloud::messages::send_buttons"(chat_id: ChatId, text: Words1024, buttons: ReplyButton[], header: InteractiveHeader?, footer: String?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header, footer }, "button", 1024, { buttons: button_bodies(buttons, "reply") })
+}
+/// Send an interactive URL button within the customer service window. URLs are display destinations, not media sources. Returns acceptance only; no automatic retry.
+export fn send_cta_url as "cloud::messages::send_cta_url"(chat_id: ChatId, text: Words1024, display_text: String, url: String, header: InteractiveHeader?, footer: String?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header, footer }, "cta_url", 1024, url_action(display_text, url))
+}
+/// Ask the recipient to share their location within the customer service window. The response arrives as a message.received event of whatsapp::cloud::on-events. Returns acceptance only; no automatic retry.
+export fn request_location as "cloud::messages::request_location"(chat_id: ChatId, text: Words1024, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer: None }, "location_request_message", 1024, { name: "send_location" })
+}
+
+type ListRow = { id: String, title: String, description: String? }
+type ListSection = { title: String, rows: ListRow[] }
+fn check_sections(sections: ListSection[]) throws WaError {
+  let ids: String[] = []
+  for s in sections {
+    field_text("section.title", s.title, 24, true)
+    for r in s.rows {
+      field_text("row.id", r.id, 200, true)
+      field_text("row.title", r.title, 24, true)
+      field_text("row.description", said(r.description), 72, false)
+      if ids.contains(r.id) { throw bad("row IDs must be unique across all sections") }
+      ids.push(r.id)
+    }
+  }
+  if ids.len() > 10 { throw bad("lists support at most 10 rows across all sections") }
+}
+/// Send an interactive list in the customer service window: 1..10 sections, 1..10 total rows, unique row IDs. Body allows 4096 characters under current Meta docs. Returns acceptance only; no automatic retry.
+export fn send_list as "cloud::messages::send_list"(chat_id: ChatId, text: Words, button: String, sections: ListSection[], header: InteractiveHeader?, footer: String?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(header.map(h => h.type == TextHeader).or(true) && sections.len() > 0 && sections.len() <= 10 && sections.all(s => s.rows.len() > 0))
+  field_text("button", button, 20, true)
+  check_sections(sections)
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header, footer }, "list", 4096, { button, sections })
+}
+
+type CarouselCard = { header: InteractiveHeader, text: String?, buttons: ReplyButton[]?, display_text: String?, url: String? }
+fn has_url(c: CarouselCard): Bool = said(c.url) != "" || said(c.display_text) != ""
+fn card_body(c: CarouselCard, index: Int, first: CarouselCard): Json throws WaError {
+  const header = header_body(c.header)
+  field_text("card.text", said(c.text), 160, false)
+  if said(c.text).count("\n") > 2 { throw bad("card text supports at most two line breaks") }
+  const buttons = c.buttons.or([])
+  if has_url(c) != has_url(first) || buttons.len() != first.buttons.or([]).len() { throw bad("all carousel cards must use the same button type and count") }
+  if has_url(c) && buttons.len() > 0 { throw bad("a carousel card must use either a URL button or quick replies") }
+  const action: Json = if has_url(c) { url_action(said(c.display_text), said(c.url)) } else { { buttons: button_bodies(buttons, "quick_reply") } }
+  // Meta's examples say `cta_url` for both kinds of buttons.
+  const card: Json = { card_index: index, type: "cta_url", header, action }
+  const words: Json = if said(c.text) == "" { {} } else { { body: { text: c.text } } }
+  return words.over(card)
+}
+/// Send 2..10 media carousel cards within the service window. Each has an uploaded image/video header and either one URL button or 1..3 quick replies. Button kind/count must match across cards. Returns acceptance only; no automatic retry.
+export fn send_carousel as "cloud::messages::send_carousel"(chat_id: ChatId, text: Words1024, cards: CarouselCard[], reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(cards.len() >= 2 && cards.len() <= 10 && cards.all(c => c.header.type == ImageHeader || c.header.type == VideoHeader))
+  const bodies = cards.indexed().map(c => card_body(c.value, c.index, cards[0]))
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer: None }, "carousel", 1024, { cards: bodies })
+}
+
+enum FlowMode { PublishedFlow "published", DraftFlow "draft" }
+enum FlowAction { Navigate "navigate", DataExchange "data_exchange" }
+/// Launch an existing Flow inside the customer service window. Exactly one flow_id or flow_name; version 3. Defaults published/navigate; navigate requires screen. data_exchange uses the existing Flow endpoint. Returns acceptance only; no automatic retry.
+export fn send_flow as "cloud::messages::send_flow"(
+  chat_id: ChatId, text: Words1024, flow_cta: String, flow_id: MediaId?, flow_name: String?, flow_token: String?, mode: FlowMode = PublishedFlow, flow_action: FlowAction = Navigate,
+  screen: String?, data: Json?, header: InteractiveHeader?, footer: String?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(header.map(h => h.type == TextHeader).or(true) && said(flow_id).len() <= 32 && data.map(d => d != no_fields()).or(true))
+  if (said(flow_id) == "") == (said(flow_name) == "") { throw bad("exactly one of flow_id or flow_name is required") }
+  field_text("flow_name", said(flow_name), 255, false)
+  field_text("flow_cta", flow_cta, 30, true)
+  field_text("flow_token", said(flow_token), 4096, false)
+  if flow_action == Navigate {
+    field_text("screen", said(screen), 256, true)
+    if data.map(d => !is_object(d) || "${d}".len() > 16384).or(false) { throw bad("data must be a JSON object of at most 16384 bytes (worker limit)") }
+  } else if said(screen) != "" || data != None { throw bad("screen and data are supported only for navigate flows; data_exchange uses the configured Flow endpoint") }
+  const first: Json = if flow_action == Navigate { { flow_action_payload: { screen: told(screen), data } } } else { {} }
+  const parameters: Json = { flow_message_version: "3", flow_cta, mode, flow_action, flow_id: told(flow_id), flow_name: told(flow_name), flow_token: told(flow_token) }
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header, footer }, "flow", 1024, { name: "flow", parameters: first.over(parameters) })
+}
+
+// ── Direct Send
+
+enum DirectKind { DirectText "text", DirectButtons "buttons", DirectUrl "cta_url" }
+enum DirectCategory { Service "service", Utility "utility", Authentication "authentication" }
+type Ttl = Int where it >= 30 && it <= 43200
+/// Direct Send beta: explicit utility/authentication/service category with text, 1..3 reply buttons or one URL button. Eligibility required; authentication cannot target BSUID. No URL previews. Worker never retries; Meta may retry its own template creation. Returns acceptance only; webhook may later reject generated templates.
+export fn send_direct as "cloud::messages::send_direct"(
+  chat_id: ChatId, text: Words, category: DirectCategory, type: DirectKind, ttl_seconds: Ttl?, template_name: String?, buttons: ReplyButton[]?, display_text: String?, url: String?,
+  header: InteractiveHeader?, footer: String?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  const who = as_bad(() => recipient(chat_id))
+  if category == Authentication && !who.starts_with("+") { throw bad("authentication-category Direct Send requires a phone number; BSUID recipients are not supported") }
+  if ttl_seconds.map(t => category == Service || category == Authentication && t > 900).or(false) { throw bad("ttl_seconds is available only for utility (30..43200) and authentication (30..900)") }
+  if said(template_name) != "" && (category != Utility || !said(template_name).matches("^[a-z0-9_]{1,512}$")) { throw bad("template_name is a restricted utility-only Direct Send feature and must contain 1..512 lowercase letters, digits or underscores") }
+  const a = Around { to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header, footer }
+  const body = as_bad(() => direct_body(a, type, buttons.or([]), said(display_text), said(url)))
+  const more: Json = { category, ttl_seconds, direct_send_config: told(template_name).map(n => { template_name: n }) }
+  return send_kept(message(chat_id, without_nulls(more).over(body), "direct_send", text))
+}
+fn direct_body(a: Around, kind: DirectKind, buttons: ReplyButton[], display_text: String, url: String): Json throws WaError {
+  const has_link = display_text != "" || url != ""
+  return kind ?> {
+    DirectText => {
+      if a.header != None || said(a.footer) != "" || buttons.len() > 0 || has_link { throw bad("text Direct Send cannot contain interactive fields") }
+      if a.text.trim() == "" { throw bad("text must contain 1..4096 characters") }
+      return addressed(a.to, { type: "text", text: { body: a.text } })
+    }
+    DirectButtons => {
+      if has_link { throw bad("buttons Direct Send cannot contain a standalone URL action") }
+      return interactive(a, "button", 1024, { buttons: button_bodies(buttons, "reply") })
+    }
+    DirectUrl => {
+      if buttons.len() > 0 { throw bad("cta_url Direct Send cannot contain reply buttons") }
+      return interactive(a, "cta_url", 1024, url_action(display_text, url))
+    }
+  }
+}
+/// Meta refuses a null where a field may be left out.
+fn without_nulls(v: Json): Json throws Never = v ?> {
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { if e.value != null { out.set(e.key, without_nulls(e.value)) } }
+    return out
+  }
+  List(all) => all.map(x => without_nulls(x))
+  other => other
+}
+
+test "what a message with buttons looks like" {
+  const a = Around { to: { chat_id: "+15551234567", reply_to_message_id: None, recipient_identity_key_hash: None }, text: "Hi", header: Some({ type: ImageHeader, text: None, media_id: Some("12") }), footer: None }
+  expect interactive(a, "button", 1024, { buttons: button_bodies([{ id: "1", title: "Yes" }], "reply") }).get("interactive") == Some({ type: "button", header: { type: "image", image: { id: "12" } }, body: { text: "Hi" }, action: { buttons: [{ type: "reply", reply: { id: "1", title: "Yes" } }] } })
+  expect button_bodies([{ id: "1", title: "a" }, { id: "1", title: "b" }], "reply") throws Bad
+  expect button_bodies([], "reply") throws Bad
+  expect header_body({ type: TextHeader, text: Some("x"), media_id: Some("1") }) throws Bad
+}
+test "emojis" {
+  for e in ["", "👍", "👍🏽", "❤️", "🇩🇪", "1️⃣", "👨‍👩‍👧"] { check_emoji(e) }
+  for e in ["a", "1", "👍a", " "] { expect check_emoji(e) throws Bad }
+}

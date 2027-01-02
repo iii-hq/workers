@@ -1,0 +1,426 @@
+// CSS selectors, translated to XPath as cssselect translates them: what it refuses is refused here, in the same words.
+
+enum CssFault { Css "selector" { why: String } says "${why}" }
+
+// ── words
+
+enum CssKind { Ident "IDENT", Hash "HASH", Quoted "STRING", Blank "S", Numeral "NUMBER", Sign "DELIM", Over "EOF" }
+type CssToken = { kind: CssKind, text: String, at: Int }
+fn token_text(t: CssToken): String = if t.kind == CssKind::Over { "<EOF at ${t.at}>" } else { "<${kind_name(t.kind)} '${t.text}' at ${t.at}>" }
+fn kind_name(k: CssKind): String = k ?> { Ident => "IDENT", Hash => "HASH", Quoted => "STRING", Blank => "S", Numeral => "NUMBER", Sign => "DELIM", Over => "EOF" }
+fn css_tokens(css: String): CssToken[] throws CssFault {
+  let out: CssToken[] = []
+  for m in css.match_all(r"(?s)(?<blank>[ \t\r\n\x0C]+)|(?<ident>-?(?:[_A-Za-z]|[^\x00-\x7F]|\\[0-9A-Fa-f]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\\[^0-9A-Fa-f\n\r\x0C])(?:[_A-Za-z0-9\-]|[^\x00-\x7F]|\\[0-9A-Fa-f]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\\[^0-9A-Fa-f\n\r\x0C])*)|#(?<hash>(?:[_A-Za-z0-9\-]|[^\x00-\x7F]|\\[0-9A-Fa-f]{1,6}(?:\r\n|[ \t\r\n\x0C])?|\\[^0-9A-Fa-f\n\r\x0C])+)|(?<quote>\x22(?:[^\x22\\\n\r\x0C]|\\(?:\r\n|.))*(?:\x22|(?<cut>[\n\r\x0C])|$)|'(?:[^'\\\n\r\x0C]|\\(?:\r\n|.))*(?:'|[\n\r\x0C]|$))|(?<number>[+\-]?(?:[0-9]*\.[0-9]+|[0-9]+))|(?<note>/\*.*?(?:\*/|$))|(?<sign>.)") {
+    const at = css.slice(0, m.start).char_count()
+    if m.note != None { continue }
+    if m.blank != None { out.push({ kind: Blank, text: " ", at }); continue }
+    if m.ident != None { out.push({ kind: Ident, text: unescaped(m.ident.or("")), at }); continue }
+    if m.hash != None { out.push({ kind: Hash, text: unescaped(m.hash.or("")), at }); continue }
+    if m.number != None { out.push({ kind: Numeral, text: m.number.or(""), at }); continue }
+    if m.quote != None { out.push({ kind: Quoted, text: unquoted(m.text, at), at }); continue }
+    out.push({ kind: Sign, text: m.text, at })
+  }
+  out.push({ kind: Over, text: "", at: css.char_count() })
+  return out
+}
+fn unquoted(text: String, at: Int): String throws CssFault {
+  if text.matches(r"[\n\r\x0C]$") { throw Css { why: "Invalid string at ${at}" } }
+  if text.len() < 2 || !text.ends_with(text.slice(0, 1)) { throw Css { why: "Unclosed string at ${at}" } }
+  return unescaped(text.slice(1, text.len() - 1).replace_match(r"\\(?:\r\n|[\n\r\x0C])", ""))
+}
+fn unescaped(text: String): String = text.replace_match(r"(?s)\\(?:(?<hex>[0-9A-Fa-f]{1,6})(?:\r\n|[ \t\r\n\x0C])?|(?<plain>.))", m => m.hex ?> {
+  Some(h) => h.int_of(16).filter(n => n > 0 && n <= 1114111 && (n < 55296 || n > 57343)).map(n => n.char()).or("\u{fffd}")
+  None => m.plain.or("")
+})
+
+// ── grammar
+
+/// What is asked of an element, as the XPath that it becomes: `path`, then `element`, then `[condition]`.
+type XPart = { path: String, element: String, condition: String }
+type CssReader = { all: CssToken[], at: Int }
+enum Pseudo {
+  Word { name: String }
+  Call { name: String, args: CssToken[] }
+}
+type Simple = { part: XPart, pseudo: Pseudo?, tail: String }
+
+fn whole_path(p: XPart): String = if p.condition == "" { "${p.path}${p.element}" } else { "${p.path}${p.element}[${p.condition}]" }
+fn and_also(p: XPart, condition: String): XPart = { ..p, condition: if p.condition == "" { condition } else { "(${p.condition}) and (${condition})" } }
+fn is_safe_name(name: String): Bool = name.matches(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
+/// The name of the element as one more condition.
+fn named_by_test(p: XPart): XPart {
+  if p.element == "*" { return p }
+  const parts = p.element.split_once(":") ?> { Some(s) => [s.before, s.after], None => [p.element] }
+  const safe = is_safe_name(parts[0]) && (parts.len() == 1 || parts[1] == "*" || is_safe_name(parts[1]))
+  return { ..and_also(p, if safe { "self::${p.element}" } else { "name() = ${quoted(p.element)}" }), element: "*" }
+}
+/// A text in XPath, which has no way to write both kinds of quotes in one.
+fn quoted(text: String): String {
+  if !text.contains("'") { return "'${text}'" }
+  if !text.contains("\"") { return "\"${text}\"" }
+  const parts = text.match_all(r"'+|[^']+").map(m => if m.text.starts_with("'") { "\"${m.text}\"" } else { "'${m.text}'" })
+  return "concat(${parts.join(",")})"
+}
+
+/// All selectors of a list as one XPath.
+fn xpath_for(css: String): String throws CssFault {
+  let r = CssReader { all: css_tokens(css)?, at: 0 }
+  let out: String[] = []
+  skip_blank(mut r)
+  while true {
+    out.push("descendant-or-self::${whole_path(with_pseudo(one_selector(mut r)))}")
+    if !is_sign(peeked(r), ",") { break }
+    r.at = r.at + 1
+    skip_blank(mut r)
+  }
+  return out.join(" | ")
+}
+fn peeked(r: CssReader): CssToken = r.all[min(r.at, r.all.len() - 1)]
+fn next_word(mut r: CssReader): CssToken {
+  const t = peeked(r)
+  r.at = r.at + 1
+  return t
+}
+fn is_sign(t: CssToken, text: String): Bool = t.kind == CssKind::Sign && t.text == text
+fn is_one_of(t: CssToken, all: String[]): Bool = t.kind == CssKind::Sign && all.contains(t.text)
+fn skip_blank(mut r: CssReader) { if peeked(r).kind == CssKind::Blank { r.at = r.at + 1 } }
+fn ident_here(mut r: CssReader): String throws CssFault {
+  const t = next_word(mut r)
+  if t.kind != CssKind::Ident { throw Css { why: "Expected ident, got ${token_text(t)}" } }
+  return t.text
+}
+/// None for `*`.
+fn ident_or_star(mut r: CssReader): String? throws CssFault {
+  const t = next_word(mut r)
+  if t.kind == CssKind::Ident { return Some(t.text) }
+  if is_sign(t, "*") { return None }
+  throw Css { why: "Expected ident or '*', got ${token_text(t)}" }
+}
+fn pseudo_name(p: Pseudo): String = p ?> { Word { name } => name, Call { name, args } => "FunctionalPseudoElement[::${name}([${args.map(a => "'${a.text}'").join(", ")}])]" }
+fn not_last(p: Pseudo): CssFault = Css { why: "Got pseudo-element ::${pseudo_name(p)} not at the end of a selector" }
+
+fn one_selector(mut r: CssReader): Simple throws CssFault {
+  let s = simple(mut r, false)
+  while true {
+    skip_blank(mut r)
+    const t = peeked(r)
+    if t.kind == CssKind::Over || is_sign(t, ",") { return s }
+    s.pseudo ?> { Some(p) => throw not_last(p), None => {} }
+    const how = if is_one_of(t, ["+", ">", "~"]) { t.text } else { " " }
+    if how != " " { r.at = r.at + 1; skip_blank(mut r) }
+    const next = simple(mut r, false)
+    s = { ..next, part: joined_by(s.part, how, next.part) }
+  }
+}
+fn joined_by(a: XPart, how: String, b: XPart): XPart {
+  const link = how ?> { ">" => "/", "+" => "/following-sibling::", "~" => "/following-sibling::", _ => "/descendant-or-self::*/" }
+  const p = XPart { path: "${whole_path(a)}${link}${if b.path == "*/" { "" } else { b.path }}", element: b.element, condition: b.condition }
+  return if how == "+" { and_also(named_by_test(p), "position() = 1") } else { p }
+}
+
+/// One element with all that is asked of it.
+fn simple(mut r: CssReader, inside: Bool): Simple throws CssFault {
+  skip_blank(mut r)
+  const start = r.at
+  let s = Simple { part: element_here(mut r), pseudo: None, tail: "" }
+  while true {
+    const t = peeked(r)
+    if t.kind == CssKind::Blank || t.kind == CssKind::Over || is_one_of(t, [",", "+", ">", "~"]) || inside && is_sign(t, ")") { break }
+    s.pseudo ?> { Some(p) => throw not_last(p), None => {} }
+    r.at = r.at + 1
+    if t.kind == CssKind::Hash {
+      s.part = and_also(s.part, "@id = ${quoted(t.text)}")
+    } else if is_sign(t, ".") {
+      s.part = and_also(s.part, has_word("@class", ident_here(mut r)))
+    } else if is_sign(t, "|") {
+      s.part = named_element(None, Some(ident_here(mut r)))
+    } else if is_sign(t, "[") {
+      s.part = and_also(s.part, attribute_test(mut r))
+    } else if is_sign(t, ":") {
+      s = after_colon(mut r, s, inside, start)
+    } else { throw Css { why: "Expected selector, got ${token_text(t)}" } }
+  }
+  if r.at == start { throw Css { why: "Expected selector, got ${token_text(peeked(r))}" } }
+  return s
+}
+fn element_here(mut r: CssReader): XPart throws CssFault {
+  const t = peeked(r)
+  if t.kind != CssKind::Ident && !is_sign(t, "*") { return { path: "", element: "*", condition: "" } }
+  r.at = r.at + 1
+  const first = if t.kind == CssKind::Ident { Some(t.text) } else { None }
+  if !is_sign(peeked(r), "|") { return named_element(None, first) }
+  r.at = r.at + 1
+  return named_element(first, ident_or_star(mut r))
+}
+fn named_element(space: String?, name: String?): XPart {
+  const plain = name.map(n => n.lower()).or("*")
+  const full = space ?> { Some(s) => "${s}:${plain}", None => plain }
+  const safe = name.map(n => is_safe_name(n)).or(true) && space.map(s => is_safe_name(s)).or(true)
+  const p = XPart { path: "", element: full, condition: "" }
+  return if safe { p } else { named_by_test(p) }
+}
+fn has_word(name: String, word: String): String {
+  if word == "" || word.matches(r"[ \t\r\n\x0C]") { return "0" }
+  return "${name} and contains(concat(' ', normalize-space(${name}), ' '), ${quoted(" ${word} ")})"
+}
+
+// ── attributes
+
+fn attribute_test(mut r: CssReader): String throws CssFault {
+  skip_blank(mut r)
+  let name = ident_or_star(mut r)
+  let space: String? = None
+  let op = ""
+  if name == None && !is_sign(peeked(r), "|") { throw Css { why: "Expected '|', got ${token_text(peeked(r))}" } }
+  if is_sign(peeked(r), "|") {
+    r.at = r.at + 1
+    if is_sign(peeked(r), "=") { r.at = r.at + 1; op = "|=" } else { space = name; name = Some(ident_here(mut r)) }
+  }
+  const path = attribute_path(space, name.or("").lower())
+  if op == "" {
+    skip_blank(mut r)
+    const t = next_word(mut r)
+    if is_sign(t, "]") { return path }
+    op = operator_at(mut r, t)
+  }
+  skip_blank(mut r)
+  const value = next_word(mut r)
+  if value.kind != CssKind::Ident && value.kind != CssKind::Quoted { throw Css { why: "Expected string or ident, got ${token_text(value)}" } }
+  skip_blank(mut r)
+  const end = next_word(mut r)
+  if !is_sign(end, "]") { throw Css { why: "Expected ']', got ${token_text(end)}" } }
+  return compared_to(path, op, value.text)
+}
+fn operator_at(mut r: CssReader, t: CssToken): String throws CssFault {
+  if is_sign(t, "=") { return "=" }
+  if !is_one_of(t, ["^", "$", "*", "~", "|", "!"]) || !is_sign(peeked(r), "=") { throw Css { why: "Operator expected, got ${token_text(t)}" } }
+  r.at = r.at + 1
+  return "${t.text}="
+}
+fn attribute_path(space: String?, name: String): String {
+  const full = space ?> { Some(s) => "${s}:${name}", None => name }
+  return if is_safe_name(name) && space.map(s => is_safe_name(s)).or(true) { "@${full}" } else { "attribute::*[name() = ${quoted(full)}]" }
+}
+fn compared_to(name: String, op: String, v: String): String = op ?> {
+  "=" => "${name} = ${quoted(v)}"
+  "!=" => if v == "" { "${name} != ${quoted(v)}" } else { "not(${name}) or ${name} != ${quoted(v)}" }
+  "~=" => has_word(name, v)
+  "|=" => "${name} and (${name} = ${quoted(v)} or starts-with(${name}, ${quoted("${v}-")}))"
+  "^=" => if v == "" { "0" } else { "${name} and starts-with(${name}, ${quoted(v)})" }
+  "$=" => if v == "" { "0" } else { "${name} and substring(${name}, string-length(${name})-${v.char_count() - 1}) = ${quoted(v)}" }
+  _ => if v == "" { "0" } else { "${name} and contains(${name}, ${quoted(v)})" }
+}
+
+// ── what starts with a colon
+
+fn after_colon(mut r: CssReader, s: Simple, inside: Bool, start: Int): Simple throws CssFault {
+  if is_sign(peeked(r), ":") {
+    r.at = r.at + 1
+    const name = ident_here(mut r).lower()
+    if !is_sign(peeked(r), "(") { return { ..s, pseudo: Some(Word { name }) } }
+    r.at = r.at + 1
+    return { ..s, pseudo: Some(Call { name, args: args_here(mut r) }) }
+  }
+  const name = ident_here(mut r).lower()
+  if ["first-line", "first-letter", "before", "after"].contains(name) { return { ..s, pseudo: Some(Word { name }) } }
+  if !is_sign(peeked(r), "(") {
+    if name == "scope" && s.part == (XPart { path: "", element: "*", condition: "" }) && !scope_fits(r) { throw Css { why: "Got immediate child pseudo-element \":scope\" not at the start of a selector" } }
+    return { ..s, part: pseudo_class(s.part, name) }
+  }
+  r.at = r.at + 1
+  skip_blank(mut r)
+  return { ..s, part: asked_of(mut r, s.part, name, inside) }
+}
+/// Only at the start of a selector.
+fn scope_fits(r: CssReader): Bool {
+  const used = r.all.slice(0, r.at)
+  const n = used.len()
+  const after_comma = n >= 3 && is_sign(used[n - 3], ",") || n >= 4 && used[n - 3].kind == CssKind::Blank && is_sign(used[n - 4], ",")
+  return n == 2 || n == 3 && used[0].kind == CssKind::Blank || after_comma
+}
+fn asked_of(mut r: CssReader, p: XPart, name: String, inside: Bool): XPart throws CssFault = name ?> {
+  "not" => {
+    if inside { throw Css { why: "Got nested :not()" } }
+    const s = simple(mut r, true)
+    const end = next_word(mut r)
+    s.pseudo ?> { Some(x) => throw Css { why: "Got pseudo-element ::${pseudo_name(x)} inside :not() at ${end.at}" }, None => {} }
+    if !is_sign(end, ")") { throw Css { why: "Expected ')', got ${token_text(end)}" } }
+    const c = named_by_test(s.part).condition
+    and_also(p, if c == "" { "0" } else { "not(${c})" })
+  }
+  "has" => related(mut r, p)
+  "is" => any_of(p, list_here(mut r))
+  "matches" => any_of(p, list_here(mut r))
+  "where" => any_of(p, list_here(mut r))
+  _ => called(p, name, args_here(mut r))
+}
+fn any_of(p: XPart, all: XPart[]): XPart {
+  const conditions = all.map(a => named_by_test(a).condition).map(c => if c == "" { "1" } else { c })
+  return and_also(p, if conditions.len() == 1 { conditions[0] } else { "(${conditions.join(") or (")})" })
+}
+fn list_here(mut r: CssReader): XPart[] throws CssFault {
+  let out: XPart[] = []
+  while true {
+    const s = simple(mut r, true)
+    s.pseudo ?> { Some(x) => throw Css { why: "Got pseudo-element ::${pseudo_name(x)} inside function" }, None => {} }
+    skip_blank(mut r)
+    const t = next_word(mut r)
+    out.push(s.part)
+    if is_sign(t, ")") { break }
+    if t.kind != CssKind::Over && !is_sign(t, ",") { throw Css { why: "Expected an argument, got ${token_text(t)}" } }
+    skip_blank(mut r)
+  }
+  return out
+}
+fn args_here(mut r: CssReader): CssToken[] throws CssFault {
+  let out: CssToken[] = []
+  while true {
+    skip_blank(mut r)
+    const t = next_word(mut r)
+    if is_sign(t, ")") { break }
+    if ![CssKind::Ident, CssKind::Quoted, CssKind::Numeral].contains(t.kind) && !is_one_of(t, ["+", "-"]) { throw Css { why: "Expected an argument, got ${token_text(t)}" } }
+    out.push(t)
+  }
+  return out
+}
+/// `:has(..)`. Only names, `.` and `*` can stand in it.
+fn related(mut r: CssReader, p: XPart): XPart throws CssFault {
+  skip_blank(mut r)
+  let t = next_word(mut r)
+  let how = " "
+  if is_one_of(t, ["+", "-", ">", "~"]) {
+    how = t.text
+    skip_blank(mut r)
+    t = next_word(mut r)
+  }
+  let inner = ""
+  while !is_sign(t, ")") {
+    if ![CssKind::Ident, CssKind::Quoted, CssKind::Numeral].contains(t.kind) && !is_one_of(t, [".", "*"]) { throw Css { why: "Expected an argument, got ${token_text(t)}" } }
+    inner = "${inner}${t.text}"
+    t = next_word(mut r)
+  }
+  let sub = CssReader { all: css_tokens(inner)?, at: 0 }
+  const b = one_selector(mut sub).part
+  const held = if b.condition == "" { b.element } else { "${b.element}[${b.condition}]" }
+  const before = "${whole_path(p)}"
+  return how ?> {
+    " " => { path: "${before}[descendant::${b.path}", element: "${held}]", condition: "" }
+    ">" => { path: "${before}[./${b.path}", element: "${held}]", condition: "" }
+    "~" => { path: "${before}[following-sibling::${b.path}", element: "${held}]", condition: "" }
+    "+" => {
+      const n = and_also(named_by_test(b), "position() = 1")
+      and_also(p, "following-sibling::${n.element}[${n.condition}]")
+    }
+    _ => throw Css { why: "Unknown combinator: ${how}" }
+  }
+}
+
+const LINKED = "name(.) = 'a' or name(.) = 'link' or name(.) = 'area'"
+const USABLE = "(@href and (name(.) = 'a' or name(.) = 'link' or name(.) = 'area')) or ((name(.) = 'command' or name(.) = 'fieldset' or name(.) = 'optgroup') and not(@disabled)) or (((name(.) = 'input' and @type != 'hidden') or name(.) = 'button' or name(.) = 'select' or name(.) = 'textarea' or name(.) = 'keygen') and not (@disabled or ancestor::fieldset[@disabled])) or (name(.) = 'option' and not(@disabled or ancestor::optgroup[@disabled]))"
+const UNUSABLE = "(@disabled and ((name(.) = 'input' and @type != 'hidden') or name(.) = 'button' or name(.) = 'select' or name(.) = 'textarea' or name(.) = 'command' or name(.) = 'fieldset' or name(.) = 'optgroup' or name(.) = 'option')) or (((name(.) = 'input' and @type != 'hidden') or name(.) = 'button' or name(.) = 'select' or name(.) = 'textarea') and ancestor::fieldset[@disabled])"
+const CHECKED = "(@selected and name(.) = 'option') or (@checked and (name(.) = 'input' or name(.) = 'command') and (@type = 'checkbox' or @type = 'radio'))"
+fn pseudo_class(p: XPart, name: String): XPart throws CssFault {
+  const of_type = ["first-of-type", "last-of-type", "only-of-type"].contains(name)
+  if of_type && p.element == "*" { throw Css { why: "*:${name} is not implemented" } }
+  return name ?> {
+    "root" => and_also(p, "not(parent::*)")
+    "scope" => and_also(p, "1")
+    "first-child" => and_also(p, "count(preceding-sibling::*) = 0")
+    "last-child" => and_also(p, "count(following-sibling::*) = 0")
+    "first-of-type" => and_also(p, "count(preceding-sibling::${p.element}) = 0")
+    "last-of-type" => and_also(p, "count(following-sibling::${p.element}) = 0")
+    "only-child" => and_also(p, "count(parent::*/child::*) = 1")
+    "only-of-type" => and_also(p, "count(parent::*/child::${p.element}) = 1")
+    "empty" => and_also(p, "not(*) and not(string-length())")
+    "checked" => and_also(p, CHECKED)
+    "link" => and_also(p, "@href and (${LINKED})")
+    "disabled" => and_also(p, UNUSABLE)
+    "enabled" => and_also(p, USABLE)
+    _ => if ["visited", "hover", "active", "focus", "target"].contains(name) { and_also(p, "0") } else { throw Css { why: "The pseudo-class :${name} is unknown" } }
+  }
+}
+fn called(p: XPart, name: String, args: CssToken[]): XPart throws CssFault {
+  const of_type = name == "nth-of-type" || name == "nth-last-of-type"
+  if of_type && p.element == "*" { throw Css { why: "*:nth-of-type() is not implemented" } }
+  if of_type || name == "nth-child" || name == "nth-last-child" { return counted(p, args, name.contains("last"), if of_type { p.element } else { "*" }) }
+  if name != "contains" && name != "lang" { throw Css { why: "The pseudo-class :${name}() is unknown" } }
+  if args.len() != 1 || args[0].kind != CssKind::Quoted && args[0].kind != CssKind::Ident { throw Css { why: "Expected a single string or ident for :${name}(), got ${shown_all(args)}" } }
+  if name == "contains" { return and_also(p, "contains(., ${quoted(args[0].text)})") }
+  return and_also(p, "ancestor-or-self::*[@lang][1][starts-with(concat(translate(@lang, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '-'), ${quoted("${args[0].text.lower()}-")})]")
+}
+fn shown_all(args: CssToken[]): String = "[${args.map(a => token_text(a)).join(", ")}]"
+/// `:nth-child(an + b)` and its like.
+fn counted(p: XPart, args: CssToken[], last: Bool, test: String): XPart throws CssFault {
+  const s = series(args) ?> { Some(s) => s, None => throw Css { why: "Invalid series: '${shown_all(args)}'" } }
+  const before = s.b - 1
+  if s.a == 1 && before <= 0 { return p }
+  if s.a < 0 && before < 0 { return and_also(p, "0") }
+  const count = "count(${if last { "following" } else { "preceding" }}-sibling::${test})"
+  if s.a == 0 { return and_also(p, "${count} = ${before}") }
+  let all: String[] = []
+  if s.a < 0 { all.push("${count} <= ${before}") } else if before > 0 { all.push("${count} >= ${before}") }
+  const step = if s.a < 0 { 0 - s.a } else { s.a }
+  if step != 1 {
+    const more = ((0 - before) % step + step) % step
+    all.push("${if more == 0 { count } else { "(${count} +${more})" }} mod ${s.a} = 0")
+  }
+  return and_also(p, if all.len() > 1 { all.map(e => "(${e})").join(" and ") } else { all.join("") })
+}
+type Series = { a: Int, b: Int }
+fn series(args: CssToken[]): Series? {
+  if args.any(a => a.kind == CssKind::Quoted) { return None }
+  const text = args.map(a => a.text).join("").trim()
+  if text == "odd" { return Some({ a: 2, b: 1 }) }
+  if text == "even" { return Some({ a: 2, b: 0 }) }
+  if !text.contains("n") { return whole_number(text).map(b => Series { a: 0, b }) }
+  const a = text.before("n") ?> { "" => Some(1), "+" => Some(1), "-" => Some(-1), x => whole_number(x) }
+  const b = text.after("n") ?> { "" => Some(0), x => whole_number(x) }
+  return a.then(a => b.map(b => Series { a, b }))
+}
+fn whole_number(text: String): Int? = if text.matches(r"^[+\-]?[0-9]+$") { (if text.starts_with("+") { text.slice(1, text.len()) } else { text }).int() } else { None }
+
+/// `::text` and `::attr(name)`, which CSS itself does not have.
+fn with_pseudo(s: Simple): XPart throws CssFault {
+  const path = whole_path(s.part)
+  const p = s.pseudo ?> { Some(p) => p, None => return s.part }
+  return p ?> {
+    Word { name } => {
+      if name != "text" { throw Css { why: "The pseudo-element ::${name} is unknown" } }
+      plain_path(if path == "*" { "text()" } else if path.ends_with("::*/*") { "${path.slice(0, path.len() - 3)}text()" } else { "${path}/text()" })
+    }
+    Call { name, args } => {
+      if name != "attr" { throw Css { why: "The functional pseudo-element ::${name}() is unknown" } }
+      if args.len() != 1 || args[0].kind != CssKind::Quoted && args[0].kind != CssKind::Ident { throw Css { why: "Expected a single string or ident for ::attr(), got ${shown_all(args)}" } }
+      plain_path("${if path.ends_with("::*/*") { path.slice(0, path.len() - 2) } else { path }}/@${args[0].text}")
+    }
+  }
+}
+fn plain_path(path: String): XPart = { path: "", element: path, condition: "" }
+
+fn found_by_css(d: Doc, scope: Int, selector: String): Hit[] throws SelectorError {
+  const path = xpath_for(selector) ?> { Ok(p) => p, Err(e) => throw Bad { why: "Invalid CSS selector '${selector}': ${e.message}" } }
+  return found_by_xpath(d, scope, path) ?> { Ok(f) => f, Err(e) => throw Bad { why: "Invalid CSS selector '${selector}': ${e.message}" } }
+}
+fn css_texts(d: Doc, selector: String): String[] throws SelectorError = found_by_css(d, d.root, selector)?.map(f => f ?> { Tagged { id } => leading_text(d, id), Phrase { value } => value })
+test "selectors become the XPath of cssselect" {
+  expect xpath_for("a.b#c") == "descendant-or-self::a[(@class and contains(concat(' ', normalize-space(@class), ' '), ' b ')) and (@id = 'c')]"
+  expect xpath_for("ul > li:nth-child(2n+1), h1") == "descendant-or-self::ul/li[count(preceding-sibling::*) mod 2 = 0] | descendant-or-self::h1"
+  expect xpath_for("div::text") == "descendant-or-self::div/text()"
+  expect xpath_for("a ::attr(href)") == "descendant-or-self::a/descendant-or-self::*/@href"
+  expect xpath_for("h1 + p") == "descendant-or-self::h1/following-sibling::*[(self::p) and (position() = 1)]"
+  expect xpath_for("p:not(.x)") == "descendant-or-self::p[not(@class and contains(concat(' ', normalize-space(@class), ' '), ' x '))]"
+  expect xpath_for("p[") throws Css { why: "Expected ident or '*', got <EOF at 2>" }
+  expect xpath_for("p:nope") throws Css { why: "The pseudo-class :nope is unknown" }
+}
+test "selectors find" {
+  const d = doc_of("<ul><li class='a b' id=x>1</li><li lang=en-US>2</li><li data-k='it\"s'>3</li></ul><p><a href='/a'>A<b>B</b>C</a></p>")?
+  expect css_texts(d, "li:nth-child(odd)") == ["1", "3"]
+  expect css_texts(d, "li.b, li:last-child") == ["1", "3"]
+  expect css_texts(d, "li[data-k='it\\\"s']") == ["3"]
+  expect css_texts(d, "li:lang(en)") == ["2"]
+  expect css_texts(d, "#x ~ li") == ["2", "3"]
+  expect css_texts(d, "a::text") == ["A", "C"]
+  expect css_texts(d, "a ::text") == ["A", "B", "C"]
+  expect css_texts(d, "ul:has(li) > li:is(.a, :nth-last-child(1))") == ["1", "3"]
+  expect css_texts(d, "a::attr(href)") == ["/a"]
+}

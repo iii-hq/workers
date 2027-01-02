@@ -91,11 +91,13 @@ type AgentSource = {
 fn origin(kind: OriginKind): AgentSource = AgentSource { kind, kit: None, worker: None, version: None, modified: None }
 fn source_of(p: Profile, lock: KitsLock, marks: Mark[]): AgentSource {
   const f = p.file ?> { Some(f) => f, None => { return origin(Builtin) } }
-  if !is_in(f, agents_root()) { return origin(Global) }
-  const now_ = f.read() ?> { Ok(b) => Some(b.sha256().hex()), Err(_) => None }
-  owner_of(lock, "agents/${p.id}.md") ?> { Some(o) => { return AgentSource { ..origin(Kit), kit: Some(o.name), version: Some(o.version), modified: Some(now_ != Some(o.sha256)) } }, None => {} }
-  const mark = marks.reverse().find(m => m.agents.or(map()).has(p.id)) ?> { Some(m) => m, None => { return origin(Local) } }
-  return AgentSource { ..origin(Worker), worker: Some(mark.worker), version: mark.version, modified: Some(now_ != mark.agents.or(map()).get(p.id)) }
+  return if is_in(f, agents_root()) { project_source(p.id, hex_at(f), lock, marks) } else { origin(Global) }
+}
+/// Who put a profile into this project, where it now is `local`.
+fn project_source(id: String, local: String?, lock: KitsLock, marks: Mark[]): AgentSource {
+  owner_of(lock, "agents/${id}.md") ?> { Some(o) => { return AgentSource { ..origin(Kit), kit: Some(o.name), version: Some(o.version), modified: Some(local != Some(o.sha256)) } }, None => {} }
+  const mark = marks.reverse().find(m => m.agents.or(map()).has(id)) ?> { Some(m) => m, None => { return origin(Local) } }
+  return AgentSource { ..origin(Worker), worker: Some(mark.worker), version: mark.version, modified: Some(local != mark.agents.or(map()).get(id)) }
 }
 fn when_true(b: Bool): Bool? = if b { Some(true) } else { None }
 

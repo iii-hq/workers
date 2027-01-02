@@ -76,7 +76,7 @@ fn token_of_client(s: ApiSettings, secret: String): NewToken throws Failed {
     Ok(t) => t
     Err(e) => throw Failed { why: "unavailable: the OAuth token endpoint did not answer: ${e.message}" }
   }
-  const body = json_of(lossy(t.body)).or(null)
+  const body = lossy(t.body).json().or(null)
   if !is_good(t.head) {
     const detail = scrubbed(text_at(body, "message").or(text_at(body, "error").or("")).replace(secret, WITHHELD))
     throw Failed { why: "unauthorized: the OAuth client `${s.client_id}` was refused (${status(t.head)})${if detail == "" { "" } else { ": ${detail}" }}" }

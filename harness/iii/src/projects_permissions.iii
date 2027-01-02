@@ -1,0 +1,89 @@
+// Whether Claude Code skips its permission prompts in a conversation. In doubt it asks.
+
+enum SkipMode { Inherit "inherit", SkipOn "on", SkipOff "off" }
+fn skip_mode_in(value: Json): SkipMode? = value.text_at("mode") ?> { Some("inherit") => Some(Inherit), Some("on") => Some(SkipOn), Some("off") => Some(SkipOff), _ => None }
+/// What can't be read counts as off: doubt never turns the prompts off.
+fn skipping_mode(value: Json): SkipMode = skip_mode_in(value).or(SkipOff)
+/// Exactly `{mode}`, and nothing beside it.
+fn checked_skipping(value: Json): Json throws HarnessError {
+  const mode = if fields_of(value).len() == 1 { skip_mode_in(value) } else { None }
+  return mode ?> {
+    Some(m) => { mode: "${m}" }
+    None => throw rejected("bad_setting", "Permission prompts are { mode: \"inherit\" } (the default), { mode: \"on\" } (skip) or { mode: \"off\" } (ask).", { field: "skip_permissions", skip_permissions: value })
+  }
+}
+
+/// Which level decided.
+enum SkipSource {
+  /// The conversation's project says `on` or `off` (a mode this harness cannot read counts as `off`).
+  ByProject "project",
+  /// The global Chat setting (no project, or one that inherits).
+  ByChat "global",
+  /// The conversation's project could not be told (its metadata, a parent's, or the projects could not be read): the turn asks.
+  Unresolved "unresolved",
+}
+/// What a `claude-code` turn's payload carries, always (also when `on` is false), and what the verbose `harness::status` shows.
+type TurnSkipPermissions = {
+  /// Run Claude Code with `--dangerously-skip-permissions`.
+  on: Bool,
+  source: SkipSource,
+}
+fn asks_in_doubt(): TurnSkipPermissions = { on: false, source: SkipSource::Unresolved }
+fn skipping_in(project: Project?, by_chat: Bool): TurnSkipPermissions = project.map(p => skipping_mode(p.skip_permissions)) ?> {
+  Some(SkipOn) => { on: true, source: ByProject }
+  Some(SkipOff) => { on: false, source: ByProject }
+  Some(Inherit) | None => { on: by_chat, source: ByChat }
+}
+
+const MOST_PARENTS = 16
+fn named_project(metadata: Map<String, Json>): String? = metadata.get(PROJECT_KEY).then(v => v.string()).filter(id => id != "" && id != NO_PROJECT)
+/// The session one level up: the parent of a sub-agent, or the conversation of a side chat.
+fn session_above(metadata: Map<String, Json>): String? = metadata.get("parent_session_id").then(v => v.string()).filter(id => id != "") ?> {
+  Some(id) => Some(id)
+  None => side_chat_parent(metadata)
+}
+/// The project that the turns of a conversation follow: the one of its root. What a sub-agent took over when it began goes stale when the
+/// root moves. When one above is gone, the deepest that is still there says it. An error: it can't be told.
+fn project_followed(session_id: String, parent: String?): String? throws HarnessError {
+  let metadata = metadata_read(session_id)? ?> { Some(m) => m, None => throw Internal { why: "the session ${session_id} does not exist" } }
+  let seen = [session_id]
+  let next = parent ?> { Some(p) => Some(p), None => session_above(metadata) }
+  while true {
+    const up = next ?> { Some(id) => id, None => break }
+    if seen.contains(up) { throw Internal { why: "the conversation's parents loop at ${up}" } }
+    seen.push(up)
+    if seen.len() > MOST_PARENTS + 1 { throw Internal { why: "the conversation has more than ${MOST_PARENTS} parents" } }
+    const found = metadata_read(up)
+    found ?> {
+      Some(above) => {
+        next = session_above(above)
+        metadata = above
+      }
+      None => break
+    }
+  }
+  return named_project(metadata)
+}
+fn metadata_read(id: String): Map<String, Json>? throws HarnessError = session_metadata(id) ?> {
+  Ok(m) => m
+  Err(e) => throw Internal { why: "the metadata of ${id} could not be read: ${e.message}" }
+}
+/// The setting of a `claude-code` turn that starts. It never fails the turn.
+fn skipping_for(session_id: String, parent: String?): TurnSkipPermissions {
+  const by_chat = chat_settings().skip_permissions
+  const id = project_followed(session_id, parent) ?> {
+    Ok(Some(id)) => id
+    Ok(None) => { return { on: by_chat, source: ByChat } }
+    Err(e) => {
+      log.warn("skip_permissions: the conversation's project could not be told; the turn asks", { session_id, error: e.message })
+      return asks_in_doubt()
+    }
+  }
+  return projects_document() ?> {
+    Ok(d) => skipping_in(d.projects.find(p => p.id == id), by_chat)
+    Err(e) => {
+      log.warn("skip_permissions: the projects could not be read; the turn asks", { session_id, project_id: id, error: e.message })
+      asks_in_doubt()
+    }
+  }
+}

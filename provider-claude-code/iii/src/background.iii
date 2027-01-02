@@ -1,0 +1,130 @@
+// Claude Code's background sessions, through its own commands: `claude --bg` starts one or goes on with one (`--resume`),
+// `claude agents --json` lists them, `claude stop` and `claude rm` end and forget one. Its daemon hosts them.
+
+/// A session whose turn ended and that only has commands or monitors left in the background.
+const SHELL_LEFT = "shell"
+const AGENTS_MS = 20000
+type AgentRow = {
+  id: String,
+  pid: Int?,
+  cwd: String?,
+  kind: String?,
+  sessionId: String?,
+  /// `idle`, `busy`, `waiting` or `shell`.
+  status: String?,
+  /// The job's, not the process's: `done` once a turn finished.
+  state: String?,
+  /// What a waiting session waits on, such as `dialog open`.
+  waitingFor: String?,
+  ..
+}
+fn running(r: AgentRow): Bool = r.pid != None || r.status != None
+/// It waits on a question from before its process starts, such as about a project's MCP server. Attaching shows it again.
+fn asks_to_start(r: AgentRow): Bool = !running(r) && r.state == Some("blocked")
+/// Whether a restart would cut what it does. A command or a monitor alone does not hold one: it may run for ever.
+fn busy(r: AgentRow): Bool = running(r) && (r.status.filter(s => s != "idle" && s != SHELL_LEFT) != None || r.waitingFor.filter(w => w != "") != None)
+fn waits_on_permission(r: AgentRow): Bool = r.waitingFor.map(w => w.trim().lower() == "permission prompt").or(false)
+/// Busy only because it waits on the person.
+fn only_waits(r: AgentRow): Bool = busy(r) && r.status.map(s => s == "idle" || s == "waiting" || s == SHELL_LEFT).or(true)
+
+/// The only variables that `claude` takes over from the host: one of an Agent SDK session would make it run as such itself.
+const KEPT = "HOME USER LOGNAME SHELL LANG LC_ALL LC_CTYPE TMPDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY SSH_AUTH_SOCK IS_SANDBOX PATH"
+/// Becomes the program with these variables, `~/.local/bin` first in its PATH, and `$1` as `CLAUDE_CONFIG_DIR` unless empty.
+const CLEAN = "k=' ${KEPT} '; c=$1; shift; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$k\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; b=$HOME/.local/bin; p=$b; IFS=:; set -f; for d in \${PATH:-/usr/local/bin:/usr/bin:/bin}; do [ -n \"$d\" ] && [ \"$d\" != \"$b\" ] && p=$p:$d; done; unset IFS; PATH=$p; TERM=xterm-256color; COLORTERM=truecolor; export PATH TERM COLORTERM; [ -n \"$c\" ] && { CLAUDE_CONFIG_DIR=$c; export CLAUDE_CONFIG_DIR; }; unset k b p d n c; exec \"$@\""
+fn claude(h: Harness, cwd: String?, args: String[], within: Int): Ran throws Trouble {
+  const r = run_program("/bin/sh", ["-c", CLEAN, "sh", h.config_dir_env.or(""), h.claude_bin].concat(args), map(), cwd, within)
+  if r.exit_code == None { throw Trouble { why: "claude ${args.get(0).or("")} took too long" } }
+  return r
+}
+fn all_out(r: Ran): String = "${r.stdout}${r.stderr}"
+
+/// The rows as the daemon prints them, each with the status that its process recorded.
+fn agent_rows(h: Harness, all: Bool, within: Int): Json[] throws Trouble {
+  const r = claude(h, None, if all { ["agents", "--json", "--all"] } else { ["agents", "--json"] }, within)
+  // A listing that failed says nothing of which sessions run, even when it printed `[]`.
+  if r.exit_code != Some(0) { throw Trouble { why: "claude agents --json failed (exit status: ${r.exit_code.or(0)}): ${r.stderr.trim()}" } }
+  const v = json_in(r.stdout).filter(v => is_list(v)) ?> { Some(v) => v, None => throw Trouble { why: "claude agents --json did not answer a JSON array" } }
+  let out: Json[] = []
+  for row in v.items() { out.push(true_status(h, row)) }
+  return out
+}
+/// `claude agents` says `busy` also where only a command is left. The record of the process tells them apart, and a sub-agent at
+/// work, or a job that can not tell, counts as busy whatever the record says.
+fn true_status(h: Harness, row: Json): Json {
+  let status = words(row, "status")
+  if status == Some("busy") && left_shell(h, row) { status = Some(SHELL_LEFT) }
+  if status == Some(SHELL_LEFT) && !is(row, "kind", "interactive") && sub_agent_runs(h, words(row, "id").or("")) != Some(false) { status = Some("busy") }
+  return if status == words(row, "status") { row } else { row.and("status", text_json(status.or(""))) }
+}
+fn left_shell(h: Harness, row: Json): Bool {
+  const pid = row.get("pid").then(p => p.int()).filter(p => p >= 0) ?> { Some(p) => p, None => { return false } }
+  const session = words(row, "sessionId") ?> { Some(s) => s, None => { return false } }
+  const text = read_text("${h.config_dir}/sessions/${pid}.json") ?> { Ok(t) => t, Err(_) => { return false } }
+  const record = json_in(text).or(null)
+  return is(record, "sessionId", session) && is(record, "status", SHELL_LEFT)
+}
+fn sub_agent_runs(h: Harness, id: String): Bool? {
+  if id == "" || id.contains("/") || id.contains("\\") || id.starts_with(".") { return None }
+  const text = read_text("${h.config_dir}/jobs/${id}/state.json") ?> { Ok(t) => t, Err(_) => { return None } }
+  const kinds = deep(json_in(text).or(null), "inFlight/kinds")
+  return if is_list(kinds) { Some(kinds.items().any(k => k.string() == Some("local_agent"))) } else { None }
+}
+fn agents(h: Harness, all: Bool): AgentRow[] throws Trouble = background_rows(agent_rows(h, all, AGENTS_MS))
+/// The ones that can be read, without the `claude` of a terminal.
+fn background_rows(rows: Json[]): AgentRow[] {
+  let out: AgentRow[] = []
+  for row in rows { row.read<AgentRow>() ?> { Some(r) => { if r.kind != Some("interactive") { out.push(r) } }, None => {} } }
+  return out
+}
+
+// ── one session among the rows
+
+/// What the rows say of one session. A row that may be about it and can not be read is never taken for its absence.
+type Reading = { row: AgentRow?, unreadable: String?, unreadable_running: String? }
+fn read_rows(rows: Json[], id: String): Reading {
+  let out = Reading { row: None, unreadable: None, unreadable_running: None }
+  for row in rows {
+    const named = row.get("id").then(i => i.string())
+    if named != None && named != Some(id) { continue }
+    const kind = row.get("kind").or(null)
+    if kind.string().filter(k => k != "background") != None { continue }
+    let why = ""
+    if kind != null && kind.string() == None { why = "claude agents --json listed a session of a kind it cannot read: ${row.text()}" } else if named == None { why = "claude agents --json listed a background session without an id: ${row.text()}" } else {
+      row.read<AgentRow>() ?> {
+        Some(r) => { if out.row.map(f => !running(f)).or(true) { out.row = Some(r) } }
+        None => { why = "claude agents --json listed ${id} in a row it cannot read (${row.misread<AgentRow>().or("")}): ${row.text()}" }
+      }
+    }
+    if why != "" {
+      const may_run = !is_object(row) || present(row, "pid") != None || present(row, "status") != None
+      if may_run && out.unreadable_running == None { out.unreadable_running = Some(why) }
+      if out.unreadable == None { out.unreadable = Some(why) }
+    }
+  }
+  return out
+}
+fn pick_strict(rows: Json[], id: String): AgentRow? throws Trouble {
+  const r = read_rows(rows, id)
+  return r.unreadable ?> { Some(why) => throw Trouble { why }, None => r.row }
+}
+/// The session, when the daemon still runs it.
+fn find_running(h: Harness, id: String): AgentRow? throws Trouble = agents(h, false).find(r => r.id == id && running(r))
+fn runs_or_asks(h: Harness, id: String): Bool throws Trouble = agents(h, false).any(r => r.id == id && (running(r) || asks_to_start(r)))
+/// For a decision that drops what the session holds: an error when it can not be told.
+fn find_strict(h: Harness, id: String, within: Int): AgentRow? throws Trouble {
+  const row = pick_strict(agent_rows(h, false, within), id)
+  return row.filter(r => running(r))
+}
+/// Those of the sessions that the daemon no longer lists, not even as ended.
+fn unlisted(h: Harness, ids: String[]): String[] throws Trouble {
+  const rows = agent_rows(h, true, AGENTS_MS)
+  return ids.filter(id => read_rows(rows, id) == Reading { row: None, unreadable: None, unreadable_running: None })
+}
+/// The running session, and whether the daemon lists it at all: None when that can not be told.
+type Listed = { row: AgentRow?, listed: Bool? }
+fn find_known(h: Harness, id: String, within: Int): Listed throws Trouble = running_and_listed(agent_rows(h, true, within), id)
+fn running_and_listed(rows: Json[], id: String): Listed throws Trouble {
+  const r = read_rows(rows, id)
+  r.unreadable_running ?> { Some(why) => throw Trouble { why }, None => {} }
+  return { row: r.row.filter(x => running(x)), listed: if r.row != None { Some(true) } else if r.unreadable != None { None } else { Some(false) } }
+}

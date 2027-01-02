@@ -156,7 +156,7 @@ fn hear(talk: String, until: Int?): Heard {
   }
 }
 /// Whether the shell still takes something for it: nothing, here.
-fn is_running(t: Talk): Bool = ask("shell::program::write", { program_id: t.program_id, access_key: t.access_key, data: "" }, WRITE_MS) ?> { Ok(_) => true, Err(_) => false }
+fn is_running(t: Talk): Bool = ask("shell::program::status", { program_id: t.program_id, access_key: t.access_key }, WRITE_MS) ?> { Ok(s) => s.get("running") != Some(false), Err(e) => !e.message.lower().contains("not_found") }
 fn pause(ms: Int) { sleep(ms) }
 
 fn empty_talk(): Talk = { program_id: "p", access_key: "k", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: 0, closed: false }

@@ -1,0 +1,224 @@
+// The conversations of this worker: one row in state for each, the process that serves it, and the turn that runs. Whoever works
+// with the process holds `acp run <session>`: a turn for its whole time, and what reads between turns for one pass.
+
+const SESSION_SCOPE = "acp_client_session"
+type ChatRow = {
+  session_id: String,
+  agent: String,
+  /// Of the entry with which the agent's session was opened.
+  fingerprint: String,
+  cwd: String,
+  acp_session_id: String?,
+  /// Set while a turn runs, for the sweep at the next start.
+  turn_id: String?,
+  assistant_entry_id: String?,
+  question_id: String?,
+  /// The last report, until the harness has it.
+  report: Json?,
+  /// The agent is still owed the earlier messages, which end before this entry of the person.
+  context_owed: Bool,
+  context_before: String?,
+  /// The session was started elsewhere, and no prompt from here reached it yet.
+  adopted: Bool,
+  note_in_system: Bool,
+  /// The `CODEX_HOME` of the session. None: the agent's own.
+  home: String?,
+}
+fn empty_row(): ChatRow = { session_id: "", agent: "", fingerprint: "", cwd: "", acp_session_id: None, turn_id: None, assistant_entry_id: None, question_id: None, report: None, context_owed: false, context_before: None, adopted: false, note_in_system: false, home: None }
+fn row_json(r: ChatRow): Json {
+  const j: Json = { session_id: r.session_id, agent: r.agent, fingerprint: r.fingerprint, cwd: r.cwd, context_owed: r.context_owed }
+  const a = j.and_some("acp_session_id", r.acp_session_id.map(t => text_json(t))).and_some("turn_id", r.turn_id.map(t => text_json(t))).and_some("assistant_entry_id", r.assistant_entry_id.map(t => text_json(t)))
+  const b = a.and_some("question_id", r.question_id.map(t => text_json(t))).and_some("report", r.report).and_some("context_before", r.context_before.map(t => text_json(t))).and_some("home", r.home.map(t => text_json(t)))
+  const c = if r.adopted { b.and("adopted", true) } else { b }
+  return if r.note_in_system { c.and("note_in_system", true) } else { c }
+}
+fn row_from(v: Json): ChatRow? = Some({
+  session_id: words(v, "session_id")?, agent: words(v, "agent")?, fingerprint: words(v, "fingerprint")?, cwd: words(v, "cwd")?,
+  acp_session_id: words(v, "acp_session_id"), turn_id: words(v, "turn_id"), assistant_entry_id: words(v, "assistant_entry_id"), question_id: words(v, "question_id"),
+  report: present(v, "report"), context_owed: v.get("context_owed") == Some(true), context_before: words(v, "context_before"),
+  adopted: v.get("adopted") == Some(true), note_in_system: v.get("note_in_system") == Some(true), home: words(v, "home"),
+})
+/// Its agent session is forgotten. A turn that is being settled stays.
+fn released(r: ChatRow): ChatRow = { ..r, acp_session_id: None, fingerprint: "", cwd: "", adopted: false, note_in_system: false, home: None }
+fn load_row(session: String): ChatRow? throws Trouble {
+  const v = ask("state::get", { scope: SESSION_SCOPE, key: session }, 10000)
+  if v == null { return None }
+  const r = row_from(v)
+  if r == None { log.warn("acp-client: ignoring an unreadable session row of ${session}") }
+  return r
+}
+fn save_row(r: ChatRow): Unit throws Trouble { ask("state::set", { scope: SESSION_SCOPE, key: r.session_id, value: row_json(r) }, 10000) }
+/// Unless the row names a newer turn already.
+fn clear_turn(session: String, turn_id: String) {
+  load_row(session) ?> {
+    Ok(r) => { r.filter(r => r.turn_id == Some(turn_id)) ?> { Some(r) => save_row({ ..r, turn_id: None, assistant_entry_id: None, question_id: None, report: None }) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: could not clear the turn of ${session}: ${e.message}") }, None => {} } }
+    Err(e) => log.warn("acp-client: could not read the row of ${session} to clear its turn: ${e.message}")
+  }
+}
+
+/// A process with its agent session open.
+type Live = {
+  line: String,
+  /// The agent's id of the session.
+  acp: String,
+  session_id: String,
+  /// It was started in a conversation with limits that hold it.
+  limited: Bool,
+  /// What the agent last said of this session's options.
+  values: Known,
+  key: String,
+  fingerprint: String,
+  builtin: Bool,
+  cwd: String,
+  placed: Placed,
+  in_use_due: Bool,
+  /// Where `cwd` led when it was started: what the level `edits` allows is in there, wherever `cwd` leads later.
+  folder: Folder?,
+  note_in_system: Bool,
+  /// The note is to go with the next prompt.
+  note_owed: Bool,
+  /// A prompt with the earlier messages has the note too.
+  iii_note: Bool,
+  /// What the agent says with no prompt open.
+  between: Mapper,
+  writer: Writer,
+  message_id: String?,
+  last_word: Int,
+  last_heard: Int,
+  declined: Int,
+  named: Map<String, NamedPaths>,
+  /// Counts the times that a turn left it, so that an older reader ends.
+  parked: Int,
+}
+type Conv = { key: String, turn_id: String?, running: Bool }
+enum TurnEvent {
+  Cancel
+  /// The harness ended the turn already: it stops, and writes nothing more.
+  TurnIsStale
+  /// The entry is gone: the turn fails with this text.
+  Remove { why: String }
+  CardAnswer { answer: Answer, reply: String }
+  Steer { prompt: Json, content: Json, entry_id: String, reply: String }
+}
+resource Convs = memory<Conv>() aside
+resource Lives = memory<Live>() aside
+resource Events = memory<TurnEvent[]>() aside
+/// What a turn says to a card's answer or to a message that is sent into it.
+resource Said = memory<String>() aside
+/// Chats that an adopt prepares.
+resource Preparing = memory<Bool>() aside
+fn event_key(session: String, turn_id: String): String = "${session}\n${turn_id}"
+/// False when that turn does not run.
+fn send_event(session: String, turn_id: String, event: TurnEvent): Bool {
+  const key = event_key(session, turn_id)
+  const all = Events.get(key) ?> { Some(all) => all, None => { return false } }
+  Events.set(key, all.concat([event]))
+  return true
+}
+fn say(reply: String, text: String) { if Said.get(reply) != None { Said.set(reply, text) } }
+/// Sends an event that wants an answer, and waits for it.
+fn ask_turn(key: String, session: String, turn_id: String, reply: String, event: TurnEvent, within: Int): String {
+  Said.set(reply, "")
+  const fits = Convs.get(session).map(c => c.key == key && c.running && c.turn_id == Some(turn_id)).or(false)
+  if !fits || !send_event(session, turn_id, event) { Said.delete(reply); return "no turn with that id runs in this chat" }
+  const until = uptime() + within
+  let out = ""
+  while out == "" && uptime() < until {
+    out = Said.get(reply).or("")
+    if out == "" && Events.get(event_key(session, turn_id)) == None { out = "the turn did not take it: it had not prompted yet, or it ended" }
+    if out == "" { sleep(LOOK_MS) }
+  }
+  Said.delete(reply)
+  return if out == "" { "the turn did not answer in time" } else { out }
+}
+
+fn live_sessions(key: String): Int = Convs.keys().filter(s => Convs.get(s).map(c => c.key == key && (c.running || Lives.get(s) != None)).or(false)).len()
+fn update_live(session: String, change: (Live) => Live) { Lives.get(session) ?> { Some(l) => Lives.set(session, change(l)), None => {} } }
+
+/// Takes a turn and starts it: the harness waits only 10 s for this, so nothing here touches the agent.
+fn accept_turn(key: String, e: Entry, req: TurnAsked): Unit throws Trouble {
+  const session = req.session_id
+  const turn_id = req.turn_id
+  // ade/web/src/lib/turn-failure.ts finds this sentence at the end of a line to say it on the failure card: change both together.
+  if Preparing.get(session) != None { throw Trouble { why: "This chat is still being prepared. Send the message again in a moment." } }
+  const before = Convs.get(session)
+  if before.map(c => c.key == key && c.running && c.turn_id == Some(turn_id)).or(false) { return }
+  // The harness starts a turn only once it ended the last one, so one that still runs here outlived its deadline.
+  before.filter(c => c.running) ?> { Some(c) => { const _sent = send_event(session, c.turn_id.or(""), TurnIsStale) }, None => {} }
+  Convs.set(session, { key, turn_id: Some(turn_id), running: true })
+  Events.set(event_key(session, turn_id), [])
+  const row = row_for_turn(key, session, turn_id) ?> {
+    Ok(r) => r
+    Err(why) => {
+      Events.delete(event_key(session, turn_id))
+      if Convs.get(session).then(c => c.turn_id) == Some(turn_id) { Convs.set(session, { key, turn_id: None, running: false }) }
+      throw Trouble { why: "Could not save the conversation's state: ${why.message}" }
+    }
+  }
+  run_turn(e, req, row) with { wait: false }
+}
+fn row_for_turn(key: String, session: String, turn_id: String): ChatRow throws Trouble {
+  load_options(session)
+  const stored = load_row(session)
+  const old = stored.or(empty_row())
+  const r: ChatRow = { ..(if old.agent == key { old } else { released(old) }), session_id: session, agent: key, turn_id: Some(turn_id), assistant_entry_id: None, question_id: None, report: None }
+  save_row(r)
+  return r
+}
+
+// ── the end of processes
+
+/// What the agent said between turns closes, and the process ends.
+fn stop_live(live: Live) {
+  let l = live
+  put(mut l.writer, finished(mut l.between, STOP_END, None))
+  flush(mut l.writer)
+  stop_line(l.line)
+  if Lives.get(l.session_id).map(x => x.line == l.line).or(false) { Lives.delete(l.session_id) }
+}
+/// Waits for a pass that runs now.
+fn stop_idle(session: String) {
+  using t = turn("acp run ${session}") then t.give()
+  Lives.get(session) ?> { Some(l) => stop_live(l), None => {} }
+}
+/// The entry is gone: turns that run fail with `why`, and idle processes end.
+fn stop_agent(key: String, why: String) {
+  for session in Convs.keys() {
+    const c = Convs.get(session).filter(c => c.key == key) ?> { Some(c) => c, None => continue }
+    if c.running { const _sent = send_event(session, c.turn_id.or(""), Remove { why }) } else { stop_idle(session); forget_conv(session, key) }
+  }
+}
+fn forget_conv(session: String, key: String) { if Convs.get(session).map(c => c.key == key && !c.running).or(false) { Convs.delete(session) } }
+
+/// Settles the turns that were running when this worker last stopped.
+fn settle_left() {
+  const rows = ask("state::list", { scope: SESSION_SCOPE }, 10000) ?> { Ok(v) => v.items(), Err(e) => { log.warn("acp-client: could not read the session rows; no turn is settled: ${e.message}"); return } }
+  for v in rows { row_from(v) ?> { Some(r) => { if r.turn_id != None { settle_restarted(r) with { wait: false } } }, None => log.warn("acp-client: ignoring an unreadable session row") } }
+}
+fn settle_restarted(r: ChatRow) {
+  const turn_id = r.turn_id.or("")
+  const report = r.report ?> {
+    Some(x) => x
+    None => {
+      r.assistant_entry_id ?> { Some(id) => close_left_reply(r, turn_id, id), None => {} }
+      r.question_id ?> { Some(q) => { const _w = ask("harness::ask::withdraw", { session_id: r.session_id, question_id: q }, WRITE_LIMIT_MS) ?> { Ok(_) => true, Err(_) => false } }, None => {} }
+      end_report(r.session_id, turn_id, "failed", Some(RESTARTED), Some("worker_restarted"), None)
+    }
+  }
+  report_until_heard(report, None)
+  clear_turn(r.session_id, turn_id)
+}
+fn close_left_reply(r: ChatRow, turn_id: String, entry_id: String) {
+  const answer = ask("session::get-message", { session_id: r.session_id, entry_id }, WRITE_LIMIT_MS) ?> { Ok(v) => v, Err(e) => { log.warn("acp-client: could not read a reply of ${r.session_id} to close it: ${e.message}"); return } }
+  // One that was never written, or cannot be read, stays: an update would replace what it holds.
+  const content = deep(answer, "entry/message/content")
+  if !is_list(content) { return }
+  let w = writer(r.session_id, turn_id, "${HARNESS_PREFIX}${r.agent}")
+  put(mut w, [CloseReply { entry_id, content: content.items().concat([text_block(RESTARTED)]), stop: STOP_ERROR }])
+}
+
+test "the row of a conversation" {
+  const r: ChatRow = { ..empty_row(), session_id: "s", agent: "a", acp_session_id: Some("x"), adopted: true, home: Some("/h") }
+  expect row_from(row_json(r)) == Some(r) && row_json(r).get("note_in_system") == None && row_json(r).get("context_owed") == Some(false)
+  expect released(r).home == None && row_from({ session_id: "s" }) == None
+}

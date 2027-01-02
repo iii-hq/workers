@@ -1,0 +1,150 @@
+// Who watches a tab. One with a name holds a lease, so that an app that was killed does not keep the tab awake for ever.
+// One without a name is counted, and has to say when it goes.
+
+const MOST_NAME = 128
+const USUAL_LEASE = 20000
+
+type Lease = { name: String, time: Int, scale: Float }
+/// What a start asks for, or None for a viewer without a name.
+fn lease_of(name: String?, time: Int?, scale: Float?): Lease? throws BrowserError {
+  const n = name ?> { Some(n) => n.trim(), None => return None }
+  if n == "" { throw failed("viewer_id must not be empty") }
+  if n.chars().len() > MOST_NAME { throw failed("viewer_id is longer than ${MOST_NAME} characters") }
+  return Some({ name: n, time: held(time.or(USUAL_LEASE), 5000, 120000), scale: clamp(scale.or(1.0), 0.5, 3.0) })
+}
+
+/// Internal: start the live viewport feed — frames arrive as calls of browser::on-frame-event (observe it with { session_id } args) and browser::frame reads the newest. With a viewer_id the viewer holds a lease: repeat the start to renew it, or it lapses. Console-UI plumbing; agents use browser::screenshot. Not an agent function.
+export fn start_screencast as "screencast::start"(
+  session_id: String,
+  /// A corner thumbnail rather than a pane: streams frames but does not count as a viewer for `browser::resize` fit arbitration.
+  preview: Bool?,
+  /// Names this viewer (up to 128 characters) and makes the start idempotent: the first call with an id joins the screencast, every later one only renews its lease (and `scale`). Without it the start counts one more anonymous viewer, released by one stop.
+  viewer_id: String?,
+  /// How long the viewer stays without another start (ms, with `viewer_id`; default 20000, held to 5000..120000). Renew well inside it; a lapsed viewer is dropped within about two seconds.
+  lease_ms: Count?,
+  /// Frame pixels this viewer wants per CSS pixel (with `viewer_id`; 0.5..3, default 1). The stream runs at the largest scale among the named viewers, never above the `frame_density` setting; the frame's `width`/`height` stay the CSS viewport either way.
+  scale: Float?,
+): { ok: Bool } throws BrowserError metadata { internal: true } {
+  const lease = lease_of(viewer_id, lease_ms.map(t => int(t)), scale)
+  const p = awake(session_id)
+  lease ?> { Some(l) => join_named(p, l, preview.or(false)), None => join_unnamed(p, preview.or(false)) }
+  return { ok: true }
+}
+/// Internal: stop the live frame push. Idempotent. Not an agent function.
+export fn stop_screencast as "screencast::stop"(
+  /// Stopping the screencast on an unknown session succeeds.
+  session_id: String,
+  /// Must match the `preview` the start was made with (anonymous viewers only; a named viewer remembers its own).
+  preview: Bool?,
+  /// The viewer to release, as passed to `browser::screencast::start`. An unknown or already-lapsed id succeeds and releases nothing.
+  viewer_id: String?,
+): { ok: Bool } metadata { internal: true } {
+  Pages.get(session_id) ?> {
+    Some(p) => viewer_id ?> { Some(v) => leave_named(p, v.trim()), None => leave_unnamed(p, preview.or(false)) }
+    None => {}
+  }
+  return { ok: true }
+}
+/// Internal: newest screencast frame, or nothing when since_frame is still current. No capture round-trip: a viewer reads it once for its first paint, then frames arrive on browser::on-frame-event. Not an agent function.
+export fn newest_frame as "frame"(
+  session_id: String,
+  /// Frame cursor from the previous read; the response omits `frame` while the newest frame still has this seq.
+  since_frame: Count?,
+): {
+  /// Base64 JPEG of the newest frame; absent when `since_frame` is still current or no frame has arrived yet.
+  frame: String?,
+  /// Page-viewport width the frame maps to (input coordinate space).
+  width: Int,
+  /// Page-viewport height the frame maps to.
+  height: Int,
+  frame_seq: Int,
+  timestamp: Int,
+  /// False when no screencast is running (call screencast::start first).
+  active: Bool,
+} throws BrowserError metadata { internal: true } {
+  const p = page_if_awake(session_id)
+  const active = p.map(p => is_watched(p)).or(false)
+  const n = p.then(_ => cast_of(session_id).newest) ?> { Some(n) => n, None => return { frame: None, width: 0, height: 0, frame_seq: 0, timestamp: 0, active } }
+  const same = since_frame.map(s => int(s)) == Some(n.seq)
+  return { frame: if same { None } else { Some(n.data) }, width: n.width, height: n.height, frame_seq: n.seq, timestamp: n.timestamp, active }
+}
+
+fn viewers_turn(id: String): Turn = turn("viewers ${id}")
+fn more_panes(p: Page, n: Int) { change_page(p.id, q => { ..q, panes: max(q.panes + n, 0) }) }
+
+fn join_unnamed(p: Page, preview: Bool) throws BrowserError {
+  const started = hold_cast(p)
+  change_cast(p, c => { ..c, unnamed: c.unnamed + 1 })
+  if !preview { more_panes(p, 1) }
+  refresh_density(p)
+  if !started { expect_picture(p, false) }
+}
+/// Gives nothing back when none of them watches: a stop too many must not take the place of somebody else.
+fn leave_unnamed(p: Page, preview: Bool) {
+  if cast_of(p.id).unnamed == 0 { return }
+  change_cast(p, c => { ..c, unnamed: c.unnamed - 1 })
+  release_cast(p)
+  if !preview { more_panes(p, -1) }
+  refresh_density(p)
+}
+fn join_named(p: Page, l: Lease, preview: Bool) throws BrowserError {
+  take_lease(p, l, preview)
+  watch_leases_later()
+  refresh_density(p)
+}
+fn take_lease(p: Page, l: Lease, preview: Bool) throws BrowserError {
+  using t = viewers_turn(p.id) then t.give()
+  if !is_open(p) { throw failed("session '${p.id}' closed meanwhile") }
+  const until = uptime() + l.time
+  Viewers.get(p.id, l.name) ?> { Some(v) => { Viewers.set(p.id, l.name, { ..v, until, scale: l.scale }); return }, None => {} }
+  // Counted first, so that the cast starts at once at its density.
+  Viewers.set(p.id, l.name, { until, scale: l.scale, preview })
+  const started = hold_cast(p) ?> { Ok(s) => s, Err(e) => { Viewers.delete(p.id, l.name); throw failed(e.message) } }
+  if !preview { more_panes(p, 1) }
+  if !started { expect_picture(p, false) }
+  log.info("screencast viewer joined", { session_id: p.id, viewer_id: l.name, lease_ms: l.time, scale: l.scale })
+}
+fn leave_named(p: Page, name: String) {
+  if !drop_viewer(p, name, false) { return }
+  log.info("screencast viewer left", { session_id: p.id, viewer_id: name })
+  refresh_density(p)
+}
+/// False when it has nothing: it never came, or went already. `lapsed`: only when its lease is over.
+fn drop_viewer(p: Page, name: String, lapsed: Bool): Bool {
+  using t = viewers_turn(p.id) then t.give()
+  const v = Viewers.get(p.id, name) ?> { Some(v) => v, None => return false }
+  if !is_open(p) || lapsed && v.until > uptime() { return false }
+  Viewers.delete(p.id, name)
+  release_cast(p)
+  if !v.preview { more_panes(p, -1) }
+  return true
+}
+
+// ── leases that are over
+
+fn watch_leases_later() {
+  const own = free_turn("the watch over leases") ?> { Some(t) => t, None => return }
+  watch_leases(own) with { wait: false }
+}
+fn watch_leases(own: Turn) {
+  while Pages.list().any(p => Viewers.keys(p.id).len() > 0) {
+    sleep(REAP_EVERY)
+    // Each page by itself: one that hangs must not hold up the others.
+    for p in Pages.list() { if Viewers.keys(p.id).any(k => is_lapsed(p.id, k)) { end_lapsed(p) with { wait: false } } }
+  }
+  own.give()
+}
+fn is_lapsed(id: String, name: String): Bool = Viewers.get(id, name).map(v => v.until <= uptime()).or(false)
+fn end_lapsed(p: Page) {
+  for name in Viewers.keys(p.id).filter(k => is_lapsed(p.id, k)) {
+    if drop_viewer(p, name, true) { log.info("screencast viewer lease expired", { session_id: p.id, viewer_id: name }) }
+  }
+  refresh_density(p)
+}
+
+test "a lease is held to what is allowed" {
+  expect lease_of(None, None, None) == None
+  expect lease_of(Some(" a "), None, None) == Some({ name: "a", time: 20000, scale: 1.0 })
+  expect lease_of(Some("a"), Some(1), Some(9.0)) == Some({ name: "a", time: 5000, scale: 3.0 })
+  expect lease_of(Some("  "), None, None) throws Failed
+}

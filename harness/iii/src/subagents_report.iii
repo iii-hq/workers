@@ -1,0 +1,397 @@
+// The report of a sub-agent: an observer of the harness's own that notifies the parent once, made before the child begins, so that no end
+// can miss it. Its event only points at an ending, and the gate builds the report from the child's record.
+
+const REPORT_EXPIRY_MS = 21_600_000
+const REPORT_RETRIES = [1000, 2000, 4000]
+
+/// A spawned child's turn ended for good; the harness-owned report of its parent observes it. For the harness only: agents cannot call or observe it.
+export event on_child_ended as "child-report"(
+  /// The child session whose turn ended for good.
+  session_id: String,
+  /// The session the report is for: the child's parent, or the session it is displayed under.
+  parent_session_id: String,
+  /// The child's ended turn.
+  turn_id: String,
+  /// The child's terminal write (`updated_at` of its turn record).
+  ended_at: Int,
+) for (session_id: String, name: String?, report: ReportMode?)
+joins (id, _asked) => {
+  refuse_spawning(id)
+  catch_up_or_retry(id) with { wait: false }
+}
+type ChildEnded = { session_id: String, parent_session_id: String, turn_id: String, ended_at: Int, .. }
+
+// ── the child's last turn
+
+enum ChildTurn { OfIii { r: TurnRecord }, OfOther { r: ExternalRecord } }
+fn turn_of(c: ChildTurn): String = c ?> { OfIii { r } => r.turn_id, OfOther { r } => r.turn_id }
+fn ended_at_of(c: ChildTurn): Int? = c ?> { OfIii { r } => Some(r.updated_at), OfOther { r } => r.ended_at }
+fn started_at_of(c: ChildTurn): Int = c ?> { OfIii { r } => r.created_at, OfOther { r } => r.started_at }
+/// Ended, and nothing goes on with it. A failure of another harness that waits for a retry goes on with the retry.
+fn is_ended_for_good(c: ChildTurn): Bool = c ?> { OfIii { r } => is_over(r.status) && !r.continues, OfOther { r } => is_over(r.status) && !holds_queue(r) }
+/// The session that a child's report is for. The display parent of a direct spawn may give it another task in a turn, which keeps no link.
+fn report_parent(r: TurnRecord): String? = r.parent ?> { Some(p) => Some(p.session_id), None => r.display_parent_session_id }
+fn parent_of(c: ChildTurn): String? = c ?> { OfIii { r } => report_parent(r), OfOther { r } => r.parent_session_id }
+fn end_event(c: ChildTurn): ChildEnded? {
+  const parent = parent_of(c)?
+  const at = ended_at_of(c)?
+  return Some({ session_id: c ?> { OfIii { r } => r.session_id, OfOther { r } => r.session_id }, parent_session_id: parent, turn_id: turn_of(c), ended_at: at })
+}
+/// A failed read of a foreign transcript is an error, so that the delivery comes again.
+fn ending_in(c: ChildTurn): Ending throws HarnessError = c ?> { OfIii { r } => ending_of(r), OfOther { r } => foreign_ending(r, foreign_reply(r)) }
+/// The last text of the agent after the message that began the turn. When that one left the path, the last one since the turn began.
+fn foreign_reply(r: ExternalRecord): String? throws HarnessError {
+  const after = r.user_entry_id ?> { Some(id) => messages_after(r.session_id, id, false)?, None => None }
+  const rows = after ?> { Some(rows) => rows, None => session_messages(r.session_id, false) }
+  const since = if after == None { r.started_at } else { -1 }
+  return last_reply(rows, since)
+}
+fn last_reply(rows: LoadedEntry[], since: Int): String? =
+  rows.reverse().map(e => e.message.filter(m => m.role == Assistant && m.timestamp >= since).map(m => joined(m.content)).filter(t => t.trim() != "")).compact().first()
+
+/// Reads again after a failure: a lost read would leave a waiting parent waiting.
+fn read_turn_surely(session_id: String): TurnRecord? throws HarnessError {
+  for wait in [1000, 2000] {
+    get_turn_unhydrated(session_id) ?> { Ok(r) => { return r }, Err(e) => log.warn("turn read failed; retrying", { session_id, error: e.message }) }
+    sleep(wait)
+  }
+  return get_turn_unhydrated(session_id)
+}
+fn read_external_surely(session_id: String): ExternalRecord? throws HarnessError {
+  for wait in [1000, 2000] {
+    get_external(session_id) ?> { Ok(r) => { return r }, Err(e) => log.warn("foreign turn read failed; retrying", { session_id, error: e.message }) }
+    sleep(wait)
+  }
+  return get_external(session_id)
+}
+/// The turn with this id, or the newer of the two that a chat has which changed its harness.
+fn read_child(child: String, turn_id: String?): ChildTurn? throws HarnessError {
+  const own = read_turn_surely(child)
+  if turn_id != None && own.map(r => r.turn_id) == turn_id { return own.map(r => ChildTurn::OfIii { r }) }
+  const other = read_external_surely(child)
+  const o = other ?> { Some(o) => o, None => { return own.map(r => ChildTurn::OfIii { r }) } }
+  const wins = own ?> { Some(r) => turn_id ?> { Some(want) => o.turn_id == want, None => o.started_at >= r.created_at }, None => true }
+  return if wins { Some(ChildTurn::OfOther { r: o }) } else { own.map(r => ChildTurn::OfIii { r }) }
+}
+
+// ── telling
+
+/// Beside each `emit_completed`. Aside: the caller holds the child's lock, and the delivery takes the parent's.
+fn child_completed(r: TurnRecord, terminal: Bool) { if terminal { end_event(ChildTurn::OfIii { r }) ?> { Some(e) => tell_child_ended(e), None => {} } } }
+fn external_child_completed(r: ExternalRecord, terminal: Bool) { if terminal { end_event(ChildTurn::OfOther { r }) ?> { Some(e) => tell_child_ended(e), None => {} } } }
+/// Stamped for the parent: a delivery lets a call pass that was made for its owner.
+fn tell_child_ended(e: ChildEnded) {
+  const stamp: Json = {}
+  call(REPORT_SOURCE, { session_id: e.session_id, parent_session_id: e.parent_session_id, turn_id: e.turn_id, ended_at: e.ended_at }) with { wait: false, metadata: stamp.and(SESSION_STAMP, e.parent_session_id) }
+}
+
+// ── the gate of a delivery
+
+enum Gated { Pass { event: Json }, Stop { result: DeliverResult } }
+fn not_this(note: String): Gated = Stop { result: stopped("child-report", note) }
+fn store_stop(note: String): Gated = Stop { result: stopped("store", note) }
+
+/// A binding that is no report lets its event pass.
+fn report_gate(b: Binding, event: Json): Gated {
+  if report_mode(b) == None { return Pass { event } }
+  const end = event.read<ChildEnded>() ?> { Some(e) => e, None => { return not_this("not a child's ending") } }
+  const owner = b.owner.session_id
+  const child = end.session_id
+  if end.parent_session_id != owner || child_of(b) != Some(child) { return not_this("an ending for another report") }
+  // Another task came after this ending: the child's next one reports.
+  if b.created_at > end.ended_at { return not_this("added after this ending") }
+  const found = read_child(child, Some(end.turn_id)) ?> { Ok(c) => c, Err(e) => { return store_stop("child read failed: ${e.message}") } }
+  const c = found ?> { Some(c) => c, None => { return not_this("no record of the child") } }
+  // Nothing of the payload reaches the text: it must point at the child's final ending.
+  if turn_of(c) != end.turn_id || ended_at_of(c) != Some(end.ended_at) || !is_ended_for_good(c) || parent_of(c) != Some(owner) { return not_this("not the child's final ending") }
+  // Only iii's loop leaves a turn waiting for an observer.
+  const waiting = c ?> { OfIii { r } => still_observing(r) ?> { Ok(w) => w, Err(e) => { return store_stop("child observer read failed: ${e.message}") } }, OfOther => false }
+  if waiting { return not_this("the child is observing") }
+  const ending = ending_in(c) ?> { Ok(e) => e, Err(e) => { return store_stop("child transcript read failed: ${e.message}") } }
+  const reports = reports_surely(owner, child, end.ended_at) ?> { Ok(r) => r, Err(e) => { return store_stop("child report lookup failed: ${e.message}") } }
+  if !reports.any(r => r.id == b.id) { return not_this("report already claimed or retired") }
+  // A cancelled child never speaks: nearly every cancel is a stop or a deletion.
+  if ending.status == "cancelled" || stopped_turn(owner) != None {
+    retire_quietly(owner, reports)
+    return not_this("the child was cancelled or the parent stopped")
+  }
+  const first = reports[0]
+  // Before the claim, so that the first keeps the parent waiting meanwhile.
+  for r in reports.slice(1, reports.len()) {
+    remove_report(r) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        // One that stays would speak again once the first is claimed: try again instead.
+        if first.id != b.id { catch_up_or_retry(first.id) with { wait: false } }
+        return store_stop("redundant child report retirement failed: ${e.message}")
+      }
+    }
+  }
+  if first.id != b.id {
+    // Its own event may never come.
+    catch_up_or_retry(first.id) with { wait: false }
+    return not_this("an earlier report on this child speaks")
+  }
+  if report_mode(first) == Some(ReportMode::Failures) && (!is_failure(ending) || !parent_waits(owner)) {
+    retire_reports([first])
+    return not_this("a failures-only report on a success or a parent done waiting")
+  }
+  return Pass { event: report_text(first, child, ending) }
+}
+fn still_observing(r: TurnRecord): Bool throws HarnessError = bindings_of(r.session_id).any(b => parks_turn(b, r.created_at, r.fired_observers))
+/// The reports of the parent on this ending that have not fired: one that reports everything first, then the oldest.
+fn reports_for(owner: String, child: String, ended_at: Int): Binding[] throws HarnessError =
+  bindings_of(owner).filter(b => is_report_on(b, child) && b.created_at <= ended_at).sorted_by(b => b.created_at).sorted_by(b => if report_mode(b) == Some(ReportMode::Failures) { 1 } else { 0 })
+/// A store that fails for a moment must not leave the parent waiting until the deadline.
+fn reports_surely(owner: String, child: String, ended_at: Int): Binding[] throws HarnessError {
+  for wait in REPORT_RETRIES {
+    reports_for(owner, child, ended_at) ?> { Ok(all) => { return all }, Err(e) => log.warn("child report lookup failed; retrying", { owner, child, error: e.message }) }
+    sleep(wait)
+  }
+  return reports_for(owner, child, ended_at)
+}
+
+// ── an ending that an observer missed
+
+/// Delivers it. A read that fails is a `store` stop and not None.
+fn catch_up(id: String): DeliverResult? throws Never {
+  const found = get_binding(id) ?> { Ok(b) => b, Err(e) => { return Some(stopped("store", e.message)) } }
+  const b = found?
+  if report_mode(b) == None || b.fires != 0 { return None }
+  const child = child_of(b)?
+  const early = read_child(child, None) ?> { Ok(c) => c, Err(e) => { return Some(stopped("store", e.message)) } }
+  const may_be = early ?> { Some(OfIii { r }) => is_over(r.status), Some(c) => ended_at_of(c) != None && is_ended_for_good(c), None => false }
+  if !may_be { return None }
+  const late = read_when_settled(child) ?> { Ok(c) => c, Err(e) => { return Some(stopped("store", e.message)) } }
+  const c = late?
+  if !is_ended_for_good(c) || ended_at_of(c)? < b.created_at { return None }
+  const event: Json = end_event(c)?
+  return deliver_event(b.id, event, None) ?> { Ok(r) => Some(r), Err(e) => Some(stopped("store", e.message)) }
+}
+/// Who ends the child's turn holds its lock: this waits for what comes after the last write.
+fn read_when_settled(child: String): ChildTurn? throws HarnessError {
+  using t = turn(child) then t.give()
+  return read_child(child, None)
+}
+fn catch_up_or_retry(id: String) throws Never { if catch_up(id).then(r => r.gate) == Some("store") { report_retry(id) } }
+/// After a delivery that the store failed, while the report has not fired. The claim keeps it to one.
+fn report_retry(id: String) throws Never {
+  for wait in REPORT_RETRIES {
+    sleep(wait)
+    const b = get_binding(id) ?> { Ok(b) => b, Err(_) => { continue } }
+    if b.map(x => x.fires != 0).or(true) { return }
+    const r = catch_up(id)
+    if r.then(x => x.gate) != Some("store") {
+      log.info("child report retried", { binding: id, result: r })
+      return
+    }
+    log.warn("child report delivery hit a store error", { binding: id, note: r.then(x => x.note) })
+  }
+}
+/// A report of failures speaks only to a parent that still waits. When nobody knows, one notice is better than none.
+fn parent_waits(parent: String): Bool = get_turn_unhydrated(parent) ?> {
+  Ok(Some(p)) => !is_over(p.status) || session_observing(p.session_id, p.created_at, p.fired_observers)
+  Ok(None) => false
+  Err(_) => true
+}
+
+// ── taking a report away
+
+/// With no message and no record. True when this caller took one.
+fn retire_reports(reports: Binding[]): Bool {
+  let any_ = false
+  for b in reports {
+    remove_report(b) ?> {
+      Ok(gone) => { any_ = any_ || gone }
+      Err(e) => log.warn("child report retirement failed", { binding: b.id, error: e.message })
+    }
+  }
+  return any_
+}
+/// Its observer goes aside, since callers hold a session's lock: without the record it delivers nothing.
+fn remove_report(b: Binding): Bool throws HarnessError {
+  const gone = delete_if_unchanged(b)
+  if gone { dispose_aside(b.id) with { wait: false } }
+  return gone
+}
+fn dispose_aside(id: String) { dispose_observer(id) }
+fn roll_back_report(b: Binding) { remove_report(b) ?> { Ok(_) => {}, Err(_) => {} } }
+
+/// Under the parent's lock, so that the parent's own end either came first (then its exchange ends here) or comes after, and finds no observer.
+fn retire_quietly(parent: String, reports: Binding[]) { retire_locked(parent, reports) ?> { Some(turn_id) => finish_stopped_exchange(parent, turn_id), None => {} } }
+/// The turn whose exchange is to end, once the lock is free.
+fn retire_locked(parent: String, reports: Binding[]): String? {
+  using t = turn(parent) then t.give()
+  // Left active when nobody can read: its deadline tells or closes the parent.
+  const found = read_turn_surely(parent) ?> { Ok(r) => r, Err(_) => { return None } }
+  const gone = retire_reports(reports)
+  return if gone { found.then(r => left_waiting(r, reports)) } else { None }
+}
+/// The turn, when the reports that went away kept it waiting and nothing else is there to end it.
+fn left_waiting(r: TurnRecord, gone: Binding[]): String? {
+  if !gone.any(b => parks_turn(b, r.created_at, r.fired_observers)) || !is_over(r.status) || r.exchange_finished || r.continues { return None }
+  return guard_owner(r.session_id) ?> { Ok(Some(_)) => None, _ => Some(r.turn_id) }
+}
+/// A session that was stopped or deleted waits for no child: they end with it. Takes no lock.
+fn drop_own_reports(session_id: String): Binding[] {
+  const all = bindings_of(session_id) ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("could not list a stopped session's child reports", { session_id, error: e.message })
+      return []
+    }
+  }
+  return all.filter(b => report_mode(b) != None && b.fires == 0).filter(b => remove_report(b) ?> { Ok(gone) => gone, Err(_) => false })
+}
+/// Ends the exchange of a session whose last turn these reports kept waiting.
+fn close_parked(session_id: String, dropped: Binding[]) { if !dropped.is_empty() { parked_turn(session_id, dropped) ?> { Some(id) => finish_stopped_exchange(session_id, id), None => {} } } }
+fn parked_turn(session_id: String, dropped: Binding[]): String? {
+  using t = turn(session_id) then t.give()
+  return read_turn_surely(session_id) ?> {
+    Ok(r) => r.then(x => left_waiting(x, dropped))
+    Err(e) => {
+      log.warn("could not read a stopped session to end its exchange", { session_id, error: e.message })
+      None
+    }
+  }
+}
+/// A deleted child tells no end when it was waiting: lets go who waits for it.
+fn child_gone(child: String) {
+  const all = list_bindings() ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("could not list a deleted child's reports", { child, error: e.message })
+      return
+    }
+  }
+  for g in all.filter(b => is_report_on(b, child)).group_by(b => b.owner.session_id).entries() { retire_quietly(g.key, g.value) }
+}
+
+// ── making a report
+
+/// What a spawn tells of its report. `Capacity`: the parent has as many bindings as it may.
+enum SpawnReport { Off, On { mode: ReportMode }, Full }
+fn report_word(r: SpawnReport): String = r ?> { Off => "off", On { mode } => if mode == Everything { "all" } else { "failures" }, Full => "capacity" }
+/// `Made`: for a child that has not begun, so a spawn that fails takes it back. `Standing`: the first run of the same spawn made it.
+enum AddedReport { Made { b: Binding }, Standing { b: Binding }, NoRoom }
+fn spawn_report(a: AddedReport): SpawnReport = a ?> { Made { b } | Standing { b } => On { mode: report_mode(b).or(Everything) }, NoRoom => Full }
+
+fn report_source(child: String, owner: String, name: String, mode: ReportMode): SourceSpec = {
+  function_id: REPORT_SOURCE,
+  args: Some({ session_id: child, name, report: if mode == Everything { "all" } else { "failures" } }),
+  filters: Some({ "input.session_id": { "$eq": child }, "input.parent_session_id": { "$eq": owner } }),
+}
+/// Before the child begins. `parent`: the turn that spawns; a direct spawn has none, and its report brings everything.
+fn add_report(link: ParentLink, parent: TurnRecord?, child: String, name: String): AddedReport throws HarnessError {
+  const mode = parent ?> {
+    Some(p) => bindings_of(link.session_id) ?> {
+      Ok(all) => spawn_mode(all, p)
+      Err(e) => {
+        // A report too many costs one short turn, and a lost one leaves the parent waiting.
+        log.warn("child report: own-observer read failed; reporting everything", { error: e.message })
+        Everything
+      }
+    }
+    None => Everything
+  }
+  const at = now()
+  const b = Binding {
+    id: child_report_binding_id(link.turn_id, link.function_call_id), source: Some(report_source(child, link.session_id, name, mode)), owner: { session_id: link.session_id },
+    target: notify_target_of({ session_id: link.session_id }), lifecycle: { once: true, expires_at: Some(at + REPORT_EXPIRY_MS) },
+    dedup_key: Some({ label: "child ${name}", action: "child ${name} ends" }), fires: 0, created_at: at,
+  }
+  return reserve(b) ?> {
+    Ok(Reserved) => {
+      schedule_deadline(b)
+      Made { b: observe_report(b) }
+    }
+    Ok(Capacity) => NoRoom
+    Ok(_) => throw Internal { why: "child report expired when it was added" }
+    Err(e) => report_again_for(b.id, child)? ?> { Some(a) => a, None => throw e }
+  }
+}
+/// The report that the same spawn stored the first time it ran. A spawn without a session id made a new child: the report follows it.
+fn report_again_for(id: String, child: String): AddedReport? throws HarnessError {
+  const found = get_binding(id) ?> { Ok(b) => b, Err(_) => { return None } }
+  const b = found?
+  if is_report_on(b, child) && !is_observed(id) { return Some(Standing { b: observe_report(b) }) }
+  if is_report_on(b, child) || b.fires > 0 { return Some(Standing { b }) }
+  const s = b.source?
+  const moved = Binding { ..b, source: Some({
+    ..s, args: s.args.map(a => a.and("session_id", child)), filters: s.filters.map(f => f.and("input.session_id", { "$eq": child })),
+  }) }
+  const swapped = replace_if_unchanged(b, moved) ?> { Ok(done) => done, Err(_) => false }
+  if !swapped { return None }
+  dispose_observer(id)
+  return Some(Made { b: observe_report(moved) })
+}
+/// Not waited for: what ended before it was there is caught up with. One that the engine refuses leaves it to the deadline.
+fn observe_report(b: Binding): Binding throws HarnessError {
+  if !observe_binding(b) { return b }
+  return attach_observer_id(b, false) ?> {
+    Ok(NowAttached { binding }) => binding
+    // Delivered and taken away already.
+    Ok(_) => {
+      dispose_observer(b.id)
+      b
+    }
+    Err(e) => {
+      dispose_observer(b.id)
+      delete_binding(b.id) ?> { Ok(_) => {}, Err(_) => {} }
+      throw e
+    }
+  }
+}
+/// An observer of the parent's own that came after this turn's spawns: their reports speak only of failures now.
+fn report_failures_only(owner: String, turn_created_at: Int) {
+  const all = bindings_of(owner) ?> { Ok(all) => all, Err(_) => { return } }
+  for b in all.filter(b => report_mode(b) == Some(Everything) && b.fires == 0 && b.created_at >= turn_created_at) {
+    const next = Binding { ..b, source: b.source.map(s => SourceSpec { ..s, args: s.args.map(a => a.and("report", "failures")) }) }
+    // One that fired first wins.
+    replace_if_unchanged(b, next) ?> { Ok(_) => {}, Err(_) => {} }
+  }
+}
+/// After `harness::retry` of a sub-agent's failed turn: the parent hears of the next end too. None when nothing was added.
+fn observe_again_for_retry(child: TurnRecord): Binding? {
+  const owner = report_parent(child)?
+  ensure_live(owner) ?> { Ok(_) => {}, Err(_) => { return None } }
+  const parent = child.parent ?> {
+    Some(link) => get_turn_unhydrated(link.session_id) ?> {
+      Ok(Some(p)) => Some(p)
+      Ok(None) => { return None }
+      Err(e) => {
+        log.warn("retry: could not read the parent to add its report again", { parent: link.session_id, error: e.message })
+        return None
+      }
+    }
+    None => None
+  }
+  const all = bindings_of(owner) ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("retry: could not read the parent's reports", { parent: owner, error: e.message })
+      return None
+    }
+  }
+  if all.any(b => is_report_on(b, child.session_id)) { return None }
+  const name = session_summary(child.session_id) ?> { Ok(s) => s.then(x => subagent_name(x)).or(child.session_id), Err(_) => child.session_id }
+  const link: ParentLink = { session_id: owner, turn_id: parent.map(p => p.turn_id).or(child.session_id), function_call_id: "retry_${child.turn_id}" }
+  return add_report(link, parent, child.session_id, name) ?> {
+    Ok(Made { b }) => Some(b)
+    Ok(_) => None
+    Err(e) => {
+      log.warn("retry: could not add the parent's report again", { parent: owner, error: e.message })
+      None
+    }
+  }
+}
+/// The `child_report` of a notification's origin. None for a binding that is no report, or a record that can't be read.
+fn read_origin_report(b: Binding): Json? {
+  if report_mode(b) == None { return None }
+  const child = child_of(b)?
+  const found = read_child(child, None) ?> { Ok(c) => c, Err(_) => None }
+  const c = found?
+  const e = ending_in(c) ?> { Ok(e) => e, Err(_) => { return None } }
+  const at = ended_at_of(c)?
+  return Some(origin_report(b, child, e, at - started_at_of(c)))
+}

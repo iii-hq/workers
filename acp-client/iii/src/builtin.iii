@@ -1,0 +1,205 @@
+// The agent CLIs this worker knows, and the entries it makes for those that are installed. An entry of the person always
+// wins: a built-in one is left out when an entry has its key, or runs the same command, file or package.
+
+/// One known agent CLI, and how it speaks ACP.
+type Row = {
+  key: String,
+  name: String,
+  command: String,
+  args: String[],
+  /// How to run it when `command` is not found.
+  fallback: Fallback?,
+  /// The ACP version that is offered first.
+  protocol: Int,
+  /// A session resumed in another folder runs there.
+  moves_sessions: Bool,
+  /// The family of accounts its turns run on.
+  account_family: String?,
+  /// The modes in which it asks before a command that can reach the engine.
+  asks_in: String[],
+}
+/// The npm package, run through `npx`, when the command is not found but `needs` and `npx` are.
+type Fallback = {
+  needs: String,
+  package: String,
+  /// Earlier package and executable names of the same adapter.
+  earlier: String[],
+  /// A variable that only this adapter reads.
+  env: String,
+  /// What to install when `npx` is missing too.
+  missing: String,
+  /// The adapter runs `needs` itself, so the entry names the file found.
+  runs_needs: Bool,
+}
+const CODEX_ACP = "@agentclientprotocol/codex-acp@2.13.0"
+const PI_ACP = "pi-acp@0.0.36"
+const CODEX_FAMILY = "codex"
+/// Codex drops `III_URL` from its shell when its policy does not inherit everything.
+const CODEX_CONFIG = "{\"shell_environment_policy\":{\"set\":{\"III_URL\":\"{III_URL}\"}}}"
+
+fn row(key: String, name: String, command: String, args: String[]): Row = { key, name, command, args, fallback: None, protocol: 1, moves_sessions: false, account_family: None, asks_in: [] }
+fn codex_row(): Row = { ..row("codex", "Codex", "codex-acp", []),
+  fallback: Some({ needs: "codex", package: CODEX_ACP, earlier: ["@zed-industries/codex-acp"], env: "CODEX_PATH", runs_needs: false,
+    missing: "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, which puts `codex-acp` on the PATH, or install Node.js so that `npx` can run it." }),
+  protocol: 2, moves_sessions: true, account_family: Some(CODEX_FAMILY), asks_in: ["workspace-write", "read-only"] }
+fn pi_row(): Row = { ..row("pi", "pi", "pi-acp", []),
+  fallback: Some({ needs: "pi", package: PI_ACP, earlier: [], env: "PI_ACP_PI_COMMAND", runs_needs: true,
+    missing: "pi needs its ACP adapter. Install it with `npm install -g pi-acp`, which puts `pi-acp` on the PATH, or install Node.js so that `npx` can run it." }) }
+/// In the README's order.
+fn known_agents(): Row[] = [
+  row("antigravity", "Antigravity", "agy", ["acp"]),
+  row("omp", "omp", "omp", ["acp"]),
+  row("opencode", "OpenCode", "opencode", ["acp"]),
+  row("auggie", "Auggie CLI", "auggie", ["--acp"]),
+  row("autohand", "Autohand Code", "autohand", ["--acp"]),
+  row("cline", "Cline", "cline", ["--acp"]),
+  row("codebuddy", "Codebuddy Code", "codebuddy", ["--acp"]),
+  codex_row(),
+  row("copilot", "GitHub Copilot", "copilot", ["--acp"]),
+  row("corust", "Corust Agent", "corust-agent-acp", []),
+  row("crow", "crow-cli", "crow-cli", ["acp"]),
+  row("cursor", "Cursor", "cursor-agent", ["acp"]),
+  row("devin", "Devin", "devin", ["acp"]),
+  row("dimcode", "DimCode", "dimcode", ["acp"]),
+  row("dirac", "Dirac", "dirac", ["--acp"]),
+  row("droid", "Factory Droid", "droid", ["exec", "--output-format", "acp-daemon"]),
+  row("gemini", "Gemini CLI", "gemini", ["--acp"]),
+  row("glm-acp", "GLM ACP Agent", "glm-acp-agent", []),
+  row("goose", "goose", "goose", ["acp"]),
+  row("grok", "Grok Build", "grok", ["agent", "stdio"]),
+  row("harn", "Harn", "harn", ["serve", "acp"]),
+  row("junie", "Junie", "junie", ["--acp=true"]),
+  row("kilo", "Kilo", "kilo", ["acp"]),
+  row("kimchi", "Kimchi", "kimchi", ["--mode", "acp"]),
+  row("kimi", "Kimi Code", "kimi", ["acp"]),
+  row("kiro", "Kiro CLI", "kiro-cli", ["acp"]),
+  row("minimax", "MiniMax Code", "code-acp", ["acp"]),
+  pi_row(),
+  row("qoder", "Qoder CLI", "qodercli", ["--acp"]),
+  row("qwen", "Qwen Code", "qwen", ["--acp", "--experimental-skills"]),
+  row("stakpak", "Stakpak", "stakpak", ["acp"]),
+  row("vibe", "Mistral Vibe", "vibe-acp", []),
+]
+
+/// The row of a built-in entry. An entry of the person has none.
+fn row_of(e: Entry): Row? = if e.builtin { known_agents().find(r => r.key == e.key) } else { None }
+fn account_family(e: Entry): String? = row_of(e).then(r => r.account_family)
+fn asks_in(e: Entry): String[] = row_of(e).map(r => r.asks_in).or([])
+fn moves_sessions(e: Entry): Bool = row_of(e).map(r => r.moves_sessions).or(false)
+/// The fallback of a built-in that runs through `npx`.
+fn fallback_of(e: Entry): Fallback? = row_of(e).then(r => r.fallback).filter(f => e.args.last() == Some(f.package))
+/// What to install, for a built-in that was found with `needs` alone: it has nothing to run, and must not be started.
+fn missing_adapter(e: Entry): String? = row_of(e).filter(r => r.command == e.command).then(r => r.fallback).map(f => f.missing)
+/// A person's own entry in place of a built-in that runs on an account family.
+fn replaces_family(e: Entry): Bool = !e.builtin && known_agents().any(r => r.key == e.key && r.account_family != None)
+/// The package without its version. The first `@` starts the scope.
+fn package_name(package: String): String = package.last_index_of("@") ?> { Some(i) => if i > 0 { package.slice(0, i) } else { package }, None => package }
+/// For an entry of the person the command alone, as its arguments may hold a secret.
+fn command_line(e: Entry): String = if e.builtin { [e.command].concat(e.args).join(" ") } else { e.command }
+
+/// A program of a row, as it was found.
+type Found = {
+  key: String,
+  /// What the entry runs. Only the row's bare name when nothing can run it.
+  path: String,
+  /// The file to watch: what runs, or the `needs` of the fallback.
+  canonical: String,
+  /// Its length and when it was changed.
+  stamp: String,
+  fallback: Bool,
+  needs: String?,
+}
+/// Where a name was found: its path, the file behind it, and its stamp.
+type Place = { path: String, canonical: String, stamp: String }
+
+/// All names to look for.
+fn names_to_find(raw: Json): String[] {
+  const rows = known_agents()
+  const own = rows.map(r => r.command).concat(rows.map(r => r.fallback.map(f => f.needs)).compact())
+  const declared = raw_commands(raw).filter(c => c.starts_with("/") || !c.contains("/"))
+  return own.concat(["npx"]).concat(declared)
+}
+fn found_rows(places: Map<String, Place>): Found[] = known_agents().map(r => found_row(r, places)).compact()
+fn found_row(r: Row, places: Map<String, Place>): Found? {
+  places.get(r.command) ?> { Some(p) => { return Some({ key: r.key, path: p.path, canonical: p.canonical, stamp: p.stamp, fallback: false, needs: None }) }, None => {} }
+  const f = r.fallback?
+  const needs = places.get(f.needs)?
+  return Some({ key: r.key, path: places.get("npx").map(p => p.path).or(r.command), canonical: needs.canonical, stamp: needs.stamp, fallback: true, needs: Some(needs.path) })
+}
+fn runs_nothing(f: Found): Bool = !f.path.starts_with("/")
+/// npm takes the prefix as the project, so it reads no `.npmrc` of the working folder, which others may write.
+fn npx_args(f: Fallback, npx: String): String[] = ["--prefix=${if folder_of(folder_of(npx)) == "" { "/" } else { folder_of(folder_of(npx)) }}", "-y", f.package]
+
+fn raw_entries(raw: Json): Json[] = fields(raw.get("agents").or(null)).values()
+fn raw_commands(raw: Json): String[] = raw_entries(raw).map(e => words(e, "command")).compact()
+
+/// The settings with the built-in agents. `old` are the ones of before, and `keep` the keys of those that stay though they
+/// were not found again, unless the settings leave them out now.
+fn with_builtins(s: Settings, raw: Json, places: Map<String, Place>, old: Settings, keep: String[]): Settings {
+  if !s.auto_detect { return s }
+  const keys = fields(raw.get("agents").or(null)).keys()
+  const commands = raw_commands(raw)
+  const declared = commands.map(c => places.get(c).map(p => p.canonical)).compact()
+  let agents = s.agents
+  let added: String[] = []
+  let skipped: String[] = []
+  for f in found_rows(places) {
+    const r = known_agents().find(r => r.key == f.key) ?> { Some(r) => r, None => continue }
+    // Through the fallback this is the file of `needs`, and not one that runs.
+    const canonical = if f.fallback { None } else { Some(f.canonical) }
+    const same_command = commands.any(c => !f.fallback && c == f.path || Some(c) == canonical || runs_by_name(c, r))
+    const same_file = canonical.map(c => declared.contains(c) || added.contains(c)).or(false)
+    if keys.contains(r.key) || same_command || same_file || runs_adapter(raw, r, declared) { skipped.push(r.key); continue }
+    // An adapter that is missing for a moment must not move a live entry to another form and back.
+    const kept = old.agents.get(r.key).map(e => e.builtin && (runs_nothing(f) || fallback_of(e) == None) && keep.contains(e.key)).or(false)
+    if f.fallback && kept { continue }
+    canonical ?> { Some(c) => added.push(c), None => {} }
+    const through = r.fallback.filter(_ => f.fallback && !runs_nothing(f))
+    const args = through.map(b => npx_args(b, f.path)).or(r.args)
+    let env: Map<String, String> = map()
+    through.filter(b => b.runs_needs) ?> { Some(b) => { f.needs ?> { Some(n) => env.set(b.env, n), None => {} } }, None => {} }
+    agents.set(r.key, { key: r.key, name: r.name, command: f.path, args, env, mode: None, cwd: None, disabled: false, builtin: true, protocol: r.protocol })
+  }
+  for e in old.agents.values() {
+    if !e.builtin || agents.has(e.key) || keys.contains(e.key) || skipped.contains(e.key) || !keep.contains(e.key) { continue }
+    const r = known_agents().find(r => r.key == e.key)
+    const through = fallback_of(e) != None
+    const same = commands.any(c => !through && (c == e.command || base_name(c) == base_name(e.command)) || r.map(r => runs_by_name(c, r)).or(false))
+    if same || r.map(r => runs_adapter(raw, r, declared)).or(false) { continue }
+    // The old one may hold the version of a time with `protocol_v2` off.
+    agents.set(e.key, { ..e, protocol: r.map(r => r.protocol).or(e.protocol) })
+  }
+  return { ..s, agents }
+}
+fn runs_by_name(command: String, r: Row): Bool = [r.command].concat(r.fallback.map(f => f.earlier).or([])).contains(base_name(command))
+/// Whether an entry, valid or not, runs the adapter of a row another way than by the name of its command.
+fn runs_adapter(raw: Json, r: Row, declared: String[]): Bool {
+  const f = r.fallback ?> { Some(f) => f, None => { return false } }
+  const names = [package_name(f.package)].concat(f.earlier)
+  const by_entry = raw_entries(raw).any(e => list_at(e, "args").any(a => a.string().map(t => names.any(n => names_package(t, n))).or(false)) || fields(e.get("env").or(null)).has(f.env))
+  return by_entry || declared.any(d => names.any(n => d.contains("/${n}/")))
+}
+
+fn place_of(path: String): Place = { path, canonical: path, stamp: "1 1" }
+test "what is installed becomes an agent" {
+  let p: Map<String, Place> = map()
+  p.set("opencode", place_of("/b/opencode"))
+  p.set("codex", place_of("/b/codex"))
+  p.set("pi", place_of("/b/pi"))
+  p.set("npx", place_of("/usr/bin/npx"))
+  const none = parse(no_fields())
+  const s = with_builtins(none, {}, p, none, [])
+  expect s.agents.keys() == ["codex", "opencode", "pi"]
+  const codex = s.agents.get("codex")?
+  expect codex.args == ["--prefix=/usr", "-y", CODEX_ACP] && codex.protocol == 2 && fallback_of(codex) != None && missing_adapter(codex) == None
+  expect s.agents.get("pi").then(a => a.env.get("PI_ACP_PI_COMMAND")) == Some("/b/pi")
+  // The same command under another key, and the adapter by its earlier name.
+  const raw: Json = { agents: { mine: { command: "opencode" }, other: { command: "npx", args: ["@zed-industries/codex-acp@1"] }, off: { disabled: true } } }
+  expect with_builtins(parse(raw), raw, p, s, ["opencode", "codex"]).agents.values().filter(a => a.builtin).map(a => a.key) == ["pi"]
+  // Gone for a moment, and with `codex` alone.
+  p.delete("opencode")
+  p.delete("npx")
+  const later = with_builtins(none, {}, p, s, ["opencode"])
+  expect later.agents.keys() == ["codex", "opencode", "pi"] && later.agents.get("codex").then(a => missing_adapter(a)) != None
+}
+test "names" { expect package_name(CODEX_ACP) == "@agentclientprotocol/codex-acp" && package_name("@a/b") == "@a/b" && known_agents().len() == 32 }

@@ -81,7 +81,7 @@ fn run_message(queue: String, j: Job): Unit throws FileError {
   const s = Serving.get(queue) ?> { Some(s) => s, None => { give_back(queue, j); return } }
   deliver_through(s.id, j.payload) ?> {
     Ok(_) => done(queue, j.id)
-    Err(e) => failed(queue, with_tries(j, [failure(since, error_text(e.code, e.message))]), int(s.rules.max_retries.or(3)), int(s.rules.backoff_delay_ms.or(1000)))
+    Err(NotDelivered { given, why }) => failed(queue, with_tries(j, [failure(since, error_text(given, why))]), int(s.rules.max_retries.or(3)), int(s.rules.backoff_delay_ms.or(1000)))
   }
 }
 
@@ -161,7 +161,7 @@ fn group_of(data: Json, field: String): String throws GroupError = data.get(fiel
 fn run_once(queue: String, j: Job, e: Envelope, r: QueueRules): String? {
   let restarts = 0
   while true {
-    const fault = call(e.function_id, e.data) with { timeout: int(r.timeout_ms.or(DELIVERY_TIMEOUT)), namespace: namespace_of(e) } ?> { Ok(_) => { return None }, Err(f) => f }
+    const fault = call(e.function_id, e.data) with { timeout: int(r.timeout_ms.or(DELIVERY_TIMEOUT)), namespace: namespace_of(e), trace: trace_of(e.traceparent), baggage: carried(e.baggage) } ?> { Ok(_) => { return None }, Err(f) => f }
     if fault.code != "engine_lost" || r.redeliver_on_engine_restart != Some(true) { return Some(error_text(fault.code, fault.message)) }
     if restarts >= MOST_RESTARTS { return Some("${e.function_id} crossed more than ${MOST_RESTARTS} engine restarts in one queue attempt") }
     restarts += 1
@@ -233,4 +233,31 @@ fn stop_dispatch() {
       Flying.get(q, id) ?> { Some(j) => { give_back(q, j) ?> { Ok(_) => {}, Err(e) => log.error("failed to requeue unacknowledged function queue delivery", { queue: q, error: e.message }) } }, None => {} }
     }
   }
+}
+
+/// The entries of a `baggage` header (W3C): `a=b,c=d;with=properties`.
+fn baggage_in(text: String): Map<String, String> {
+  let out: Map<String, String> = map()
+  for entry in text.split(",") {
+    const pair = entry.before(";").split_once("=") ?> { Some(p) => p, None => { continue } }
+    const value = pair.after.trim()
+    if pair.before.trim() != "" { out.set(pair.before.trim(), value.replace_match("(?:%[0-9A-Fa-f]{2})+", m => m.text.replace("%", "").from_hex().then(b => b.text()).or(m.text))) }
+  }
+  return out
+}
+/// Nothing where it is no traceparent: a job that somebody stored otherwise must still run.
+fn trace_of(stored: Json): String = stored.string().filter(t => t.matches("^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")).or("")
+/// What the sender had, without the two entries that say how his own span is shown.
+fn carried(baggage: Json): Map<String, String> {
+  let all = baggage_in(baggage.string().or(""))
+  all.delete("iii.tag.kind")
+  all.delete("iii.tag.display_name")
+  return all
+}
+test "what goes along with a call from a queue" {
+  const all = carried("iii.tag.kind=harness.turn, iii.tag.display_name=Turn,iii.tag.message=a%20b%C3%A9;x=1,iii.session.id=s1,broken")
+  expect all.len() == 2 && all.get("iii.tag.message") == Some("a bé") && all.get("iii.session.id") == Some("s1")
+  expect carried(null).is_empty()
+  const sent = "00-${"a".repeat(32)}-${"b".repeat(16)}-01"
+  expect trace_of(sent) == sent && trace_of("x") == "" && trace_of(null) == ""
 }

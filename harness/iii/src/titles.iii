@@ -1,0 +1,120 @@
+// After the first turn of a conversation that nobody named, its model is asked once for a title and a description. And once, when the
+// sub-agents of a turn are all done, the description is written again, for the first one is old by then.
+// Between the last look and the write a person may rename it: `session::patch-meta` takes no condition.
+
+const TITLE_BY = "harness"
+const HARNESS_DESCRIPTION_AT = "harness_description_at_ms"
+const TITLE_PROMPT = "Write a conversation title and description for a conversation between a person and an AI agent. Read the person's first message and the agent's reply, then answer with one JSON object and nothing else: {\"title\": \"...\", \"description\": \"...\"}. The title names the task in at most 60 characters, in sentence case, without quotes or a trailing period, and is not a copy of the first message. The description says in one line of at most 200 characters what the conversation is about. Write both in the language of the person's first message."
+type NamedChat = { title: String, description: String? }
+type Exchange = { first_message: String, reply: String }
+enum Titled { Written, Skipped }
+
+fn is_root_turn(r: TurnRecord): Bool = r.depth == 0 && r.parent == None && r.display_parent_session_id == None
+/// Aside, for the end of a turn. `terminal`: nothing follows it.
+fn title_after_turn(r: TurnRecord, terminal: Bool) { if is_root_turn(r) && r.options.output == FreeText { title_or_refresh(r, terminal) with { wait: false } } }
+fn title_or_refresh(r: TurnRecord, terminal: Bool) {
+  title_conversation(r) ?> {
+    Ok(Written) => {}
+    Ok(Skipped) => { if terminal { refresh_description(r) ?> { Ok(_) => {}, Err(e) => log.warn("could not refresh the conversation's description", { session_id: r.session_id, error: e.message }) } } }
+    Err(e) => log.warn("could not title the conversation", { session_id: r.session_id, error: e.message })
+  }
+}
+fn flag_in(s: SessionSummary, key: String): Bool = metadata_of(s).get(key) == Some(true)
+/// Only a person's own conversation, which neither they nor their agent named. What a client put there for the time being counts as no name.
+fn wants_title(s: SessionSummary): Bool {
+  const m = metadata_of(s)
+  if s.meta_text(SIDE_CHAT_OF) != None || s.meta_text("parent_session_id") != None || m.has("external_source") || s.kind == Some("automation") || flag_in(s, "title_manual") { return false }
+  return m.get("title_by") ?> { Some(by) => by == TITLE_BY_CLIENT, None => s.title.or("").trim() == "" }
+}
+fn cut_exchange(t: String): String = t.trim().chars().take(4000).join("")
+
+fn first_words(entries: LoadedEntry[]): String = entries.find(e => e.message.map(m => m.role == User).or(false) && e.origin.then(o => o.get("peer_message")) == None).then(e => e.message).map(m => cut_exchange(words_of(m.content))).or("")
+fn replies_in(entries: LoadedEntry[]): LoadedEntry[] = entries.filter(e => e.message.map(m => m.role == Assistant).or(false))
+fn last_text(entries: LoadedEntry[]): String = cut_exchange(entries.map(e => e.message.map(m => joined(m.content)).or("")).filter(t => t.trim() != "").last().or(""))
+/// None when an earlier turn answered already.
+fn first_exchange(entries: LoadedEntry[], turn_id: String): Exchange? {
+  const all = replies_in(entries)
+  const first = first_words(entries)
+  return if first == "" || all.any(e => !e.entry_id.starts_with("e_${turn_id}_")) { None } else { Some({ first_message: first, reply: last_text(all) }) }
+}
+fn latest_exchange(entries: LoadedEntry[], turn_id: String): Exchange? {
+  const x = Exchange { first_message: first_words(entries), reply: last_text(replies_in(entries).filter(e => e.entry_id.starts_with("e_${turn_id}_"))) }
+  return if x.first_message == "" || x.reply == "" { None } else { Some(x) }
+}
+
+fn title_conversation(r: TurnRecord): Titled throws HarnessError execution { in_order } {
+  const s = session_summary(r.session_id)
+  if !s.map(x => wants_title(x)).or(false) { return Skipped }
+  const x = first_exchange(session_messages(r.session_id, false), r.turn_id) ?> { Some(x) => x, None => { return Skipped } }
+  const named_ = ask_for_title(r, x)
+  // They may have named it while the model answered.
+  const again = session_summary(r.session_id).filter(y => wants_title(y)) ?> { Some(y) => y, None => { return Skipped } }
+  patch_meta(r.session_id, title_patch(named_, again, agents_write_descriptions(), now()))
+  return Written
+}
+fn title_patch(n: NamedChat, s: SessionSummary, agent_writes: Bool, at: Int): MetaPatch {
+  const base = { ..no_change(), title: Some(n.title), set: one_field("title_by", TITLE_BY) }
+  const text = n.description.filter(_ => agent_writes && !flag_in(s, "description_manual") && s.description.or("").trim() == "") ?> { Some(t) => t, None => return base }
+  let set_ = base.set
+  set_.set("description_by", "agent")
+  set_.set("description_at_ms", at)
+  set_.set(HARNESS_DESCRIPTION_AT, at)
+  return { ..base, description: Some(text), set: set_ }
+}
+/// Still the one that the harness wrote.
+fn has_harness_description(s: SessionSummary): Bool {
+  const m = metadata_of(s)
+  const at = m.get("description_at_ms")
+  return s.description.or("").trim() != "" && m.get("title_by") == Some(TITLE_BY) && m.get("description_by") == Some("agent") && !flag_in(s, "description_manual") && at != None && at == m.get(HARNESS_DESCRIPTION_AT)
+}
+fn refresh_description(r: TurnRecord): Titled throws HarnessError execution { in_order } {
+  if !session_summary(r.session_id).map(s => has_harness_description(s)).or(false) || !agents_write_descriptions() { return Skipped }
+  const children = session_children(r.session_id)
+  if children.is_empty() || children.any(c => c.status == Some("working")) { return Skipped }
+  const x = latest_exchange(session_messages(r.session_id, false), r.turn_id) ?> { Some(x) => x, None => { return Skipped } }
+  const text = ask_for_title(r, x).description ?> { Some(d) => d, None => throw Dependency { why: "the answer held no description" } }
+  const s = session_summary(r.session_id).filter(y => has_harness_description(y)) ?> { Some(s) => s, None => { return Skipped } }
+  if Some(text) == s.description { return Skipped }
+  const m = metadata_of(s)
+  const was: Json = { text: s.description.or(""), by: "agent", at_ms: m.get("description_at_ms").or(null) }
+  let set_ = one_field("description_by", "agent")
+  set_.set("description_at_ms", now())
+  set_.set("description_history", [was].concat(m.get("description_history").then(h => h.read<Json[]>()).or([])).take(HISTORY_KEPT))
+  patch_meta(r.session_id, { ..no_change(), description: Some(text), set: set_ })
+  return Written
+}
+
+/// Twice at most.
+fn ask_for_title(r: TurnRecord, x: Exchange): NamedChat throws HarnessError = ask_title_once(r, x) ?> {
+  Ok(n) => n
+  Err(e) => {
+    log.warn("no title in the answer; asking again", { session_id: r.session_id, attempt: 1, error: e.message })
+    ask_title_once(r, x)
+  }
+}
+fn ask_title_once(r: TurnRecord, x: Exchange): NamedChat throws HarnessError {
+  const text = "First message:\n<<<\n${x.first_message}\n>>>\n\nFinal reply:\n<<<\n${x.reply}\n>>>"
+  const asked_: Json = { model: r.options.model, session_id: r.session_id, system_prompt: TITLE_PROMPT, messages: [{ role: "user", content: [{ type: "text", text }], timestamp: now() }], max_output_tokens: 300 }
+  // On the account of the conversation, and with none of its other options.
+  const account = account_option(r.options.provider_options).map(a => given({ "claude-code": { account: a } }))
+  const answer = call("router::complete", asked_.also("provider", r.options.provider).also("provider_options", account)) with { timeout: 120000 } ?> { Ok(v) => v, Err(e) => throw Dependency { why: "router::complete: ${e.message}" } }
+  const found = answer.get("message").then(m => message_in(m)) ?> { Some(m) => m, None => throw Dependency { why: "router::complete answered no message" } }
+  const m = if found.usage == None { { ..found, usage: answer.get("usage").then(u => u.read<Usage>()) } } else { found }
+  const failed = m.stop_reason == Some(StopReason::Error)
+  if m.usage != None { record_generation(r, m, !failed) }
+  if failed { throw Dependency { why: m.error_message.or("router::complete failed") } }
+  const reply = joined(m.content)
+  // Never the text itself: it can repeat what the person pasted, a key or a token.
+  return title_in(reply) ?> { Some(n) => n, None => throw Dependency { why: "the answer held no title (${reply.char_count()} characters)" } }
+}
+fn title_in(text: String): NamedChat? {
+  const v = json_in(text.slice(text.index_of("{")?, text.last_index_of("}")? + 1))?
+  const bare = one_line(v.text_at("title")?).replace_match("^[\"\u{201c}\u{201d}]+|[\"\u{201c}\u{201d}]+$", _ => "").replace_match(r"\.+$", _ => "")
+  const title = short_words(bare, MOST_TITLE)
+  return if title == "" { None } else { Some({ title, description: v.text_at("description").map(d => short_words(d, 200)).filter(d => d != "") }) }
+}
+
+test "a title is read out of an answer" {
+  expect title_in("Sure: {\"title\": \"\u{201c}Fix the login.\u{201d}\", \"description\": \" a\\n b \"} ok") == Some({ title: "Fix the login", description: Some("a b") })
+  expect title_in("no title") == None && title_in("{\"title\": \" \"}") == None
+}

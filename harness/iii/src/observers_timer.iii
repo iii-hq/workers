@@ -9,7 +9,7 @@ const COALESCE_MS = 50
 /// How many observers wait for a moment.
 resource TimerObservers = memory<Int>() aside
 
-enum TimerRefused { ConfigError "CONFIG_ERROR" { at: Int } says "timer `at` (${at}) is more than 7 days out — pass epoch MILLISECONDS" }
+enum TimerRefused { BadTimer "CONFIG_ERROR" { at: Int } says "timer `at` (${at}) is more than 7 days out — pass epoch MILLISECONDS" }
 
 /// One-shot deadline: called once at `at` (epoch ms) with { scheduled_at, actual_at }. Observe it with args { at }; an observer receives the call for its own `at` only. An `at` more than 7 days out is refused (CONFIG_ERROR); an `at` already past is called once as soon as its observers are active. The natural second leg of any observer or fan-in gate: 'notify me when X happens, or tell me at T that it did not'. For recurrence observe cron::on-tick.
 export event on_timer as "on-timer"(
@@ -22,7 +22,7 @@ export event on_timer as "on-timer"(
   at: Int,
 ) if scheduled_at == at
 joins (id, asked) => {
-  if asked.at - now() > MAX_TIMER_MS { throw ConfigError { at: asked.at } }
+  if asked.at - now() > MAX_TIMER_MS { throw BadTimer { at: asked.at } }
   const key = "timer ${asked.at}"
   TimerObservers.set(key, TimerObservers.get(key).or(0) + 1)
   if Timers.get(key) == None { tell_time(asked.at, set_timer(key)) with { wait: false } }

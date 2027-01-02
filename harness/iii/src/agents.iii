@@ -1,0 +1,136 @@
+// A profile of the directory that a session runs as. It is read once, and then frozen with the turn: a later edit reaches only new sessions.
+
+/// What `directory::agents::get` answers, as far as it is used here. An older directory leaves some of it out.
+type AgentGot = {
+  name: String, system_prompt: String, skills: String[]?, functions: String[]?, functions_policy: AgentPolicy?, unknown_skills: String[]?,
+  model: String?, reasoning_effort: String?, icon: String?, color: String?, skills_index: Bool?, inheritance_error: String?, ..
+}
+type AgentPolicy = { allow: String[]?, deny: String[]?, .. }
+
+/// `prompt`: the whole identity of a session that runs as it, nothing built-in below. `skills`, `functions`: what is in the prompt already,
+/// and no limit to anything. `contract_digests`: null for one that was not found. `contracts_unread`: those that could not be asked for.
+type ResolvedAgent = {
+  identity: AgentIdentity, prompt: String, name: String, icon: String?, color: String?, skills: String[], skills_index: Bool, functions: String[],
+  model: String?, route: ModelRoute?, reasoning_effort: String?, contract_digests: Map<String, Json>, contracts_unread: String[],
+}
+/// The profile, and what its session may call: `functions` as they were asked for, within the profile's own policy.
+type AgentChoice = { agent: ResolvedAgent, functions: FunctionPolicy? }
+type FetchedAgent = { agent: ResolvedAgent, unknown_skills: String[] }
+
+fn resolve_agent(id: String, functions: FunctionPolicy?): AgentChoice throws HarnessError execution { in_order } {
+  const f = fetch_agent(id)
+  const held = within_agent(f.agent.identity, functions)
+  const policy = compiled(held)
+  return { agent: with_agent_skills(with_agent_functions(f.agent, policy), f.unknown_skills), functions: held }
+}
+/// A second profile for a session that runs as one. It is held to the session's `policy`, and not to its own; what the session knows already is left out.
+fn resolve_extension(id: String, policy: CompiledPolicy, known: Map<String, Json>?, skills_index: Bool): ResolvedAgent throws HarnessError execution { in_order } {
+  const f = fetch_agent(id)
+  const own = { ..f.agent, skills_index, functions: f.agent.functions.filter(x => !known.map(k => k.has(x)).or(false)) }
+  return with_agent_skills(with_agent_functions(own, policy), f.unknown_skills)
+}
+
+fn fetch_agent(id: String): FetchedAgent throws HarnessError {
+  const got = call("directory::agents::get", { id }) with { timeout: int(config.dispatch_timeout_ms) } ?> { Ok(v) => v, Err(e) => throw agent_failure(e.message) }
+  const a = got.read<AgentGot>() ?> { Some(a) => a, None => throw HarnessError::Dependency { why: "directory::agents::get: malformed response: ${got.misread<AgentGot>().or("")}" } }
+  // Without the prompt that it builds on it would be another agent.
+  a.inheritance_error.map(m => m.trim()).filter(m => m != "") ?> { Some(m) => throw InvalidRequest { why: "agent profile resolution failed: ${m}" }, None => {} }
+  return { agent: agent_of(id, a), unknown_skills: a.unknown_skills.or([]) }
+}
+/// The errors D41x of the directory are about the profile that was named.
+fn agent_failure(message: String): HarnessError = if message.contains("D41") { InvalidRequest { why: "agent profile resolution failed: ${message}" } } else {
+  HarnessError::Dependency { why: "directory::agents::get: ${message}" }
+}
+fn agent_of(id: String, a: AgentGot): ResolvedAgent {
+  const name = filled(Some(a.name.trim())).or(id)
+  const icon = a.icon.filter(i => SUBAGENT_ICONS.contains(i))
+  const color = a.color.filter(c => SUBAGENT_COLORS.contains(c))
+  const functions_policy = a.functions_policy.map(p => FunctionPolicy { allow: Some(p.allow.or(["*"])), deny: Some(p.deny.or([])) })
+  return {
+    identity: { id, name: Some(name), icon, color, functions_policy }, prompt: a.system_prompt, name, icon, color, skills: trimmed_ids(a.skills), skills_index: a.skills_index.or(true),
+    functions: trimmed_ids(a.functions), model: a.model, route: a.model.map(m => route_named(m.trim())), reasoning_effort: a.reasoning_effort, contract_digests: map(), contracts_unread: [],
+  }
+}
+fn trimmed_ids(ids: String[]?): String[] = ids.or([]).map(i => i.trim()).filter(i => i != "")
+/// `provider::model`, or a model alone.
+fn route_named(model: String): ModelRoute {
+  const at = model.index_of("::").filter(at => at > 0 && at + 2 < model.len()) ?> { Some(at) => at, None => { return { model } } }
+  return { model: model.slice(at + 2, model.len()), provider: Some(model.slice(0, at)) }
+}
+fn within_agent(identity: AgentIdentity, functions: FunctionPolicy?): FunctionPolicy? throws HarnessError {
+  const ceiling = identity.functions_policy ?> { Some(c) => c, None => { return functions } }
+  if !compiles(ceiling) {
+    const allow: Json = ceiling.allowed()
+    const deny: Json = ceiling.denied()
+    throw InvalidRequest { why: "agent profile `${identity.id}` has a `functions_policy` with a glob the harness cannot compile (allow ${allow.text()}, deny ${deny.text()}); fix the profile's frontmatter" }
+  }
+  return clamped(functions, ceiling)
+}
+
+fn with_agent_functions(a: ResolvedAgent, policy: CompiledPolicy): ResolvedAgent {
+  if a.functions.is_empty() { return a }
+  const l = lookup_contracts(a.functions, policy)
+  const unknown = l.missing.filter(id => offers(policy, id))
+  if !unknown.is_empty() { log.warn("agent profile names preloaded functions the engine does not know", { agent: a.identity.id, unavailable: unknown }) }
+  return { ..a, prompt: append_block(a.prompt, render_preloaded_functions(l.contracts, l.missing, l.unread, "this agent profile")), contract_digests: l.digests, contracts_unread: l.unread }
+}
+fn with_agent_skills(a: ResolvedAgent, unknown: String[]): ResolvedAgent execution { in_order } {
+  if a.skills.is_empty() { return a }
+  let loaded: PreloadedSkill[] = []
+  let gone: String[] = []
+  for id in a.skills { (if unknown.contains(id) { None } else { preloaded_skill(a.identity.id, id) }) ?> { Some(s) => { loaded.push(s) }, None => { gone.push(id) } } }
+  if !gone.is_empty() { log.warn("agent profile names preloaded skills the directory does not serve", { agent: a.identity.id, unavailable: gone }) }
+  return { ..a, prompt: append_block(a.prompt, render_preloaded_skills(loaded, gone, a.skills_index)) }
+}
+fn preloaded_skill(agent: String, id: String): PreloadedSkill? {
+  const got: Json = call("directory::skills::get", { id }) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.warn("preloaded skill could not be fetched; it renders as unavailable", { agent, skill_id: id, error: e.message })
+      return None
+    }
+  }
+  return skill_served(id, got)
+}
+/// For an id that it does not have the directory answers with the overview of a worker, under another id. That is not the skill.
+fn skill_served(id: String, got: Json): PreloadedSkill? {
+  const served = got.text_at("id")?
+  const plain_id = id.replace_match(r"^(iii://)+", _ => "").replace_match(r"(\.md)+$", _ => "")
+  if served != id && served != plain_id && "${served}/index" != plain_id {
+    log.warn("directory::skills::get answered with a different skill; treating the declared id as unavailable", { skill_id: id, served })
+    return None
+  }
+  const body = got.text_at("body")?.trim()
+  return if body == "" { None } else { Some({ id, body }) }
+}
+
+// ── what a turn and a session take of it
+
+/// The profile's effort, as the harness's own level when it is one, and always as the provider's option. Who names an effort himself does not ask this.
+fn agent_reasoning(a: ResolvedAgent, provider: String?, sent: Reasoned): Reasoned {
+  const effort = a.reasoning_effort.map(e => e.trim()).filter(e => e != "" && e != "default") ?> { Some(e) => e, None => { return sent } }
+  const level = given(effort.lower()).read<ThinkingLevel>()
+  const p = provider ?> { Some(p) => p, None => { return { ..sent, thinking_level: level } } }
+  let options = sent.provider_options.or(map())
+  const own = options.get(p).filter(o => is_object(o)).or({})
+  options.set(p, own.and("reasoning_effort", effort))
+  return { thinking_level: level, provider_options: Some(options) }
+}
+/// What the session keeps of it, for the console and others.
+fn agent_snapshot(a: ResolvedAgent): Json {
+  const identity: Json = { ..a.identity, functions_policy: a.identity.functions_policy.map(p => plain(p)) }
+  const routed_ = also(also(identity, "model", a.model), "reasoning_effort", a.reasoning_effort)
+  return also(also(routed_, "skills", some_of(a.skills)), "functions", some_of(a.functions))
+}
+
+test "a profile is made ready" {
+  const a = agent_of("p", { name: " ", system_prompt: "x", icon: Some("code"), color: Some("pink"), functions: Some([" a::b ", ""]), functions_policy: Some({ deny: Some(["x::*"]) }), model: Some("openai::gpt") })
+  expect a.name == "p" && a.icon == Some("code") && a.color == None && a.functions == ["a::b"] && a.skills_index
+  expect a.identity.functions_policy.then(p => p.allow) == Some(["*"])
+  expect a.route == Some({ model: "gpt", provider: Some("openai") })
+  expect route_named("plain") == { model: "plain" }
+}
+test "another skill than the one that was named is none" {
+  expect skill_served("iii://a/index.md", { id: "a", body: " text " }) == Some({ id: "iii://a/index.md", body: "text" })
+  expect skill_served("a/b", { id: "a", body: "overview" }) == None
+}

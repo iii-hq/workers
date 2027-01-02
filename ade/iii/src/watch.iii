@@ -1,0 +1,56 @@
+// Tells when the daemon of the project writes its state, or when somebody changes the compose file. The language has no way to
+// wait for a change of a file, so this looks at both while somebody observes.
+
+/// Where the daemon keeps `state.json` of this project.
+resource StateFolder = folder(env "III_COMPOSE_STATE_DIR", "data/ade/nowhere") read
+const LOOK_EVERY = 500
+resource Watchers = memory<Bool>() aside
+resource Looking = memory<Bool>() aside
+
+export enum ComposeChange { State "state", File_ "file" }
+/// Called when the compose daemon writes state.json (kind: state) or the compose file changes (kind: file). Takes no args; filter on input.kind, input.file or input.namespace. The first observer starts the watch, the last one closes it.
+export event compose_changed as "compose::on-changed"(
+  kind: ComposeChange,
+  file: String,
+  namespace: String,
+  state_dir: String,
+  path: String,
+  captured_at: Int,
+) for ()
+joins (id, _asked) => {
+  const here = watched_place()
+  Watchers.set(id, true)
+  here ?> {
+    Some(h) => { if Looking.get("") == None { Looking.set("", true); look_out(h) with { wait: false } } }
+    None => log.warn("the compose project can not be watched; watching starts with the next observer")
+  }
+}
+leaves (id, _asked) => { Watchers.delete(id) }
+
+type WatchedPlace = { file: String, namespace: String, state_dir: String }
+/// None when the daemon names no project, or one whose files this worker may not see.
+fn watched_place(): WatchedPlace? {
+  const v = compose_status(None)
+  const h = WatchedPlace { file: text_field(v, "file")?, namespace: text_field(v, "namespace")?, state_dir: text_field(v, "state_dir")? }
+  const near = ProjectFolder.at(file_name(h.file)).real() ?> { Ok(f) => f.path == h.file || h.file == "${env("III_COMPOSE_DIR").or("")}/${file_name(h.file)}", Err(_) => false }
+  if !near || env("III_COMPOSE_STATE_DIR") != Some(h.state_dir) { log.warn("the files of the compose project are not where III_COMPOSE_DIR and III_COMPOSE_STATE_DIR say", { file: h.file, state_dir: h.state_dir }); return None }
+  return Some(h)
+}
+fn file_name(path: String): String = path.split("/").last().or("")
+/// What a file is at this moment: another one in its place has another time or size.
+fn stamp(f: File): String = f.info() ?> { Ok(Some(i)) => "${i.changed} ${i.size}", _ => "" }
+fn look_out(h: WatchedPlace) {
+  const compose = file_name(h.file)
+  let state = stamp(StateFolder.at("state.json"))
+  let file = stamp(ProjectFolder.at(compose))
+  while Watchers.len() > 0 {
+    sleep(LOOK_EVERY)
+    const state_now = stamp(StateFolder.at("state.json"))
+    const file_now = stamp(ProjectFolder.at(compose))
+    if state_now != state { compose_changed(State, h.file, h.namespace, h.state_dir, "state.json", now()) }
+    if file_now != file { compose_changed(File_, h.file, h.namespace, h.state_dir, compose, now()) }
+    state = state_now
+    file = file_now
+  }
+  Looking.delete("")
+}

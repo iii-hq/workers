@@ -1,0 +1,46 @@
+// The models of llm-router, and one answer of one of them.
+
+type Model = { id: String, provider: String?, supports_structured_output: Bool?, supports_tools: Bool?, .. }
+type Chosen = { model: String, provider: String? }
+resource Resolved = memory<Chosen>()
+
+/// None when there is no router, or it has no model.
+fn models(): Model[] {
+  const v: Json = call("router::models::list", {}) ?> { Ok(v) => v, Err(e) => { log.debug("no list of models", { error: e.message }); return [] } }
+  return v.get("models").or(v).items().flat_map(m => m.read<Model>() ?> { Some(m) => if m.id == "" { [] } else { [m] }, None => [] })
+}
+/// The model that was asked for, or else the most able one that there is.
+fn choose(all: Model[], wanted: String): Model? {
+  const same = all.find(m => m.id == wanted && wanted != "")
+  if same != None { return same }
+  const able = all.find(m => m.supports_structured_output.or(false) && m.supports_tools.or(false))
+  if able != None { return able }
+  const tools = all.find(m => m.supports_tools.or(false))
+  return if tools != None { tools } else { all.first() }
+}
+/// Only what was found is remembered: a router can come back.
+fn resolve(wanted: String): Chosen? {
+  const known = Resolved.get(wanted)
+  if known != None { return known }
+  const m = choose(models(), wanted)?
+  const c = Chosen { model: m.id, provider: m.provider }
+  Resolved.set(wanted, c)
+  return Some(c)
+}
+
+fn complete(model: String, system: String, ask: String, most: Int, thinking: String): String throws WikiError {
+  const v: Json = call("router::complete", { model, system_prompt: system, messages: [{ role: "user", content: ask }], max_output_tokens: most, thinking_level: thinking }) with { timeout: 120000 } ?> {
+    Ok(v) => v
+    Err(e) => throw failed(e.message)
+  }
+  return text_in(v.get("message").then(m => m.get("content")).or(null))
+}
+fn text_in(content: Json): String = content ?> {
+  List(blocks) => blocks.filter(b => b.get("type") == Some("text")).map(b => b.get("text").then(t => t.string()).or("")).join("")
+  other => other.string().or("")
+}
+
+test "which model is taken" {
+  const all = [Model { id: "a" }, Model { id: "b", supports_tools: true }, Model { id: "c", supports_tools: true, supports_structured_output: true }]
+  expect [choose(all, "a"), choose(all, "x"), choose(all.take(2), "x"), choose([], "x")].map(m => m.map(m => m.id)) == [Some("a"), Some("c"), Some("b"), None]
+}

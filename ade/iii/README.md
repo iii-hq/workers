@@ -5,19 +5,8 @@ The original is in `../src`. `sh build.sh` builds it.
 
 ## Not there yet
 
-These functions of the original are missing. A call of one answers that there is no such function.
-
-- `ade::compose::project`, `versions`, `search`, `inspect`, `container`, `edit`, `on-changed`
-- `ade::context::list`, `save`, `remove`, `inject-guidance`, and what observes the harness for them
-- `ade::conversations::discover`, `preview`, `import`, `attach`
-- `ade::mentions::trace::search`, `ade::mentions::trace::get`
-- `ade::onboarding::get`, `set`, `scan`, `prompts`
-- `ade::working-directory::propose`, `stamp-session`, `inject-guidance`, and what observes the harness for them
-- `ade::subscribe`
-
-Also missing: `--config` (the worker refuses to start with it), `--manifest`, `injectable_ui: false`.
-
-It has not run against an engine or a browser yet. What is checked is the types and the tests in `src`.
+- `--config` (the worker refuses to start with it), `--manifest`, and `injectable_ui: false`.
+- It has not run against an engine or a browser yet. What is checked is the types and the tests in `src`.
 
 ## What differs
 
@@ -36,3 +25,13 @@ It has not run against an engine or a browser yet. What is checked is the types 
   stays, where the original ends it with `UI_ASSET_TOO_LARGE`, `UI_ASSET_FETCH_FAILED` or `UI_ASSET_SUPERSEDED`.
 - **A call for one new observer** has no `for_observer` in its metadata.
 - **iii Cloud** lists this machine as `iii ADE`, without its name.
+- **Programs** (git, the coding agents, the Keychain) and files outside its own folders, the compose file among them, go
+  through `shell::program::run` of `ide`. Without `ide` the `ade::compose::*` functions fail, and the scan of the wizard finds no
+  program. On Windows none of it works: it needs `cat`, `test`, `find` and `realpath`.
+- **A change of the compose project** is seen up to half a second later, by looking, and only where `III_COMPOSE_DIR` and
+  `III_COMPOSE_STATE_DIR` say that it is. Otherwise a warning in the log says so.
+- **YAML** with anchors or tags is refused. `config_override` comes back with its keys in alphabetical order and without its
+  comments, and the names of containers and variables in the order of the file.
+- **An older harness** that does not know the `input` of `on-pre-generate` refuses the two observers that add guidance. The
+  original then asks again without it.
+- **The folder of a chat** is looked up by `shell::workspace::validate`. Without `ide` a chat has no project to track for.

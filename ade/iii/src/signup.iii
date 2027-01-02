@@ -1,0 +1,53 @@
+// The list for news of iii: a person writes an address in the console, and this worker hands it to iii's own list, which
+// writes to it first and asks. The address is never stored here, and never in the log.
+
+const SIGNUP = "https://iii.dev/api/subscribe"
+/// The list knows the console by this name, and refuses one that it does not know.
+const SIGNUP_SOURCE = "ade"
+const SIGNUP_WITHIN = 10000
+const MOST_SIGNUP_ANSWER = 1048576
+
+/// One address, an `@`, and a dot after it. It stops a slip or a pasted text; the list does the rest.
+fn is_email(email: String): Bool = email.len() <= 254 && email.matches(r"^[^\s@]+@[^\s@.]+\.[^\s@]+$")
+/// `https` anywhere, and `http` only to this machine, which the address does not leave then.
+fn may_have_address(u: Web): Bool = u.scheme == "https" || u.scheme == "http" && ["127.0.0.1", "localhost", "[::1]", "::1"].contains(u.host)
+export enum SignupOutcome {
+  /// A confirmation email went out, or the address was already on the list.
+  Subscribed "subscribed"
+  /// The list refused the address itself. Worth showing; the person can fix it.
+  InvalidEmail "invalid_email"
+  /// The list could not take it now: not open to this source yet, rate limited, down, or unreachable. Nothing for the person to fix, so the prompt closes quietly and asks again on a later run.
+  RetryLater "retry_later"
+}
+fn signup_outcome(status: Int, error: String?): SignupOutcome = if status >= 200 && status < 300 { Subscribed } else if status == 400 && error == Some("invalid_email") { InvalidEmail } else { RetryLater }
+fn post_signup(email: String): SignupOutcome {
+  const url = web_of(env("III_CONSOLE_SIGNUP_URL").or(SIGNUP)).filter(u => may_have_address(u)) ?> { Some(u) => u, None => { log.warn("III_CONSOLE_SIGNUP_URL must be an https URL, or http to this machine"); return RetryLater } }
+  const body: Json = { email, source: SIGNUP_SOURCE }
+  const r = fetch({ method: "POST", url, headers: [head("content-type", "application/json")], body: body.text() }, SIGNUP_WITHIN, MOST_SIGNUP_ANSWER) ?> { Ok(r) => r, Err(e) => { log.warn("the signup API could not be reached; asking again on a later run", { error: e.message }); return RetryLater } }
+  const error = json_in(text_in(r.body)).then(v => text_field(v, "error"))
+  log.info("signup API answered", { status: r.status, error })
+  return signup_outcome(r.status, error)
+}
+/// Add an email address to the iii product-update list.
+export fn subscribe(
+  email: String,
+  /// Where in the console the address was captured, reported with the telemetry announcement. Defaults to `console`.
+  source: String?,
+): { subscribed: Bool, outcome: SignupOutcome } metadata { internal: true } {
+  const to = email.trim()
+  const outcome = if is_email(to) { post_signup(to) } else { InvalidEmail }
+  if outcome == Subscribed { tell_telemetry(to, source.or("console")) with { wait: false } }
+  return { subscribed: outcome == Subscribed, outcome }
+}
+/// The engine's telemetry writes it to the person of this machine. Without it, or without a queue, the address is on the list
+/// all the same.
+fn tell_telemetry(email: String, source: String) {
+  call("iii::durable::publish", { topic: "email:signup", data: { email, source } }) with { timeout: 10000 } ?> { Ok(_) => {}, Err(e) => log.debug("identify publish failed", { error: e.code }) }
+}
+
+test "only where nobody listens in between" {
+  expect ["https://iii.dev/x", "http://localhost:8080/x", "http://127.0.0.1/x"].all(u => may_have_address(web_of(u)?))
+  for bad in ["http://iii.dev/x", "http://127.0.0.1.evil.test/"] { expect !may_have_address(web_of(bad)?) }
+  expect is_email("a@b.co") && !is_email("a@b") && !is_email("a@b.co, c@d.co") && !is_email("a b@c.de")
+  expect signup_outcome(400, "invalid_source") == RetryLater && signup_outcome(400, "invalid_email") == InvalidEmail && signup_outcome(200, None) == Subscribed
+}

@@ -9,7 +9,13 @@ const MOST_PICKED = 400
 fn shortened(s: String, most: Int): String = if s.len() <= most { s } else { "${s.take(most)}… [truncated]" }
 
 fn heard(from: Target, method: String, p: Json) {
-  const id = Named.get("${from.line} ${from.session}") ?> { Some(id) => id, None => return }
+  const id = Named.get("${from.line} ${from.session}") ?> {
+    Some(id) => id
+    None => {
+      Drawn.get("${from.line} ${from.session}") ?> { Some(d) => heard_drawing(d, from, method, p), None => {} }
+      return
+    }
+  }
   method ?> {
     "Page.frameNavigated" => heard_document(id, p.get("frame").or({}))
     "Page.navigatedWithinDocument" => heard_move(id, p)
@@ -23,6 +29,7 @@ fn heard(from: Target, method: String, p: Json) {
     "Network.loadingFinished" => heard_end(id, words(p, "requestId"))
     "Network.loadingFailed" => heard_failure(id, p)
     "Fetch.requestPaused" => { judge_request(id, from, p) with { wait: false } }
+    "Page.screencastFrame" => heard_frame(id, from, p)
     "Browser.downloadWillBegin" => heard_download(id, from, p)
     "Browser.downloadProgress" => heard_progress(id, p)
     _ => {}
@@ -40,6 +47,7 @@ fn heard_document(id: String, frame: Json) {
   change_tab(id, t => arrived(t, url))
   stir(id)
   note_visit(id, url) with { wait: false }
+  recast(id) with { wait: false }
 }
 /// Pages of one document move this way too, and it counts as a visit.
 fn heard_move(id: String, e: Json) {

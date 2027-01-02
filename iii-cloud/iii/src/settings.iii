@@ -1,0 +1,84 @@
+// The settings, and the errors that every function answers with.
+
+type CloudUrl = String where it.trim() != ""
+type RunTimeout = Int where it > 0
+enum MergeMethod { Merge "merge", Squash "squash", Rebase "rebase" }
+
+/// Cloud sign-in, deploys and local runs.
+config "iii-cloud" metadata { ui_form: "iii-cloud" } {
+  /// The console. Calls go to `<cloud_url>/api/v1`, the device page is `<cloud_url>/device`. A change signs out.
+  cloud_url: CloudUrl = "https://cloud.iii.dev",
+  /// The `iii` binary the run here uses. It must report the cloud's engine version.
+  iii_bin: String = "iii",
+  /// The `gh` binary the check asks whether you are logged in to GitHub (`gh auth status`),
+  /// before it says a production environment is ready to merge.
+  gh_bin: String = "gh",
+  /// `merge`, `squash` or `rebase`: the `gh pr merge` flag.
+  merge_method: MergeMethod = Squash,
+  /// The whole run here, from install to healthcheck, in seconds.
+  run_timeout_s: RunTimeout = 900,
+  /// Records and run logs, relative to `III_COMPOSE_DIR`.
+  data_dir: String = "data/iii-cloud",
+  /// Off by default: the person picks one item or all on the page. On: a check the
+  /// person starts on the page hands the agent every problem that is its to fix,
+  /// when it ends not ready.
+  auto_fix: Bool = false,
+}
+
+/// `{code, message, status?, fix?}` inside records.
+type WorkerError = { code: String, message: String, status: Int?, fix: String? }
+
+/// `t` is what a record keeps of it, `said` what the caller reads: the message, iii cloud's status and the way out.
+enum No {
+  Invalid "INVALID_REQUEST" { t: WorkerError, said: String } says "${said}"
+  NotConnected "NOT_CONNECTED" { t: WorkerError, said: String } says "${said}"
+  CloudSaid "CLOUD_ERROR" { t: WorkerError, said: String } says "${said}"
+  KeyReused "IDEMPOTENCY_KEY_REUSED" { t: WorkerError, said: String } says "${said}"
+  CloudAway "CLOUD_UNREACHABLE" { t: WorkerError, said: String } says "${said}"
+  KeyRejected "KEY_REJECTED" { t: WorkerError, said: String } says "${said}"
+  NeedsBrowser "NEEDS_BROWSER_SIGN_IN" { t: WorkerError, said: String } says "${said}"
+  BrowserOnly "BROWSER_SESSION_ONLY" { t: WorkerError, said: String } says "${said}"
+  NoBrowserSignIn "BROWSER_SIGN_IN_UNAVAILABLE" { t: WorkerError, said: String } says "${said}"
+  NoKeySignIn "KEY_SIGN_IN_UNAVAILABLE" { t: WorkerError, said: String } says "${said}"
+  WrongEnvironment "KEY_WRONG_ENVIRONMENT" { t: WorkerError, said: String } says "${said}"
+  NoVault "VAULT_UNAVAILABLE" { t: WorkerError, said: String } says "${said}"
+  PersonOnly "PERSON_ONLY" { t: WorkerError, said: String } says "${said}"
+  PersonsData "PERSONS_DATA" { t: WorkerError, said: String } says "${said}"
+  SecretViaApi "SECRET_VIA_API" { t: WorkerError, said: String } says "${said}"
+}
+fn trouble(code: String, message: String, status: Int? = None, fix: String? = None): WorkerError = { code, message, status, fix }
+fn told(t: WorkerError): String {
+  const status = t.status.map(s => " (HTTP ${s})").or("")
+  return "${t.message}${status}${t.fix.map(f => " Fix: ${f}").or("")}"
+}
+/// The error of a trouble. A code that is none of this worker's is iii cloud's fault, and reads as that.
+fn no(t: WorkerError): No {
+  const said = told(t)
+  return t.code ?> {
+    "INVALID_REQUEST" => Invalid { t, said }
+    "NOT_CONNECTED" => NotConnected { t, said }
+    "IDEMPOTENCY_KEY_REUSED" => KeyReused { t, said }
+    "CLOUD_UNREACHABLE" => CloudAway { t, said }
+    "KEY_REJECTED" => KeyRejected { t, said }
+    "NEEDS_BROWSER_SIGN_IN" => NeedsBrowser { t, said }
+    "BROWSER_SESSION_ONLY" => BrowserOnly { t, said }
+    "BROWSER_SIGN_IN_UNAVAILABLE" => NoBrowserSignIn { t, said }
+    "KEY_SIGN_IN_UNAVAILABLE" => NoKeySignIn { t, said }
+    "KEY_WRONG_ENVIRONMENT" => WrongEnvironment { t, said }
+    "VAULT_UNAVAILABLE" => NoVault { t, said }
+    "PERSON_ONLY" => PersonOnly { t, said }
+    "PERSONS_DATA" => PersonsData { t, said }
+    "SECRET_VIA_API" => SecretViaApi { t, said }
+    _ => CloudSaid { t, said }
+  }
+}
+fn invalid(message: String): No = no(trouble("INVALID_REQUEST", message))
+const SIGN_IN_FIRST = "Not signed in to iii cloud. Call iii-cloud::connect {method: \"browser\"}, give the person device.user_code, and wait for iii-cloud::on-change kind connection."
+fn not_connected(): WorkerError = trouble("NOT_CONNECTED", SIGN_IN_FIRST)
+fn key_rejected(): WorkerError = trouble("KEY_REJECTED", "iii cloud rejected the API key.")
+fn cut(text: String, most: Int): String = if text.len() <= most { text } else { "${text.take(most)}..." }
+
+test "an error says the status and the way out" {
+  expect told(trouble("CLOUD_ERROR", "Gone.", status: Some(404), fix: Some("Ask again."))) == "Gone. (HTTP 404) Fix: Ask again."
+  expect told(trouble("CLOUD_ERROR", "Gone.")) == "Gone."
+}

@@ -57,7 +57,7 @@ fn read_lines() throws NoPipe {
   while true {
     const line = next_line()? ?> { Some(l) => l.trim(), None => break }
     if line == "" { continue }
-    const body = json_in(line) ?> { Some(v) => v, None => {
+    const body = line.json() ?> { Some(v) => v, None => {
       log.warn("parse error")
       write_frame_line({ jsonrpc: "2.0", error: { code: -32700, message: "parse error: the line is no JSON" } })
       continue

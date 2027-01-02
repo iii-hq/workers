@@ -24,3 +24,5 @@ test "only whole JSON counts" {
 test "depth has an end" {
   expect json_in("[".repeat(100000)) == None && json_in("${"[".repeat(1000)}${"]".repeat(1000)}") == None && json_in("${"[".repeat(100)}${"]".repeat(100)}") != None
 }
+/// An object without a field.
+fn no_fields(): Json = {}

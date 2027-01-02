@@ -1,0 +1,285 @@
+// Cursor as a provider of the router: one answer in text, from the CLI in an empty folder. Its functions are named
+// `provider::cursor::*`, which is not under the name of this worker, so they are offered when it starts.
+
+const PROVIDER = "cursor"
+const FRONT = "cursor/"
+const ROUTER_PATIENCE = 15000
+const PING_EVERY = 25000
+const LIST_EVERY = 180000
+const WINDOW = 32768
+const MOST_OUT = 8192
+
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+
+/// An answer that is being written. `run` and `session`: the CLI that writes it.
+type Writing = { resolution: String?, stopped: Bool, over: Bool, run: String?, session: String? }
+resource Writings = memory<Writing>() aside
+
+fn offer_provider() {
+  offer(stream_text, "provider::cursor::stream", about: "Stream a text-only Cursor completion through the official login-backed Cursor Agent ACP.", metadata: { internal: true })
+  offer(abort_stream, "provider::cursor::abort", about: "Cancel an in-flight Cursor ACP provider request.", metadata: { internal: true })
+  offer(refresh_models, "provider::cursor::refresh_models", about: "Refresh the login-backed Cursor model catalog and replace its LLM Router slice.", metadata: { internal: true })
+  offer(on_router_ready, "provider::cursor::on_router_ready", about: "Re-register the Cursor provider after an LLM Router restart.", metadata: { internal: true })
+}
+
+// ── the router
+
+resource Token = memory<String>() aside
+fn token(): String? throws CursorTrouble {
+  const t = Token.get("token")
+  if t != None { return t }
+  const kept = call("state::get", { scope: "provider-cursor", key: "registration_token" }) ?> { Ok(v) => v.string().filter(s => s != ""), Err(e) => throw Failed { why: e.message } }
+  kept ?> { Some(k) => { Token.set("token", k) }, None => {} }
+  return kept
+}
+fn with_token(j: Json): Json throws CursorTrouble = token()? ?> { Some(t) => with_field(j, "token", t), None => j }
+fn declaration(): Json = { id: PROVIDER, display_name: "Cursor", defaults: { max_tokens: MOST_OUT }, supports_model_listing: true, worker_id: "cursor", icon_svg: embed("icon.svg") }
+fn declare() throws CursorTrouble {
+  const before = token()?
+  const a: Json = call("router::provider::register", with_token(declaration())?) with { timeout: ROUTER_PATIENCE } ?> { Ok(v) => v, Err(e) => throw Failed { why: e.message } }
+  const fresh = words(a, "registration_token").filter(t => t != "") ?> { Some(t) => t, None => throw Failed { why: "the router gave no registration token" } }
+  Token.set("token", fresh)
+  if before != Some(fresh) { keep_token(fresh)? }
+}
+fn keep_token(t: String) throws CursorTrouble {
+  let wait = 200
+  for i in 0..5 {
+    call("state::set", { scope: "provider-cursor", key: "registration_token", value: t }) ?> { Ok(_) => { return }, Err(e) => { if i == 4 { throw Failed { why: e.message } } } }
+    sleep(wait)
+    wait = min(wait * 2, 2000)
+  }
+}
+/// Until the router takes it, which can start after this worker.
+fn declare_and_list() {
+  offer_provider()
+  using t = turn("declare") then t.give()
+  let wait = 500
+  while true {
+    declare() ?> { Ok(_) => break, Err(e) => log.warn("cursor provider registration failed", { error: e.message }) }
+    sleep(wait)
+    wait = min(wait * 2, 10000)
+  }
+  refresh_models() ?> { Ok(r) => log.info("cursor provider catalog reconciled", { models: r.count }), Err(e) => log.warn("cursor provider catalog refresh failed", { error: e.message }) }
+}
+fn list_now_and_then() {
+  while true {
+    sleep(LIST_EVERY)
+    refresh_models() ?> { Ok(_) => {}, Err(e) => log.warn("cursor provider model refresh failed", { error: e.message }) }
+  }
+}
+fn on_router_ready(): { ok: Bool } {
+  declare_and_list() with { wait: false }
+  return { ok: true }
+}
+router::on-ready ~> on_router_ready
+
+/// Without a login the router has no models of Cursor.
+fn refresh_models(): { ok: Bool, count: Int } throws CursorTrouble {
+  using t = turn("refresh") then t.give()
+  const workspace = resolved(config.workspace)
+  const is_in = login(workspace)?.state == Authenticated
+  const models = if is_in { catalog(cli_models(workspace)?) } else { [] }
+  if is_in && models.is_empty() { throw Failed { why: "Cursor Agent ACP returned no selectable models" } }
+  call("router::models::reconcile", with_token({ provider: PROVIDER, models })?) with { timeout: ROUTER_PATIENCE } ?> { Ok(_) => {}, Err(e) => throw Failed { why: e.message } }
+  return { ok: true, count: models.len() }
+}
+fn catalog(models: CursorModel[]): Json[] {
+  let seen: String[] = []
+  let all: Json[] = []
+  for m in models {
+    const id = m.id.trim()
+    if id == "" || seen.contains(id) { continue }
+    seen.push(id)
+    all.push({ id: "${FRONT}${id}", provider: PROVIDER, display_name: if m.display_name != "" { m.display_name } else { id }, context_window: WINDOW, max_output_tokens: MOST_OUT, supports_tools: false, supports_vision: false, supports_cache: false, supports_structured_output: false })
+  }
+  return all
+}
+
+// ── what the CLI is asked
+
+fn prompt_for(system_prompt: String?, messages: Json[]): String {
+  let parts = ["You are producing one text response for an external chat application.", "Use only the transcript below. Do not inspect or modify files, run commands, or invoke Cursor workspace tools."]
+  const system = system_prompt.or("").trim()
+  if system != "" { parts.push("System instructions:\n${system}") }
+  parts.push("Conversation transcript:\n${messages.map(m => "${words(m, "role").or("unknown")}: ${shown(m)}").join("\n\n")}")
+  parts.push("assistant:")
+  return parts.join("\n\n")
+}
+fn plain(j: Json?): String = j ?> { None | Some(Null) => "", Some(Text(s)) => s, Some(x) => x.text() }
+fn shown(m: Json): String {
+  let parts: String[] = []
+  for b in m.get("content").or([]).items() {
+    words(b, "type").or("") ?> {
+      "text" => { words(b, "text") ?> { Some(t) => { parts.push(t) }, None => {} } }
+      "image" => { parts.push("[image omitted${words(b, "mime").map(t => ": ${t}").or("")}]") }
+      "function_call" => { parts.push("[function call ${plain(b.get("function_id"))}: ${b.get("arguments").or(null).text()}]") }
+      "function_result" => { parts.push("[function result ${plain(b.get("function_call_id"))}: ${b.get("content").or(null).text()}]") }
+      _ => {}
+    }
+  }
+  const role = words(m, "role").or("")
+  if role == "function_result" { return "[function result ${plain(m.get("function_call_id"))}] ${parts.join("\n")}" }
+  if role == "custom" { words(m, "display") ?> { Some(d) => { parts.insert(0, d) }, None => {} } }
+  return parts.join("\n")
+}
+
+// ── the answer, frame by frame
+
+type Writer = { out: Sink<Json>, key: String, model: String, warnings: String[], parts: Json[], open: String, text: String, started: Bool }
+fn message(w: Writer, reason: StopReason, extra: Json): Json {
+  let m: Json = { role: "assistant", content: w.parts, stop_reason: reason, model: w.model, provider: "cursor", timestamp: now() }
+  if !w.warnings.is_empty() { m = with_field(m, "warnings", w.warnings) }
+  return extra.over(m)
+}
+/// Nobody reads it any more when it can not be sent, and then the CLI need not go on either.
+fn put(w: Writer, frame: Json) { if !w.out.send(frame) { stop_writing(w.key) } }
+fn begin(mut w: Writer) {
+  if w.started { return }
+  w.started = true
+  put(w, { type: "start", partial: message(w, End, {}) })
+}
+fn add(mut w: Writer, kind: String, delta: String) {
+  begin(mut w)
+  if w.open != kind {
+    close_part(mut w)
+    w.open = kind
+    const with_new = w.parts.concat([{ type: kind, text: "" }])
+    put(w, { type: "${kind}_start", partial: message(w, End, { content: with_new }) })
+  }
+  w.text = w.text + delta
+  put(w, { type: "${kind}_delta", delta })
+}
+fn close_part(mut w: Writer) {
+  if w.open == "" { return }
+  w.parts.push({ type: w.open, text: w.text })
+  put(w, { type: "${w.open}_end", partial: message(w, End, {}) })
+  w.open = ""
+  w.text = ""
+}
+/// No ping comes after the last frame.
+fn last_word(w: Writer) { Writings.get(w.key) ?> { Some(x) => { Writings.set(w.key, Writing { ..x, over: true }) }, None => {} } }
+fn conclude(mut w: Writer, stop: AcpStop) {
+  if stop == Refusal { return give_up(mut w, "Cursor stopped with refusal", Permanent) }
+  const reason = stop ?> { EndTurn => End, WasCancelled => Aborted, _ => Length }
+  begin(mut w)
+  close_part(mut w)
+  last_word(w)
+  put(w, { type: "stop", stop_reason: reason })
+  put(w, { type: "done", message: message(w, reason, { native_stop_reason: stop }) })
+}
+fn give_up(mut w: Writer, why: String, kind: ErrorKind) {
+  close_part(mut w)
+  last_word(w)
+  put(w, { type: "error", error: message(w, Wrong, { error_message: why, error_kind: kind }) })
+}
+fn kind_of(why: String): ErrorKind {
+  const s = why.lower()
+  if s.contains("login") || s.contains("auth") { return AuthExpired }
+  if s.contains("rate limit") || s.contains("too many requests") { return RateLimited }
+  if s.contains("context") && (s.contains("limit") || s.contains("long")) { return ContextOverflow }
+  return if s.contains("not found") || s.contains("not available") || s.contains("invalid") { Permanent } else { Transient }
+}
+
+fn stream_text(
+  writer_ref: Sink<Json>,
+  system_prompt: String?,
+  model: NotEmpty,
+  messages: Json[],
+  tools: Json[]?,
+  response_format: Json?,
+  thinking_level: String?,
+  max_output_tokens: Positive?,
+  provider_options: Json?,
+  model_meta: Json?,
+  resolution_key: String?,
+  session_id: String?,
+  ..
+): { ok: Bool } {
+  const unused = [if tools.or([]).is_empty() { None } else { Some("tools") }, response_format.map(_ => "structured output"), thinking_level.filter(l => l != "").map(_ => "thinking level"), max_output_tokens.map(_ => "exact output-token limits")].compact()
+  const warnings = if unused.is_empty() { [] } else { ["Cursor Agent ACP does not expose ${unused.join(", ")}; those options were not forwarded."] }
+  const key = uuid()
+  Writings.set(key, { resolution: resolution_key, stopped: false, over: false })
+  using place = key then Writings.delete(place)
+  using out = writer_ref then out.close()
+  let w = Writer { out: writer_ref, key, model, warnings, parts: [], open: "", text: "", started: false }
+  put(w, { type: "ping" })
+  keep_open(writer_ref, key) with { wait: false }
+  write_answer(mut w, prompt_for(system_prompt, messages)) ?> {
+    Ok(_) => {}
+    Err(e) => give_up(mut w, e.message.replace_match("(?i)(key|token|secret)_[A-Za-z0-9._-]+", "<redacted>"), kind_of(e.message))
+  }
+  return { ok: true }
+}
+/// A quiet line is taken for a dead one.
+fn keep_open(out: Sink<Json>, key: String) {
+  let next = uptime() + PING_EVERY
+  while true {
+    sleep(1000)
+    if Writings.get(key).map(w => w.over).or(true) { return }
+    if uptime() >= next {
+      if !out.send({ type: "ping" }) { stop_writing(key) }
+      next = uptime() + PING_EVERY
+    }
+  }
+}
+fn is_unwanted(key: String): Bool = Writings.get(key).map(w => w.stopped).or(true)
+
+fn write_answer(mut w: Writer, prompt: String) throws CursorTrouble {
+  if login(resolved(config.workspace))?.state != Authenticated { return give_up(mut w, "Cursor is not logged in; run cursor-agent login", AuthExpired) }
+  if is_unwanted(w.key) { return }
+  // An empty folder of its own: there is nothing in it to read.
+  const folder_ = ran("mktemp", ["-d", "-t", "iii-cursor-provider-XXXXXX"], "", config.startup_timeout_ms)?.trim()
+  if !folder_.matches("^/.*/iii-cursor-provider-[A-Za-z0-9]{6}$") { throw Failed { why: "there is no folder for the answer" } }
+  using place = folder_ then remove(place)
+  let a = open_acp(folder_)?
+  using run = a.run then close_acp(run)
+  Writings.get(w.key) ?> { Some(x) => { Writings.set(w.key, Writing { ..x, run: Some(a.run) }) }, None => {} }
+  const s = new_session(mut a, folder_)?
+  Writings.get(w.key) ?> { Some(x) => { Writings.set(w.key, Writing { ..x, session: Some(s.id) }) }, None => {} }
+  if is_unwanted(w.key) { return cancel_prompt(a.run, s.id) }
+  const asked = if w.model.starts_with(FRONT) { w.model.slice(FRONT.len(), w.model.len()) } else { w.model }
+  const model = model_for(asked, s.models) ?> { Some(m) => m, None => { return give_up(mut w, "Cursor model \"${asked}\" is not available for this login", Permanent) } }
+  prepare(mut a, s.id, model)?
+  if is_unwanted(w.key) { return cancel_prompt(a.run, s.id) }
+  const id = send_prompt(mut a, s.id, prompt)?
+  const until = uptime() + LONG_TURN
+  while true {
+    receive(mut a, until)? ?> {
+      Update { session, update } => { if session == s.id { take_piece(mut w, update) } }
+      Answer { id: of, result, error } => { if of == id { return error ?> { Some(e) => throw refusal_of(e), None => conclude(mut w, stop_in(result)?) } } }
+      Nothing => throw Failed { why: "Cursor Agent ACP session/prompt timed out" }
+    }
+  }
+}
+fn take_piece(mut w: Writer, update: Json) {
+  const text = object_in(update, "content").then(c => words(c, "text")).or("")
+  if text == "" { return }
+  words(update, "sessionUpdate").or("") ?> {
+    "agent_message_chunk" => add(mut w, "text", text)
+    "agent_thought_chunk" => add(mut w, "thinking", text)
+    _ => {}
+  }
+}
+fn remove(path: String) { ran("rm", ["-r", "-f", "--", path], "", 10000) ?> { Ok(_) => {}, Err(e) => log.warn("a folder is left behind", { path, error: e.message }) } }
+
+/// False when it was stopped before, or is over.
+fn stop_writing(key: String): Bool {
+  const w = Writings.get(key).filter(w => !w.stopped) ?> { Some(w) => w, None => { return false } }
+  Writings.set(key, Writing { ..w, stopped: true })
+  w.run ?> { Some(run) => { w.session ?> { Some(s) => { cancel_prompt(run, s) ?> { Ok(_) => {}, Err(_) => {} } }, None => {} } }, None => {} }
+  return true
+}
+fn abort_stream(request_id: String, ..): { aborted: Bool } {
+  const mine = Writings.keys().filter(k => Writings.get(k).then(w => w.resolution) == Some(request_id))
+  return { aborted: mine.map(k => stop_writing(k)).any(x => x) }
+}
+fn close_streams() { for k in Writings.keys() { const _was = stop_writing(k) } }
+
+test "the prompt of an answer, and what the router hears of the models" {
+  const p = prompt_for(Some(" be kind "), [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "image", mime: "image/png" }] }, { role: "function_result", function_call_id: "c", content: [{ type: "text", text: "ok" }] }])
+  expect p.ends_with("System instructions:\nbe kind\n\nConversation transcript:\nuser: hi\n[image omitted: image/png]\n\nfunction_result: [function result c] ok\n\nassistant:")
+  const none: CursorModel[] = []
+  const m = CursorModel { id: " a ", display_name: "", description: "", parameters: [], variants: [] }
+  expect catalog(none).is_empty() && catalog([m, m]).map(c => words(c, "id")) == [Some("cursor/a")]
+  expect kind_of("Cursor is not logged in; run cursor-agent login") == AuthExpired && kind_of("context is too long") == ContextOverflow && kind_of("boom") == Transient
+}

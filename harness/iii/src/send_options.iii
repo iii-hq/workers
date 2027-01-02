@@ -1,0 +1,214 @@
+// The options of a turn that a send starts: what the message says, else the turn before, else the settings.
+
+/// A sub-agent's place in its tree, given on from turn to turn.
+type Lineage = { depth: Int, parent: ParentLink?, display_parent_session_id: String?, dispatch_only_functions: String[] }
+fn no_lineage(): Lineage = { depth: 0, dispatch_only_functions: [] }
+fn lineage_of(r: TurnRecord): Lineage = { depth: r.depth, parent: r.parent, display_parent_session_id: r.display_parent_session_id, dispatch_only_functions: r.dispatch_only_functions }
+
+type ModelRoute = { model: String, provider: String? }
+/// The agent profile's model wins, then the send's, then that of the turn before, then the provider's own default.
+fn model_route(agent: ModelRoute?, r: SendRequest, prev: TurnOptions?, provider_default: String?): ModelRoute throws HarnessError = agent ?> {
+  Some(a) => { model: a.model, provider: if a.provider != None { a.provider } else { r.provider.filter(_ => r.model == Some(a.model)) } }
+  None => r.model ?> {
+    Some(model) => { model, provider: r.provider }
+    None => prev ?> {
+      Some(p) => { model: p.model, provider: if r.provider != None { r.provider } else { p.provider } }
+      None => provider_default ?> {
+        Some(model) => { model, provider: r.provider }
+        None => throw InvalidRequest { why: if r.session_id != None { NO_MODEL_INHERITED } else { NO_MODEL } }
+      }
+    }
+  }
+}
+const NO_MODEL_INHERITED = "harness::send without `model` inherits from the session's prior turn, but this session has none — name a `model` (or a `provider` that declares a default model)"
+const NO_MODEL = "harness::send creating a NEW session requires `model`, or a `provider` that declares a default model (steering an existing session may omit both)"
+
+fn default_thinking(o: TurnOptions, defaults: ProviderDefaults?): ThinkingLevel? = defaults ?> {
+  Some(d) => d.default_thinking_level
+  None => {
+    const provider = if o.provider != None { o.provider } else { model_info(None, o.model).map(m => m.provider) }
+    provider.then(p => provider_defaults(p)).then(d => d.default_thinking_level)
+  }
+}
+
+/// `identity`: the built-in prompt, for a turn without an agent profile.
+fn built_options(r: SendRequest, route: ModelRoute, agent: ResolvedAgent?, identity: String): TurnOptions {
+  const o = opts(r)
+  const own = o.provider_options.map(all => without_account(all)).filter(all => !all.is_empty())
+  const sent: Reasoned = { thinking_level: o.thinking_level, provider_options: own }
+  const reasoned = agent.filter(_ => !names_reasoning_level(o.thinking_level, own, route.provider)).map(a => agent_reasoning(a, route.provider, sent)).or(sent)
+  return {
+    model: route.model, provider: route.provider,
+    system_prompt: agent ?> { Some(a) => Some(a.prompt), None => resolved_system_prompt(o.system_prompt, o.system_prompt_strategy.or(Enrich), identity) },
+    max_turns: o.max_turns.map(n => int(n)).or(int(config.default_max_turns)),
+    max_output_tokens: o.max_output_tokens.map(n => int(n)), max_total_tokens: o.max_total_tokens.map(n => int(n)), max_cost_usd: o.max_cost_usd,
+    thinking_level: reasoned.thinking_level, provider_options: reasoned.provider_options,
+    output: o.output.or(FreeText), functions: o.functions, metadata: o.metadata, agent: agent.map(a => a.identity),
+    preloaded_contracts: agent.map(a => a.contract_digests), agent_extensions: [],
+    max_validation_retries: o.max_validation_retries.map(n => int(n)).or(int(config.max_validation_retries)), max_transient_resumes: int(config.max_transient_resumes),
+  }
+}
+fn resolved_system_prompt(text: String?, how: SystemPromptStrategy, identity: String): String? = how ?> {
+  Disabled => None
+  Override => Some(filled(text).or(identity))
+  Enrich => Some(filled(text).map(t => "${identity}\n\n${t}").or(identity))
+}
+
+/// The next turn of a session, when a message of its queue starts it.
+fn next_turn_options(prev: TurnRecord): TurnOptions throws HarnessError {
+  const was = prev.options
+  const o = {
+    ..built_options({ session_id: Some(prev.session_id), message: "" }, { model: was.model, provider: was.provider }, None, ""),
+    functions: was.functions, response_language: was.response_language, composer_args: was.composer_args, output: was.output,
+  }.with_identity_of(was).with_reasoning_of(was)
+  const rooted = prepare_root(prev.session_id, with_skills({ ..o, skills_prompt: was.skills_prompt }, Some(was), None, true), Some(prev), None)
+  return { ..rooted, provider_options: rooted.provider_options.map(all => without_account(all)) }
+}
+
+// ── what the turn before gives on
+
+fn with_identity_of(o: TurnOptions, prev: TurnOptions): TurnOptions = {
+  ..o, system_prompt: prev.system_prompt, agent: prev.agent, preloaded_contracts: prev.preloaded_contracts, seeded_contracts: prev.seeded_contracts, agent_extensions: prev.agent_extensions,
+}
+fn with_reasoning_of(o: TurnOptions, prev: TurnOptions): TurnOptions = { ..o, thinking_level: prev.thinking_level, provider_options: prev.provider_options }
+fn names_scope(o: TurnOptions): Bool = o.metadata.then(m => m.get(FS_SCOPE)) != None
+fn with_folder_of(o: TurnOptions, prev: TurnOptions): TurnOptions = if o.names_scope() { o } else { prev.filesystem_root() ?> { Some(root) => o.with_root(root), None => o } }
+/// A policy that asks stays with its conversation, unless the send replaces it.
+fn sent_functions(r: SendRequest, prev: FunctionPolicy?): FunctionPolicy? {
+  const sent = opts(r).functions
+  const stays = prev.filter(p => p.stays() && !sent.map(s => s.replaces(p)).or(false))
+  if stays != None { return stays }
+  if sent != None { return sent }
+  return if prev == None && opts(r).agent != None { config.default_functions } else { prev }
+}
+/// The prompt of an agent profile goes on, and so does what the profile may call at most.
+fn within_profile(f: FunctionPolicy?, r: SendRequest, prev: TurnRecord?): FunctionPolicy? = prev.filter(_ => omits_prompt(opts(r))).then(p => p.options.agent).then(a => a.functions_policy) ?> {
+  Some(ceiling) => clamped(f, ceiling)
+  None => f
+}
+fn within_side_chat(f: FunctionPolicy?): FunctionPolicy? = f.map(p => restricted(p, config.side_chat_functions))
+
+// ── skills
+
+const NO_SKILL_CONTEXT = "cannot change `skills` on a legacy session or one whose agent profile sets `skills_index: false`; start a new session to use the names-only skill index"
+const SKILLS_WHILE_ACTIVE = "cannot change `skills` while the session turn is active; retry after the turn finishes"
+fn refuse_active_skills(active: Bool, explicit: Bool) throws HarnessError { if active && explicit { throw InvalidRequest { why: SKILLS_WHILE_ACTIVE } } }
+/// `index`: whether the agent profile wants the list of skills.
+fn with_skills(o: TurnOptions, prev: TurnOptions?, asked_: String[]?, index: Bool): TurnOptions throws HarnessError {
+  const context = prev ?> {
+    Some(p) => p.skill_context ?> {
+      Some(c) => Some(next_skill_context(c, asked_))
+      None if asked_ != None => throw InvalidRequest { why: NO_SKILL_CONTEXT }
+      None => None
+    }
+    None => if index { Some(new_skill_context(asked_, o.functions)) } else { None }
+  }
+  return { ..o, skill_context: context, skills_prompt: if context == None { prev.then(p => p.skills_prompt) } else { None } }
+}
+/// What the last turn ended with counts, and not what it was when the send came in. `explicit`: the send names the skills.
+fn with_last_skills(o: TurnOptions, last: TurnRecord?, explicit: Bool): TurnOptions throws HarnessError = last.map(l => l.options) ?> {
+  None => o
+  Some(l) if !explicit => { ..o, skill_context: l.skill_context, skills_prompt: l.skills_prompt }
+  Some(l) => { ..o, skill_context: Some(filtered_as(l, o)), skills_prompt: l.skills_prompt }
+}
+fn filtered_as(of: TurnOptions, asked_: TurnOptions): SkillContext throws HarnessError {
+  const wanted = asked_.skill_context ?> { Some(c) => c, None => throw InvalidRequest { why: NO_SKILL_CONTEXT } }
+  const own = of.skill_context ?> { Some(c) => c, None => throw InvalidRequest { why: NO_SKILL_CONTEXT } }
+  return { ..own, filter: wanted.filter }
+}
+
+// ── contracts of the functions that a folder needs
+
+/// A model that several providers serve is measured by the smallest of them.
+fn preload_model(id: String, found: ModelLookup): Model? = found ?> {
+  Found { model } => Some(model)
+  Shared { models } => models.sorted_by(m => input_window(m)).first()
+  Unlisted => {
+    log.info("no folder preload: the router does not list the model", { model: id })
+    None
+  }
+  NoCatalog { why } => {
+    log.warn("no folder preload: the model's catalog lookup failed", { model: id, error: why })
+    None
+  }
+}
+fn with_folder_contracts(o: TurnOptions, m: Model?): TurnOptions {
+  const ids = folder_contract_ids(chat_settings().folder_preload, o.functions, o.preloaded_contracts)
+  const seeded = seed_contracts_within(ids, o.functions, folder_preload_budget(m))
+  return seeded.block ?> {
+    None => o
+    Some(block) => { ..o, seeded_contracts: Some(block), preloaded_contracts: Some(o.preloaded_contracts.or(map()).merge(seeded.digests)) }
+  }
+}
+
+// ── the folder that holds a chat
+
+const HELD_TO_FOLDER = "held_to_folder"
+const HELD_TO_READS = "held_to_reads"
+fn refuse_wrong_folder(prior: TurnRecord, o: TurnOptions) throws HarnessError {
+  prior.options.hold() ?> {
+    Some(h) => refuse_leaving(h, o)
+    None => {
+      if o.keeps_to_folder() && !is_over(prior.status) {
+        throw InvalidRequest { why: "session ${prior.session_id} is running a turn that is not held to its folder. Send this when the turn has ended, or to a new session." }
+      }
+    }
+  }
+}
+fn refuse_leaving(h: Hold, o: TurnOptions) throws HarnessError {
+  const root = o.filesystem_root().filter(r => !may_move_to(h, r)) ?> { Some(r) => r, None => { return } }
+  const stays = h.root ?> { Some(own) => "this chat stays in ${own}, and ${root} is not inside it", None => "this chat has no folder, and ${root} would be one" }
+  throw InvalidRequest { why: "${stays}. Open a new chat to work there." }
+}
+/// A forked chat is held as the one that it was copied from, or as its own metadata says.
+fn hold_of_a_copy(session_id: String): Hold? throws HarnessError {
+  let seen: String[] = []
+  let at = session_id
+  while !seen.contains(at) {
+    seen = seen.concat([at])
+    const found = session_summary(at)
+    const s = found ?> { Some(s) => s, None => { return None } }
+    metadata_of(s).get(HELD_TO_FOLDER) ?> { Some(h) => { return Some(h.read<Hold>().or(Hold {})) }, None => {} }
+    const source = s.forked_from ?> { Some(f) => f, None => { return None } }
+    const turn_ = get_turn(source)
+    turn_ ?> { Some(t) => { return t.options.hold() }, None => {} }
+    at = source
+  }
+  return None
+}
+/// Written down with the session, for its copies and for who reads for it.
+fn say_what_holds(session_id: String, h: Hold) {
+  write_hold(session_id, h) ?> { Ok(_) => {}, Err(e) => log.warn("could not write what holds the session to its folder", { session_id, error: e.message }) }
+}
+fn write_hold(session_id: String, h: Hold) throws HarnessError {
+  const found = session_summary(session_id)
+  const about = found ?> { Some(s) => metadata_of(s), None => { return } }
+  const hold_: Json = h
+  let set: Map<String, Json> = map()
+  if about.get(HELD_TO_FOLDER) != Some(hold_) { set.set(HELD_TO_FOLDER, hold_) }
+  if about.get(HELD_TO_READS).then(v => v.string()).map(of => of != session_id).or(false) { set.set(HELD_TO_READS, session_id) }
+  if !set.is_empty() { patch_meta(session_id, { ..no_change(), set, quiet: true }) }
+}
+
+// ── the metadata of the session
+
+fn model_name_of(model: String, provider: String?): String = provider ?> { Some(p) => "${p}::${model}", None => model }
+/// The folder and the model, for who lists the sessions. What is there already stays.
+fn route_mirror(o: TurnOptions, prev: TurnOptions?, is_side_chat: Bool): Map<String, Json> {
+  const own = o.filesystem_root()
+  const root = if own != None { own } else if o.names_scope() { None } else { prev ?> { Some(p) => p.filesystem_root(), None => default_root() } }
+  let all: Map<String, Json> = map()
+  root ?> { Some(r) => all.set(FS_SCOPE, { root: r }), None => {} }
+  if !is_side_chat && o.model != "" { all.set("model", model_name_of(o.model, o.provider)) }
+  return all
+}
+
+test "a chat that is held stays in its folder" {
+  const free = TurnOptions { model: "m", max_turns: 1, output: FreeText, agent_extensions: [], max_validation_retries: 2, max_transient_resumes: 3 }
+  const inside = free.with_root("/a/b")
+  const beside = free.with_root("/ab")
+  const h = Hold { root: Some("/a") }
+  const stays = refuse_leaving(h, inside) ?> { Ok(_) => true, Err(_) => false }
+  const leaves = refuse_leaving(h, beside) ?> { Ok(_) => "", Err(e) => e.message }
+  expect stays && leaves.contains("this chat stays in /a, and /ab is not inside it")
+}

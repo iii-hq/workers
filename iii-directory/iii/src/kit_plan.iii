@@ -1,0 +1,363 @@
+// What installing, updating or removing a kit would do, file by file, before anything is done.
+
+enum PlanKind { Install "install", Update "update", Remove "remove" }
+enum Part { Profile "agent", SkillFile "skill" }
+enum Change { Added "added", Modified "modified", Removed "removed", Kept "kept" }
+enum LocalState { NotThere "absent", AsItWas "intact", ChangedHere "edited", Gone "missing", Occupied "occupied" }
+/// What is done with a file.
+enum Decision { Overwrite "overwrite", Keep "keep", TakeKit "kit", Mine "mine", TakeMerged "merged", Delete "remove" }
+enum WorkerAction { Add "add", Update "update", Redeclare "redeclare", Nothing "none", Remove "remove" }
+/// What is in the way of a file of the kit.
+type Collision = {
+  owner: OriginKind, kit: String?, worker: String?, version: String?,
+  /// What is there now.
+  sha256: String?,
+  modified: Bool?, ..
+}
+type AgentChanges = { fields: Map<String, Json>?, functions_added: String[]?, functions_removed: String[]?, skills_added: String[]?, skills_removed: String[]? }
+type PlanFile = {
+  /// Where it goes: `agents/<id>.md` or `skills/<author>/<kit>/…`.
+  path: String,
+  /// Where it is in the kit.
+  source: String,
+  kind: Part, id: String, change: Change, local: LocalState,
+  /// The SHA-256 of what the kit wrote last, of what it brings, and of what is there.
+  base: String?, theirs: String?, ours: String?,
+  collision: Collision?, merge: MergeIs?, conflicts: Int?,
+  /// None: somebody has to decide.
+  default: Decision?,
+  options: Decision[],
+  skipped: Bool?, note: String?, agent: KitAgent?, agent_changes: AgentChanges?, body_changed: Bool?, skill: KitSkill?, ..
+}
+type PlanWorker = {
+  name: String, range: String?, range_from: String?, installed: String?, declared: String?, container: String?, action: WorkerAction, to: String?,
+  type: String?, description: String?, path: Bool?, used_by: String[]?, registry_url: String, ..
+}
+type Issue = { code: String, path: String?, message: String }
+type PlanCounts = {
+  agents: Int, skills: Int, claude_skills: Int, claude_files: Int, agents_skills: Int, agents_skills_files: Int, workers: Int, functions: Int,
+  added: Int, modified: Int, removed: Int, unchanged: Int, collisions: Int, conflicts: Int, decisions_required: Int,
+}
+type FunctionAdded = { agent: String, function: String }
+type ModelChanged = { agent: String, from: String?, to: String? }
+type Capabilities = { workers_added: String[], functions_added: FunctionAdded[], models_changed: ModelChanged[] }
+/// The skills folder of another coding agent. Nothing is installed there yet.
+type TargetFolder = { enabled: Bool, folder: String?, display: String?, detected: Bool, .. }
+const NO_TARGET = TargetFolder { enabled: false, folder: None, display: None, detected: false }
+type Plan = {
+  plan_id: String, kind: PlanKind, kit: String, from: String?, to: String?, requested: String, bump: String?, major: Bool, author: Author?, description: String?,
+  license: String?, repo: String?, published_at: String?, registry_url: String, notes: String?, deprecation: Deprecation?,
+  workers: PlanWorker[], files: PlanFile[], capabilities: Capabilities, functions: KitFunction[],
+  warnings: Issue[],
+  /// While there is one, the plan can not be applied.
+  blocking: Issue[],
+  counts: PlanCounts, claude_code: TargetFolder, agents_skills: TargetFolder, created_at: String, expires_at: String, review: String, ..
+}
+/// The texts that a plan speaks of: those of the kit by their SHA-256, those here and the merged ones by their install path.
+type PlanContents = { blobs: Map<String, String>, ours: Map<String, String>, merged: Map<String, String>, .. }
+type Planned = { plan: Plan, contents: PlanContents }
+const BUILTIN_AGENTS = ["default", "iii", "iii-minimal"]
+const BASE_KIT = "iii/base"
+const PLAN_LIVES = 86400000
+
+/// The project as a plan finds it.
+type Here = { lock: KitsLock, marks: Mark[], declared: Map<String, Declared>, compose: Bool }
+fn project_now(lock: KitsLock): Here = { lock, marks: all_marks(), declared: declared_workers(), compose: compose_status() ?> { Ok(_) => true, Err(_) => false } }
+fn to_second(ms: Int): String = ms.iso().replace_match(r"\.[0-9]+Z$", m => "Z")
+fn no_contents(): PlanContents = { blobs: map(), ours: map(), merged: map() }
+fn plan_file(kit: String, path: String, source: String, change: Change): PlanFile = {
+  path, source, kind: if path.starts_with("agents/") { Profile } else { SkillFile }, id: id_at(kit, path, source), change, local: NotThere, base: None, theirs: None, ours: None,
+  collision: None, merge: None, conflicts: None, default: Some(Overwrite), options: [Overwrite], skipped: None, note: None, agent: None, agent_changes: None, body_changed: None, skill: None,
+}
+fn agent_entry(d: KitDetail?, source: String): KitAgent? = d.then(d => d.agents.find(a => a.path == source))
+fn skill_entry(d: KitDetail?, source: String): KitSkill? = d.then(d => d.skills.find(s => s.path == source))
+
+// ── what is in the way
+
+fn in_the_way(owner: OriginKind, sha256: String? = None): Collision = { owner, kit: None, worker: None, version: None, sha256, modified: None }
+type Met = { local: LocalState, ours: String?, collision: Collision? }
+fn what_is_at(h: Here, kit: String, path: String, theirs: String): Met {
+  const place = place_of(path) ?> { Some(f) => f, None => { return { local: NotThere, ours: None, collision: None } } }
+  const ours = hex_at(place)
+  if ours == Some(theirs) { return { local: AsItWas, ours, collision: None } }
+  const profile = profile_at(path)
+  if ours != None {
+    const s = profile.map(id => project_source(id, ours, h.lock, h.marks)).or(origin(Local))
+    const own = s.kind == Kit && s.kit == Some(kit)
+    return { local: Occupied, ours, collision: if own { None } else { Some({ owner: s.kind, kit: s.kit, worker: s.worker, version: s.version, sha256: ours, modified: s.modified }) } }
+  }
+  // A folder, a link that leads nowhere, or a file that can not be read.
+  if kind_itself(place) != None { return { local: Occupied, ours: None, collision: Some(in_the_way(Local)) } }
+  const id = profile ?> { Some(id) => id, None => { return { local: NotThere, ours: None, collision: None } } }
+  for root in agents_roots().filter(r => r.path != agents_root().path) {
+    const global = root.at("${id}.md")
+    if kind_itself(global) != None { return { local: NotThere, ours: None, collision: Some(in_the_way(Global, hex_at(global))) } }
+  }
+  const replaced = BUILTIN_AGENTS.contains(id) && !(kit == BASE_KIT && id == "default")
+  return { local: NotThere, ours: None, collision: if replaced { Some(in_the_way(Builtin)) } else { None } }
+}
+fn of_version(c: Collision): String = c.version.map(v => " ${v}").or("")
+fn collision_issue(path: String, c: Collision): Issue {
+  const said = c.owner ?> {
+    Worker => { code: "agent_overwrite", message: "${path} came from worker ${c.worker.or("?")}${of_version(c)} and will be replaced${if c.modified == Some(true) { " (it was edited in this project)" } else { "" }}." }
+    Kit => { code: "agent_overwrite_kit", message: "${path} belongs to kit ${c.kit.or("?")}${of_version(c)}; replacing it moves the file to this kit." }
+    Local => if path.starts_with("agents/") {
+      { code: "agent_overwrite_local", message: "${path} was created in this project and does not come from any package; replacing it loses that profile." }
+    } else {
+      { code: "file_overwrite_local", message: "${path} already exists in this project and is not tracked by kits.lock." }
+    }
+    Global => { code: "agent_shadows_global", message: "${path} shadows your user-global profile of the same id (~/.iii/agents) in this project." }
+    Builtin => { code: "builtin_override", message: "${path} replaces a profile built into iii-directory for this whole project." }
+  }
+  return { code: said.code, path: Some(path), message: said.message }
+}
+fn collision_note(c: Collision): String = c.owner ?> {
+  Worker => "came from worker ${c.worker.or("?")}${of_version(c)}"
+  Kit => "belongs to kit ${c.kit.or("?")}"
+  Local => "created in this project"
+  Global => "user-global profile"
+  Builtin => "built-in profile"
+}
+
+// ── the workers
+
+type Asker = { name: String, range: String }
+/// The other kits that need a worker.
+fn also_needed_by(lock: KitsLock, kit: String, worker: String): Asker[] = kits_of(lock).entries().filter(e => e.key != kit).map(e => e.value.workers.or(map()).get(worker).map(range => Asker { name: e.key, range })).compact().sorted_by(a => a.name)
+fn plan_worker(h: Here, kit: String, name: String): PlanWorker {
+  const d = h.declared.get(name)
+  const used_by = also_needed_by(h.lock, kit, name).map(a => a.name)
+  return {
+    name, range: None, range_from: None, installed: d.then(d => d.resolved), declared: d.then(d => d.selector), container: d.map(d => d.container), action: Nothing, to: None,
+    type: None, description: None, path: if d.map(d => d.path).or(false) { Some(true) } else { None }, used_by: if used_by.is_empty() { None } else { Some(used_by) }, registry_url: worker_page_url(name),
+  }
+}
+fn wanted_worker(h: Here, kit: String, w: KitWorker, from: String?): PlanWorker {
+  const p = plan_worker(h, kit, w.name)
+  // One that lies in the project is left to those who write it.
+  const action: WorkerAction = if p.container == None { Add } else if p.path == Some(true) { Nothing } else if p.installed.then(v => satisfied(w.range, v)) == Some(false) { WorkerAction::Update } else if from != None && from != Some(w.range) && p.declared == from { Redeclare } else { Nothing }
+  return PlanWorker { ..p, range: Some(w.range), range_from: from.filter(f => f != w.range), action, to: w.resolved, type: w.type, description: w.description }
+}
+/// One that the kit no longer needs. It only goes when the caller says so.
+fn unneeded_worker(h: Here, kit: String, name: String, from: String): PlanWorker {
+  const p = plan_worker(h, kit, name)
+  return PlanWorker { ..p, range_from: Some(from), action: if p.container != None && p.path == None { WorkerAction::Remove } else { Nothing } }
+}
+fn plan_workers(h: Here, d: KitDetail, before: Map<String, String>): PlanWorker[] {
+  const now_ = d.workers.map(w => wanted_worker(h, d.id, w, before.get(w.name)))
+  return now_.concat(before.entries().filter(b => !d.workers.any(w => w.name == b.key)).sorted_by(b => b.key).map(b => unneeded_worker(h, d.id, b.key, b.value)))
+}
+fn downgrades(lock: KitsLock, kit: String, workers: PlanWorker[]): Issue[] {
+  let all: Issue[] = []
+  for w in workers.filter(w => w.action == WorkerAction::Update) {
+    const from = w.installed.then(v => version_of(v)) ?> { Some(v) => v, None => { continue } }
+    const to = w.to.then(v => version_of(v)) ?> { Some(v) => v, None => { continue } }
+    if compared(to, from) >= 0 { continue }
+    const target = w.to.or("")
+    for a in also_needed_by(lock, kit, w.name).filter(a => satisfied(a.range, target) == Some(false)) {
+      all.push({ code: "shared_worker_downgrade", path: None, message: "This plan would downgrade ${w.name} from ${w.installed.or("")} to ${target}. ${a.name} requires ${w.name} ${a.range}." })
+    }
+  }
+  return all
+}
+fn moves(w: PlanWorker): Bool = w.action == Add || w.action == WorkerAction::Update || w.action == Redeclare
+fn blocks(h: Here, d: KitDetail, workers: PlanWorker[]): Issue[] {
+  let all: Issue[] = []
+  d.deprecation ?> {
+    Some(x) => all.push({ code: "kit_deprecated", path: None, message: "${d.id} is deprecated${x.message.filter(m => m != "").map(m => ": ${m}").or("")}${x.replaced_by.map(r => ". Install ${r} instead").or("")}." })
+    None => {}
+  }
+  if workers.any(w => moves(w)) && !h.compose { all.push({ code: "compose_not_running", path: None, message: "This kit adds or moves workers, which needs the Compose daemon. Start the project with `iii compose --up`, then review the plan again." }) }
+  return all
+}
+
+// ── what the profiles of the kit may do
+
+fn without(all: String[], others: String[]): String[] = all.filter(x => !others.contains(x)).unique().sorted()
+fn some_list(all: String[]): String[]? = if all.is_empty() { None } else { Some(all) }
+fn agent_changes(old: KitAgent?, new: KitAgent?): AgentChanges {
+  const none = AgentChanges { fields: None, functions_added: None, functions_removed: None, skills_added: None, skills_removed: None }
+  const a = old ?> { Some(a) => a, None => { return none } }
+  const b = new ?> { Some(b) => b, None => { return none } }
+  let fields: Map<String, Json> = map()
+  for f in [
+    { name: "name", was: a.name, is: b.name }, { name: "description", was: a.description, is: b.description }, { name: "logo", was: a.logo, is: b.logo },
+    { name: "model", was: a.model, is: b.model }, { name: "reasoning_effort", was: a.reasoning_effort, is: b.reasoning_effort }, { name: "extends", was: a.extends, is: b.extends },
+    { name: "icon", was: a.icon, is: b.icon }, { name: "color", was: a.color, is: b.color },
+  ] { if f.was != f.is { fields.set(f.name, [f.was, f.is]) } }
+  return {
+    fields: if fields.is_empty() { None } else { Some(fields) }, functions_added: some_list(without(b.functions, a.functions)), functions_removed: some_list(without(a.functions, b.functions)),
+    skills_added: some_list(without(b.skills, a.skills)), skills_removed: some_list(without(a.skills, b.skills)),
+  }
+}
+fn capabilities(old: KitDetail?, new: KitDetail, workers: PlanWorker[]): Capabilities {
+  let functions_added: FunctionAdded[] = []
+  let models_changed: ModelChanged[] = []
+  for a in new.agents {
+    const before = old.then(o => o.agents.find(x => x.id == a.id))
+    for f in a.functions { if !before.map(b => b.functions.contains(f)).or(false) { functions_added.push({ agent: a.id, function: f }) } }
+    const from = before.then(b => b.model)
+    if (before != None && from != a.model) || (old == None && a.model != None) { models_changed.push({ agent: a.id, from, to: a.model }) }
+  }
+  return { workers_added: workers.filter(w => w.action == Add).map(w => w.name), functions_added, models_changed }
+}
+
+// ── the plan
+
+fn rank_of(f: PlanFile): Int = if f.kind == SkillFile { 1 } else { 0 }
+fn counted(files: PlanFile[], workers: PlanWorker[], functions: Int, unchanged: Int): PlanCounts = {
+  agents: files.count(f => f.kind == Profile && f.change != Removed), skills: files.count(f => f.kind == SkillFile && f.change != Removed),
+  claude_skills: 0, claude_files: 0, agents_skills: 0, agents_skills_files: 0, workers: workers.count(w => w.range != None), functions,
+  added: files.count(f => f.change == Added), modified: files.count(f => f.change == Modified || f.change == Kept), removed: files.count(f => f.change == Removed), unchanged,
+  collisions: files.count(f => f.collision != None), conflicts: files.count(f => f.merge == Some(Conflicts)), decisions_required: files.count(f => f.default == None),
+}
+fn new_plan(kind: PlanKind, kit: String, requested: String, files: PlanFile[], workers: PlanWorker[], warnings: Issue[]): Plan {
+  const id = "kp_${uuid().replace("-", "")}"
+  const at = now()
+  return {
+    plan_id: id, kind, kit, from: None, to: None, requested, bump: None, major: false, author: None, description: None, license: None, repo: None, published_at: None, registry_url: kit_page_url(kit),
+    notes: None, deprecation: None, workers, files: files.sorted_by(f => "${rank_of(f)} ${f.path}"), capabilities: { workers_added: [], functions_added: [], models_changed: [] }, functions: [], warnings, blocking: [],
+    counts: counted(files, workers, 0, 0), claude_code: NO_TARGET, agents_skills: NO_TARGET, created_at: to_second(at), expires_at: to_second(at + PLAN_LIVES),
+    review: "Review it in the ADE (Agents & Skills → Kits) or apply it with `iii call directory::kits::apply plan_id=${id}`.",
+  }
+}
+/// What the release says of itself.
+fn of_release(p: Plan, d: KitDetail, blocking: Issue[], can: Capabilities, functions: KitFunction[]): Plan = {
+  ..p, to: Some(d.version), author: Some(d.author), description: d.description, license: d.license, repo: d.repo, published_at: d.published_at, notes: d.notes, deprecation: d.deprecation,
+  blocking, capabilities: can, functions, counts: { ..p.counts, functions: functions.len() },
+}
+fn added_file(h: Here, d: KitDetail, path: String, s: Served, mut c: PlanContents): PlanFile {
+  const met = what_is_at(h, d.id, path, s.sha256)
+  c.blobs.set(s.sha256, s.content)
+  if met.local == Occupied { text_here(path) ?> { Some(t) => c.ours.set(path, t), None => {} } }
+  return PlanFile {
+    ..plan_file(d.id, path, s.source, Added), local: met.local, theirs: Some(s.sha256), ours: met.ours, collision: met.collision, options: if met.collision == None { [Overwrite] } else { [Overwrite, Keep] },
+    note: met.collision ?> { Some(x) => Some(collision_note(x)), None => if met.local == AsItWas { Some("already identical on disk") } else { None } },
+    agent: agent_entry(Some(d), s.source), skill: skill_entry(Some(d), s.source),
+  }
+}
+fn collisions_told(files: PlanFile[]): Issue[] = files.map(f => f.collision.filter(x => f.change == Added).map(x => collision_issue(f.path, x))).compact()
+fn install_plan(h: Here, d: KitDetail, requested: String): Planned throws DirectoryError {
+  const all = served(d.id, kit_files(d.id, d.version, "files"))
+  let c = no_contents()
+  let files: PlanFile[] = []
+  for e in all.entries().sorted_by(e => e.key) { files.push(added_file(h, d, e.key, e.value, mut c)) }
+  const workers = plan_workers(h, d, map())
+  const p = new_plan(Install, d.id, requested, files, workers, collisions_told(files).concat(downgrades(h.lock, d.id, workers)))
+  return { plan: of_release(p, d, blocks(h, d, workers), capabilities(None, d, workers), kit_functions(d.id, d.version)), contents: c }
+}
+
+// ── an update
+
+type Step = { kit: String, old: KitDetail?, new: KitDetail }
+/// A file that the kit changed. Some when it says what to do, None when nothing did.
+fn changed_file(s: Step, path: String, was: LockedFile, to: Served, mut c: PlanContents, mut warnings: Issue[]): PlanFile {
+  const ours = here(path)
+  const agent = agent_entry(Some(s.new), to.source)
+  const old_agent = agent_entry(s.old, to.source)
+  c.blobs.set(to.sha256, to.content)
+  const f = PlanFile {
+    ..plan_file(s.kit, path, to.source, Modified), local: AsItWas, base: Some(was.sha256), theirs: Some(to.sha256), ours, default: Some(TakeKit), options: [TakeKit],
+    agent, agent_changes: if agent != None || old_agent != None { Some(agent_changes(old_agent, agent)) } else { None }, skill: skill_entry(Some(s.new), to.source),
+  }
+  if was.skipped.or(false) {
+    text_here(path) ?> { Some(t) => c.ours.set(path, t), None => {} }
+    return PlanFile { ..f, skipped: Some(true), change: Kept, local: if ours == None { NotThere } else { Occupied }, default: Some(Keep), options: [Keep, Overwrite], note: Some("you kept the existing file at install; the kit's version changed") }
+  }
+  const base = blob(was.sha256) ?> { Ok(b) => b, Err(_) => None }
+  base ?> { Some(b) => c.blobs.set(was.sha256, b), None => {} }
+  const known = PlanFile { ..f, body_changed: if f.kind == Profile { base.map(b => split_front(b).body != split_front(to.content).body) } else { None } }
+  if ours == Some(to.sha256) && ours != Some(was.sha256) { return PlanFile { ..known, note: Some("already identical on disk") } }
+  return compared_to(was.sha256, ours) ?> {
+    Missing => PlanFile { ..known, local: Gone, options: [TakeKit, Mine], note: Some("you deleted this file; the update restores it unless you keep it deleted") }
+    Edited => merged_file(known, base, to.content, mut c, mut warnings)
+    _ => known
+  }
+}
+/// Both the kit and somebody here changed it.
+fn merged_file(f: PlanFile, base: String?, theirs: String, mut c: PlanContents, mut warnings: Issue[]): PlanFile {
+  const ours = text_here(f.path).or("")
+  c.ours.set(f.path, ours)
+  const by_hand = PlanFile { ..f, local: ChangedHere, merge: Some(Conflicts), default: None, options: [TakeKit, Mine] }
+  const m = base.then(b => merged(b, ours, theirs)) ?> {
+    Some(m) => m
+    None => {
+      warnings.push({ code: "merge_conflict", path: Some(f.path), message: if base == None { "${f.path} was edited here and its base is unavailable; choose the kit's version or yours." } else { "${f.path} was edited here and could not be merged; choose the kit's version or yours." } })
+      return PlanFile { ..by_hand, note: Some(if base == None { "edited by you; the installed version is no longer in the registry, so it cannot be merged" } else { "edited by you; `git` could not merge it" }) }
+    }
+  }
+  c.merged.set(f.path, m.content)
+  if m.status == Clean {
+    warnings.push({ code: "local_edits_merged", path: Some(f.path), message: "${f.path} has local edits; the update merges them with the kit's changes." })
+    return PlanFile { ..by_hand, merge: Some(Clean), default: Some(TakeMerged), options: [TakeKit, Mine, TakeMerged], note: Some("edited by you and changed in the kit; the changes merge cleanly") }
+  }
+  const one = m.conflicts == 1
+  warnings.push({ code: "merge_conflict", path: Some(f.path), message: "${f.path} was edited here and changed in the kit; ${m.conflicts} conflict${if one { "" } else { "s" }} need${if one { "s" } else { "" }} a decision." })
+  return PlanFile { ..by_hand, conflicts: Some(m.conflicts), options: [TakeKit, Mine, TakeMerged], note: Some("edited by you and changed in the kit; the changes conflict") }
+}
+/// A file that the new release no longer has. None when there is nothing left to remove.
+fn dropped_file(s: Step, path: String, was: LockedFile, mut c: PlanContents): PlanFile? {
+  const ours = here(path)
+  if was.skipped.or(false) || ours == None { return None }
+  const source = source_path(s.kit, path).or(path)
+  const edited = ours != Some(was.sha256)
+  blob(was.sha256) ?> { Ok(Some(b)) => c.blobs.set(was.sha256, b), _ => {} }
+  if edited { text_here(path) ?> { Some(t) => c.ours.set(path, t), None => {} } }
+  return Some(PlanFile {
+    ..plan_file(s.kit, path, source, Removed), local: if edited { ChangedHere } else { AsItWas }, base: Some(was.sha256), ours, default: Some(if edited { Keep } else { Delete }), options: [Delete, Keep],
+    note: Some(if edited { "removed from the kit; you edited it, so it stays as a local file unless you remove it" } else { "removed from the kit" }), agent: agent_entry(s.old, source), skill: skill_entry(s.old, source),
+  })
+}
+fn is_major(from: Version, to: Version): Bool = if from.major == 0 && to.major == 0 { from.minor != to.minor } else { from.major != to.major }
+fn bump(from: Version, to: Version): String = if is_major(from, to) { "major" } else if from.minor != to.minor || from.major != to.major { "minor" } else if from.patch != to.patch { "patch" } else { "prerelease" }
+fn update_plan(h: Here, was: LockedKit, d: KitDetail, requested: String): Planned throws DirectoryError {
+  const new = served(d.id, kit_files(d.id, d.version, "files"))
+  const old = was.files.or(map())
+  const s = Step { kit: d.id, old: detail_of(d.id, was.version, engine_version()) ?> { Ok(o) => o, Err(_) => None }, new: d }
+  let c = no_contents()
+  let files: PlanFile[] = []
+  let warnings: Issue[] = []
+  let unchanged = 0
+  for path in new.keys().concat(old.keys().filter(p => !is_native(p))).unique().sorted() {
+    const before = old.get(path)
+    const to = new.get(path) ?> { Some(t) => t, None => { before.then(b => dropped_file(s, path, b, mut c)) ?> { Some(f) => files.push(f), None => {} }; continue } }
+    before ?> {
+      None => {
+        const f = added_file(h, d, path, to, mut c)
+        warnings = warnings.concat(collisions_told([f]))
+        files.push(f)
+      }
+      Some(b) => if b.sha256 == to.sha256 { unchanged += 1 } else { files.push(changed_file(s, path, b, to, mut c, mut warnings)) }
+    }
+  }
+  const workers = plan_workers(h, d, was.workers.or(map()))
+  const from = version_of(was.version)
+  const to = version_of(d.version)
+  const major = from.then(f => to.map(t => is_major(f, t))).or(false)
+  const first = if major { [Issue { code: "major_update", path: None, message: "${was.version} → ${d.version} is a major version: expect breaking changes." }] } else { [] }
+  const p = new_plan(PlanKind::Update, d.id, requested, files, workers, first.concat(warnings).concat(downgrades(h.lock, d.id, workers)))
+  const whole = of_release(p, d, blocks(h, d, workers), capabilities(s.old, d, workers), kit_functions(d.id, d.version))
+  const counts = PlanCounts { ..whole.counts, unchanged, agents: new.keys().count(p => p.starts_with("agents/")), skills: new.keys().count(p => p.starts_with("skills/")) }
+  return { plan: { ..whole, from: Some(was.version), bump: from.then(f => to.map(t => bump(f, t))), major, counts }, contents: c }
+}
+fn remove_plan(h: Here, kit: String, was: LockedKit): Planned {
+  let c = no_contents()
+  let files: PlanFile[] = []
+  let warnings: Issue[] = []
+  for e in was.files.or(map()).entries().filter(e => !is_native(e.key) && !e.value.skipped.or(false)).sorted_by(e => e.key) {
+    const ours = here(e.key)
+    if ours == None { continue }
+    const edited = ours != Some(e.value.sha256)
+    text_here(e.key) ?> { Some(t) => c.ours.set(e.key, t), None => {} }
+    if edited { warnings.push({ code: "edited_file_kept", path: Some(e.key), message: "${e.key} was edited in this project; it is kept unless you choose to delete it." }) }
+    files.push(PlanFile {
+      ..plan_file(kit, e.key, source_path(kit, e.key).or(e.key), Removed), local: if edited { ChangedHere } else { AsItWas }, base: Some(e.value.sha256), ours,
+      default: Some(if edited { Keep } else { Delete }), options: [Delete, Keep], note: if edited { Some("edited by you") } else { None },
+    })
+  }
+  const workers = was.workers.or(map()).entries().sorted_by(w => w.key).map(w => unneeded_worker(h, kit, w.key, w.value))
+  const p = new_plan(PlanKind::Remove, kit, was.requested, files, workers, warnings)
+  return { plan: { ..p, from: Some(was.version) }, contents: c }
+}
+/// Whether nothing of it needs somebody to look.
+fn needs_nobody(p: Plan): Bool = p.warnings.is_empty() && p.blocking.is_empty() && p.counts.decisions_required == 0

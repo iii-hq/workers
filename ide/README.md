@@ -327,6 +327,68 @@ last sequence number, replayable frames and bytes, and current output target.
 No credentials: it exists to separate a terminal that shows nothing because
 no output arrived from one whose frames the browser dropped.
 
+## Programs over pipes (`shell::program::*`)
+
+For a worker that talks to a program over its standard input and output: an
+MCP server, an ACP agent, an agent CLI with a JSON stream. Worker-to-worker
+only: agents are denied these functions in `iii-permissions.yaml`, and none of
+them can be observed (`observable: false`), because what goes through them can
+be a secret.
+
+| Function | Request | Response |
+|---|---|---|
+| `shell::program::open` | `{ program, args, cwd?, env?, output_function_id }` | `{ program_id, access_key, pid }` |
+| `shell::program::write` | `{ program_id, access_key, data, end? }`, `data` base64; `end: true` closes the input | `{ written }`, once the program's input took it |
+| `shell::program::status` | `{ program_id, access_key }` | `{ running, exit_code, signal }` |
+| `shell::program::stop` | `{ program_id, access_key }` | `{ stopped }`, once the program and what it started are gone; `false` when there was nothing to stop |
+| `shell::program::run` | `{ program, args, cwd?, env?, stdin?, timeout_ms? }` | what `shell::exec` answers |
+
+The denylist, the folder jail for `cwd` and the rules for `env` are those of
+`shell::exec`, and so is the environment a program starts with.
+
+**Output.** `output_function_id` is called with
+`{ program_id, sequence, stream: "stdout" | "stderr", data }`, `data` being
+base64 of at most 64 KiB of raw bytes, and last, after all output, with
+`{ program_id, sequence, exit_code, signal }` (`signal` is a name such as
+`SIGTERM`).
+
+- `sequence` starts at 0. The next call is made when the last one was
+  answered, so a slow receiver makes the program wait. The first can arrive
+  before `open` has answered.
+- A call that fails is repeated a few times with the same `sequence`, so a
+  receiver can get a piece twice. A piece that is given up leaves a gap, and the
+  last call is still made.
+- What a program leaves running does not hold the last call back: once the
+  program is over, each stream is read until it is quiet for a second, and for
+  10 seconds of waiting at most. `stop` still ends such a process.
+
+**Input.** Writes of one program keep the order in which they arrive. Empty
+`data` writes nothing and is no error after the input was closed, so it asks
+whether the program is still known.
+
+**Who it belongs to.** The access key is what a caller needs. A program ends
+when the worker that opened it has been gone for 60 seconds. A worker that
+reconnects has a new id: it keeps its program by using the key in that time, for
+example with `status`. All programs end with this worker. There is no limit on
+how long one runs.
+
+**Limits.** 64 open programs, and 32 MiB of input that waits for one program.
+`status` answers for an ended program for `job_retention_secs`, and for the last
+256 of them.
+
+| Code | Meaning |
+|---|---|
+| `PROGRAM_NOT_FOUND` | This worker does not know the program (it was started again, or the program ended long ago), or a `write` came after the last output call. |
+| `PROGRAM_INPUT_CLOSED` | The input was closed, or the program ended or closed it. |
+| `PROGRAM_BUSY` | Too much input waits already; nothing of this call was written. |
+| `PROGRAM_LIMIT` | Too many programs are open. |
+
+The `S` codes are in [Errors](#errors); a wrong access key is `S210`.
+
+Traces are separate from observers: the iii SDK records the payloads of calls in
+its spans unless this worker and its callers run with
+`III_DISABLE_TRACE_PAYLOADS=1`.
+
 ## Commit messages (`shell::scm::*`)
 
 The Commit panel's **Generate** button writes a commit message with an LLM.

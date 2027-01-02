@@ -1,0 +1,115 @@
+// The calls that approval-gate holds for a person. Its events come at most once and in no order, so they keep the items current, and
+// `approval::list-pending` corrects them: at the start, when the engine's workers change, and every minute. A gate that is gone holds nothing.
+
+const PENDING_PAGE = 500
+const MOST_PENDING_PAGES = 20
+const RECONCILE_EVERY = 60_000
+const APPROVAL_CREATED = "approval::on-pending-created"
+const APPROVAL_RESOLVED = "approval::on-pending-resolved"
+const LIST_PENDING = "approval::list-pending"
+const APPROVALS_BELL = "needs-you approvals"
+
+approval::on-pending-created ~> (event: Json) => { approval_event(APPROVAL_CREATED, event) }
+approval::on-pending-resolved ~> (event: Json) => { approval_event(APPROVAL_RESOLVED, event) }
+
+fn approval_event(function_id: String, event: Json) {
+  if function_id == APPROVAL_CREATED {
+    approval_draft(event) ?> { Some(d) => announce_items(approval_created(place(d), now())), None => {} }
+  } else if function_id == APPROVAL_RESOLVED {
+    const session_id = event.text_at("session_id") ?> { Some(s) => s, None => return }
+    const call_id = event.text_at("function_call_id") ?> { Some(c) => c, None => return }
+    announce_items(approval_resolved(approval_item_id(session_id, call_id), now()))
+  }
+}
+/// A created event or a listing of the gate after that is the truth again.
+fn forget_resolved(at: Int) { for id in SettledItems.keys() { if SettledItems.get(id).map(r => at - r >= RESOLVED_MEMORY_MS).or(false) { SettledItems.delete(id) } } }
+fn touch_item(id: String) {
+  const c = index_count()
+  IndexCounts.set("", { ..c, generation: c.generation + 1 })
+  Touched.set(id, c.generation + 1)
+}
+fn approval_created(item: Item, at: Int): NeedsYouChange[] {
+  forget_resolved(at)
+  if SettledItems.get(item.id) != None {
+    ItemTrees.delete(item.id)
+    return []
+  }
+  touch_item(item.id)
+  return apply_item(item.id, Some(item))
+}
+fn approval_resolved(id: String, at: Int): NeedsYouChange[] {
+  touch_item(id)
+  forget_resolved(at)
+  SettledItems.set(id, at)
+  return apply_item(id, None)
+}
+/// Makes the approval items what the gate lists, except those that a live event changed since `started` and those just resolved. A list
+/// that is not `complete` clears nothing.
+fn approvals_as(started: Int, pending: Map<String, Item>, complete: Bool, at: Int): NeedsYouChange[] {
+  forget_resolved(at)
+  const here = if complete { Items.keys().filter(id => is_approval_id(id)) } else { [] }
+  let changes: NeedsYouChange[] = []
+  for id in here.concat(pending.keys()).unique().sorted() {
+    if Touched.get(id).map(t => t > started).or(false) || SettledItems.get(id) != None && pending.has(id) { continue }
+    for c in apply_item(id, pending.get(id)) { changes.push(c) }
+  }
+  for id in Touched.keys() { if Touched.get(id).map(t => t <= started).or(false) { Touched.delete(id) } }
+  for id in ItemTrees.keys() { if Items.get(id) == None { ItemTrees.delete(id) } }
+  return changes
+}
+
+/// What the gate holds, as read. `complete`: every page was.
+type PendingRead = { records: Json[], complete: Bool }
+/// None when the read failed: the items stay as they are.
+fn read_pending(): PendingRead? {
+  const absent: PendingRead = { records: [], complete: true }
+  if function_known_absent(LIST_PENDING) { return Some(absent) }
+  let records: Json[] = []
+  let cursor: String? = None
+  for _ in 0..MOST_PENDING_PAGES {
+    const asked_: Json = { limit: PENDING_PAGE }
+    const page = call(LIST_PENDING, asked_.also("cursor", cursor)) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+      Ok(v) => v
+      Err(e) => {
+        // Gone between the look at the catalog and the call.
+        if (e.code.lower() == "not_found" || e.code == "function_not_found") && cursor == None { return Some(absent) }
+        log.debug("needs-you: approval::list-pending failed", { error: e.message })
+        return None
+      }
+    }
+    // An answer without the list says nothing of what the gate holds.
+    if !page.get("pending").map(p => is_list(p)).or(false) {
+      log.debug("needs-you: approval::list-pending answered no pending list")
+      return None
+    }
+    records = records.concat(page.items_at("pending"))
+    const next = page.text_at("next_cursor").filter(n => n != "")
+    if next == None || next == cursor { return Some({ records, complete: true }) }
+    cursor = next
+  }
+  log.warn("needs-you: approval::list-pending has more pages than read; no approval item clears", { pages: MOST_PENDING_PAGES })
+  return Some({ records, complete: false })
+}
+fn reconcile_approvals() {
+  const started = index_count().generation
+  const read = read_pending() ?> { Some(r) => r, None => return }
+  let items: Map<String, Item> = map()
+  for r in read.records { approval_draft(r) ?> { Some(d) => { items.set(d.id, place(d)) }, None => {} } }
+  // Every revision of the batch is covered by the kept mark before any of it is seen. When it can't be, the batch waits.
+  const changes = items.len() + if read.complete { Items.keys().count(id => is_approval_id(id)) } else { 0 }
+  if !keep_revisions(changes) {
+    log.warn("needs-you: the revision mark a reconcile needs could not be kept; the batch waits for the next round", { changes })
+    return
+  }
+  announce_items(approvals_as(started, items, read.complete, now()))
+  log.debug("needs-you: approval items reconciled with the gate", { count: items.len() })
+}
+fn kick_needs_you() { ring(APPROVALS_BELL) }
+/// For the start, aside: it never ends.
+fn watch_approvals() {
+  hang_up(APPROVALS_BELL)
+  while true {
+    reconcile_approvals()
+    nap(APPROVALS_BELL, uptime() + RECONCILE_EVERY)
+  }
+}

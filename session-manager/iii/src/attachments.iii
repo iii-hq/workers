@@ -13,7 +13,7 @@ fn attachment_in(f: File): AttachmentMeta? throws SessionError {
   const raw = read_all(f)
   return raw ?> {
     None => None
-    Some(b) => b.text().then(t => json_in(t)).then(j => j.read<AttachmentMeta>()) ?> {
+    Some(b) => b.text().then(t => t.json()).then(j => j.read<AttachmentMeta>()) ?> {
       Some(m) => Some(m)
       None => throw Storage { why: "malformed attachment meta ${f.path}" }
     }

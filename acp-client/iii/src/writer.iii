@@ -1,0 +1,85 @@
+// Writes the transcript of one turn to the session manager. What streams is put together to one write in 100 ms at most. Every
+// other write lands in its order and is tried again, as the next one builds on it.
+
+const BATCH_MS = 100
+const WRITE_LIMIT_MS = 10000
+const WRITE_TRIES = 10
+const WRITE_PAUSE_MS = 250
+type Pending = { entry_id: String, content: Json[], stop: String? }
+type Writer = {
+  session_id: String,
+  turn_id: String,
+  harness: String,
+  model: String,
+  pending: Pending?,
+  result: Pending?,
+  last_at: Int?,
+  /// The harness ended the turn already: nothing more is written.
+  muted: Bool,
+}
+fn writer(session_id: String, turn_id: String, harness: String): Writer = { session_id, turn_id, harness, model: "", pending: None, result: None, last_at: None, muted: false }
+
+fn put(mut w: Writer, writes: Write[]) {
+  for x in writes {
+    if w.muted { return }
+    x ?> {
+      Streamed { entry_id, content } => hold(mut w, { entry_id, content, stop: None })
+      Rewritten { entry_id, content, stop } => hold(mut w, { entry_id, content, stop: Some(stop) })
+      NewResult { entry_id, content } => {
+        if w.result.map(p => p.entry_id != entry_id).or(false) { flush(mut w) }
+        w.result = Some({ entry_id, content, stop: None })
+      }
+      CloseReply { entry_id, content, stop } => {
+        // The close has the whole content, so its stream says nothing more.
+        if w.pending.map(p => p.entry_id == entry_id).or(false) { w.pending = None }
+        flush(mut w)
+        write(w, "session::update-message", entry_id, { content, stop_reason: stop, timestamp: now() })
+      }
+      OpenReply { entry_id, content } => {
+        flush(mut w)
+        write(w, "session::append", entry_id, { message: { role: "assistant", content, stop_reason: STOP_END, streaming: true, agent: w.harness, provider: w.harness, model: if w.model == "" { w.harness } else { w.model }, timestamp: now() } })
+      }
+      AddResult { entry_id, call_id, function_id, content, details, is_error } => {
+        flush(mut w)
+        write(w, "session::append", entry_id, { message: { role: "function_result", function_call_id: call_id, function_id, content, details, is_error, timestamp: now() } })
+      }
+      AddNotice { entry_id, data } => { flush(mut w); write(w, "session::append", entry_id, { custom: { custom_type: "notice", data } }) }
+      AddUser { entry_id, content } => { flush(mut w); write(w, "session::append", entry_id, { message: { role: "user", content, timestamp: now() } }) }
+    }
+  }
+}
+fn hold(mut w: Writer, p: Pending) {
+  if w.pending.map(x => x.entry_id != p.entry_id).or(false) { flush(mut w) }
+  w.pending = Some(p)
+}
+fn is_pending(w: Writer): Bool = w.pending != None || w.result != None
+fn tick(mut w: Writer) { if is_pending(w) && w.last_at.map(t => uptime() - t >= BATCH_MS).or(true) { flush(mut w) } }
+fn flush(mut w: Writer) {
+  const stream = w.pending
+  const result = w.result
+  w.pending = None
+  w.result = None
+  if w.muted || (stream == None && result == None) { return }
+  w.last_at = Some(uptime())
+  stream ?> {
+    Some(p) => {
+      const content: Json = p.content
+      const input: Json = { session_id: w.session_id, entry_id: p.entry_id, content, origin: { turn_id: w.turn_id } }
+      ask("session::update-message", p.stop ?> { Some(s) => input.and("stop_reason", s), None => input.and("streaming", true) }, WRITE_LIMIT_MS) ?> { Ok(_) => {}, Err(e) => log.debug("acp-client: a streamed write failed: ${e.message}") }
+    }
+    None => {}
+  }
+  // Tried again: no later write has this content.
+  result ?> { Some(p) => write(w, "session::update-message", p.entry_id, { content: p.content }), None => {} }
+}
+/// Safe to repeat: an append counts once for its `entry_id`, and an update replaces the whole content.
+fn write(w: Writer, id: String, entry_id: String, body: Json) {
+  const input = body.and("session_id", w.session_id).and("entry_id", entry_id).and("origin", { turn_id: w.turn_id })
+  for n in 1..11 {
+    ask(id, input, WRITE_LIMIT_MS) ?> {
+      Ok(_) => { return }
+      Err(e) => { if n == WRITE_TRIES { log.error("acp-client: a transcript write of ${w.session_id} is lost: ${e.message}") } else { sleep(WRITE_PAUSE_MS) } }
+    }
+  }
+}
+fn mute(mut w: Writer) { w.muted = true; w.pending = None; w.result = None }

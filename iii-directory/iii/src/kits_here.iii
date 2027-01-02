@@ -1,0 +1,280 @@
+// The kits of this project as they are now, and which of them have a newer release.
+
+type KitUpdate = {
+  current: String, available: String?, latest: String?, major: Bool,
+  /// The newer version that somebody does not want to hear of.
+  ignored: String?,
+  deprecation: Deprecation?, not_found: Bool?, ..
+}
+type UpdatesCache = { checked_at: String?, kits: Map<String, KitUpdate>, error: String?, .. }
+fn updates_file(): File = Project.at(".iii/directory/kit-updates.json")
+fn known_updates(): UpdatesCache = (updates_file().read_text() ?> { Ok(t) => json_in(t).then(j => j.read<UpdatesCache>()), Err(_) => None }).or({ checked_at: None, kits: map(), error: None })
+fn keep_updates(c: UpdatesCache) {
+  const whole: Json = c
+  put(updates_file(), whole.text()) ?> { Ok(_) => {}, Err(e) => log.warn("could not cache kit update check", { error: e.message }) }
+}
+fn on_offer(c: UpdatesCache): String[] = c.kits.entries().map(e => e.value.available.map(v => "${e.key} ${v}")).compact().sorted()
+fn update_in(a: UpdateAnswer, k: LockedKit): KitUpdate {
+  const ignored = a.available.filter(v => k.ignored_versions.or([]).contains(v))
+  return { current: k.version, available: if ignored == None { a.available } else { None }, latest: a.latest, major: a.major && ignored == None, ignored, deprecation: a.deprecation, not_found: if a.not_found { Some(true) } else { None } }
+}
+type Checked = { cache: UpdatesCache, changed: Bool }
+fn check_kits(only: String?): Checked throws DirectoryError {
+  const installed = kits_of(lock_to_change())
+  const asked = installed.entries().filter(e => only.map(o => o == e.key).or(true)).sorted_by(e => e.key)
+  only ?> { Some(o) => { if asked.is_empty() { throw not_installed(o) } }, None => {} }
+  const before = known_updates()
+  const at = Some(to_second(now()))
+  const news = kit_news(asked.map(e => Asked_ { kit: e.key, version: e.value.version, requested: e.value.requested })) ?> {
+    Ok(n) => n
+    Err(e) => { keep_updates({ checked_at: at, kits: before.kits, error: Some(e.message) }); throw e }
+  }
+  let kits: Map<String, KitUpdate> = if only == None { map() } else { before.kits.filter((k, u) => installed.has(k)) }
+  for a in news { installed.get(a.kit) ?> { Some(k) => kits.set(a.kit, update_in(a, k)), None => {} } }
+  const cache = UpdatesCache { checked_at: at, kits, error: None }
+  keep_updates(cache)
+  return { cache, changed: on_offer(cache) != on_offer(before) }
+}
+fn look_for_updates(kit: String?) {
+  check_kits(kit) ?> { Ok(c) => { if c.changed { kits_changed(op: "updates", kit) } }, Err(e) => log.debug("kit update check failed", { error: e.message }) }
+}
+
+type KitNews = { kit: String, current: String, available: String?, latest: String?, major: Bool, ignored: String?, deprecation: Deprecation?, not_found: Bool? }
+/// Ask the registry whether installed kits (or one) have a newer release matching what they were installed with. Ignored versions are skipped. Also runs at boot and every 6 hours.
+export fn kits_check as "kits::check-updates"(
+  /// Check only this installed kit (default: every installed kit).
+  kit: String? = None,
+  ..
+): {
+  checked_at: String?,
+  /// Installed kits with an update to offer.
+  available: Int,
+  kits: KitNews[],
+  /// Why the last check could not reach the registry, if it could not.
+  error: String?,
+} throws DirectoryError metadata { tool: { label: "Check kit updates" } } {
+  const c = check_kits(kit)
+  if c.changed { kits_changed(op: "updates") }
+  const kits = c.cache.kits.entries().sorted_by(e => e.key).map(e => KitNews { kit: e.key, current: e.value.current, available: e.value.available, latest: e.value.latest, major: e.value.major, ignored: e.value.ignored, deprecation: e.value.deprecation, not_found: e.value.not_found })
+  return { checked_at: c.cache.checked_at, available: kits.count(k => k.available != None), kits, error: c.cache.error }
+}
+/// Skip (or, with ignore=false, stop skipping) one version of an installed kit in update checks; recorded in kits.lock ignored_versions.
+export fn kits_ignore as "kits::ignore"(
+  /// Installed kit, `<author>/<kit>`.
+  kit: String,
+  /// Version to skip in update checks.
+  version: String,
+  /// `false` takes the version back off the list (default `true`).
+  ignore: Bool? = None,
+  ..
+): { kit: String, ignored_versions: String[] } throws DirectoryError {
+  const skip = ignore.or(true)
+  const lock = lock_to_change()
+  let kits = kits_of(lock)
+  const k = kits.get(kit) ?> { Some(k) => k, None => throw refused("D510 not_found: kit ${quoted(kit)} is not installed in this project.") }
+  const others = k.ignored_versions.or([]).filter(v => v != version)
+  const ignored_versions = if skip { others.concat([version]).sorted() } else { others }
+  kits.set(kit, { ..k, ignored_versions: Some(ignored_versions) })
+  write_lock({ ..lock, kits: Some(kits) })
+  if skip { for r in waiting_plans() { if r.plan.kit == kit && r.plan.kind == PlanKind::Update && r.plan.to == Some(version) { drop_plan(r.plan.plan_id) ?> { Ok(_) => {}, Err(_) => {} } } } }
+  let c = known_updates()
+  c.kits.get(kit) ?> {
+    Some(u) => {
+      if skip && u.available == Some(version) { c.kits.set(kit, { ..u, ignored: u.available, available: None, major: false }) }
+      if !skip && u.ignored == Some(version) { c.kits.set(kit, { ..u, available: u.ignored, ignored: None }) }
+      keep_updates(c)
+    }
+    None => {}
+  }
+  kits_changed(op: "updates", kit)
+  return { kit, ignored_versions }
+}
+
+// ── what is installed
+
+type FileCounts = { agents: Int, skills: Int, claude_skills: Int, claude_files: Int, claude_missing: Int, agents_skills: Int, agents_skills_files: Int, agents_skills_missing: Int, intact: Int, edited: Int, missing: Int, skipped: Int }
+type InstalledFile = { path: String, kind: String, id: String, state: LocalIs, sha256: String, local_sha256: String? }
+type InstalledKit = { kit: String, version: String, requested: String, installed_at: String, workers: Map<String, String>, files: FileCounts, update: KitUpdate?, registry_url: String, pending: String[] }
+fn files_here(kit: String, k: LockedKit): InstalledFile[] = k.files.or(map()).entries().filter(e => !is_native(e.key)).sorted_by(e => e.key).map(e => file_here(kit, e.key, e.value))
+fn file_here(kit: String, path: String, f: LockedFile): InstalledFile {
+  const local_sha256 = here(path)
+  return { path, kind: if path.starts_with("agents/") { "agent" } else { "skill" }, id: id_at(kit, path, source_path(kit, path).or(path)), state: is_now(f, local_sha256), sha256: f.sha256, local_sha256 }
+}
+fn file_counts(files: InstalledFile[]): FileCounts = {
+  agents: files.count(f => f.kind == "agent"), skills: files.count(f => f.kind == "skill"), claude_skills: 0, claude_files: 0, claude_missing: 0, agents_skills: 0, agents_skills_files: 0, agents_skills_missing: 0,
+  intact: files.count(f => f.state == Intact), edited: files.count(f => f.state == Edited), missing: files.count(f => f.state == Missing), skipped: files.count(f => f.state == LocalIs::Skipped),
+}
+fn kit_here(kit: String, k: LockedKit, files: InstalledFile[], waiting: PlanRecord[], news: UpdatesCache): InstalledKit = {
+  kit, version: k.version, requested: k.requested, installed_at: k.installed_at, workers: k.workers.or(map()), files: file_counts(files), update: news.kits.get(kit).filter(u => u.current == k.version),
+  registry_url: kit_page_url(kit), pending: waiting.filter(r => r.plan.kit == kit).map(r => r.plan.plan_id),
+}
+type PlanSummary = { plan_id: String, kind: PlanKind, kit: String, from: String?, to: String?, major: Bool, counts: PlanCounts, warnings: Int, blocking: Int, created_at: String, expires_at: String }
+fn summary_of(p: Plan): PlanSummary = { plan_id: p.plan_id, kind: p.kind, kit: p.kit, from: p.from, to: p.to, major: p.major, counts: p.counts, warnings: p.warnings.len(), blocking: p.blocking.len(), created_at: p.created_at, expires_at: p.expires_at }
+
+/// Installed kits (version, file states, worker ranges, available update) and the plans waiting for review. `attention` counts both.
+export fn kits_list as "kits::list"(): {
+  kits: InstalledKit[], pending: PlanSummary[], updates_checked_at: String?, updates_error: String?, attention: Int, lock_path: String, claude_code: TargetFolder, agents_skills: TargetFolder,
+} throws DirectoryError {
+  const waiting = waiting_plans()
+  const news = known_updates()
+  const kits = kits_of(lock_to_change()).entries().sorted_by(e => e.key).map(e => kit_here(e.key, e.value, files_here(e.key, e.value), waiting, news))
+  const newer = kits.count(k => k.update.then(u => u.available) != None && !waiting.any(r => r.plan.kit == k.kit && r.plan.kind == PlanKind::Update))
+  return { kits, pending: waiting.map(r => summary_of(r.plan)), updates_checked_at: news.checked_at, updates_error: news.error, attention: waiting.len() + newer, lock_path: Project.at("kits.lock").path, claude_code: NO_TARGET, agents_skills: NO_TARGET }
+}
+type WorkerStatus = { name: String, range: String, declared: String?, installed: String?, satisfied: Bool?, path: Bool, registry_url: String }
+fn worker_status(name: String, range: String, d: Declared?): WorkerStatus {
+  const installed = d.then(d => d.resolved)
+  return { name, range, declared: d.then(d => d.selector), installed, satisfied: installed.then(v => satisfied(range, v)), path: d.map(d => d.path).or(false), registry_url: worker_page_url(name) }
+}
+/// One installed kit: every file with its state (intact, edited, missing, skipped), its workers as Compose has them, and with registry=true the installed version's detail and README.
+export fn kits_get as "kits::get"(
+  /// Installed kit, `<author>/<kit>`.
+  kit: String,
+  /// Also fetch the installed version's registry detail and README.
+  registry: Bool? = None,
+  ..
+): {
+  kit: String, version: String, requested: String, installed_at: String, workers: Map<String, String>, files: FileCounts, update: KitUpdate?, registry_url: String, pending: String[],
+  file_list: InstalledFile[], detail: KitDetail?, readme: String?, worker_status: WorkerStatus[], claude_code: TargetFolder, agents_skills: TargetFolder,
+} throws DirectoryError {
+  const k = kits_of(lock_to_change()).get(kit) ?> { Some(k) => k, None => throw not_installed(kit) }
+  const file_list = files_here(kit, k)
+  const i = kit_here(kit, k, file_list, waiting_plans(), known_updates())
+  const more = registry.or(false)
+  const detail = if more { detail_or_none(kit, k.version) } else { None }
+  const declared = declared_workers()
+  return {
+    kit, version: i.version, requested: i.requested, installed_at: i.installed_at, workers: i.workers, files: i.files, update: i.update, registry_url: i.registry_url, pending: i.pending,
+    file_list, detail, readme: if more { kit_readme(kit, k.version) } else { None }, worker_status: i.workers.entries().sorted_by(w => w.key).map(w => worker_status(w.key, w.value, declared.get(w.key))),
+    claude_code: NO_TARGET, agents_skills: NO_TARGET,
+  }
+}
+fn detail_or_none(kit: String, version: String): KitDetail? = detail_of(kit, version, engine_version()) ?> { Ok(d) => d, Err(_) => None }
+/// The two sides of an installed kit file: `base` (what the kit installed, from the registry) and `local` (the file on disk), for a "view my changes" diff.
+export fn kits_diff as "kits::diff"(
+  /// Installed kit, `<author>/<kit>`.
+  kit: String,
+  /// Install path from `directory::kits::get` (`agents/<id>.md`, `skills/…`, `claude-skills/…`).
+  path: String,
+  ..
+): { kit: String, path: String, base: String?, local: String?, state: LocalIs } throws DirectoryError {
+  const k = kits_of(lock_to_change()).get(kit) ?> { Some(k) => k, None => throw not_installed(kit) }
+  const f = k.files.or(map()).get(path) ?> { Some(f) => f, None => throw refused("D510 not_found: ${path} is not a file of ${kit}.") }
+  if is_native(path) { throw refused("D510 not_found: ${path} is a skill file for another coding agent, and this build of iii-directory does not install those, so it has no file here.") }
+  const base = blob(f.sha256)
+  return { kit, path, base, local: text_here(path), state: is_now(f, here(path)) }
+}
+
+// ── by themselves
+
+const UPDATES_EVERY = 21600000
+fn keep_checking() {
+  sleep(15000)
+  while true {
+    if !kit_names().is_empty() { look_for_updates(None) }
+    sleep(UPDATES_EVERY)
+  }
+}
+/// The kit that every project starts with, unless somebody removed it or a plan for it waits.
+fn lacks_base(lock: KitsLock): Bool = !kits_of(lock).has(BASE_KIT) && !lock.removed.or([]).contains(BASE_KIT) && !waiting_plans().any(r => r.plan.kit == BASE_KIT)
+/// What is there already stays, since nobody looks at this plan.
+fn cautious(p: Plan): Map<String, Json> {
+  let all: Map<String, Json> = map()
+  for f in p.files { if f.options.contains(Keep) && (f.default == None || f.collision.map(c => c.owner != OriginKind::Kit || c.kit != Some(p.kit)).or(false)) { all.set(f.path, "keep") } }
+  return all
+}
+/// Nobody sees this plan, so it does not wait for another try.
+fn given_back(p: Plan, why: String): DirectoryError {
+  drop_plan(p.plan_id) ?> { Ok(_) => {}, Err(e) => log.warn("a kit plan that failed stays", { error: e.message }) }
+  return refused(why)
+}
+fn install_base() throws DirectoryError {
+  using t = turn("kit-apply") then t.give()
+  const lock = lock_to_change()
+  if !lacks_base(lock) { return }
+  for r in saved_plans() { if r.auto == Some(true) && r.plan.kit == BASE_KIT { drop_plan(r.plan.plan_id) ?> { Ok(_) => {}, Err(_) => {} } } }
+  const p = install_plan(project_now(lock), resolved(BASE_KIT, Tag { text: "latest" }, engine_version()), "latest")
+  const report = apply_plan({ plan: p.plan, contents: p.contents, progress: None, auto: Some(true) }, cautious(p.plan), []) ?> {
+    Ok(r) => r
+    Err(Stale { why }) => throw given_back(p.plan, "the project changed meanwhile: ${why}")
+    Err(Refused { why }) => throw given_back(p.plan, why)
+  }
+  const message = applied_message(p.plan, report)
+  log.info(message, { kit: BASE_KIT })
+  after_plan({ status: Applied, kit: BASE_KIT, message, plan: None, report: Some(report) })
+}
+fn keep_base() {
+  sleep(3000)
+  let wait = 60000
+  while true {
+    const failed: String? = lock_to_change() ?> {
+      Ok(lock) => { if !lacks_base(lock) { return }; install_base() ?> { Ok(_) => None, Err(e) => Some(e.message) } }
+      Err(e) => Some(e.message)
+    }
+    failed ?> { Some(why) => { log.info("kit not installed by itself yet", { error: "${BASE_KIT}: ${why}", retry_in_s: wait / 1000 }); sleep(wait); wait = min(wait * 2, 3600000) }, None => { wait = 60000; sleep(wait) } }
+  }
+}
+
+fn sample_file(path: String, text: String): PlanFile = { ..plan_file("acme/t", path, path, Added), theirs: Some(hex_of(text)) }
+fn sample_record(files: PlanFile[]): PlanRecord = { plan: new_plan(Install, "acme/t", "latest", files, [], []), contents: no_contents(), progress: None, auto: None }
+fn sample_lock(): KitsLock {
+  let files: Map<String, LockedFile> = map()
+  for p in ["agents/team.md", "skills/acme/t/a/SKILL.md", "skills/acme/t/b.md"] {
+    put(place_of(p).or(Project), p)
+    files.set(p, { sha256: hex_of(p), skipped: None })
+  }
+  files.set("claude-skills/x/SKILL.md", { sha256: hex_of("x"), skipped: None })
+  let kits: Map<String, LockedKit> = map()
+  kits.set("acme/t", { requested: "latest", version: "1.0.0", installed_at: "2026-10-08T14:02:11Z", workers: None, files: Some(files), ignored_versions: None })
+  return { version: 1, kits: Some(kits), removed: None }
+}
+test "a removed kit leaves what was edited" {
+  write_lock(sample_lock())
+  put(place_of("skills/acme/t/b.md").or(Project), "mine")
+  const p = kits_remove(kit: "acme/t").plan
+  const id = p.map(p => p.plan_id).or("")
+  expect p.map(p => p.files.map(f => f.default)) == Some([Some(Delete), Some(Delete), Some(Keep)]) && p.map(p => p.warnings.len()) == Some(1)
+  expect kits_list().attention == 1 && kits_get(kit: "acme/t").files.edited == 1
+  const done = kits_apply(plan_id: id)
+  expect done.status == Applied && done.report.map(r => r.files_removed.len()) == Some(2) && done.report.map(r => r.files_kept) == Some(["skills/acme/t/b.md"])
+  expect !skills_root().at("acme/t/a").exists() && skills_root().at("acme/t/b.md").exists() && !Project.at("kits.lock").exists()
+  expect kits_apply(plan_id: id) throws Refused
+}
+test "a plan that no longer fits is made again" {
+  write_lock(sample_lock())
+  const id = kits_remove(kit: "acme/t").plan.map(p => p.plan_id).or("")
+  put(place_of("agents/team.md").or(Project), "mine")
+  const again = kits_apply(plan_id: id)
+  expect again.status == Replanned && again.plan.map(p => p.plan_id) != Some(id) && agents_root().at("team.md").exists()
+  expect kits_apply(plan_id: "kp_../../x") throws Refused
+}
+test "what may be decided for a file" {
+  const r = sample_record([{ ..sample_file("agents/a.md", "one"), default: None, options: [Overwrite, Keep] }])
+  expect actions_of(r, map()) throws Refused
+  let d: Map<String, Json> = map()
+  d.set("agents/a.md", "keep")
+  expect actions_of(r, d).get("agents/a.md").map(a => a.decision) == Some(Keep)
+  d.set("agents/a.md", "mine")
+  expect actions_of(r, d) throws Refused
+  d.set("agents/a.md", "keep")
+  d.set("agents/b.md", "keep")
+  expect actions_of(r, d) throws Refused
+}
+test "a file is only written over what the plan saw" {
+  const f = sample_file("agents/a.md", "one")
+  write_as_planned(f, None, "one")
+  expect agents_root().at("a.md").read_text() == "one"
+  put(agents_root().at("a.md"), "mine")
+  expect write_as_planned(f, None, "one") throws Refused
+  expect agents_root().at("a.md").read_text() == "mine"
+  write_as_planned({ ..f, ours: Some(hex_of("mine")) }, None, "one")
+  expect agents_root().at("a.md").read_text() == "one"
+}
+test "who is in the way" {
+  const h = Here { lock: sample_lock(), marks: [], declared: map(), compose: false }
+  expect what_is_at(h, "acme/t", "agents/team.md", "x").collision == None
+  expect what_is_at(h, "iii/other", "agents/team.md", "x").collision.map(c => c.owner) == Some(OriginKind::Kit)
+  expect what_is_at(h, "iii/other", "agents/default.md", "x").collision.map(c => c.owner) == Some(Builtin) && what_is_at(h, BASE_KIT, "agents/default.md", "x").collision == None
+  put(agents_root().at("own.md"), "own")
+  expect what_is_at(h, "acme/t", "agents/own.md", "x").collision.map(c => c.owner) == Some(Local)
+}

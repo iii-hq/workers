@@ -6,13 +6,13 @@ The functions, settings and texts of `../`. **Of the twelve formats only CSV is 
 ## Not there yet
 
 - **Word, PowerPoint, Excel, OpenDocument, RTF, EPUB and PDF.** The original reads them with the library `anydoc`, about 17000
-  lines of Rust beside this worker, and PDFs with another library. iii can use neither, can not unpack ZIP parts and can not read
+  lines of Rust beside this worker, and PDFs with another library. iii can use neither, and can not read
   XML. `document::to-markdown`, `document::extract-assets` and `document::ocr` of an office document end with
   `.. failed: format_unavailable: ..`. `src/convert.iii` is the one place where the formats come in.
 - `document::detect` names all formats, but says `convertible: true` only for CSV, and `has_assets` is always false. The original
   says what its library can do.
-- A ZIP package is told by its stored part `mimetype` or by the usual names of its parts. What the original reads besides, the
-  packed content types and the manifest of a package without `mimetype`, needs unpacking. Then the ending of the name decides.
+- A ZIP package is told by its part `mimetype` or by the usual names of its parts. What the original reads besides, the
+  content types and the manifest of a package without `mimetype`, is XML. Then the ending of the name decides.
   ZIP64 is not read.
 - The command line: `--config` with a first configuration in YAML, `--url` and `--manifest`.
 

@@ -60,7 +60,7 @@ fn withdraw_reason(text: String): WithdrawReason = text ?> {
 }
 /// `detail`: `allowed` or `denied` for `answered_in_terminal` (`delivered` or `declined` for a held message), when known.
 type Withdrawal = { reason: WithdrawReason?, detail: String?, .. }
-enum AskState { Open "open", Answering "answering", Answered "answered", Dismissed "dismissed", Withdrawn "withdrawn", Expired "expired" }
+enum AskState { Open "open", Answering "answering", WasAnswered "answered", Dismissed "dismissed", Withdrawn "withdrawn", CardExpired "expired" }
 enum AskEnd { EndAnswered "answered", EndDismissed "dismissed", EndWithdrawn "withdrawn", ExpiredDefault "expired_default", NotDelivered "not_delivered" }
 /// `notification`: a phone or desktop notification's action. `message`: the person's next message answered the iii model's
 /// card; only the harness sets it.
@@ -104,7 +104,7 @@ type AskEntry = CardObjects & {
 }
 fn ask_key(e: AskEntry): String = "${e.session_id}/${e.question_id}"
 /// Open, or expired with the blocking notice delivered: the card still takes an answer.
-fn is_open(e: AskEntry): Bool = e.state == Open || e.state == Expired
+fn is_open(e: AskEntry): Bool = e.state == Open || e.state == CardExpired
 /// An answer being delivered still holds the session.
 fn holds_session(e: AskEntry): Bool = is_open(e) || e.state == Answering
 fn invalid(why: String): HarnessError = InvalidRequest { why }
@@ -270,7 +270,7 @@ fn deliver_once(entry: AskEntry): AskEntry throws HarnessError {
   while true {
     const closed = AskEntry {
       ..before,
-      state: if block { Expired } else if before.outcome == Some(EndDismissed) { Dismissed } else { Answered },
+      state: if block { CardExpired } else if before.outcome == Some(EndDismissed) { Dismissed } else { WasAnswered },
       outcome: if delivered { before.outcome } else { Some(NotDelivered) },
       settled_at: if block { before.settled_at } else { Some(now()) },
     }

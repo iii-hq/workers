@@ -1,0 +1,69 @@
+// What an agent is told of the working directory, and how it proposes another one. Nothing moves by itself: the console asks
+// the person, and applies what they say.
+
+const PROPOSE = "ade::working-directory::propose"
+const HANDOFF = "Working-directory handoff (pre-verified Console capability): when the user explicitly asks you to create or clone a project in another directory and continue there, set it as the working directory, or open it as the chat workspace, call `ade::working-directory::propose` after the directory exists with `{ \"path\": \"/absolute/path\", \"reason\": \"...\" }`. This exact function and payload are pre-verified while Console is connected, so call it directly without another discovery search. The function validates and canonicalizes the path; it does not silently move the chat. Console asks the user to confirm, then the chat and paired Shell follow together. Do not call it merely because you inspected or edited a file outside the current workspace."
+
+enum AgentError { Refused_ "invocation_failed" { why: String } says "${why}" }
+fn refused(why: String): AgentError = Refused_ { why }
+/// An error of another worker, as the texts here tell it.
+fn told(code: String, message: String): String = "remote error (${code}): ${message}"
+
+type Proposal = { session_id: String, path: String, reason: String?, requires_confirmation: Bool }
+/// Propose switching the current session's working directory to a project created or cloned elsewhere; the console asks the user to confirm. Only when the user asked to continue there, never just to inspect a file.
+export fn propose as "working-directory::propose"(
+  /// Existing directory the user asked to continue working in.
+  path: String,
+  /// Short explanation shown with the confirmation.
+  reason: String?,
+  /// Authoritative Harness context. In-turn calls are stamped before dispatch.
+  session_id: String?,
+  /// Authoritative Harness turn. In-turn calls are stamped before dispatch.
+  turn_id: String?,
+): Proposal {
+  const asked = path.trim()
+  if asked == "" { throw refused("working-directory path must not be empty") }
+  const v = call("shell::workspace::validate", { path: asked }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw refused("could not validate proposed working directory '${asked}': ${told(e.code, e.message)}") }
+  const root = text_field(v, "path") ?> { Some(r) => r, None => throw refused("shell returned an invalid working-directory validation response: missing field `path`") }
+  if session_id != None && turn_id != None {
+    call("shell::turns::adopt-root", { session_id, turn_id, root }) with { timeout: 10000 } ?> { Ok(_) => {}, Err(e) => log.debug("new project could not be added to Shell turn history", { error: e.message }) }
+  }
+  const session = session_id.filter(s => s.trim() != "") ?> { Some(s) => s, None => throw refused("working-directory proposal is missing Harness session context") }
+  return { session_id: session, path: root, reason: reason.map(r => r.trim()).filter(r => r != ""), requires_confirmation: true }
+}
+
+type HookCall = { arguments: Json?, .. }
+type Stamped = { decision: String, mutations: { arguments: Json } }
+/// Internal: stamp the authoritative Harness session onto Console working-directory proposals.
+export fn stamp_session as "working-directory::stamp-session"(session_id: String?, turn_id: String?, call: HookCall?, ..): Stamped? metadata { internal: true } {
+  const session = session_id.filter(s => s != "")?
+  let all = call?.arguments? ?> { Object(all) => all, _ => { return None } }
+  // What the model wrote there never counts.
+  all.set("session_id", session)
+  all.delete("turn_id")
+  turn_id.filter(t => t != "") ?> { Some(t) => { all.set("turn_id", t) }, None => {} }
+  return Some({ decision: "continue", mutations: { arguments: all } })
+}
+
+type Named = { name: String, .. }
+type Generation = { system_prompt: String?, tools: Named[]?, .. }
+type Guided = { mutations: { system_prompt: String? } }
+fn may_call(g: Generation, id: String): Bool = g.tools.or([]).any(t => t.name == id)
+/// Nothing for a generation without a system prompt, or for an agent that may not call the function.
+fn with_guidance(g: Generation, needs: String, more: String): Guided = { mutations: { system_prompt: g.system_prompt.filter(p => p != "" && may_call(g, needs)).map(p => "${p}\n\n${more}") } }
+/// Internal: append Console working-directory handoff guidance to Harness generations.
+export fn guide_folder as "working-directory::inject-guidance"(generate: Generation?, ..): Guided metadata { internal: true } = with_guidance(generate.or({ system_prompt: None, tools: None }), PROPOSE, HANDOFF)
+
+harness::hook::on-pre-call { functions: ["ade::working-directory::propose"], timeout_ms: 5000, on_error: "fail_closed" } ~> ade::working-directory::stamp-session
+harness::hook::on-pre-generate { timeout_ms: 5000, on_error: "fail_open", input: ["generate.system_prompt", "generate.tools[].name"] } ~> ade::working-directory::inject-guidance
+
+test "the session is the one of the harness" {
+  const out = stamp_session("s", None, Some(HookCall { arguments: Some({ path: "/x", session_id: "other", turn_id: "old" }) }))
+  expect out.map(o => o.mutations.arguments) == Some({ path: "/x", session_id: "s" })
+  expect stamp_session(Some(""), None, Some(HookCall { arguments: Some({}) })) == None && stamp_session("s", None, None) == None
+}
+test "only who may propose is told how" {
+  expect guide_folder(Some(Generation { system_prompt: "base", tools: Some([{ name: PROPOSE }]) })).mutations.system_prompt.or("").starts_with("base\n\nWorking-directory handoff")
+  expect guide_folder(Some(Generation { system_prompt: "base", tools: None })).mutations.system_prompt == None
+  expect guide_folder(Some(Generation { system_prompt: "", tools: Some([{ name: PROPOSE }]) })).mutations.system_prompt == None
+}

@@ -9,6 +9,8 @@ scripts:
   build: iiic build .
   start: ./build/eval
 dependencies:
+  # Runs git.
+  shell: "latest"
   state: "latest"
   queue: "latest"
   cron: "latest"

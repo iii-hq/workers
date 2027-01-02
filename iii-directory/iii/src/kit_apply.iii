@@ -1,0 +1,347 @@
+// Plans on the disk, and doing what one says: the workers first, then the files, and `kits.lock` last.
+
+enum StepState { Pending "pending", Running "running", Done "done", Failed "failed", Skipped "skipped" }
+type ApplyStep = { id: String, label: String, state: StepState, detail: String? }
+type ApplyProgress = {
+  steps: ApplyStep[],
+  /// What an apply that broke off has written already: the SHA-256 by the install path, and an empty text for one that it removed.
+  written: Map<String, String>,
+  error: String?, started_at: String?, ..
+}
+type PlanRecord = { plan: Plan, contents: PlanContents, progress: ApplyProgress?, auto: Bool?, .. }
+type ApplyReport = {
+  plan_id: String, kind: PlanKind?, kit: String, from: String?, to: String?, steps: ApplyStep[], files_written: String[], files_merged: String[], files_removed: String[], files_kept: String[],
+  workers_added: String[], workers_updated: String[], workers_removed: String[], agents: String[], skills_changed: Bool, agents_changed: Bool, lock_path: String,
+  claude_skills: String[], claude_skills_changed: Bool, claude_skills_folder: String?, agents_skills: String[], agents_skills_changed: Bool, agents_skills_folder: String?,
+  warnings: Issue[]?,
+}
+enum Outdated { Stale { why: String } says "${why}" }
+fn stale(why: String): Outdated = Stale { why }
+
+// ── the plans that wait
+
+fn plans_folder(): File = Project.at(".iii/directory/kit-plans")
+fn plan_place(id: String): File? = if id.len() <= 64 && id.matches(r"^kp_[A-Za-z0-9]+$") { Some(plans_folder().at("${id}.json")) } else { None }
+fn save_plan(r: PlanRecord) throws DirectoryError {
+  const f = plan_place(r.plan.plan_id) ?> { Some(f) => f, None => throw refused("invalid plan id ${quoted(r.plan.plan_id)}") }
+  const whole: Json = r
+  put(f, whole.text())
+}
+fn plan_saved(id: String): PlanRecord? throws DirectoryError {
+  const f = plan_place(id) ?> { Some(f) => f, None => { return None } }
+  const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => { return None }, Err(e) => throw refused("read ${f.path}: ${e.message}") }
+  return json_in(text).then(j => j.read<PlanRecord>()) ?> { Some(r) => Some(r), None => throw refused("plan ${id} is unreadable: it does not fit") }
+}
+fn drop_plan(id: String): Bool throws DirectoryError {
+  const f = plan_place(id) ?> { Some(f) => f, None => { return false } }
+  return f.remove() ?> { Ok(was) => was, Err(e) => throw refused("delete ${f.path}: ${e.message}") }
+}
+/// Both are written alike, so the earlier time is also the lesser text.
+fn is_over(p: Plan): Bool = p.expires_at <= to_second(now())
+/// The newest first. One that is over, or that nobody can read, goes.
+fn saved_plans(): PlanRecord[] {
+  let all: PlanRecord[] = []
+  for f in listed(plans_folder()).filter(f => f.name().ends_with(".json")) {
+    const text = f.read_text() ?> { Ok(t) => t, Err(_) => { continue } }
+    const r = json_in(text).then(j => j.read<PlanRecord>()).filter(r => !is_over(r.plan))
+    r ?> { Some(r) => all.push(r), None => { f.remove() ?> { Ok(_) => {}, Err(e) => log.warn("an old kit plan was not removed", { path: f.path, error: e.message }) } } }
+  }
+  return all.sorted_by(r => r.plan.created_at).reverse()
+}
+fn waiting_plans(): PlanRecord[] = saved_plans().filter(r => r.auto != Some(true))
+
+// ── what was decided
+
+type FileAction = { decision: Decision, text: String? }
+type Decided = { choice: Decision, content: String? }
+fn decided(v: Json): Decided? = v ?> { Text(_) => v.read<Decision>().map(choice => Decided { choice, content: None }), _ => v.read() }
+fn decision_word(d: Decision): String { const word: Json = d; return word.string().or("") }
+fn options_text(f: PlanFile): String = f.options.map(o => decision_word(o)).join(" | ")
+/// A text that was given, or the one that merged by itself.
+fn merged_text(r: PlanRecord, f: PlanFile, d: Decided): String? = if d.content == None { r.contents.merged.get(f.path).filter(t => f.merge == Some(Clean)) } else { d.content }
+/// What happens to each file, or everything that is wrong with the decisions at once.
+fn actions_of(r: PlanRecord, decisions: Map<String, Json>): Map<String, FileAction> throws DirectoryError {
+  let wrong: String[] = decisions.keys().filter(k => !r.plan.files.any(f => f.path == k)).map(k => "${k} is not part of plan ${r.plan.plan_id}")
+  let all: Map<String, FileAction> = map()
+  for f in r.plan.files {
+    const d = decisions.get(f.path) ?> {
+      Some(v) => decided(v) ?> { Some(d) => d, None => { wrong.push("${f.path} cannot take ${v.text()}; choose ${options_text(f)}"); continue } }
+      None => f.default ?> { Some(choice) => Decided { choice, content: None }, None => { wrong.push("${f.path} needs a decision (${options_text(f)})"); continue } }
+    }
+    if !f.options.contains(d.choice) { wrong.push("${f.path} cannot take ${quoted(decision_word(d.choice))}; choose ${options_text(f)}"); continue }
+    const text = d.choice ?> {
+      Overwrite | TakeKit => f.theirs.then(t => r.contents.blobs.get(t)) ?> { Some(t) => Some(t), None => { wrong.push("${f.path} has no downloaded content"); continue } }
+      TakeMerged => merged_text(r, f, d) ?> {
+        Some(t) => Some(t)
+        None => { wrong.push("${f.path} has conflicts: pass the resolved text as {\"choice\": \"merged\", \"content\": …}"); continue }
+      }
+      _ => None
+    }
+    if d.choice == TakeMerged && text.map(t => has_marks(t)).or(false) { wrong.push("${f.path} still has conflict markers"); continue }
+    all.set(f.path, { decision: d.choice, text })
+  }
+  if !wrong.is_empty() { throw refused("D513 invalid_input: ${wrong.join("; ")}. Next: call directory::kits::plan plan_id=${r.plan.plan_id} to see each file's options.") }
+  return all
+}
+/// The project has to be as the plan found it. What an earlier try of the same plan wrote is as it should be.
+fn still_right(r: PlanRecord) throws DirectoryError | Outdated {
+  const p = r.plan
+  if is_over(p) { throw refused("D512 invalid_input: plan ${p.plan_id} expired at ${p.expires_at}. Next: call directory::download-kit kit=${p.kit} to plan again.") }
+  const installed = kits_of(lock_to_change()).get(p.kit).map(k => k.version)
+  if p.kind == PlanKind::Install { if installed != None { throw stale("${p.kit} was installed after this plan was made") } } else if installed != p.from { throw stale("kits.lock now has ${p.kit} ${installed.or("not installed")}, not ${p.from.or("?")}") }
+  for f in p.files {
+    if f.options == [Keep] { continue }
+    if place_of(f.path) == None { throw refused("invalid install path ${f.path}") }
+    const local = here(f.path)
+    if local != f.ours && r.progress.then(x => x.written.get(f.path)) != Some(local.or("")) { throw stale("${f.path} changed on disk after the plan was made") }
+  }
+}
+
+// ── one apply
+
+type Run = { record: PlanRecord, steps: ApplyStep[], written: Map<String, String>, started_at: String, report: ApplyReport }
+fn first_steps(p: Plan): ApplyStep[] {
+  const workers = p.workers.count(w => moves(w))
+  return [
+    { id: "workers", label: if workers == 0 { "Workers" } else { "Workers (${workers})" }, state: Pending, detail: None },
+    { id: "files", label: "Files (${p.files.len()})", state: Pending, detail: None },
+    { id: "lock", label: "kits.lock", state: Pending, detail: None },
+  ]
+}
+/// The step goes on, and everybody who watches learns of it. It is kept as well, so that another try knows what was done.
+fn step(mut r: Run, id: String, state: StepState, detail: String? = None, error: String? = None) {
+  r.steps = r.steps.map(s => if s.id == id { ApplyStep { ..s, state, detail: if detail == None { s.detail } else { detail } } } else { s })
+  r.record = PlanRecord { ..r.record, progress: Some({ steps: r.steps, written: r.written, error, started_at: Some(r.started_at) }) }
+  save_plan(r.record) ?> { Ok(_) => {}, Err(e) => log.warn("could not journal kit apply progress", { error: e.message }) }
+  kits_changed(op: "progress", plan_id: r.record.plan.plan_id, kit: r.record.plan.kit, steps: r.steps, error)
+}
+fn broke_off(mut r: Run, id: String, why: String): DirectoryError {
+  step(mut r, id, Failed, why, why)
+  return refused(why)
+}
+fn new_report(p: Plan): ApplyReport = {
+  plan_id: p.plan_id, kind: Some(p.kind), kit: p.kit, from: p.from, to: p.to, steps: [], files_written: [], files_merged: [], files_removed: [], files_kept: [], workers_added: [], workers_updated: [], workers_removed: [],
+  agents: [], skills_changed: false, agents_changed: false, lock_path: Project.at("kits.lock").path, claude_skills: [], claude_skills_changed: false, claude_skills_folder: None, agents_skills: [], agents_skills_changed: false, agents_skills_folder: None, warnings: None,
+}
+fn in_ci(): Bool = env("CI").map(v => v != "" && v != "false" && v != "0").or(false)
+/// The release once more, counted as a download. It has to be what the plan showed.
+fn downloaded_as_planned(p: Plan): Map<String, Served> throws DirectoryError {
+  const to = p.to ?> { Some(t) => t, None => { const none: Map<String, Served> = map(); return none } }
+  const all = served(p.kit, kit_files(p.kit, to, "download", [Param { name: "ci", value: if in_ci() { "true" } else { "false" } }]))
+  for f in p.files {
+    if f.theirs != None && all.get(f.path).map(s => s.sha256) != f.theirs { throw refused("D516 integrity: the registry served different content for ${f.path} than the plan reviewed. Next: call directory::download-kit kit=${p.kit} to review the current version.") }
+  }
+  return all
+}
+fn apply_plan(record: PlanRecord, decisions: Map<String, Json>, remove_workers: String[]): ApplyReport throws DirectoryError | Outdated {
+  still_right(record)
+  const p = record.plan
+  p.blocking.find(b => b.code != "compose_not_running") ?> { Some(b) => throw refused("D514 invalid_input: the plan is blocked: ${b.message}"), None => {} }
+  p.blocking.first() ?> { Some(b) => { if compose_runs() { throw stale("the Compose daemon is running now") } else { throw refused("D514 invalid_input: the plan is blocked: ${b.message}") } }, None => {} }
+  remove_workers.find(name => !p.workers.any(w => w.name == name && w.action == WorkerAction::Remove)) ?> {
+    Some(bad) => throw refused("D513 invalid_input: worker ${quoted(bad)} is not one this plan can remove (only workers the kit no longer declares, or the kit's own on removal).")
+    None => {}
+  }
+  const actions = actions_of(record, decisions)
+  const files = downloaded_as_planned(p)
+  const at = now()
+  let r = Run { record, steps: record.progress.map(x => x.steps).filter(s => !s.is_empty()).or(first_steps(p)), written: record.progress.map(x => x.written).or(map()), started_at: stamp(at), report: new_report(p) }
+  move_workers(mut r, remove_workers)
+  write_files(mut r, actions)
+  step(mut r, "lock", Running)
+  record_kit(mut r, actions, files, at) ?> { Ok(_) => {}, Err(e) => throw broke_off(mut r, "lock", e.message) }
+  r.steps = r.steps.map(s => if s.id == "lock" { ApplyStep { ..s, state: Done } } else { s })
+  kits_changed(op: "progress", plan_id: p.plan_id, kit: p.kit, steps: r.steps)
+  drop_plan(p.plan_id) ?> { Ok(_) => {}, Err(e) => log.warn("a kit plan that was applied stays", { error: e.message }) }
+  return ApplyReport { ..r.report, steps: r.steps }
+}
+fn write_files(mut r: Run, actions: Map<String, FileAction>) throws DirectoryError {
+  const files = r.record.plan.files
+  step(mut r, "files", Running)
+  for i in files.indexed() {
+    const f = i.value
+    const a = actions.get(f.path) ?> { Some(a) => a, None => { continue } }
+    const before = r.written.get(f.path)
+    const done: String? = a.text ?> {
+      Some(text) => {
+        write_as_planned(f, before, text) ?> { Ok(_) => {}, Err(e) => throw broke_off(mut r, "files", e.message) }
+        if a.decision == TakeMerged { r.report.files_merged.push(f.path) } else { r.report.files_written.push(f.path) }
+        Some(hex_of(text))
+      }
+      None => if a.decision == Delete {
+        remove_as_planned(f) ?> { Ok(_) => {}, Err(e) => throw broke_off(mut r, "files", e.message) }
+        r.report.files_removed.push(f.path)
+        Some("")
+      } else {
+        r.report.files_kept.push(f.path)
+        None
+      }
+    }
+    done ?> {
+      Some(sum) => {
+        r.written.set(f.path, sum)
+        if f.kind == Profile { r.report.agents_changed = true } else { r.report.skills_changed = true }
+      }
+      None => {}
+    }
+    if (i.index + 1) % 10 == 0 || i.index + 1 == files.len() { step(mut r, "files", Running, "${i.index + 1}/${files.len()}") }
+  }
+  const changed = r.report.files_written.len() + r.report.files_merged.len() + r.report.files_removed.len()
+  step(mut r, "files", Done, "${changed} changed, ${r.report.files_kept.len()} kept")
+}
+/// Only over what the plan saw, or over what an earlier try wrote.
+fn write_as_planned(f: PlanFile, before: String?, text: String) throws DirectoryError {
+  const to = place_of(f.path) ?> { Some(p) => p, None => throw refused("invalid install path ${f.path}") }
+  const now_ = to.read() ?> { Ok(b) => Some(sum_of(b)), Err(NoFile { path: _ }) => None, Err(e) => throw refused("${f.path} cannot be read (${e.message}), so it was not replaced") }
+  const new = hex_of(text)
+  if now_ == Some(new) { return }
+  const left = "${f.path} changed on disk after the plan was made; it was left as it is"
+  if now_ != f.ours && before != Some(now_.or("")) { throw refused(left) }
+  if now_ != None { put(to, text); return }
+  to.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${to.folder().path}: ${e.message}") }
+  OwnWrites.set(to.path, true)
+  to.create(text.bytes()) ?> { Ok(_) => {}, Err(e) => throw refused(if kind_itself(to) != None { left } else { "write ${to.path}: ${e.message}" }) }
+}
+fn is_bare(folder: File): Bool = folder.list() ?> { Ok(all) => all.is_empty(), Err(_) => false }
+fn remove_as_planned(f: PlanFile) throws DirectoryError {
+  const at = place_of(f.path) ?> { Some(p) => p, None => throw refused("invalid install path ${f.path}") }
+  if !at.exists() { return }
+  OwnWrites.set(at.path, true)
+  at.remove() ?> { Ok(_) => {}, Err(e) => throw refused("delete ${at.path}: ${e.message}") }
+  // The folders of skills that it leaves empty go too.
+  let folder = at.folder()
+  while is_in(folder, skills_root()) && folder.path != skills_root().path && is_bare(folder) {
+    folder.remove() ?> { Ok(_) => {}, Err(_) => { return } }
+    folder = folder.folder()
+  }
+}
+
+// ── the lock
+
+fn record_kit(mut r: Run, actions: Map<String, FileAction>, files: Map<String, Served>, at: Int) throws DirectoryError {
+  const p = r.record.plan
+  const lock = lock_to_change()
+  let kits = kits_of(lock)
+  const before = kits.get(p.kit)
+  let removed = lock.removed.or([])
+  if p.kind == PlanKind::Remove {
+    kits.delete(p.kit)
+    // It is installed by itself, which has to stop once somebody removed it.
+    if p.kit == BASE_KIT && !removed.contains(p.kit) { removed.push(p.kit) }
+  } else {
+    const entry = locked_kit(p, before, actions, files, at)
+    r.report.agents = owned_files(entry).keys().sorted().map(path => profile_at(path)).compact()
+    kits.set(p.kit, entry)
+    removed = removed.filter(k => k != p.kit)
+    for f in p.files { taken_over(f, p.kit, actions) ?> { Some(other) => kits.get(other) ?> { Some(k) => kits.set(other, given_up(k, f.path)), None => {} }, None => {} } }
+  }
+  write_lock({ ..lock, kits: Some(kits), removed: Some(removed) })
+}
+/// The other kit whose file this one replaces.
+fn taken_over(f: PlanFile, kit: String, actions: Map<String, FileAction>): String? = f.collision.filter(c => c.owner == OriginKind::Kit && c.kit != Some(kit) && actions.get(f.path).map(a => a.decision) == Some(Overwrite)).then(c => c.kit)
+fn given_up(k: LockedKit, path: String): LockedKit {
+  let files = k.files.or(map())
+  files.get(path) ?> { Some(f) => files.set(path, { ..f, skipped: Some(true) }), None => {} }
+  return { ..k, files: Some(files) }
+}
+fn locked_kit(p: Plan, before: LockedKit?, actions: Map<String, FileAction>, served_: Map<String, Served>, at: Int): LockedKit {
+  const old = before.then(b => b.files).or(map())
+  // What an older build wrote for other coding agents stays recorded.
+  let files = old.filter((path, f) => is_native(path))
+  for s in served_.entries() {
+    const fresh_ = LockedFile { sha256: s.value.sha256, skipped: None }
+    const entry = p.files.find(f => f.path == s.key) ?> {
+      Some(f) => if actions.get(f.path).map(a => a.decision) == Some(Keep) { { ..fresh_, skipped: Some(true) } } else { fresh_ }
+      None => old.get(s.key).or(fresh_)
+    }
+    files.set(s.key, entry)
+  }
+  let workers: Map<String, String> = map()
+  for w in p.workers { w.range ?> { Some(range) => workers.set(w.name, range), None => {} } }
+  return { requested: p.requested, version: p.to.or(""), installed_at: to_second(at), workers: Some(workers), files: Some(files), ignored_versions: before.then(b => b.ignored_versions) }
+}
+
+// ── the workers, which Compose brings
+
+const COMPOSE_LOOKS_EVERY = 750
+const COMPOSE_MAY_TAKE = 900000
+fn compose_runs(): Bool = compose_status() ?> { Ok(_) => true, Err(_) => false }
+fn of_compose(args: Map<String, Json>): Map<String, Json> {
+  let all = args
+  of_env(env("III_COMPOSE_FILE")) ?> { Some(f) => all.set("file", f), None => {} }
+  of_env(env("III_COMPOSE_NAMESPACE")) ?> { Some(n) => all.set("namespace", n), None => {} }
+  return all
+}
+fn job_id(v: Json, own: String): String = words(v, "operation_id").or(own)
+fn add_workers(workers: Json, own: String): String throws DirectoryError {
+  const args = of_compose(with_field("workers", workers).merge(with_field("operation_id", own)))
+  const said = of_env(env("III_COMPOSE_NAMESPACE")) ?> {
+    Some(n) => call("compose::add", args) with { namespace: n, timeout: 60000 } ?> { Ok(v) => v, Err(e) => throw refused("D515 compose_error: compose::add failed: ${e.message}") }
+    None => call("compose::add", args) with { timeout: 60000 } ?> { Ok(v) => v, Err(e) => throw refused("D515 compose_error: compose::add failed: ${e.message}") }
+  }
+  return job_id(said, own)
+}
+fn drop_workers(workers: Json, own: String): String throws DirectoryError {
+  const args = of_compose(with_field("workers", workers).merge(with_field("operation_id", own)))
+  const said = of_env(env("III_COMPOSE_NAMESPACE")) ?> {
+    Some(n) => call("compose::remove", args) with { namespace: n, timeout: 60000 } ?> { Ok(v) => v, Err(e) => throw refused("D515 compose_error: compose::remove failed: ${e.message}") }
+    None => call("compose::remove", args) with { timeout: 60000 } ?> { Ok(v) => v, Err(e) => throw refused("D515 compose_error: compose::remove failed: ${e.message}") }
+  }
+  return job_id(said, own)
+}
+fn job_now(id: String): Json throws DirectoryError {
+  const args = of_compose(with_field("operation_id", id))
+  return of_env(env("III_COMPOSE_NAMESPACE")) ?> {
+    Some(n) => call("compose::operation", args) with { namespace: n, timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw refused(e.message) }
+    None => call("compose::operation", args) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw refused(e.message) }
+  }
+}
+type JobEnd = { done: Bool, detail: String }
+/// Waits for an operation of Compose. It may miss some answers, as while Compose itself starts again.
+fn job_end(id: String): JobEnd throws DirectoryError {
+  const until = uptime() + COMPOSE_MAY_TAKE
+  let missed = 0
+  while true {
+    job_now(id) ?> {
+      Ok(v) => {
+        missed = 0
+        const detail = v.get("last_event").then(e => words(e, "detail")) ?> { Some(d) => d, None => words(v, "phase").or("") }
+        const status = words(v, "status").or("running")
+        if ["succeeded", "failed", "cancelled"].contains(status) { return { done: status == "succeeded", detail } }
+      }
+      Err(e) => { missed += 1; if missed > 10 { throw e } }
+    }
+    if uptime() > until { throw refused("D515 compose_error: compose operation ${id} did not finish within ${COMPOSE_MAY_TAKE / 1000}s; check compose::operation and retry the apply.") }
+    sleep(COMPOSE_LOOKS_EVERY)
+  }
+}
+/// Nothing is written before the workers are there.
+fn move_workers(mut r: Run, remove_workers: String[]) throws DirectoryError {
+  const workers = r.record.plan.workers
+  const gone = workers.filter(w => remove_workers.contains(w.name)).map(w => w.container.or(w.name))
+  if !workers.any(w => moves(w) && w.range != None) && gone.is_empty() { step(mut r, "workers", Skipped, "no worker changes"); return }
+  step(mut r, "workers", Running)
+  ask_for_workers(mut r, workers.filter(w => moves(w) && w.range != None), gone) ?> { Ok(_) => {}, Err(e) => throw broke_off(mut r, "workers", e.message) }
+  r.report.workers_added = workers.filter(w => w.action == Add).map(w => w.name)
+  r.report.workers_updated = workers.filter(w => w.action == WorkerAction::Update || w.action == Redeclare).map(w => w.name)
+  r.report.workers_removed = remove_workers
+  step(mut r, "workers", Done)
+}
+type WorkerAsked = { worker: String, version: String }
+fn ask_for_workers(mut r: Run, new: PlanWorker[], gone: String[]) throws DirectoryError {
+  compose_status() ?> { Ok(_) => {}, Err(Refused { why }) => throw refused("D514 compose_not_running: the Compose daemon did not answer (${why.after("\n")}). Start the project with `iii compose --up` and retry the apply.") }
+  const own = r.record.plan.plan_id.after("kp_")
+  if !new.is_empty() {
+    const asked = new.map(w => WorkerAsked { worker: w.name, version: w.range.or("") })
+    const told = "compose::add ${asked.map(w => "${w.worker}@${w.version}").join(", ")}"
+    step(mut r, "workers", Running, told)
+    const end = job_end(add_workers(asked, "kits-add-${own}-${uuid().take(8)}"))
+    if end.detail != "" { step(mut r, "workers", Running, "${told} — ${end.detail}") }
+    if !end.done { throw refused("D515 compose_error: compose::add did not finish: ${end.detail}. Nothing was written; fix the worker and retry the apply.") }
+  }
+  if !gone.is_empty() {
+    step(mut r, "workers", Running, "compose::remove ${gone.join(", ")}")
+    const end = job_end(drop_workers(gone, "kits-remove-${own}"))
+    if !end.done { throw refused("D515 compose_error: compose::remove did not finish: ${end.detail}") }
+  }
+}

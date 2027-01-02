@@ -81,7 +81,7 @@ fn read_canvas(id: String): Canvas throws Refusal {
 }
 fn canvas_with(id: String, file: CanvasFile): Canvas = Canvas { home: id, file, now: now(), heard: unheard(), rounds: map(), changed_rounds: [], changed: false, events: [], files_in: false }
 /// JSON, and None for a text that is cut off or none at all.
-fn json_of(text: String): Json? = text.json().filter(j => text.trim().matches(r"^\{[\s\S]*\}$"))
+fn json_of(text: String): Json? = text.json().filter(j => j ?> { Object(_) => true, _ => false })
 
 /// Opens a canvas to change it, with what happened on the disk since. `keep` ends it. Who calls this holds its `gate`.
 fn open_canvas(id: String): Canvas throws Refusal {

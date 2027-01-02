@@ -1,0 +1,299 @@
+// Reading HTML that the caller has: no page, no browser and no network.
+
+/// What `extract` takes from a page, under a name. `regex` comes before `css`, and `css` before `xpath`.
+type Selector = {
+  name: String,
+  css: String?,
+  xpath: String?,
+  regex: String?,
+  /// extract this attribute instead of text
+  attr: String?,
+  /// extract inner HTML instead of text
+  html: Bool?,
+  /// return every match as a list
+  all: Bool?,
+  ..
+}
+type FoundElement = { tag: String, text: String, html: String, attrs: Map<String, String>, css: String, xpath: String }
+
+/// Parse HTML with a selector list (css/xpath/regex, text/attr/html, all-or-first).
+export fn extract(
+  html: String,
+  selectors: Selector[],
+  /// relocate elements after a site change via saved identities
+  adaptive: Bool?,
+  /// save matched identities (defaults on when adaptive)
+  auto_save: Bool?,
+  /// page URL/domain that keys saved identities
+  adaptive_domain: String?,
+): { extracted: Json } throws BrowserError {
+  const d = read_html(html)
+  if adaptive.or(false) { throw no_adaptive() }
+  return { extracted: selected(d, d.root, selectors) }
+}
+/// Query HTML with a CSS selector; first-or-all; `attr` pulls an attribute.
+export fn css(
+  html: String,
+  query: String,
+  first: Bool?,
+  attr: String?,
+  /// stable key for the saved element
+  identifier: String?,
+  /// relocate elements after a site change via saved identities
+  adaptive: Bool?,
+  /// save matched identities (defaults on when adaptive)
+  auto_save: Bool?,
+  /// page URL/domain that keys saved identities
+  adaptive_domain: String?,
+): { result: Json } throws BrowserError {
+  const d = read_html(html)
+  if adaptive.or(false) { throw no_adaptive() }
+  return { result: pulled(d, by_css(d, d.root, query), first.or(false), given(attr), false) }
+}
+/// Query HTML with an XPath expression; first-or-all; `attr` pulls an attribute.
+export fn xpath(
+  html: String,
+  query: String,
+  first: Bool?,
+  attr: String?,
+  /// stable key for the saved element
+  identifier: String?,
+  /// relocate elements after a site change via saved identities
+  adaptive: Bool?,
+  /// save matched identities (defaults on when adaptive)
+  auto_save: Bool?,
+  /// page URL/domain that keys saved identities
+  adaptive_domain: String?,
+): { result: Json } throws BrowserError {
+  const d = read_html(html)
+  if adaptive.or(false) { throw no_adaptive() }
+  const wanted = given(attr)
+  const hits = by_xpath(d, d.root, query) ?> {
+    Ok(h) => h
+    Err(e) => throw failed(if wanted != None && e.message == "'str' object has no attribute 'iter'" { "'str' object has no attribute 'attrib'" } else { e.message })
+  }
+  return { result: pulled(d, hits, first.or(false), wanted, false) }
+}
+/// Run a regex over the visible text of provided HTML; `first` returns the first match, else all.
+export fn regex(html: String, pattern: String, first: Bool?): { result: Json } throws BrowserError {
+  const d = read_html(html)
+  const hits = places_of(pattern, all_text(d, d.root))
+  return { result: if first.or(false) { hits.first() } else { hits } }
+}
+/// Find elements by tag/attribute filters (+ optional text regex); BeautifulSoup-style.
+export fn find_elements as "find"(
+  html: String,
+  /// tag name or list of tag names
+  tag: Json?,
+  /// attribute filters, e.g. {"class": "card"}
+  attrs: Map<String, Json>?,
+  /// keep only elements whose text matches this regex
+  text_regex: String?,
+  first: Bool?,
+  limit: Int?,
+): { count: Int, items: FoundElement[] } throws BrowserError {
+  const tags = tag_names(tag)
+  const pairs = attrs.or(map()).entries()
+  const pattern = given(text_regex)
+  if tags.len() == 0 && pairs.len() == 0 && pattern == None { throw failed("provide at least one of `tag`, `attrs`, `text_regex`") }
+  const d = read_html(html)
+  const tests = pairs.map(p => "[${p.key}=\"${python_text(p.value).replace("\"", "\\\"")}\"]").join("")
+  const wanted = (if tags.len() == 0 { ["*"] } else { tags }).map(t => "${t}${tests}").filter(s => s != "*")
+  let hits = if wanted.len() == 0 { elements_in(d, d.root) } else { elements_of(by_css(d, d.root, wanted.join(", "))) }
+  pattern ?> {
+    Some(text) => {
+      const p = regex_of(text, false)
+      hits = hits.filter(i => p.fits(leading_text(d, i)))
+    }
+    None => {}
+  }
+  return bounded(d, hits, first, limit)
+}
+/// Find elements with this exact text, or `partial` for a substring.
+export fn find_by_text as "find-by-text"(
+  html: String,
+  text: String,
+  /// match elements that contain the text
+  partial: Bool?,
+  case_sensitive: Bool?,
+  /// ignore surrounding/collapsing whitespace
+  clean_match: Bool?,
+  first: Bool?,
+  limit: Int?,
+): { count: Int, items: FoundElement[] } throws BrowserError {
+  const exact = case_sensitive.or(false)
+  const wanted = if exact { text } else { text.lower() }
+  const d = read_html(html)
+  const hits = elements_in(d, d.root).filter(i => says_something(d, i)).filter(i => {
+    const cleaned = lead_of(d, i, clean_match)
+    const t = if exact { cleaned } else { cleaned.lower() }
+    return if partial.or(false) { t.contains(wanted) } else { t == wanted }
+  })
+  return bounded(d, hits, first, limit)
+}
+/// Find elements whose text matches a regex pattern.
+export fn find_by_regex as "find-by-regex"(html: String, pattern: String, case_sensitive: Bool?, clean_match: Bool?, first: Bool?, limit: Int?): { count: Int, items: FoundElement[] } throws BrowserError {
+  const p = regex_of(pattern, !case_sensitive.or(false))
+  const d = read_html(html)
+  const hits = elements_in(d, d.root).filter(i => says_something(d, i) && p.fits(lead_of(d, i, clean_match)))
+  return bounded(d, hits, first, limit)
+}
+/// Find elements structurally similar to one example element, plus that element.
+export fn find_similar as "find-similar"(
+  html: String,
+  /// CSS selector to one example element
+  anchor: String,
+  similarity_threshold: Float?,
+  match_text: Bool?,
+  selectors: Selector[]?,
+): { count: Int, items: Json[] } throws BrowserError {
+  const d = read_html(html)
+  const hit = by_css(d, d.root, anchor).first() ?> { Some(h) => h, None => return { count: 0, items: [] } }
+  const id = hit ?> {
+    Tagged { id } => id
+    Phrase { value } => return { count: 1, items: [{ text: value, html: value }] }
+  }
+  const all = [id].concat(alike(d, id, similarity_threshold.or(0.2), match_text.or(false)))
+  const wanted = selectors.or([])
+  const items: Json[] = all.map(i => if wanted.len() > 0 { selected(d, i, wanted) } else { { text: all_text(d, i), html: outer_html(d, i) } })
+  return { count: items.len(), items }
+}
+
+enum Language { InCss "css", InXpath "xpath" }
+type Described = {
+  tag: String, text: String, html: String, attrs: Map<String, String>, css: String, xpath: String,
+  full_css: String, full_xpath: String, classes: String[], parent_tag: String?, children: Int, siblings: Int,
+}
+/// Describe the first css/xpath match: attrs, generated selectors, class list, DOM context.
+export fn describe(html: String, query: String, kind: Language?): { found: Bool, element: Described? } throws BrowserError {
+  const d = read_html(html)
+  const hits = if kind.or(InCss) == InCss { by_css(d, d.root, query) } else { by_xpath(d, d.root, query) }
+  const hit = hits.first() ?> { Some(h) => h, None => return { found: false } }
+  const element = hit ?> { Tagged { id } => whole_facts(d, id), Phrase { value, up } => text_facts(d, value, up) }
+  return { found: true, element: Some(element) }
+}
+fn text_facts(d: Doc, value: String, up: Int): Described = {
+  tag: "#text", text: value, html: value, attrs: NO_ATTRS, css: "", xpath: "", full_css: "", full_xpath: "", classes: [], parent_tag: Some(d.nodes[up].name), children: 0, siblings: element_kids(d, up).len(),
+}
+const NO_ATTRS = no_attrs()
+fn no_attrs(): Map<String, String> = map()
+fn whole_facts(d: Doc, id: Int): Described {
+  const up = parent_of(d, id)
+  return {
+    ..facts(d, id),
+    full_css: address(d, id, true, true), full_xpath: address(d, id, false, true),
+    classes: attribute_of(d.nodes[id], "class").or("").words_apart(), parent_tag: up.map(u => d.nodes[u].name), children: element_kids(d, id).len(),
+    siblings: up.map(u => max(element_kids(d, u).len() - 1, 0)).or(0),
+  }
+}
+
+// ── shared
+
+fn read_html(html: String): Doc throws BrowserError = doc_of(html) ?> { Ok(d) => d, Err(e) => throw failed(e.message) }
+fn by_css(d: Doc, scope: Int, query: String): Hit[] throws BrowserError = found_by_css(d, scope, query) ?> { Ok(h) => h, Err(e) => throw failed(e.message) }
+fn by_xpath(d: Doc, scope: Int, query: String): Hit[] throws BrowserError = found_by_xpath(d, scope, query) ?> { Ok(h) => h, Err(e) => throw failed(e.message) }
+fn elements_of(hits: Hit[]): Int[] = hits.flat_map(h => h ?> { Tagged { id } => [id], Phrase { value: _, up: _ } => [] })
+fn given(text: String?): String? = text.filter(t => t != "")
+fn words_apart(text: String): String[] = text.split_match(r"\s+").filter(w => w != "")
+/// Tabs and ends of lines are blanks here, and blanks in a row are one.
+fn cleaned_text(text: String): String = text.replace_match(r"[\t\r\n]", " ").replace_match(r" +", " ").trim()
+fn lead_of(d: Doc, id: Int, clean: Bool?): String = if clean.or(true) { cleaned_text(leading_text(d, id)) } else { leading_text(d, id) }
+fn regex_of(pattern: String, any_case: Bool): Pattern throws BrowserError = (if any_case { "(?i)${pattern}" } else { pattern }).pattern() ?> { Some(p) => p, None => throw failed("invalid regular expression: ${pattern}") }
+/// The language has no places of a pattern that is made while this runs, only whether it fits.
+fn places_of(pattern: String, text: String): String[] throws BrowserError {
+  const p = regex_of(pattern, false)
+  if !p.fits(text) { return [] }
+  throw failed("this worker can not take out what a `regex` finds yet; use `css`, `xpath` or browser::find-by-regex")
+}
+fn no_adaptive(): BrowserError = failed("`adaptive` is not in this worker yet: it keeps no identities of elements; call without it")
+
+fn tag_names(tag: Json?): String[] = tag ?> {
+  Some(t) => t.string() ?> { Some(s) => if s == "" { [] } else { [s] }, None => t.items().flat_map(x => x.string() ?> { Some(s) => [s], None => [] }) }
+  None => []
+}
+/// As Python writes it.
+fn python_text(v: Json): String = v.string() ?> { Some(s) => s, None => v.text() ?> { "true" => "True", "false" => "False", "null" => "None", t => t } }
+
+const MOST_ITEMS = 100
+fn bounded(d: Doc, hits: Int[], first: Bool?, limit: Int?): { count: Int, items: FoundElement[] } {
+  const most = if first.or(false) { 1 } else { held(limit.or(MOST_ITEMS), 0, MOST_ITEMS) }
+  return { count: hits.len(), items: hits.slice(0, min(most, hits.len())).map(i => facts(d, i)) }
+}
+fn facts(d: Doc, id: Int): FoundElement {
+  let attrs: Map<String, String> = map()
+  for a in d.nodes[id].attrs { attrs.set(a.name, a.value) }
+  return { tag: d.nodes[id].name, text: shown_text(d, id), html: outer_html(d, id), attrs, css: address(d, id, true, false), xpath: address(d, id, false, false) }
+}
+fn pulled(d: Doc, hits: Hit[], first: Bool, attr: String?, html: Bool): Json = if first { hits.first().map(h => pull(d, h, attr, html)) } else { hits.map(h => pull(d, h, attr, html)) }
+fn pull(d: Doc, h: Hit, attr: String?, html: Bool): String? = h ?> {
+  Tagged { id } => attr ?> { Some(a) => attribute_of(d.nodes[id], a), None => Some(if html { outer_html(d, id) } else { all_text(d, id) }) }
+  Phrase { value } => if attr == None { Some(value) } else { None }
+}
+fn selected(d: Doc, scope: Int, all: Selector[]): Json throws BrowserError {
+  let out: Map<String, Json> = map()
+  for s in all { out.set(s.name, one_selected(d, scope, s)) }
+  return out
+}
+fn one_selected(d: Doc, scope: Int, s: Selector): Json throws BrowserError {
+  const every = s.all.or(false)
+  given(s.regex) ?> {
+    Some(p) => {
+      const hits = places_of(p, all_text(d, scope))
+      return if every { hits } else { hits.first() }
+    }
+    None => {}
+  }
+  const hits = given(s.css) ?> { Some(q) => by_css(d, scope, q), None => given(s.xpath) ?> { Some(q) => by_xpath(d, scope, q), None => [] } }
+  return pulled(d, hits, !every, given(s.attr), s.html.or(false))
+}
+
+// ── the way to an element
+
+/// As CSS or as XPath. The short one starts at the nearest id.
+fn address(d: Doc, id: Int, in_css: Bool, whole: Bool): String {
+  let parts: String[] = []
+  let at = id
+  while true {
+    const up = parent_of(d, at) ?> { Some(u) => u, None => break }
+    const own = attribute_of(d.nodes[at], "id").filter(v => v != "")
+    parts.push(own ?> { Some(v) => if in_css { "#${v}" } else if whole { "*[@id='${v}']" } else { "[@id='${v}']" }, None => numbered_tag(d, up, at, in_css) })
+    if own != None && !whole { return if in_css { parts.reverse().join(" > ") } else { "//*${parts.reverse().join("/")}" } }
+    at = up
+    if d.nodes[at].name == "html" { break }
+  }
+  return if in_css { parts.reverse().join(" > ") } else { "//${parts.reverse().join("/")}" }
+}
+fn numbered_tag(d: Doc, up: Int, id: Int, in_css: Bool): String {
+  const name = d.nodes[id].name
+  const n = d.nodes[up].kids.filter(k => d.nodes[k].name == name && k <= id).len()
+  return if n <= 1 { name } else if in_css { "${name}:nth-of-type(${n})" } else { "${name}[${n}]" }
+}
+
+const LIST_PAGE = "<html><body><h1 class=\"t\">Hello</h1><ul><li><a href=\"/a\">Apple</a></li><li><a href=\"/b\">Banana</a></li></ul></body></html>"
+test "elements are addressed by tag, number and id" {
+  const d = read_html(LIST_PAGE)
+  const li = elements_in(d, 0).filter(i => d.nodes[i].name == "li")
+  expect address(d, li[1], true, false) == "body > ul > li:nth-of-type(2)"
+  expect address(d, li[1], false, false) == "//body/ul/li[2]"
+  expect address(d, d.root, true, false) == ""
+  expect address(d, d.root, false, true) == "//"
+  const m = read_html("<html><body><div id=\"main\"><p>x</p><p>y</p></div></body></html>")
+  const p = elements_in(m, 0).filter(i => m.nodes[i].name == "p")[1]
+  expect address(m, p, true, false) == "#main > p:nth-of-type(2)"
+  expect address(m, p, false, false) == "//*[@id='main']/p[2]"
+  expect address(m, p, true, true) == "body > #main > p:nth-of-type(2)"
+  expect address(m, p, false, true) == "//body/*[@id='main']/p[2]"
+}
+test "what the parsing functions answer" {
+  expect css(LIST_PAGE, "a", None, Some("href"), None, None, None, None).result.text() == "[\"/a\",\"/b\"]"
+  expect css(LIST_PAGE, "p", Some(true), None, None, None, None, None).result == null
+  expect find_by_text(LIST_PAGE, "apple", None, None, None, None, None).items.map(i => i.tag) == ["a"]
+  expect find_by_regex(LIST_PAGE, "^B.n", None, None, None, None).count == 1
+  expect find_elements(LIST_PAGE, None, None, None, None, None) throws Failed
+  expect find_elements(LIST_PAGE, Some("a"), None, Some("an"), None, None).count == 1
+  expect describe(LIST_PAGE, ".nope", None).found == false
+  expect describe(LIST_PAGE, "//li[2]", Some(InXpath)).element.map(e => e.siblings) == Some(1)
+  expect xpath("<p>x</p>", "string(//p)", None, Some("href"), None, None, None, None) throws Failed
+  expect find_similar(LIST_PAGE, "li", None, None, None).count == 2
+  expect regex(LIST_PAGE, "zzz", Some(true)).result == null
+}

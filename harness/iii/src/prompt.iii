@@ -1,0 +1,81 @@
+// The prompt that every agent begins with, and a look at all that a session's prompt is made of.
+
+const DEFAULT_PROMPT = embed("dist/default-prompt.txt")
+/// `stored`: it is the entry `default` of the directory, and not the one in this program.
+type DefaultPrompt = { identity: String, stored: Bool }
+
+fn default_prompt(): DefaultPrompt = stored_default().filter(b => b.trim() != "") ?> {
+  Some(identity) => { identity, stored: true }
+  None => { identity: DEFAULT_PROMPT, stored: false }
+}
+/// It asks first whether there is a directory, and then whether it has the entry: a call that fails would mark every send as an error.
+fn stored_default(): String? {
+  const functions = quiet_call("engine::functions::list", { prefix: "directory::system-prompts::get" })?
+  if functions.items_at("functions").is_empty() { return None }
+  const prompts = quiet_call("directory::system-prompts::list", {})?
+  if !prompts.items_at("prompts").any(p => p.text_at("name") == Some("default")) { return None }
+  return quiet_call("directory::system-prompts::get", { name: "default" })?.text_at("body")
+}
+fn quiet_call(id: String, input: Json): Json? = call(id, input) with { timeout: 5000 } ?> { Ok(v) => Some(v), Err(_) => None }
+
+type SelectedPrompt = { name: String, body: String, strategy: SystemPromptStrategy?, .. }
+enum PromptPartKind { BuiltIn "built_in", Selected "selected", Skills "skills", Runtime "runtime", Injected "injected" }
+type PromptPart = { kind: PromptPartKind, name: String?, body: String }
+
+/// Preview the system prompt layers a session will use without making a model request.
+export fn system_prompt_get as "system-prompt::get"(
+  session_id: String,
+  /// Return only the built-in default layer, without session, runtime, registry, or hook layers.
+  default_only: Bool = false,
+  selected_prompt: SelectedPrompt?,
+  filesystem_root: String?,
+  ..
+): { parts: PromptPart[] } throws HarnessError metadata { internal: true } {
+  if default_only {
+    const d = named_default()
+    return { parts: [d] }
+  }
+  const record = get_turn(session_id)
+  // A session keeps the prompt of its send, also when that had none.
+  const base = record ?> {
+    Some(r) if selected_prompt == None => r.options.system_prompt.map(body => PromptPart { kind: BuiltIn, name: Some("session (frozen at send)"), body })
+    _ => Some(named_default())
+  }
+  const root = filesystem_root ?> { Some(r) => Some(r), None => record ?> { Some(r) => r.options.filesystem_root(), None => default_root() } }
+  const runtime = runtime_context({
+    session_id, root, boundary: filesystem_boundary("shell::exec", record.map(r => r.options)), language: record.then(r => r.options.response_language),
+    composer_args: record.then(r => r.options.composer_args), functions: record ?> { Some(r) => r.options.functions, None => config.default_functions },
+    co_author: if config.co_author { record.map(r => r.options.model) } else { None },
+  })
+  const skills = record.then(r => r.options.skill_context).then(c => c.baseline)
+  let parts = prompt_parts(base, selected_prompt, skills, injected_parts(session_id, record))
+  record.then(r => r.options.seeded_contracts) ?> { Some(body) => parts.push({ kind: Runtime, name: Some("preloaded functions"), body }), None => {} }
+  parts.push({ kind: Runtime, body: runtime })
+  return { parts }
+}
+fn named_default(): PromptPart {
+  const d = default_prompt()
+  return { kind: BuiltIn, name: Some(if d.stored { "stored default (system-prompts/default)" } else { "embedded harness default" }), body: d.identity }
+}
+fn injected_parts(session_id: String, record: TurnRecord?): PromptPart[] {
+  const hooks = record ?> { Some(r) => static_injections(r, r.step), None => static_injections_for(session_id) }
+  return hooks.map(h => h.args.inject_prompt.map(body => PromptPart { kind: Injected, name: Some(h.target.before("::")), body })).compact()
+}
+/// A chosen prompt stands after the built-in one, or in its place.
+fn prompt_parts(base: PromptPart?, chosen: SelectedPrompt?, skills: String?, injected: PromptPart[]): PromptPart[] {
+  const mine = chosen.filter(c => c.body != "")
+  const how = mine.map(c => c.strategy.or(SystemPromptStrategy::Enrich))
+  const first = if how == Some(SystemPromptStrategy::Override) || how == Some(SystemPromptStrategy::Disabled) { None } else { base }
+  const second = if how == Some(SystemPromptStrategy::Disabled) { None } else { mine.map(c => PromptPart { kind: Selected, name: Some(c.name), body: c.body }) }
+  const third = skills.filter(b => b != "").map(body => PromptPart { kind: Skills, body })
+  return [first, second, third].compact().concat(injected)
+}
+
+test "a chosen prompt joins the built-in one, or takes its place" {
+  const base = Some(PromptPart { kind: BuiltIn, body: "base" })
+  const kinds = prompt_parts(base, Some({ name: "mine", body: "x" }), Some("s"), []).map(p => p.kind)
+  expect kinds == [BuiltIn, Selected, Skills]
+  expect prompt_parts(base, Some({ name: "mine", body: "x", strategy: Some(SystemPromptStrategy::Override) }), None, []).map(p => p.kind) == [Selected]
+  expect prompt_parts(base, Some({ name: "mine", body: "x", strategy: Some(SystemPromptStrategy::Disabled) }), Some(""), []) == []
+  expect prompt_parts(base, Some({ name: "mine", body: "", strategy: Some(SystemPromptStrategy::Override) }), None, []).len() == 1
+}

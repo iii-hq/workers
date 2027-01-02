@@ -24,7 +24,6 @@ writes the same folders: a canvas of the original opens here, and the other way 
 - File times have milliseconds.
 - Google fonts are fetched by a small HTTP client of its own. It doesn't use the system's proxy.
 - HTML entities: the common names and all the numbers. Others stay as they are written, for the search and for the letters of a font.
-- The archive of an export isn't compressed.
 - A field of a wrong type is refused in the language's words, not in the original's.
 - A `request_id` that the original answered in the last day is refused here when its request is made again, as something else.
 - The clock may go back with the system's. The original never lets it.

@@ -1,0 +1,112 @@
+// The page in the browser and what it asks.
+
+const PAGE = embed("dist/index.html")
+type Reply = { status_code: Int, headers: Map<String, String>?, body: String }
+type Params = Map<String, String>
+type Asked = { body: Json?, path_params: Params?, query_params: Params?, .. }
+
+fn headers(type_: String): Map<String, String> {
+  let h: Map<String, String> = map()
+  h.set("content-type", type_)
+  return h
+}
+fn page_headers(): Map<String, String> {
+  let h = headers("text/html; charset=utf-8")
+  h.set("cache-control", "no-store")
+  return h
+}
+fn json_reply(status_code: Int, body: Json): Reply = { status_code, headers: headers("application/json; charset=utf-8"), body: body.text() }
+fn problem(status_code: Int, error: String): Reply = json_reply(status_code, { error })
+fn empty(): Json = {}
+/// A body comes read already, or as its text. What is no JSON counts as empty.
+fn given(body: Json?): Json = body.or(null) ?> { Text(t) => json_in(t).or(empty()), Null => empty(), other => other }
+fn text_at(v: Json, key: String): String? = v.get(key).then(t => t.string()).filter(t => t != "")
+fn id_in(path_params: Params?): String = path_params.then(p => p.get("id")).or("")
+
+/// HTTP: serve the OpenWiki browser UI.
+export fn http_ui as "http::ui"(): Reply = { status_code: 200, headers: page_headers(), body: PAGE }
+http::on-request { method: "GET", path: "/openwiki" } ~> () => http_ui()
+http::on-request { method: "GET", path: "/openwiki/" } ~> () => http_ui()
+
+/// HTTP GET /openwiki/api/wikis
+export fn http_wikis as "http::wikis-list"(): Reply throws WikiError = json_reply(200, all_wikis())
+http::on-request { method: "GET", path: "/openwiki/api/wikis" } ~> () => http_wikis()
+
+/// HTTP GET /openwiki/api/models
+export fn http_models as "http::models"(): Reply = json_reply(200, offered())
+http::on-request { method: "GET", path: "/openwiki/api/models" } ~> () => http_models()
+
+/// HTTP POST /openwiki/api/wikis
+export fn http_create as "http::wikis-create"(body: Json?, ..): Reply throws WikiError {
+  const b = given(body)
+  const url = text_at(b, "repo_url") ?> { Some(u) => u, None => { return problem(400, "repo_url required") } }
+  return json_reply(202, start_wiki(url, text_at(b, "model"), text_at(b, "ref"), b.get("steer")))
+}
+http::on-request { method: "POST", path: "/openwiki/api/wikis" } ~> (r: Asked) => http_create(r.body)
+
+/// HTTP GET /openwiki/api/wikis/:id
+export fn http_wiki as "http::wiki-get"(path_params: Params?, ..): Reply throws WikiError = wiki(id_in(path_params))? ?> { Some(w) => json_reply(200, w), None => problem(404, "not found") }
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id" } ~> (r: Asked) => http_wiki(r.path_params)
+
+/// HTTP GET /openwiki/api/wikis/:id/status
+export fn http_status as "http::wiki-status"(path_params: Params?, ..): Reply throws WikiError = json_reply(200, status_of(id_in(path_params)))
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id/status" } ~> (r: Asked) => http_status(r.path_params)
+
+/// HTTP DELETE /openwiki/api/wikis/:id
+export fn http_delete as "http::wiki-delete"(path_params: Params?, ..): Reply throws WikiError {
+  const id = id_in(path_params)
+  if id == "" { return problem(400, "id required") }
+  return delete_all(id) ?> { Ok(d) => json_reply(200, d), Err(IsGenerating) => problem(409, "wiki is generating; stop it before deleting"), Err(e) => throw e }
+}
+http::on-request { method: "DELETE", path: "/openwiki/api/wikis/:id" } ~> (r: Asked) => http_delete(r.path_params)
+
+/// HTTP GET /openwiki/api/wikis/:id/pages
+export fn http_pages as "http::pages-list"(path_params: Params?, ..): Reply throws WikiError = json_reply(200, pages_of(id_in(path_params)).map(e => listed(e)))
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id/pages" } ~> (r: Asked) => http_pages(r.path_params)
+
+/// HTTP GET /openwiki/api/wikis/:id/pages/:slug
+export fn http_page as "http::page-get"(path_params: Params?, ..): Reply throws WikiError = page_of(id_in(path_params), path_params.then(p => p.get("slug")).or(""))? ?> { Some(p) => json_reply(200, full(p)), None => problem(404, "not found") }
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id/pages/:slug" } ~> (r: Asked) => http_page(r.path_params)
+
+/// HTTP GET /openwiki/api/wikis/:id/search?q=
+export fn http_search as "http::search"(path_params: Params?, query_params: Params?, ..): Reply throws WikiError = json_reply(200, search_in(id_in(path_params), query_params.then(p => p.get("q")).or(""), 20))
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id/search" } ~> (r: Asked) => http_search(r.path_params, r.query_params)
+
+/// HTTP POST /openwiki/api/wikis/:id/refresh
+export fn http_refresh as "http::refresh"(path_params: Params?, ..): Reply throws WikiError = json_reply(200, refresh_wiki(id_in(path_params)))
+http::on-request { method: "POST", path: "/openwiki/api/wikis/:id/refresh" } ~> (r: Asked) => http_refresh(r.path_params)
+
+/// HTTP PUT /openwiki/api/wikis/:id/schedule
+export fn http_schedule as "http::schedule-set"(path_params: Params?, body: Json?, ..): Reply throws WikiError = schedule_wiki(id_in(path_params), text_at(given(body), "schedule").or("off")) ?> {
+  Ok(s) => json_reply(200, s)
+  Err(BadRequest { why: _ }) => problem(400, "invalid schedule")
+  Err(NoWiki) => problem(404, "not found")
+  Err(e) => throw e
+}
+http::on-request { method: "PUT", path: "/openwiki/api/wikis/:id/schedule" } ~> (r: Asked) => http_schedule(r.path_params, r.body)
+
+/// HTTP GET /openwiki/api/wikis/:id/events (SSE live progress)
+// An answer that goes on needs the channel of the http worker. The page asks for the status every 1.5 seconds when it hears 501.
+export fn http_events as "http::events"(): Reply = problem(501, "streaming unsupported")
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id/events" } ~> () => http_events()
+
+/// HTTP POST /openwiki/api/wikis/:id/ask
+export fn http_ask as "http::ask"(path_params: Params?, body: Json?, ..): Reply throws WikiError {
+  const b = given(body)
+  const q = text_at(b, "q") ?> { Some(q) => q, None => { return problem(400, "q required") } }
+  return json_reply(200, answer_to(id_in(path_params), q, text_at(b, "mode") == Some("deep"), b.get("file_answer") == Some(true), None))
+}
+http::on-request { method: "POST", path: "/openwiki/api/wikis/:id/ask" } ~> (r: Asked) => http_ask(r.path_params, r.body)
+
+/// HTTP GET /openwiki/api/wikis/:id/diagram
+export fn http_diagram as "http::diagram"(path_params: Params?, query_params: Params?, ..): Reply throws WikiError {
+  const kind = query_params.then(p => p.get("kind")).or("") ?> { "dataflow" => Dataflow, "deps" => Deps, _ => Architecture }
+  return json_reply(200, drawing(id_in(path_params), kind))
+}
+http::on-request { method: "GET", path: "/openwiki/api/wikis/:id/diagram" } ~> (r: Asked) => http_diagram(r.path_params, r.query_params)
+
+test "a body in each of its forms" {
+  expect given(Some("{\"q\":\"x\"}")) == { q: "x" }
+  expect given(Some("no json")) == {} && given(None) == {} && given(Some({ q: 1 })) == { q: 1 }
+  expect http_create(None).status_code == 400 && http_events().status_code == 501
+}

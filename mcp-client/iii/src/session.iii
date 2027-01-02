@@ -101,6 +101,7 @@ fn is_message(v: Json): Bool = is_object(v) && (v.get("method") != None || v.get
 /// `Forgotten`: the server does not know the session any more.
 enum Posted { Taken, One { message: Json, session: String }, Flow { r: Coming, session: String }, Forgotten }
 fn post(c: Conn, message: Json, until: Int): Posted throws McpError {
+  if Pipes.get(c.id) != None { tell_program(c, message, until); return Taken }
   const awaits = message.get("id") != None && message.get("method") != None
   // So many requests at once, and the next one waits until one of them has its answer begun.
   const slot = Numbers.get("posts ${c.id}").or(0)
@@ -116,7 +117,7 @@ fn post(c: Conn, message: Json, until: Int): Posted throws McpError {
   if kind == "text/event-stream" && (awaits || header_in(r.headers, "content-length") != Some("0")) { return Flow { r, session } }
   if kind == "application/json" {
     const text = readable(body_in(r, c.id, JSON_MOST, until))
-    const v = json_in(text) ?> { Some(v) if is_message(v) => v, _ => { if !awaits { return Taken }; throw BadAnswer { why: "could not parse JSON response as ServerJsonRpcMessage" } } }
+    const v = text.json() ?> { Some(v) if is_message(v) => v, _ => { if !awaits { return Taken }; throw BadAnswer { why: "could not parse JSON response as ServerJsonRpcMessage" } } }
     return One { message: v, session }
   }
   r.c.close()
@@ -130,7 +131,7 @@ fn refusal_of(r: Coming, of: String, is_json: Bool, until: Int): Json throws Mcp
   if r.status == 429 || !is_json { status ?> { Some(e) => { r.c.close(); throw e }, None => {} } }
   const plain = is_json && r.status != 401 && r.status != 403
   const body = all_of(r, of, if plain { JSON_MOST } else { ERROR_MOST }, !plain, until) ?> { Ok(b) => readable(b), Err(TooLong { most: _ }) => "", Err(e) => throw lost(e.code, e.message) }
-  if plain { json_in(body) ?> { Some(v) if v.get("error").map(e => is_object(e)).or(false) => { return v }, _ => {} } }
+  if plain { body.json() ?> { Some(v) if v.get("error").map(e => is_object(e)).or(false) => { return v }, _ => {} } }
   status ?> { Some(e) => throw e, None => {} }
   throw BadAnswer { why: "${status_line(r.status)}: ${body}" }
 }
@@ -217,7 +218,7 @@ fn reply_to(c: Conn, id: Json, method: String) {
 }
 fn event_heard(c: Conn, e: Event): Bool {
   if e.data.trim() == "" { return true }
-  json_in(e.data) ?> { Some(v) if is_message(v) => { heard_from(c, v); return true }, _ => {} }
+  e.data.json() ?> { Some(v) if is_message(v) => { heard_from(c, v); return true }, _ => {} }
   return false
 }
 
@@ -359,7 +360,7 @@ fn first_answer(c: Conn, r: Coming, until: Int): Json throws McpError {
   while true {
     const e = next_event(mut s, c.id, until) ?> { Ok(Some(e)) => e, Ok(None) => { s.r.c.close(); throw BadAnswer { why: "empty sse stream" } }, Err(e) => { s.r.c.close(); throw lost(e.code, e.message) } }
     if e.data.trim() == "" { continue }
-    const v = json_in(e.data) ?> { Some(v) if is_message(v) => v, _ => { s.r.c.close(); throw BadAnswer { why: "no JSON" } } }
+    const v = e.data.json() ?> { Some(v) if is_message(v) => v, _ => { s.r.c.close(); throw BadAnswer { why: "no JSON" } } }
     if v.get("method") == None { s.r.c.close(); return v }
   }
 }
@@ -390,6 +391,7 @@ fn close_conn(id: String) {
   const c = Conns.get(id) ?> { Some(c) => c, None => { return } }
   Conns.delete(id)
   Closed.set(id, true)
+  end_pipe(id)
   Numbers.delete(id)
   Numbers.delete("posts ${id}")
   if c.session != "" {

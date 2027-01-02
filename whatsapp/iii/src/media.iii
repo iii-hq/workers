@@ -1,0 +1,423 @@
+// Files of the Cloud API. Nothing is converted or renamed: a file is what its name, its type and its first bytes say, all three.
+
+enum MediaKind { ImageMedia "image", AudioMedia "audio", VideoMedia "video", StickerMedia "sticker", DocumentMedia "document" }
+type Caption = String where it.char_count() <= 1024
+type FileName = String where it.char_count() >= 1 && it.char_count() <= 255
+type Base64 = String where it.len() >= 1
+type Kind = { mime: String, kind: MediaKind, ending: String, most: Int }
+const MOST_DOCUMENT = 100000000
+const KINDS = [
+  Kind { mime: "image/jpeg", kind: ImageMedia, ending: ".jpeg", most: 5000000 }, Kind { mime: "image/png", kind: ImageMedia, ending: ".png", most: 5000000 },
+  Kind { mime: "audio/aac", kind: AudioMedia, ending: ".aac", most: 16000000 }, Kind { mime: "audio/amr", kind: AudioMedia, ending: ".amr", most: 16000000 },
+  Kind { mime: "audio/mpeg", kind: AudioMedia, ending: ".mp3", most: 16000000 }, Kind { mime: "audio/mp4", kind: AudioMedia, ending: ".m4a", most: 16000000 },
+  Kind { mime: "audio/ogg", kind: AudioMedia, ending: ".ogg", most: 16000000 }, Kind { mime: "video/mp4", kind: VideoMedia, ending: ".mp4", most: 16000000 },
+  Kind { mime: "video/3gpp", kind: VideoMedia, ending: ".3gp", most: 16000000 }, Kind { mime: "image/webp", kind: StickerMedia, ending: ".webp", most: 500000 },
+  Kind { mime: "text/plain", kind: DocumentMedia, ending: ".txt", most: MOST_DOCUMENT }, Kind { mime: "application/pdf", kind: DocumentMedia, ending: ".pdf", most: MOST_DOCUMENT },
+  Kind { mime: "application/vnd.ms-excel", kind: DocumentMedia, ending: ".xls", most: MOST_DOCUMENT },
+  Kind { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", kind: DocumentMedia, ending: ".xlsx", most: MOST_DOCUMENT },
+  Kind { mime: "application/msword", kind: DocumentMedia, ending: ".doc", most: MOST_DOCUMENT },
+  Kind { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", kind: DocumentMedia, ending: ".docx", most: MOST_DOCUMENT },
+  Kind { mime: "application/vnd.ms-powerpoint", kind: DocumentMedia, ending: ".ppt", most: MOST_DOCUMENT },
+  Kind { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", kind: DocumentMedia, ending: ".pptx", most: MOST_DOCUMENT },
+]
+/// Only `audio/ogg` may say more than its name, and only that it is Opus.
+fn kind_of(mime: String): Kind throws WaError {
+  const name = mime.before(";").trim().lower()
+  if mime.contains(";") && !(name == "audio/ogg" && mime.after(";").trim().matches("^(?i)codecs=\"?opus\"?$")) { throw BadMedia { why: "mimetype must be a supported Cloud API MIME type; only audio/ogg permits the codecs=opus parameter" } }
+  return KINDS.find(k => k.mime == name) ?> { Some(k) => k, None => throw BadMedia { why: "Unsupported Cloud API media MIME type; files are never renamed or converted" } }
+}
+fn ending_of(name: String): String = name.last_index_of(".").map(i => name.slice(i, name.len()).lower()).or("")
+fn is_file_name(name: String): Bool = name.len() >= 1 && name.len() <= 255 && !name.contains("/") && !name.contains("\\") && !has_control(name)
+fn document_kind(name: String): Kind throws WaError {
+  if !is_file_name(name) || name.trim() == "" || name == "." || name == ".." { throw bad("file_name must contain 1..255 bytes of valid UTF-8 without paths or control characters") }
+  const ending = ending_of(name)
+  if ending == ".md" || ending == ".markdown" { throw BadDocument { why: "Meta Cloud API does not officially support Markdown documents; explicitly choose a supported .txt or PDF file. The worker does not rename or convert files" } }
+  return KINDS.find(k => k.kind == DocumentMedia && k.ending == ending) ?> { Some(k) => k, None => throw BadDocument { why: "file_name must use a supported document extension: .txt, .pdf, .xls, .xlsx, .doc, .docx, .ppt or .pptx" } }
+}
+
+// ── what the bytes say
+
+fn begins(b: Bytes, hex: String): Bool = b.len() >= hex.len() / 2 && b.slice(0, hex.len() / 2).hex() == hex
+fn u16_le(b: Bytes, i: Int): Int = b.at(i) + b.at(i + 1) * 256
+fn u32_le(b: Bytes, i: Int): Int = u16_le(b, i) + u16_le(b, i + 2) * 65536
+fn u32(b: Bytes, i: Int): Int = ((b.at(i) * 256 + b.at(i + 1)) * 256 + b.at(i + 2)) * 256 + b.at(i + 3)
+fn four(b: Bytes, i: Int): String = b.slice(i, i + 4).text().or("")
+fn check_document(b: Bytes, k: Kind) throws WaError {
+  const fits = k.ending ?> {
+    ".txt" => b.text().map(t => !t.contains("\u{0}")).or(false)
+    ".pdf" => begins(b, "255044462d")
+    ".doc" | ".xls" | ".ppt" => begins(b, "d0cf11e0a1b11ae1")
+    ending => {
+      const names = zip_names(b)
+      names.contains("[Content_Types].xml") && names.contains(ending ?> { ".docx" => "word/document.xml", ".xlsx" => "xl/workbook.xml", _ => "ppt/presentation.xml" })
+    }
+  }
+  if !fits { throw BadDocument { why: "Document content does not match the declared MIME type; text/plain must be UTF-8 without NUL. The worker does not convert files" } }
+}
+/// The names in the list at the end of a ZIP file. Nothing is unpacked.
+fn zip_names(b: Bytes): String[] {
+  let end = b.len() - 22
+  const first = max(end - 65535, 0)
+  while end >= first && !(b.at(end) == 80 && b.at(end + 1) == 75 && b.at(end + 2) == 5 && b.at(end + 3) == 6) { end -= 1 }
+  if end < first || b.len() < 22 { return [] }
+  let names: String[] = []
+  let at = u32_le(b, end + 16)
+  for _ in 0..u16_le(b, end + 10) {
+    if at < 0 || at + 46 > end || u32_le(b, at) != 33639248 { return [] }
+    const size = u16_le(b, at + 28)
+    if at + 46 + size > end { return [] }
+    names.push(b.slice(at + 46, at + 46 + size).text().or(""))
+    at += 46 + size + u16_le(b, at + 30) + u16_le(b, at + 32)
+  }
+  return names
+}
+/// How large it may be, when it is what its type says.
+fn checked_media(b: Bytes, k: Kind): Int throws WaError {
+  if k.kind == DocumentMedia { check_document(b, k); return k.most }
+  if k.mime == "image/webp" { return webp_limit(b) ?> { Some(n) => n, None => throw BadMedia { why: NOT_WHAT_IT_SAYS } } }
+  const fits = k.mime ?> {
+    // Meta wants 8 bits for each colour, and no palette.
+    "image/png" => begins(b, "89504e470d0a1a0a0000000d49484452") && b.len() > 32 && u32(b, 16) > 0 && u32(b, 20) > 0 && b.at(24) == 8 && (b.at(25) == 2 || b.at(25) == 6)
+    "image/jpeg" => jpeg_size(b) != None
+    "audio/aac" => b.len() > 7 && b.at(0) == 255 && (b.at(1) == 240 || b.at(1) == 241 || b.at(1) == 248 || b.at(1) == 249)
+    "audio/amr" => begins(b, "2321414d520a") && b.len() > 6
+    "audio/mpeg" => is_mp3(b)
+    "audio/ogg" => opus_header(b).map(h => b.at(h + 9) == 1).or(false)
+    _ => is_mp4(b, k.kind)
+  }
+  if !fits { throw BadMedia { why: NOT_WHAT_IT_SAYS } }
+  return k.most
+}
+const NOT_WHAT_IT_SAYS = "Media content does not match a supported format or codec for the declared MIME type; the worker does not convert media"
+type Size = { width: Int, height: Int }
+/// The size of a JPEG in colour, from its frame header.
+fn jpeg_size(b: Bytes): Size? {
+  if !begins(b, "ffd8ff") { return None }
+  let at = 2
+  while at + 10 <= b.len() {
+    if b.at(at) != 255 { return None }
+    const mark = b.at(at + 1)
+    if mark == 255 { at += 1; continue }
+    const size = b.at(at + 2) * 256 + b.at(at + 3)
+    if mark >= 192 && mark <= 194 {
+      const found = Size { height: b.at(at + 5) * 256 + b.at(at + 6), width: b.at(at + 7) * 256 + b.at(at + 8) }
+      return if b.at(at + 4) == 8 && b.at(at + 9) == 3 && found.width > 0 && found.height > 0 { Some(found) } else { None }
+    }
+    if size < 2 || mark == 218 || mark == 217 { return None }
+    at += 2 + size
+  }
+  return None
+}
+fn is_mp3(b: Bytes): Bool {
+  let at = 0
+  if b.len() >= 10 && four(b, 0).starts_with("ID3") {
+    const sizes = [b.at(6), b.at(7), b.at(8), b.at(9)]
+    if sizes.any(s => s >= 128) { return false }
+    at = 10 + sizes.fold(0, (n, s) => n * 128 + s)
+  }
+  if at + 4 > b.len() || b.at(at) != 255 { return false }
+  const second = b.at(at + 1)
+  const third = b.at(at + 2)
+  return second >= 224 && second / 2 % 4 != 0 && third / 16 != 15 && third / 4 % 4 != 3
+}
+/// Where the head of an Opus stream starts, after the first page of an Ogg file.
+fn opus_header(b: Bytes): Int? {
+  if b.len() < 28 || four(b, 0) != "OggS" || b.at(4) != 0 || b.at(26) == 0 { return None }
+  const at = 27 + b.at(26)
+  return if at + 19 <= b.len() && b.at(27) >= 19 && b.slice(at, at + 8).text() == Some("OpusHead") { Some(at) } else { None }
+}
+/// A whole single stream that is shorter than 60 seconds. Opus counts 48000 steps in each.
+fn is_short_opus(b: Bytes): Bool {
+  const head = opus_header(b) ?> { Some(h) => h, None => { return false } }
+  const skip = u16_le(b, head + 10)
+  const serial = u32_le(b, 14)
+  let at = 0
+  let page = 0
+  while at + 27 <= b.len() {
+    if four(b, at) != "OggS" || b.at(at + 4) != 0 || u32_le(b, at + 14) != serial || u32_le(b, at + 18) != page { return false }
+    const parts = b.at(at + 26)
+    if at + 27 + parts > b.len() { return false }
+    let size = 27 + parts
+    for i in 0..parts { size += b.at(at + 27 + i) }
+    if at + size > b.len() { return false }
+    const steps = u32_le(b, at + 6)
+    const beyond = u32_le(b, at + 10)
+    const is_last = b.at(at + 5) / 4 % 2 == 1
+    at += size
+    page += 1
+    if is_last { return at == b.len() && beyond == 0 && steps > skip && steps - skip < 2880000 }
+  }
+  return false
+}
+type Tracks = { audio: Int, video: Int }
+/// One track of a codec that Meta takes: AAC, and H.264 for a video.
+fn is_mp4(b: Bytes, kind: MediaKind): Bool {
+  if b.len() < 16 || four(b, 4) != "ftyp" { return false }
+  const t = tracks_in(b, 0, b.len(), 0) ?> { Some(t) => t, None => { return false } }
+  return if kind == AudioMedia { t.audio == 1 && t.video == 0 } else { t.video == 1 && t.audio <= 1 }
+}
+fn tracks_in(b: Bytes, from: Int, to: Int, depth: Int): Tracks? throws Never {
+  if depth > 8 { return None }
+  let all = Tracks { audio: 0, video: 0 }
+  let at = from
+  while at < to {
+    if to - at < 8 { return None }
+    let size = u32(b, at)
+    let head = 8
+    if size == 1 {
+      if to - at < 16 || u32(b, at + 8) != 0 { return None }
+      size = u32(b, at + 12)
+      head = 16
+    }
+    if size == 0 { size = to - at }
+    if size < head || size > to - at { return None }
+    const inner = four(b, at + 4) ?> {
+      "moov" | "trak" | "mdia" | "minf" | "stbl" => tracks_in(b, at + head, at + size, depth + 1)
+      "stsd" => codec_in(b, at + head, at + size)
+      _ => Some(Tracks { audio: 0, video: 0 })
+    }
+    const more = inner ?> { Some(m) => m, None => { return None } }
+    all = { audio: all.audio + more.audio, video: all.video + more.video }
+    at += size
+  }
+  return Some(all)
+}
+fn codec_in(b: Bytes, from: Int, to: Int): Tracks? {
+  const entry = from + 8
+  if to - from < 16 || u32(b, from + 4) != 1 || u32(b, entry) != to - entry { return None }
+  return four(b, entry + 4) ?> {
+    "mp4a" if to - entry >= 36 => Some({ audio: 1, video: 0 })
+    "avc1" | "avc3" if to - entry >= 86 => Some({ audio: 0, video: 1 })
+    _ => None
+  }
+}
+/// 100 KB for a sticker that stands still, and 500 KB for one that moves.
+fn webp_limit(b: Bytes): Int? {
+  if b.len() < 20 || four(b, 0) != "RIFF" || four(b, 8) != "WEBP" || u32_le(b, 4) + 8 != b.len() { return None }
+  let image = false
+  let moves = false
+  let has_anim = false
+  let has_frame = false
+  let at = 12
+  while at < b.len() {
+    if b.len() - at < 8 { return None }
+    const size = u32_le(b, at + 4)
+    const body = at + 8
+    if size + size % 2 > b.len() - body { return None }
+    four(b, at) ?> {
+      "VP8X" => { if size != 10 { return None }; moves = b.at(body) / 2 % 2 == 1 }
+      "VP8 " => { image = size >= 10 && b.slice(body + 3, body + 6).hex() == "9d012a" }
+      "VP8L" => { image = size >= 5 && b.at(body) == 47 }
+      "ANIM" => { has_anim = size == 6 }
+      "ANMF" => { has_frame = size > 16 }
+      _ => {}
+    }
+    at = body + size + size % 2
+  }
+  if moves { return if has_anim && has_frame { Some(500000) } else { None } }
+  return if image && !has_anim && !has_frame { Some(100000) } else { None }
+}
+
+// ── sending a file to Meta
+
+/// Strict base64, and the size is known before anything is decoded.
+fn decoded(data: String, most: Int, too_large: String, wrong: String): Bytes throws WaError {
+  const t = data.replace_match("[\\r\\n]", m => "")
+  const padding = if t.ends_with("==") { 2 } else if t.ends_with("=") { 1 } else { 0 }
+  if most < 1 || data.len() > (most + 2) / 3 * 4 || t.len() / 4 * 3 - padding > most { throw TooLarge { why: too_large } }
+  if t == "" || t.len() % 4 != 0 || !t.matches("^[A-Za-z0-9+/]+={0,2}$") { throw bad(wrong) }
+  return t.from_base64().filter(b => b.len() > 0 && b.base64() == t) ?> { Some(b) => b, None => throw bad(wrong) }
+}
+/// A name has no line end in it by now, so a quote is all that could leave its place.
+fn form_of(file_name: String, mime: String, data: Bytes, fields: Pair[]): Form {
+  const edge = "iii${uuid().replace("-", "")}"
+  const before = fields.map(f => "--${edge}\r\nContent-Disposition: form-data; name=\"${f.name}\"\r\n\r\n${f.value}\r\n").join("")
+  const head = "${before}--${edge}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${file_name.replace("\"", "\\\"")}\"\r\nContent-Type: ${mime}\r\n\r\n"
+  return { body: head.bytes().concat(data).concat("\r\n--${edge}--\r\n".bytes()), content_type: "multipart/form-data; boundary=${edge}" }
+}
+fn post_file(r: Running, file_name: String, mime: String, data: Bytes, more: Pair[]): String throws WaError {
+  const fields = [pair("messaging_product", "whatsapp"), pair("type", mime)].concat(more)
+  const id = text_at(ask(r, { verb: Post, path: "${r.cloud.phone_number_id}/media", query: [], body: None, form: Some(form_of(file_name, mime, data, fields)) }), "id")
+  if !id.matches("^[0-9]{1,128}$") || echoes(r.cloud, id) { throw OutcomeUnknown { why: "Cloud API returned no valid media ID; the upload may have completed. No automatic retry was made" } }
+  return id
+}
+type UploadedDocument = { media_id: String, mimetype: String, file_name: String, file_length: Int }
+type UploadedMedia = { media_id: String, media_type: MediaKind, mimetype: String, file_name: String, file_length: Int }
+fn put_document(r: Running, data: String, mimetype: String, file_name: String): UploadedDocument throws WaError {
+  ready(r)
+  const k = document_kind(file_name)
+  if mimetype == "text/markdown" || mimetype == "text/x-markdown" { throw BadDocument { why: "Meta Cloud API does not officially support text/markdown; explicitly choose a supported .txt or PDF file. The worker does not rename or convert files" } }
+  if mimetype != k.mime { throw BadDocument { why: "mimetype must be a supported document MIME type matching file_name; MIME parameters are not supported" } }
+  const b = decoded(data, min(r.max_media_bytes, MOST_DOCUMENT), "Document exceeds max_media_bytes or the 100 MB Cloud API document ceiling", "data_base64 must be strict base64 containing a nonempty document")
+  check_document(b, k)
+  return { media_id: post_file(r, file_name, k.mime, b, []), mimetype: k.mime, file_name, file_length: b.len() }
+}
+fn put_media(r: Running, kind: MediaKind, data: String, mimetype: String, file_name: String, more: Pair[]): UploadedMedia throws WaError {
+  ready(r)
+  const k = kind_of(mimetype)
+  if kind != k.kind || k.kind == DocumentMedia { throw BadMedia { why: "media_type must match the supported MIME type" } }
+  if !is_file_name(file_name) { throw bad("file_name must contain 1..255 bytes of valid UTF-8 without paths or control characters") }
+  if ending_of(file_name) != k.ending && !(k.mime == "image/jpeg" && ending_of(file_name) == ".jpg") { throw BadMedia { why: "file_name extension must match the declared MIME type" } }
+  const b = decoded(data, min(r.max_media_bytes, k.most), "Media exceeds max_media_bytes or the Meta media-type limit", "data_base64 must contain nonempty strict base64 within the configured byte limit")
+  if b.len() > checked_media(b, k) { throw TooLarge { why: "Media exceeds the Meta media-type limit; static stickers are limited to 100 KB" } }
+  return { media_id: post_file(r, file_name, k.mime, b, more), media_type: kind, mimetype: k.mime, file_name, file_length: b.len() }
+}
+/// Upload one officially supported document to Meta Cloud API from bounded base64; returns a reusable media_id. No linked session, host paths, URL fetches, conversion or automatic retries. Markdown is unsupported; explicitly choose TXT or PDF.
+export fn upload_document as "cloud::media::upload_document"(data_base64: Base64, mimetype: String, file_name: FileName): UploadedDocument throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(data_base64.len() >= 4 && data_base64.len() <= 89478488 && mimetype.char_count() >= 1 && mimetype.char_count() <= 200)
+  return put_document(running(), data_base64, mimetype, file_name)
+}
+/// Upload supported Cloud API media from base64 bytes and return a reusable media ID; validates MIME, content and byte limits without reading host paths or URLs.
+export fn upload_media as "cloud::media::upload"(media_type: MediaKind, data_base64: Base64, mimetype: String, file_name: FileName): UploadedMedia throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  if media_type != DocumentMedia { return put_media(r, media_type, data_base64, mimetype, file_name, []) }
+  const d = put_document(r, data_base64, mimetype, file_name)
+  return { media_id: d.media_id, media_type, mimetype: d.mimetype, file_name: d.file_name, file_length: d.file_length }
+}
+enum VoicemailMime { Ogg "audio/ogg", OggOpus "audio/ogg; codecs=opus" }
+type Description = String where it.char_count() <= 1024
+/// Upload a mono Opus voicemail announcement shorter than 60 seconds with the required Meta use_case. This media is exempt from standard messaging TTL and cannot be sent as an ordinary message.
+export fn upload_voicemail as "cloud::media::upload_voicemail_announcement"(data_base64: Base64, mimetype: VoicemailMime, file_name: FileName, description: Description?): { media_id: String, media_type: MediaKind, mimetype: String, file_name: String, file_length: Int, use_case: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  field_text("description", said(description), 1024, false) ?> { Ok(_) => {}, Err(_) => throw bad("description must contain at most 1024 characters") }
+  const short = decoded(data_base64, min(r.max_media_bytes, 16000000), "", "") ?> { Ok(b) => is_short_opus(b), Err(_) => true }
+  if !short { throw BadMedia { why: "Voicemail announcements require a complete mono Opus stream shorter than 60 seconds" } }
+  const use_case = "call_voicemail_announcement"
+  const m = put_media(r, AudioMedia, data_base64, "${mimetype}", file_name, [pair("use_case", use_case)].concat(told(description).map(d => [pair("description", d)]).or([])))
+  return { media_id: m.media_id, media_type: m.media_type, mimetype: m.mimetype, file_name: m.file_name, file_length: m.file_length, use_case }
+}
+
+// ── what Meta keeps
+
+type MediaInfo = { media_id: String, mimetype: String, file_length: Int, sha256: String }
+fn media_info(r: Running, id: String): { info: MediaInfo, url: String } throws WaError {
+  const v = ask(r, read_at(id, [pair("phone_number_id", r.cloud.phone_number_id)]))
+  const digest = text_at(v, "sha256")
+  const hash = if digest.matches("^[0-9a-fA-F]{64}$") { digest.lower().from_hex() } else { digest.from_base64().filter(b => b.len() == 32) }
+  const size = v.get("file_size") ?> { Some(Text(t)) if t.matches("^[0-9]{1,18}$") => t.int().or(0), Some(Int(n)) => n, _ => 0 }
+  const h = hash ?> { Some(h) if text_at(v, "id") == id && size > 0 && !echoes(r.cloud, id) && !echoes(r.cloud, digest) => h, _ => throw BadAnswer { why: "Cloud API returned invalid media metadata" } }
+  return { info: { media_id: id, mimetype: kind_of(text_at(v, "mime_type")).mime, file_length: size, sha256: h.hex() }, url: text_at(v, "url") }
+}
+/// Read phone-scoped Cloud API media metadata without exposing the authenticated download URL.
+export fn get_media as "cloud::media::get"(media_id: MediaId): MediaInfo throws WaError misread (why) => Bad { why: MISFIT } = media_info(running(), media_id).info
+/// Delete a phone-scoped Cloud API media asset by ID. No automatic retry is made.
+export fn delete_media as "cloud::media::delete"(media_id: MediaId): { media_id: String, deleted: Bool } throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  const v = ask(r, { verb: Delete, path: media_id, query: [pair("phone_number_id", r.cloud.phone_number_id)], body: None, form: None })
+  if v.get("success") != Some(true) { throw BadAnswer { why: "Cloud API did not confirm media deletion; no automatic retry was made" } }
+  return { media_id, deleted: true }
+}
+
+/// The token goes along with a download, so these three are the only places it may go to.
+resource MediaHosts = tcp("lookaside.fbsbx.com:443, mmg.whatsapp.net:443, *.fbcdn.net:443")
+fn download_url(raw: String): Web throws WaError {
+  const u = web_of(raw) ?> { Some(u) if raw.len() <= 16384 && u.scheme == "https" && !u.user && u.fragment == None && u.port == 443 => u, _ => throw UnsafeUrl { why: "Cloud API returned an unsafe media download URL" } }
+  if u.host != "lookaside.fbsbx.com" && u.host != "mmg.whatsapp.net" && !u.host.ends_with(".fbcdn.net") { throw UnsafeUrl { why: "Cloud API returned an unsupported media download host" } }
+  return u
+}
+/// Addresses that the Internet does not route, besides those that `reach_of` knows.
+fn is_public_peer(peer: String): Bool {
+  const host = peer.slice(0, peer.last_index_of(":").or(peer.len()))
+  if reach_of(host) != Some(Everybody) { return false }
+  const a = v4_of(host) ?> { Some(a) => a, None => { return !host.matches("^\\[(2001:(0|[0-9a-f]{1,2}|1[0-9a-f]{2}|db8)?:|2002:|64:ff9b:|100:|::)") } }
+  const three = a.slice(0, 3)
+  return a[0] < 224 && ![[192, 0, 0], [192, 0, 2], [192, 88, 99], [198, 51, 100], [203, 0, 113]].contains(three)
+}
+/// Past every proxy, and to an address that was looked at before the token is sent.
+fn guarded(r: Running, u: Web, most: Int, mimes: String[], incomplete: String): Bytes throws WaError {
+  const failed = NoDownload { why: "Cloud API download failed or timed out; no automatic retry was made" }
+  const until = uptime() + patience(r)
+  using c = (MediaHosts.connect("${u.host}:443", within: min(patience(r), 15000)) ?> { Ok(c) => c, Err(_) => throw failed }) then c.close()
+  if !is_public_peer(c.peer()) { throw failed }
+  c.secure(u.host, within: left_of(until)) ?> { Ok(_) => {}, Err(_) => throw failed }
+  const headers = [Header { name: "authorization", value: "Bearer ${r.cloud.access_token}" }, Header { name: "user-agent", value: AGENT }]
+  const got = fetch_on(c, { method: "GET", url: u, headers, body: None }, until, most) ?> { Ok(g) => g, Err(_) => throw failed }
+  if got.status != 200 { throw NoDownload { why: "Cloud API download was not successful; the URL may have expired. No redirect or automatic retry was made" } }
+  if most < 1 || value_in(got.headers, "content-length").then(n => n.int()).or(0) > most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
+  if !mimes.contains(value_in(got.headers, "content-type").or("").before(";").trim().lower()) { throw BadMedia { why: "Downloaded content type does not match the expected media type" } }
+  if got.cut && got.body.len() >= most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
+  if got.cut { throw BadAnswer { why: incomplete } }
+  return got.body
+}
+/// Download phone-scoped Cloud API media by ID, validating trusted HTTPS Meta hosts, MIME, SHA-256 and max_media_bytes; returns base64 bytes and never follows redirects.
+export fn download_media as "cloud::media::download"(media_id: MediaId): { media_id: String, mimetype: String, file_length: Int, sha256: String, data_base64: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  const m = media_info(r, media_id)
+  const u = download_url(m.url)
+  const k = kind_of(m.info.mimetype)
+  const most = min(r.max_media_bytes, k.most)
+  if most < 1 || m.info.file_length > most { throw TooLarge { why: "Media exceeds max_media_bytes or the Meta media-type limit" } }
+  const b = guarded(r, u, most, [k.mime], "Media download was incomplete; no automatic retry was made")
+  if b.len() != m.info.file_length { throw BadAnswer { why: "Media download did not match its declared size; no automatic retry was made" } }
+  if b.sha256().hex() != m.info.sha256 { throw BadAnswer { why: "Media download did not match its declared SHA-256 digest" } }
+  if b.len() > checked_media(b, k) { throw TooLarge { why: "Downloaded media exceeds the Meta media-type limit" } }
+  return { media_id, mimetype: k.mime, file_length: b.len(), sha256: m.info.sha256, data_base64: b.base64() }
+}
+
+// ── messages with a file
+
+fn media_body(to: To, kind: String, media_id: String, caption: String?): Json throws WaError {
+  if caption != None && (kind == "audio" || kind == "sticker") { throw bad("Captions are supported only for image, video and document messages") }
+  if said(caption).contains("\u{0}") || said(caption).char_count() > 1024 { throw bad("caption must be valid UTF-8 and at most 1024 characters without NUL") }
+  recipient(to.chat_id) ?> { Ok(_) => {}, Err(_) => throw bad("chat_id must be a Cloud API recipient; native JIDs are not supported") }
+  let out: Map<String, Json> = map()
+  out.set("type", kind)
+  out.set(kind, without_nulls({ id: media_id, caption }))
+  return addressed(to, out)
+}
+fn document_body(to: To, media_id: String, file_name: String, caption: String?): Json throws WaError {
+  document_kind(file_name)
+  const body = media_body(to, "document", media_id, caption)
+  const named_: Json = { document: without_nulls({ id: media_id, caption, filename: file_name }) }
+  return named_.over(body)
+}
+fn send_file(to: To, kind: String, media_id: String, caption: String?): SentMessage throws WaError = send_kept(message(to.chat_id, media_body(to, kind, media_id, caption), kind, told(caption).or(kind.capitalize())))
+/// Send a Cloud API image by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.
+export fn send_image as "cloud::messages::send_image"(chat_id: String, media_id: MediaId, caption: Caption?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_file({ chat_id, reply_to_message_id, recipient_identity_key_hash }, "image", media_id, caption)
+/// Send a Cloud API video by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.
+export fn send_video as "cloud::messages::send_video"(chat_id: String, media_id: MediaId, caption: Caption?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_file({ chat_id, reply_to_message_id, recipient_identity_key_hash }, "video", media_id, caption)
+/// Send a Cloud API audio by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.
+export fn send_audio as "cloud::messages::send_audio"(chat_id: String, media_id: MediaId, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_file({ chat_id, reply_to_message_id, recipient_identity_key_hash }, "audio", media_id, None)
+/// Send a Cloud API sticker by reusable media ID, with an optional quoted reply. Returns API acceptance; delivery is confirmed separately by webhook. No automatic retry.
+export fn send_sticker as "cloud::messages::send_sticker"(chat_id: String, media_id: MediaId, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_file({ chat_id, reply_to_message_id, recipient_identity_key_hash }, "sticker", media_id, None)
+/// Submit one Cloud API document using an existing Meta media_id; requires an open customer service window. Returns API acceptance only; delivery comes by webhook. Never retries or switches to templates or native transport automatically.
+export fn send_document as "cloud::messages::send_document"(chat_id: ChatId, media_id: MediaId, file_name: FileName, caption: Caption?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_kept(message(chat_id, document_body({ chat_id, reply_to_message_id, recipient_identity_key_hash }, media_id, file_name, caption), "document", told(caption).or(file_name)))
+
+/// Upload a square JPEG group photo from base64 bytes, at least 192x192 pixels, at most min(max_media_bytes, 5 MB). No host paths or URLs.
+export fn set_group_photo as "cloud::groups::photo::set"(group_id: GroupId, data_base64: Base64, mimetype: JpegMime, file_name: FileName): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = with_phone("").r
+  if !is_file_name(file_name) { throw bad("file_name must contain 1..255 bytes of valid UTF-8 without paths or control characters") }
+  if ![".jpeg", ".jpg"].contains(ending_of(file_name)) { throw BadMedia { why: "file_name extension must match the declared MIME type" } }
+  const b = decoded(data_base64, min(r.max_media_bytes, 5000000), "Group photo exceeds max_media_bytes or 5 MB", UNFIT_GROUP)
+  const size = jpeg_size(b) ?> { Some(s) => s, None => throw BadMedia { why: NOT_WHAT_IT_SAYS } }
+  if size.width != size.height || size.width < 192 { throw bad("Group photos must be square JPEG images of at least 192 by 192 pixels") }
+  find_group(r, group_id)
+  return group_answer(r, { verb: Post, path: group_id.url_encode(), query: [], body: None, form: Some(form_of(file_name, "image/jpeg", b, [pair("messaging_product", "whatsapp")])) }, any_answer)
+}
+enum JpegMime { Jpeg "image/jpeg" }
+
+test "what a file is" {
+  const png = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489".from_hex()?
+  expect checked_media(png, kind_of("image/png")) == 5000000
+  expect checked_media("89504e470d0a1a0a0000000d49484452000000010000000108030000001f15c489".from_hex()?, kind_of("image/png")) throws BadMedia
+  expect checked_media("hello".bytes(), kind_of("image/png")) throws BadMedia
+  expect kind_of("audio/ogg; codecs=opus").ending == ".ogg"
+  expect kind_of("image/png; a=b") throws BadMedia
+  expect document_kind("a.MD") throws BadDocument
+  expect document_kind("../a.pdf") throws Bad
+  check_document("text".bytes(), document_kind("a.txt"))
+  expect check_document("PK".bytes(), document_kind("a.docx")) throws BadDocument
+  expect webp_limit("RIFF".bytes()) == None && is_mp3("fffb9000".from_hex()?) && !is_mp3("ID3".bytes())
+}
+test "base64 is strict and bounded" {
+  expect decoded("aGk=", 2, "large", "wrong").text() == Some("hi")
+  expect decoded("aGk=", 1, "large", "wrong") throws TooLarge
+  expect decoded("aGl=", 5, "large", "wrong") throws Bad
+  expect decoded("aGk", 5, "large", "wrong") throws Bad
+}
+test "where a download may go" {
+  expect download_url("https://lookaside.fbsbx.com/x?y=1").host == "lookaside.fbsbx.com"
+  for u in ["http://lookaside.fbsbx.com/", "https://evil.example/", "https://fbcdn.net.evil.example/", "https://a@mmg.whatsapp.net/", "https://mmg.whatsapp.net:444/"] { expect download_url(u) throws UnsafeUrl }
+  expect is_public_peer("157.240.1.1:443") && is_public_peer("[2a03:2880::1]:443")
+  for p in ["10.0.0.1:443", "127.0.0.1:443", "192.0.2.1:443", "203.0.113.9:443", "[::1]:443", "[2001:db8::1]:443", "[fd00::1]:443", "[2002:a00:1::1]:443"] { expect !is_public_peer(p) }
+}

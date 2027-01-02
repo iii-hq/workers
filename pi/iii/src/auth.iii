@@ -1,0 +1,79 @@
+// Who pays for the terminal. pi keeps a login or a key for each provider, and is asked about each of them. It is never asked for
+// the login or the key itself.
+
+enum Billing { Subscription "subscription", ApiKey "api-key", Nobody "none", NotKnown "unknown" }
+enum Kind { Unsaid "", Plan "subscription", Key "api-key" }
+type ProviderStatus = { provider: String, ready: Bool, kind: Kind, reason: String }
+type AuthStatus = { billing: Billing, label: String, detail: String, provider: String?, ready: Bool?, reason: String?, providers: ProviderStatus[]? }
+
+fn auth_unknown(provider: String): AuthStatus = { billing: NotKnown, label: "billing unknown", detail: "pi auth check did not answer for ${provider} on the terminal host", provider, ready: false, reason: "", providers: [] }
+
+/// The answer of `pi auth check --provider X --json`. pi says `oauth` for a subscription and `api_key` for a key.
+fn read_provider(raw: String, provider: String): ProviderStatus {
+  const v = json_in(raw) ?> { Some(v) => v, None => { return { provider, ready: false, kind: Unsaid, reason: "unreadable answer" } } }
+  const said = [v.get("credential").then(c => c.get("type")), v.get("type"), v.get("authType")].map(k => k.then(x => x.string())).compact().first().or("")
+  return {
+    provider: v.get("provider").then(p => p.string()).or(provider),
+    ready: words(v, "status") == "ready",
+    kind: if said.contains("oauth") { Plan } else if said.contains("api") { Key } else { Unsaid },
+    reason: words(v, "reason"),
+  }
+}
+fn named_provider(p: ProviderStatus): String = p.kind ?> { Plan => "${p.provider} (subscription)", Key => "${p.provider} (API key)", Unsaid => p.provider }
+/// Names each provider that is ready. A plan comes before a key, as the one with no bill for each token.
+fn summary_of(all: ProviderStatus[]): AuthStatus {
+  const ready = all.filter(p => p.ready)
+  const first = ready.first() ?> {
+    Some(p) => p
+    None => {
+      const way = "run /login in this terminal, or set a provider's API key."
+      return {
+        billing: Nobody, label: "no provider signed in",
+        detail: if all.is_empty() { "pi has no credentials on the terminal host: ${way}" } else { "pi has no usable credentials on the terminal host (checked ${all.map(p => p.provider).join(", ")}): ${way}" },
+        provider: "", ready: false, reason: all.first().map(p => p.reason).or("credentials_not_configured"), providers: all,
+      }
+    }
+  }
+  const idle = all.filter(p => !p.ready).map(p => p.provider)
+  const not_ready = if idle.is_empty() { "" } else { " Not ready: ${idle.join(", ")}." }
+  return {
+    billing: if ready.any(p => p.kind == Plan) { Subscription } else if ready.any(p => p.kind == Key) { ApiKey } else { NotKnown },
+    label: if ready.len() == 1 { named_provider(first) } else { "${ready.len()} providers · ${ready.map(p => p.provider).join(", ")}" },
+    detail: "pi can use ${ready.map(p => named_provider(p)).join(", ")} on the terminal host.${not_ready} Which one a session spends depends on the model it runs.",
+    provider: first.provider, ready: true, reason: "", providers: all,
+  }
+}
+/// The names in pi's store, which is the only list of what a person set up. Nothing else of it leaves the terminal host's answer.
+fn providers_of(h: Prepared, otherwise: String): String[] {
+  const r = exec("sh -c \"cat \\\"\\$HOME/.pi/agent/auth.json\\\"\"", h.env, 15000) ?> { Ok(r) => r, Err(_) => { return [otherwise] } }
+  const names = json_in(r.stdout) ?> { Some(Object(o)) => o.keys().filter(k => k != ""), _ => [] }
+  return if names.is_empty() { [otherwise] } else { names }
+}
+fn check_provider(h: Prepared, name: String): ProviderStatus = exec("${quoted(h.executable)} auth check --provider ${quoted(name)} --json", h.env, 20000) ?> {
+  // It ends with 1 when the provider is not ready, and still prints why.
+  Ok(r) => {
+    const raw = if r.stdout.trim() == "" { r.stderr.trim() } else { r.stdout.trim() }
+    if raw == "" { { provider: name, ready: false, kind: Unsaid, reason: "no answer" } } else { read_provider(raw, name) }
+  }
+  Err(e) => { provider: name, ready: false, kind: Unsaid, reason: e.message }
+}
+
+/// Check which providers a pi terminal on this host can use. Reports the credential kind, a subscription login or an API key, read from `pi auth check`; never returns the credential itself.
+export fn auth_status as "auth::status"(): AuthStatus metadata { trace_hidden: true } {
+  const h = host_now()
+  const usual = config.terminal.auth_provider.or("anthropic")
+  if h.executable == "" { return auth_unknown(usual) }
+  return summary_of(providers_of(h, usual).at_once(name => check_provider(h, name)))
+}
+
+test "every provider that is ready is named" {
+  const plan = read_provider("{\"status\":\"ready\",\"provider\":\"anthropic\",\"credential\":{\"type\":\"oauth\"}}", "x")
+  const key = read_provider("{\"status\":\"ready\",\"authType\":\"api_key\"}", "openai")
+  const not = read_provider("{\"status\":\"missing\",\"reason\":\"credentials_not_configured\"}", "google")
+  expect plan.kind == Plan && key == ProviderStatus { provider: "openai", ready: true, kind: Key, reason: "" }
+  expect summary_of([key]).label == "openai (API key)" && summary_of([key]).billing == ApiKey
+  const all = summary_of([plan, key, not])
+  expect all.billing == Subscription && all.label == "2 providers · anthropic, openai"
+  expect all.detail == "pi can use anthropic (subscription), openai (API key) on the terminal host. Not ready: google. Which one a session spends depends on the model it runs."
+  expect summary_of([not]).detail.contains("(checked google)") && summary_of([]).reason == Some("credentials_not_configured")
+}

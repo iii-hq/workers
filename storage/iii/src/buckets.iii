@@ -118,7 +118,7 @@ export fn save_bucket as "saveBucket"(
   /// Why the saved bucket has no backend after the reload, or why its creation failed (it is saved regardless). Absent when it is usable.
   error: String?,
   error_stage: Stage?,
-} throws StorageError {
+} throws StorageError execution { unobservable } {
   using t = turn("save") then t.give()
   const creates = create_bucket == Some(true)
   const plan = edit(Save { r: { name, previous_name, bucket, credentials, creates } })

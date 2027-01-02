@@ -10,3 +10,5 @@ scripts:
   start: ./build/tunnel
 dependencies:
   configuration: latest
+  # Runs cloudflared.
+  shell: latest

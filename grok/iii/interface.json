@@ -3,7 +3,7 @@
   "worker": "grok",
   "source": {
     "iii.worker.yaml": "sha256:892fe42d403be990b62727a5b50d85abef5786d909c88f875aded1ce4e1c3e55",
-    "src/agent.iii": "sha256:1f883e571da7828af3298a9e08e3726cc67da905378e7f812d97424013765a91",
+    "src/agent.iii": "sha256:a9a43c74fd45546c6cfe98154fba8c9b0d1232c149622bd812b041e5a5f4ebe0",
     "src/args.iii": "sha256:e4f62ca147b7d087fa8b38331270cc326add73c5e30ec1aada0d01e94e262597",
     "src/events.iii": "sha256:32779abfec03a48b57f43ac2ff013fe176464cfc03c0ebb6f7313c61d44295c7",
     "src/feeds.iii": "sha256:6f2dcfcdc1c53cfc7d34598a3052ec9f52afc200b5280b91582416a4b335f396",
@@ -390,6 +390,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
           "nobody says what `state::get` does",
@@ -470,40 +471,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "grok:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "grok:Programs",
-          "place": {
-            "memory": "Programs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::write",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "grok:Stopped",
-          "place": {
-            "memory": "Stopped"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
@@ -554,13 +521,32 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "shell::program::stop",
+          "kind": "read",
+          "name": "grok:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "grok::on-raw-event",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
           "evidence": "in code"
         },
         {
@@ -572,10 +558,38 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "grok::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "shell::program::open",
           "from": {
             "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
             "grade": "unknown"
           }
         },
@@ -795,6 +809,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
           "nobody says what `state::get` does",
@@ -881,40 +896,6 @@
         },
         {
           "kind": "read",
-          "name": "grok:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "grok:Programs",
-          "place": {
-            "memory": "Programs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::write",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "grok:Stopped",
-          "place": {
-            "memory": "Stopped"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "grok:Frames",
           "place": {
             "memory": "Frames"
@@ -959,13 +940,32 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "shell::program::stop",
+          "kind": "read",
+          "name": "grok:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "grok::on-raw-event",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
           "evidence": "in code"
         },
         {
@@ -977,10 +977,38 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "grok::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "shell::program::open",
           "from": {
             "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
             "grade": "unknown"
           }
         },

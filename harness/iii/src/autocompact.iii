@@ -1,0 +1,311 @@
+// When a conversation is compacted by itself: which setting holds for it, what it measures, and why it waits after a try that brought nothing.
+
+const AUTOCOMPACT_KEY = "autocompact"
+const MIN_AUTOCOMPACT = 20000
+const MAX_AUTOCOMPACT = 2000000
+const MAX_INSTRUCTIONS = 1000
+enum AutocompactLevel { InheritLevel, OffLevel, TokensLevel { tokens: Int } }
+fn is_autocompact_size(n: Int): Bool = n >= MIN_AUTOCOMPACT && n <= MAX_AUTOCOMPACT
+/// What a conversation or a project says. What can't be read says nothing.
+fn level_in(setting: Json?): AutocompactLevel = setting.then(s => s.text_at("mode")) ?> {
+  Some("off") => OffLevel
+  Some("tokens") => setting.then(s => s.int_at("tokens")).filter(n => is_autocompact_size(n)) ?> { Some(tokens) => TokensLevel { tokens }, None => InheritLevel }
+  _ => InheritLevel
+}
+fn global_level(c: AutocompactConfig): AutocompactLevel {
+  if c.mode != Some(AutocompactMode::Tokens) { return OffLevel }
+  const tokens = c.tokens.map(t => int(t))
+  if !tokens.map(t => is_autocompact_size(t)).or(false) {
+    log.warn("autocompact is on without a valid `tokens` (20,000-2,000,000); treating it as off", { tokens })
+    return OffLevel
+  }
+  return TokensLevel { tokens: tokens.or(0) }
+}
+fn autocompact_instructions(): String? = filled(autocompact_setting().instructions.map(t => t.trim()))
+
+// ── a setting that somebody writes
+
+const BAD_OVERRIDE = "Choose the global setting, a size in tokens, or the model's limit only."
+const BAD_GLOBAL = "Choose a size in tokens, or off."
+fn bad_setting(message: String, value: Json): HarnessError = rejected("bad_setting", message, { field: "autocompact", autocompact: value })
+fn sent_tokens(value: Json, message: String): Int throws HarnessError {
+  const tokens = there(value.get("tokens")) ?> { Some(t) => t, None => throw bad_setting(message, value) }
+  return tokens.int().filter(n => is_autocompact_size(n)) ?> {
+    Some(n) => n
+    None => throw rejected("bad_tokens", "Between 20k and 2M tokens", { field: "autocompact.tokens", tokens, min: MIN_AUTOCOMPACT, max: MAX_AUTOCOMPACT })
+  }
+}
+/// Of a project or a conversation, as it is stored.
+fn autocompact_override(value: Json): Json throws HarnessError = value.text_at("mode") ?> {
+  Some("inherit") => { mode: "inherit" }
+  Some("off") => {
+    if there(value.get("tokens")) == None { return { mode: "off" } }
+    const tokens = sent_tokens(value, BAD_OVERRIDE)
+    return { mode: "off", tokens }
+  }
+  Some("tokens") => {
+    const tokens = sent_tokens(value, BAD_OVERRIDE)
+    return { mode: "tokens", tokens }
+  }
+  _ => throw bad_setting(BAD_OVERRIDE, value)
+}
+fn checked_global(value: Json): AutocompactConfig throws HarnessError {
+  if !is_object(value) { throw bad_setting(BAD_GLOBAL, value) }
+  const unknown = fields_of(value).keys().find(k => k != "mode" && k != "tokens" && k != "instructions")
+  unknown ?> { Some(k) => throw rejected("bad_setting", "Unknown auto-compact setting `${k}`.", { field: "autocompact.${k}" }), None => {} }
+  const mode = value.text_at("mode") ?> {
+    Some("tokens") => AutocompactMode::Tokens
+    Some("off") | None => AutocompactMode::Off
+    _ => throw bad_setting(BAD_GLOBAL, value)
+  }
+  const named_ = there(value.get("tokens")) != None
+  const tokens = if named_ || mode == AutocompactMode::Tokens { Some(sent_tokens(value, BAD_GLOBAL)) } else { None }
+  return { mode: Some(mode), tokens: tokens.map(t => Whole(t)), instructions: checked_instructions(value) }
+}
+fn checked_instructions(value: Json): String? throws HarnessError {
+  const text = there(value.get("instructions")) ?> {
+    None => { return None }
+    Some(Text(t)) => t
+    Some(_) => throw rejected("bad_instructions", "Write what the summary keeps as text.", { field: "autocompact.instructions" })
+  }
+  const chars = text.char_count()
+  if chars > MAX_INSTRUCTIONS { throw rejected("bad_instructions", "Up to 1,000 characters", { field: "autocompact.instructions", chars, max: MAX_INSTRUCTIONS }) }
+  return filled(text.trim())
+}
+
+// ── which setting holds
+
+type AutocompactChoice = { setting_tokens: Int?, rule: AutocompactRule }
+fn rule_name(r: AutocompactRule): String = r.scope ?> {
+  GlobalRule => "global rule"
+  SessionRule => "this conversation's rule"
+  ProjectRule => "${r.project_name.or(r.project_id.or("project"))} rule"
+}
+fn chosen_by(l: AutocompactLevel, rule: AutocompactRule): AutocompactChoice? = l ?> {
+  InheritLevel => None
+  OffLevel => Some({ rule })
+  TokensLevel { tokens } => Some({ setting_tokens: Some(tokens), rule })
+}
+/// The conversation's own setting, then its project's, then the global one.
+fn choice_for(about: Map<String, Json>, project: Project?): AutocompactChoice {
+  const own = chosen_by(level_in(about.get(AUTOCOMPACT_KEY)), { scope: SessionRule })
+  if own != None { return own.or({ rule: { scope: SessionRule } }) }
+  const by_project = project.then(p => chosen_by(level_in(Some(p.autocompact)), { scope: ProjectRule, project_id: Some(p.id), project_name: Some(p.name) }))
+  return by_project ?> { Some(c) => c, None => chosen_by(global_level(autocompact_setting()), { scope: GlobalRule }).or({ rule: { scope: GlobalRule } }) }
+}
+/// The project that the conversation is in, when its settings can be read.
+fn autocompact_project(about: Map<String, Json>): Project? {
+  const id = about.get(PROJECT_KEY).then(p => p.string()).filter(p => p != "" && p != "none")?
+  return projects_document() ?> {
+    Ok(d) => d.projects.find(p => p.id == id)
+    Err(e) => {
+      log.warn("autocompact: the projects could not be read; the project's setting is skipped", { error: e.message })
+      None
+    }
+  }
+}
+/// A side chat goes by the setting of its conversation; a sub-agent only by its own.
+fn conversation_metadata(r: TurnRecord): Map<String, Json> {
+  const own = readable_metadata(r.session_id).or(map())
+  if r.parent != None { return own }
+  return side_chat_parent(own) ?> { Some(p) => readable_metadata(p).or(own), None => own }
+}
+fn readable_metadata(session_id: String): Map<String, Json>? = session_metadata(session_id) ?> {
+  Ok(m) => m
+  Err(e) => {
+    log.warn("autocompact: session metadata unreadable", { session_id, error: e.message })
+    None
+  }
+}
+fn autocompact_choice(r: TurnRecord): AutocompactChoice {
+  const about = conversation_metadata(r)
+  return choice_for(about, if level_in(about.get(AUTOCOMPACT_KEY)) == InheritLevel { autocompact_project(about) } else { None })
+}
+/// For one turn: the setting, and what holds it back.
+fn autocompact_for_turn(r: TurnRecord): TurnAutocompact {
+  const c = autocompact_choice(r)
+  const setting = c.setting_tokens ?> { Some(s) => s, None => { return { setting_tokens: Some(None), rule: c.rule } } }
+  const held = read_backoff(r.session_id)
+  const last = held.then(_ => if r.context_snapshot != None { r.context_snapshot } else { own_snapshot(r.session_id) })
+  const goes_on = held.then(h => last.map(l => backoff_allows(h, context_size(l), effective_tokens(Some(setting), l.usable).or(setting)))).or(false)
+  return { setting_tokens: Some(Some(setting)), rule: c.rule, backoff: if goes_on { None } else { held } }
+}
+fn own_snapshot(session_id: String): ContextSnapshot? = session_snapshot(session_id) ?> { Ok(s) => s, Err(_) => None }
+/// A turn may go over the setting by a tenth, and by 20,000 at least, before its assembly compacts.
+fn cap_tokens(setting: Int): Int = setting + max(setting / 10, MIN_AUTOCOMPACT)
+/// None when the model's own limit comes first.
+fn effective_tokens(setting: Int?, usable: Int): Int? = setting.filter(s => s < usable)
+/// What the provider counted, else what was estimated, and the reply.
+fn context_size(s: ContextSnapshot): Int {
+  const u = s.usage ?> { Some(u) => u, None => { return s.total } }
+  const billed = u.input.or(0) + u.cache_read.or(0) + u.cache_write.or(0)
+  return (if billed > 0 { billed } else { s.total }) + u.output.or(0)
+}
+fn setting_in(a: TurnAutocompact): Int? = a.setting_tokens.or(None)
+/// The budget of one assembly. None: only the model's own limit counts.
+fn autocompact_budget(a: TurnAutocompact, last: ContextSnapshot?): Int? {
+  const setting = setting_in(a).filter(_ => !a.paused.or(false))?
+  const held = a.backoff ?> { Some(b) => b, None => { return Some(cap_tokens(setting)) } }
+  const l = last?
+  return if backoff_allows(held, context_size(l), effective_tokens(Some(setting), l.usable).or(setting)) { Some(cap_tokens(setting)) } else { None }
+}
+fn autocompact_shown(a: TurnAutocompact, usable: Int): SnapshotAutocompact = {
+  setting_tokens: Some(setting_in(a)), effective_tokens: Some(effective_tokens(setting_in(a), usable)), cap_tokens: Some(setting_in(a).map(s => cap_tokens(s))), rule: Some(Some(a.rule)),
+}
+fn short_tokens(n: Int): String = if n >= 999500 { "${one_decimal(n, 1000000)}M" } else if n >= 10000 { "${(n + 500) / 1000}k" } else if n >= 1000 { "${one_decimal(n, 1000)}k" } else { "${n}" }
+fn one_decimal(n: Int, unit: Int): String {
+  const tenths = (n * 10 + unit / 2) / unit
+  return if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+// ── after a try that brought nothing
+
+const BACKOFF_SCOPE = "harness_autocompact"
+/// It goes on once the context has grown by a tenth of the threshold.
+fn backoff_allows(b: Backoff, size: Int, effective: Int): Bool = size >= b.at_tokens + effective / 10
+fn read_backoff(session_id: String): Backoff? = state_get(BACKOFF_SCOPE, session_id) ?> {
+  Ok(v) => v.read<Backoff>()
+  Err(e) => {
+    log.warn("autocompact back-off unreadable; ignored", { session_id, error: e.message })
+    None
+  }
+}
+enum BackoffChange { StaysAsIs, Cleared, Held { backoff: Backoff } }
+fn backoff_after(status: CompactionStatus, usage_limit: Bool, before: Int, after: Int?): BackoffChange {
+  return status ?> {
+    CompactionOk => if after.map(a => a * 10 > before * 9).or(false) { Held { backoff: { at_tokens: before, reason: "small_gain", at_ms: now() } } } else { Cleared }
+    CompactionFailed => if usage_limit { StaysAsIs } else { Held { backoff: { at_tokens: before, reason: "failed", at_ms: now() } } }
+    CompactionEmpty => Held { backoff: { at_tokens: before, reason: "empty", at_ms: now() } }
+    CompactionBusy | CompactionCancelled => StaysAsIs
+  }
+}
+fn keep_backoff(session_id: String, c: BackoffChange) {
+  const done = c ?> {
+    StaysAsIs => { return }
+    Cleared => state_delete(BACKOFF_SCOPE, session_id) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+    Held { backoff } => state_set(BACKOFF_SCOPE, session_id, backoff) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  }
+  done ?> { Some(error) => log.warn("autocompact back-off not stored", { session_id, error }), None => {} }
+}
+
+// ── the end of a turn
+
+/// Compacts a conversation that grew past its threshold, before the turn tells its end.
+fn autocompact_at_end(r: TurnRecord): TurnRecord execution { in_order } {
+  const snapshot = r.context_snapshot.filter(_ => r.parent == None && r.depth == 0) ?> { Some(s) => s, None => { return r } }
+  const choice = autocompact_choice(r)
+  const effective = effective_tokens(choice.setting_tokens, snapshot.usable) ?> { Some(e) => e, None => { return r } }
+  const before = context_size(snapshot)
+  if before < effective || is_compacting(r.session_id) { return r }
+  if read_backoff(r.session_id).map(b => !backoff_allows(b, before, effective)).or(false) {
+    log.info("autocompact held by its back-off", { session_id: r.session_id, before, effective })
+    return r
+  }
+  const id = new_compaction_id()
+  const marked = { ..r, compacting: Some(id), updated_at: now() }
+  put_turn(marked) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("autocompact skipped: the turn could not be marked compacting", { session_id: r.session_id, error: e.message })
+      return r
+    }
+  }
+  write_phase(marked, COMPACTING_PHASE)
+  const options: Json? = r.options.provider_options.map(o => object_of(o))
+  const done = run_compaction({
+    ..compaction_by_command(r.session_id, r.options.model, r.options.provider), instructions: autocompact_instructions(), cause: ByThreshold, threshold_tokens: Some(effective),
+    rule: Some(choice.rule), provider_options: options, account: r.account.map(a => a.id), context_before: Some(before), stop_turn: Some(r.turn_id),
+  }, id)
+  keep_backoff(r.session_id, backoff_after(done.status, done.failure.then(f => f.error_details).map(d => is_usage_limit(Some(d))).or(false) || done.failure.map(f => f.kind == "usage_limit").or(false), before, done.context_after))
+  if done.status == CompactionOk { log_compaction(done) }
+  const stopped = done.status == CompactionCancelled
+  return {
+    ..marked, compacting: None, compaction_stopped: stopped,
+    written_at: if stopped { later_of(r.written_at, first_stopped_at(r.turn_id)) } else { r.written_at },
+    context_snapshot: if done.status == CompactionOk { newest_snapshot(r.context_snapshot, own_snapshot(r.session_id)) } else { r.context_snapshot },
+  }
+}
+
+// ── what the settings page shows
+
+const LOG_SCOPE = "harness_autocompact_log"
+const LOG_KEY = "ring"
+const LOG_CAPACITY = 50
+type CompactionLogged = {
+  session_id: String, title: String, at_ms: Int, trigger: CompactionCause, threshold_tokens: Int??, context_before: Int??, context_after: Int??, rule: AutocompactRule??,
+}
+type CompactionLog = { entries: CompactionLogged[]? }
+fn change_log(change: LogChange) throws HarnessError execution { in_order } {
+  for attempt in 0..8 {
+    const current = state_get(LOG_SCOPE, LOG_KEY)
+    const all = changed_log(current.read<CompactionLog>().then(l => l.entries).or([]), change)
+    const next = CompactionLog { entries: Some(all.skip(max(0, all.len() - LOG_CAPACITY))) }
+    if cas_value(LOG_SCOPE, LOG_KEY, there(Some(current)), next) == None { return }
+  }
+  throw State { why: "the autocompact log kept changing under this write" }
+}
+enum LogChange { Adds { entry: CompactionLogged }, Forgets { session_id: String } }
+fn changed_log(all: CompactionLogged[], c: LogChange): CompactionLogged[] = c ?> { Adds { entry } => all.concat([entry]), Forgets { session_id } => all.filter(e => e.session_id != session_id) }
+fn log_compaction(o: CompactionOutcome) {
+  if o.trigger != ByThreshold && o.trigger != Inline { return }
+  const title = session_summary(o.session_id) ?> { Ok(s) => s.then(x => x.title).or(""), Err(_) => "" }
+  const entry = CompactionLogged {
+    session_id: o.session_id, title, at_ms: now(), trigger: o.trigger, threshold_tokens: Some(o.threshold_tokens), context_before: Some(o.context_before), context_after: Some(o.context_after), rule: Some(o.rule),
+  }
+  change_log(Adds { entry }) ?> { Ok(_) => {}, Err(e) => log.warn("autocompact log not updated", { session_id: o.session_id, error: e.message }) }
+}
+/// With the deletion of a session.
+fn forget_autocompact(session_id: String) throws HarnessError execution { in_order } {
+  state_delete(BACKOFF_SCOPE, session_id)
+  const listed = state_get(LOG_SCOPE, LOG_KEY)
+  if listed.read<CompactionLog>().then(l => l.entries).or([]).any(e => e.session_id == session_id) { change_log(Forgets { session_id }) }
+}
+/// Internal control-plane: the engine's last automatic compactions, newest first (chat-projects phase 3): { limit?: 20 } → [{ session_id, title, at_ms, trigger, threshold_tokens, context_before, context_after, rule }].
+export fn autocompact_log as "autocompact::log"(limit: Whole?, ..): CompactionLogged[] throws HarnessError metadata { internal: true } =
+  state_get(LOG_SCOPE, LOG_KEY).read<CompactionLog>().then(l => l.entries).or([]).reverse().take(min(limit.map(n => int(n)).or(20), LOG_CAPACITY))
+
+const MODELS_SCOPE = "harness_autocompact_models"
+const MODELS_WINDOW = 604800000
+const MODELS_REFRESH = 600000
+type ModelUse = { provider: String, model: String, usable: Int, last_used_ms: Int }
+type NotedModel = { usable: Int, at: Int }
+resource NotedModels = memory<NotedModel>() aside
+/// That a turn ran on this model, written down at most every ten minutes.
+fn note_model(provider: String?, model: String, usable: Int) {
+  if model == "" || usable == 0 { return }
+  const own = filled(provider).or(if model.contains("/") { model.before("/") } else { "" })
+  const key = model_key(own, model)
+  const at = now()
+  if NotedModels.get(key).map(n => n.usable == usable && at - n.at < MODELS_REFRESH).or(false) { return }
+  NotedModels.set(key, { usable, at })
+  state_set(MODELS_SCOPE, key, ModelUse { provider: own, model, usable, last_used_ms: at }) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      NotedModels.delete(key)
+      log.warn("autocompact models index not updated", { provider: own, model, error: e.message })
+    }
+  }
+}
+type AutocompactModel = { provider: String, model: String, name: String, context_window: Whole??, usable: Whole, last_used_ms: Int }
+/// Internal control-plane: the models that ran a turn on this engine in the last 7 days, for the autocompact settings (chat-projects phase 3): [{ provider, model, name, context_window, usable, last_used_ms }]. `usable` is the input budget context-manager measured for the model; names and windows come from the router catalog.
+export fn autocompact_models as "autocompact::models"(): AutocompactModel[] throws HarnessError metadata { internal: true } {
+  const since = now() - MODELS_WINDOW
+  const used = state_list(MODELS_SCOPE).map(v => v.read<ModelUse>()).compact().filter(u => u.last_used_ms >= since)
+  return used.sorted_by(u => u.model).sorted_by(u => -u.last_used_ms).map(u => listed_model(u, model_info(filled(u.provider), u.model)))
+}
+fn listed_model(u: ModelUse, m: Model?): AutocompactModel = {
+  provider: u.provider, model: u.model, name: m.then(x => x.display_name).filter(n => n.trim() != "").or(u.model), context_window: Some(m.map(x => Whole(x.context_window))),
+  usable: Whole(max(u.usable, 0)), last_used_ms: u.last_used_ms,
+}
+
+test "the nearest setting wins" {
+  const own: Map<String, Json> = fields_of({ autocompact: { mode: "tokens", tokens: 50000 } })
+  const p = Project { id: "p", name: "Site", color: "", folders: [], account: {}, autocompact: { mode: "off" }, skip_permissions: {}, created_at_ms: 0, updated_at_ms: 0 }
+  expect choice_for(own, Some(p)).setting_tokens == Some(50000)
+  const by_project = choice_for(map(), Some(p))
+  expect by_project.setting_tokens == None && rule_name(by_project.rule) == "Site rule"
+}
+test "sizes are short" {
+  expect [950, 1000, 1250, 20000, 999499, 999500, 1250000].map(n => short_tokens(n)) == ["950", "1k", "1.3k", "20k", "999k", "1M", "1.3M"]
+  expect cap_tokens(100000) == 120000 && cap_tokens(400000) == 440000 && effective_tokens(Some(5), 5) == None
+}

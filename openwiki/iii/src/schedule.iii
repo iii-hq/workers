@@ -1,0 +1,55 @@
+// When a wiki is refreshed by itself.
+
+type Every = { cron: String, ms: Int }
+fn cron_of(name: String): Every? = name ?> {
+  "3h" => Some(Every { cron: "0 0 */3 * * *", ms: 10800000 })
+  "6h" => Some(Every { cron: "0 0 */6 * * *", ms: 21600000 })
+  "12h" => Some(Every { cron: "0 0 */12 * * *", ms: 43200000 })
+  "daily" => Some(Every { cron: "0 0 3 * * *", ms: 86400000 })
+  "weekly" => Some(Every { cron: "0 0 3 * * 1", ms: 604800000 })
+  _ => None
+}
+// One for each name. Each looks only at the wikis that have its name, as if each wiki had an observer of its own.
+cron::on-tick { expression: "0 0 */3 * * *" } ~> () => { tick("3h") }
+cron::on-tick { expression: "0 0 */6 * * *" } ~> () => { tick("6h") }
+cron::on-tick { expression: "0 0 */12 * * *" } ~> () => { tick("12h") }
+cron::on-tick { expression: "0 0 3 * * *" } ~> () => { tick("daily") }
+cron::on-tick { expression: "0 0 3 * * 1" } ~> () => { tick("weekly") }
+fn tick(name: String) { refresh_due_of(Some(name)) ?> { Ok(n) => if n > 0 { log.info("refreshed by schedule", { schedule: name, wikis: n }) } else {}, Err(e) => log.warn("no wiki was refreshed", { schedule: name, error: e.message }) } }
+
+/// Cron: refresh every wiki whose auto-refresh interval has elapsed.
+export fn refresh_due as "cron::refresh-due"(): { refreshed: Int } throws WikiError = { refreshed: refresh_due_of(None) }
+fn refresh_due_of(only: String?): Int throws WikiError {
+  let n = 0
+  for w in all_wikis() {
+    const schedule = w.refresh_schedule.or("off")
+    if only.or(schedule) != schedule || Running.get(w.id) != None || !is_due(schedule, w.last_refresh_at, now()) { continue }
+    refresh_wiki(w.id) ?> { Ok(_) => { n += 1 }, Err(e) => log.error("scheduled refresh failed", { id: w.id, error: e.message }) }
+  }
+  return n
+}
+/// One minute less, since ticks are never quite on time.
+fn is_due(schedule: String, last: String?, at: Int): Bool = cron_of(schedule) ?> { Some(e) => at - last.then(l => l.time()).or(0) >= e.ms - 60000, None => false }
+
+fn check_schedule(s: String) throws WikiError {
+  if s == "off" || cron_of(s) != None { return }
+  // An observer with an expression that only the running program knows is not in the language yet.
+  if s.matches(r"^(\S+\s+){4,5}\S+$") { throw BadRequest { why: "a cron string is not possible here yet: use off, 3h, 6h, 12h, daily or weekly" } }
+  throw BadRequest { why: "schedule must be one of off, 3h, 6h, 12h, daily, weekly or a 5-6 field cron string" }
+}
+fn schedule_wiki(id: String, schedule: String): { id: String, schedule: String, ok: Bool } throws WikiError {
+  check_schedule(schedule)
+  const w = need_wiki(id)
+  save_wiki(Wiki { ..w, refresh_schedule: schedule, updated_at: stamp() })
+  return { id, schedule, ok: true }
+}
+/// Set a wiki auto-refresh cadence: off | 3h | 6h | 12h | daily | weekly | a cron string. Params: { id, schedule }.
+export fn set_schedule as "set-schedule"(id: String?, schedule: String = "off", wiki_id: String?, ..): { id: String, schedule: String, ok: Bool } throws WikiError = schedule_wiki(id_of(id, wiki_id, "set-schedule"), schedule)
+
+test "when a wiki is due" {
+  const at = "2026-01-02T00:00:00Z".time().or(0)
+  expect is_due("3h", Some("2026-01-01T21:00:30Z"), at) && !is_due("3h", Some("2026-01-01T22:00:00Z"), at)
+  expect is_due("weekly", None, at) && !is_due("off", None, at)
+  expect check_schedule("hourly") throws BadRequest
+  expect check_schedule("0 0 * * *") throws BadRequest
+}

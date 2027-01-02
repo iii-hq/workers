@@ -1,5 +1,4 @@
-// The engine's observers of the bindings. Their functions are known only while the worker runs, and iii has no way yet
-// to observe such a one: see `harness-2` in the gaps. `engine_observe` stands for it, and everything around it is done.
+// The engine's observers of the bindings. Their functions are known only while the worker runs.
 
 /// What this process knows of an observer that it made. `code` and `message` say why it is in error or disposed.
 type Handle = { id: String, state: HandleState, code: String, message: String }
@@ -19,18 +18,23 @@ const TOPOLOGY = "harness topology"
 type Observation = {
   id: String,
   source: SourceSpec,
-  target: String,
   metadata: Json,
   expires_in_ms: Int?,
   /// The parts of each call that come along.
   capture: String[],
 }
-enum NoObserver { NotYet says "the iii edition of harness can not observe a function that is known only while it runs" }
-
-/// Makes the observer. From then on `observer_changed` is to hear of each change of it.
-fn engine_observe(o: Observation) throws NoObserver {
-  log.debug("an observer is not made", { observer: o.id, function_id: o.source.function_id })
-  throw NotYet
+/// Makes the observer of a binding. `observer_news` hears of each change of it, and the language says it again after a lost connection.
+fn engine_observe(o: Observation) {
+  if observer_state(o.id) != None { unobserve(o.id) }
+  observe(o.id, o.source.function_id, to: observer_deliver, args: o.source.args, when: o.source.filters, namespace: o.source.namespace, capture: o.capture, metadata: o.metadata, expires_in: o.expires_in_ms, news: observer_news)
+}
+fn observer_news(id: String, state: ObserverState) {
+  state ?> {
+    Pending => observer_changed(id, StillPending, "", "")
+    Observing => observer_changed(id, HandleState::Observing, "", "")
+    Failed { code, message } => observer_changed(id, Unobservable, code, message)
+    Over { code, message } => observer_changed(id, Disposed, code, message)
+  }
 }
 
 /// What becomes of an observer of this process.
@@ -52,22 +56,19 @@ fn observe_binding(b: Binding): Bool {
   const o = Observation {
     id: b.id,
     source,
-    target: DELIVER_ID,
     metadata: { __binding: b.id },
     expires_in_ms: left.map(ms => ms + EXPIRY_BACKSTOP_GRACE_MS),
     // The stamp of the session that made the call is in its metadata.
     capture: ["input", "output", "caller", "metadata"],
   }
-  engine_observe(o) ?> {
-    Ok(_) => {}
-    Err(e) => observer_changed(b.id, Unobservable, "NOT_OBSERVABLE", e.message)
-  }
+  engine_observe(o)
   return true
 }
 
 /// Ends the observer, whether this process made it or an earlier one. True when it is gone.
 fn dispose_observer(id: String): Bool {
   Handles.delete(id)
+  if unobserve(id) { return true }
   return call("engine::observers::dispose", { id }) with { timeout: int(config.dispatch_timeout_ms) } ?> {
     Ok(_) => true
     Err(e) => {

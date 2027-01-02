@@ -2,29 +2,29 @@
   "schema": "iii.fx/1",
   "worker": "mcp-client",
   "source": {
-    "iii.worker.yaml": "sha256:ed938b14c06af572173b3c56c629b13bed75e1f2d5ebbb872de78c1ce5a12d88",
-    "src/approvals.iii": "sha256:0db2e5f3e028ce96d5bb9d517c7d674be02419cfe78e5cbfbb9436df3c934b1a",
+    "iii.worker.yaml": "sha256:d2dc78e10011375f073ca2577c6719ccad5a568c70b71c541e108117abaf1812",
+    "src/approvals.iii": "sha256:689a97334cd6feaf1fc8690a17a393355f0a70bfa88bd1ab1aa7fc1e31d1f1f6",
     "src/asks.iii": "sha256:56e0408ff5857b8376cbfd509c2997a409cf9c7849507371d9a4acb10b7763d7",
     "src/entries.iii": "sha256:1a09830b475405aac418bfb2cc19ed5bcd29811c86e768b4c92dbde074b764c1",
     "src/events.iii": "sha256:54ef93530f6fbc3271f010f6d67ddf900ebaaa6a8e9e33c5870fc0f0c3842433",
     "src/fetch.iii": "sha256:1ec614da626aa027b56fc8a2c38e8563c44b95dbdc92857357326aae420c4677",
-    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
     "src/logins.iii": "sha256:595395b8d136c6dc64a0509f6c970e492c972c67caed9b4ad3af5364777e0299",
-    "src/managed.iii": "sha256:50ed844b99ab8323a0f25b54881345ca9c8d33a78c58c80a34038ed1286eb9db",
+    "src/managed.iii": "sha256:ae92335ab4d5c4f745a78bc18f4eb1c2d700e308f0a17b91ef4ea82f166d6eef",
     "src/manager.iii": "sha256:a62fbdfc3b56495127deea7337074dc1a53a1b7b7fb0f26ecf5933ca47600c74",
-    "src/mesh.iii": "sha256:dc1821e91ea8a324d2170e6d2997057a0e17980bdb963da10462abd496d87705",
-    "src/oauth.iii": "sha256:1cddece606ae6f7295f2c51914d3eda2c946a122a1ca6470cab864547f2f9862",
-    "src/operate.iii": "sha256:cde557964df06f499367b36613e69c67a15e7b4ad11c5ab716612af0d80058e5",
+    "src/mesh.iii": "sha256:40bd8d77ad5f9aa87c7cfc65dcbfd4123b4cf46ec64ecf67786a40c2969fec96",
+    "src/oauth.iii": "sha256:91c88e0eba5f50b8eb562bf1f70e24e6f44786bfba24882a7c68d977b53dea15",
+    "src/operate.iii": "sha256:086aca94c424add4382e62dd8acf39776ece0677d39f4abca8f347870b4d9821",
     "src/pause.iii": "sha256:32624e851c9f527ae220a0ee8c8ee7b6a3bfb34c954ca50ba7fd9021853d99f8",
+    "src/programs.iii": "sha256:e8e4cad5ad6bb7cbd86bd3540900606ed15dfe115e521a574c95f9a70a188348",
     "src/refs.iii": "sha256:c1466dafe1f66ed0da1afa74ea61047a5fba8b8b2b611153201d6a091568a7e2",
     "src/screens.iii": "sha256:6329504c9b4e848029fe54103b21f8df34923e03a30eb6a30a234497b47edcc1",
     "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",
-    "src/servers.iii": "sha256:0b627c7c376f437ecaa8f99e373308f8071a5735cb8238f6e011a666ebc4c4c2",
-    "src/session.iii": "sha256:22df76d5ffa6eb9274f8024906e136f95def1bcf46efb4411c6ee6b43012467e",
+    "src/servers.iii": "sha256:4c8f9684d3be1ddf52fceb1f9a5a2264e34bfc07558efe1f2775890efe91db75",
+    "src/session.iii": "sha256:fc6ef48c4a7340603019cb4b524ca4d525473569efb99cfa5b9b4fbb69da66d7",
     "src/sockets.iii": "sha256:d5f0364b532b640fd55baf957e936c968d229e552d5048d28846746b6278d6f3",
     "src/types.iii": "sha256:781fef5a161774852980428a1168fdf96ba44ad158516e350621ab96d8e8fdd9",
     "src/url.iii": "sha256:f7ea80f84a26e319682bec2f1440b9a831afe49797cec14c9bd82718a4d4b74f",
-    "src/vault.iii": "sha256:da81fe63d8756cdcbc5d4bde93424eab4a36bab0ae74abeb0d64fb852282aaa0",
+    "src/vault.iii": "sha256:1240c084a76a2578c6cce4945e5d1540ef37493481965fcdc0c9df4b9e9d17f7",
     "src/wanted.iii": "sha256:4cf071dbf03adbae80ef47041306fa2bfa47249262352ec286479d53226caf7e",
     "src/wording.iii": "sha256:5f365e0c739f5eac6c0ce7d70186dff8178b18547927c2d861503f40d4371d0a",
     "callback_page.html": "sha256:5d7c0b23ca20c2a965ef4376a861625e105551ce819ff713c987dc7097c751cf",
@@ -228,6 +228,10 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `configuration::get` does",
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
           "`Machines` is every machine"
         ],
         "varies": true
@@ -455,6 +459,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "mcp-client:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "mcp-client::on-servers-changed",
           "evidence": "in code"
@@ -488,6 +500,35 @@
           "name": "mcp-client:Closed",
           "place": {
             "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
           },
           "evidence": "in code"
         },
@@ -661,10 +702,60 @@
         },
         {
           "kind": "write",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
           "name": "mcp-client:Leaving",
           "place": {
             "memory": "Leaving"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
           "evidence": "in code"
         },
         {
@@ -700,6 +791,19 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "mcp-client:Signers",
           "place": {
@@ -724,14 +828,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "mcp-client:Conns",
-          "place": {
-            "memory": "Conns"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "read",
           "name": "mcp-client:Waited",
           "place": {
@@ -741,38 +837,6 @@
         },
         {
           "kind": "write",
-          "name": "mcp-client:Arrived",
-          "place": {
-            "memory": "Arrived"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "mcp-client:Waited",
-          "place": {
-            "memory": "Waited"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "mcp-client:Waited",
-          "place": {
-            "memory": "Waited"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "mcp-client:Arrived",
-          "place": {
-            "memory": "Arrived"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "mcp-client:Arrived",
           "place": {
             "memory": "Arrived"
@@ -812,6 +876,38 @@
           "function": "configuration::get",
           "from": {
             "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
             "grade": "unknown"
           }
         }
@@ -1889,6 +1985,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "mcp-client:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "mcp-client:Offered",
           "place": {
@@ -1938,6 +2042,35 @@
           "name": "mcp-client:Closed",
           "place": {
             "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
           },
           "evidence": "in code"
         },
@@ -2100,6 +2233,27 @@
         },
         {
           "kind": "write",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
           "name": "mcp-client:Leaving",
           "place": {
             "memory": "Leaving"
@@ -2124,33 +2278,17 @@
         },
         {
           "kind": "read",
-          "name": "mcp-client:Route",
+          "name": "mcp-client:Rings",
           "place": {
-            "memory": "Route"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "mcp-client:Registered",
-          "place": {
-            "memory": "Registered"
+            "memory": "Rings"
           },
           "evidence": "in code"
         },
         {
           "kind": "read",
-          "name": "mcp-client:Numbers",
+          "name": "mcp-client:Route",
           "place": {
-            "memory": "Numbers"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "mcp-client:Numbers",
-          "place": {
-            "memory": "Numbers"
+            "memory": "Route"
           },
           "evidence": "in code"
         },
@@ -2175,6 +2313,35 @@
           "name": "mcp-client:Arrived",
           "place": {
             "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
           },
           "evidence": "in code"
         },
@@ -2211,10 +2378,15 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
-          "name": "mcp-client:Conns",
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Arrived",
           "place": {
-            "memory": "Conns"
+            "memory": "Arrived"
           },
           "evidence": "in code"
         },
@@ -2228,14 +2400,6 @@
         },
         {
           "kind": "write",
-          "name": "mcp-client:Arrived",
-          "place": {
-            "memory": "Arrived"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "mcp-client:Arrived",
           "place": {
             "memory": "Arrived"
@@ -2285,6 +2449,38 @@
             "function": "http::status",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
         }
       ],
       "grade": "declared",
@@ -2296,6 +2492,10 @@
           "nobody says what `*` does",
           "nobody says what `configuration::get` does",
           "nobody says what `http::status` does",
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
           "`Machines` is every machine"
         ],
         "varies": true
@@ -2316,6 +2516,14 @@
           "name": "mcp-client:Servers",
           "place": {
             "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
           },
           "evidence": "in code"
         },
@@ -2376,6 +2584,43 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "mcp-client:Conns",
           "place": {
@@ -2537,6 +2782,19 @@
         },
         {
           "kind": "call",
+          "function": "mcp-client::on-servers-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "*",
           "evidence": "in code"
         },
@@ -2558,22 +2816,6 @@
         },
         {
           "kind": "read",
-          "name": "mcp-client:Told",
-          "place": {
-            "memory": "Told"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "mcp-client:Told",
-          "place": {
-            "memory": "Told"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "mcp-client:Unsaved",
           "place": {
             "memory": "Unsaved"
@@ -2585,19 +2827,6 @@
           "name": "mcp-client:Unsaved",
           "place": {
             "memory": "Unsaved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "mcp-client::on-servers-changed",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "mcp-client:Told",
-          "place": {
-            "memory": "Told"
           },
           "evidence": "in code"
         },
@@ -2628,6 +2857,14 @@
             "function": "*",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
         }
       ],
       "grade": "declared",
@@ -2637,6 +2874,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `shell::program::stop` does",
           "`Machines` is every machine"
         ],
         "varies": true

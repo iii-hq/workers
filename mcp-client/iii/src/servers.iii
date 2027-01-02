@@ -92,6 +92,7 @@ fn add_server(name: String, raw: Json, key: String) {
   const status = first_status(checked)
   const run = next_run()
   Secrets_.delete(name)
+  Rings.delete(name)
   Servers.set(name, {
     name, key, raw, checked, status, info: no_info(), run, challenge: None, conn: "", steady: false, generation: None, handoff: None, keeper: None, facts: no_facts(), due: [], tools_at: None, prompts_at: None,
   })
@@ -187,11 +188,7 @@ fn connect_server(name: String, run: Int) throws NotUp {
   const resolved = resolved_for(name, run, entry) ?> { Some(r) => r, None => throw NotUp { wait: None } }
   const live = entry.way ?> {
     Web_ { url, headers, auth } => web_up({ name, run, key: s.key, entry, url, headers, auth, resolved })?
-    Program { command, args: _, env: _, cwd: _ } => {
-      progress(name, run, AtConnect)
-      set_status(name, run, None, Unavailable, Some(AtConnect), Some(no_program(command)))
-      throw NotUp { wait: None }
-    }
+    Program { command, args, env: vars, cwd } => program_up(name, run, command, args, vars, cwd, resolved)?
   }
   take_server(name, run, entry, live)?
 }
@@ -372,7 +369,7 @@ fn take_server(name: String, run: Int, entry: Entry, g: Greeting) throws NotUp {
     Rows { rows } => rows
     Wrong_ { e } => {
       if is_bad_credential(classified(name, e, entry)) { Mints.delete(name) }
-      fail(name, run, Unavailable, AtTools, ListFailed, list_trouble(name, e))
+      ended_as(conn) ?> { Some(text) => fail(name, run, Unavailable, AtConnect, Exited, text), None => fail(name, run, Unavailable, AtTools, ListFailed, list_trouble(name, e)) }
       close_conn(conn) with { wait: false }
       throw NotUp { wait: None }
     }
@@ -695,8 +692,6 @@ type ExitInfo = { code: Int??, signal: Int?? }
 type Facts = { failed: Int[], next: Int, pid: Int?, started_at: Int?, next_restart_at: Int?, last_exit: ExitInfo? }
 fn no_facts(): Facts = { failed: [], next: AGAIN_LEAST, pid: None, started_at: None, next_restart_at: None, last_exit: None }
 fn with_fresh_budget(f: Facts): Facts = Facts { ..f, failed: [], next: AGAIN_LEAST }
-/// The one place that stands for starting a program and speaking with it over its input and output: iii has no such thing yet.
-fn no_program(command: String): ServerError = { code: SpawnFailed, message: "could not start `${command}`: this build of mcp-client is written in iii, which cannot start programs yet; use the Rust build for stdio servers" }
 type Restart = { facts: Facts, wait: Int }
 /// Twice as long after each failed start, and a long rest after too many of them.
 fn after_failure(f: Facts, at: Int): Restart {

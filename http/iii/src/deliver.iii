@@ -16,7 +16,7 @@ resource Streaming = memory<Bool>() aside
 
 enum Outcome { Gave { value: Json }, Failed { status: Int, body: Json } }
 /// A request as it came. `body`: None when there was too much of it. `public`: it came to the restricted listener.
-type Inbound = { method: String, path: String, query_params: Map<String, String>, headers: Map<String, String>, json: Json, body: Bytes?, public: Bool, trace: String }
+type Inbound = { method: String, path: String, query_params: Map<String, String>, headers: Map<String, String>, json: Json, body: Bytes?, public: Bool, trace: String, baggage: Map<String, String> }
 fn input_of(r: Inbound): Json = { method: r.method, path: r.path, query_params: r.query_params, headers: r.headers, body: r.json }
 
 /// What the engine says of the observer whose route it is. None when it does not deliver to it: its target is not there, or
@@ -49,7 +49,7 @@ fn way_of(r: Inbound, until: Int): Way {
   for id in global_middleware().concat(found.route.middleware) {
     // Nobody waits for the answer of one that is late: what comes after it is not started any more.
     if uptime() >= until { return Answered { value: null } }
-    stopped_by(id, asked, config.default_timeout) ?> { Some(value) => { return Answered { value } }, None => {} }
+    stopped_by(id, asked, config.default_timeout, r.trace, r.baggage) ?> { Some(value) => { return Answered { value } }, None => {} }
   }
   return To { target, route: found.route, params: found.params }
 }
@@ -58,9 +58,9 @@ fn no_route(allowed: String[]): Json {
   return { status_code: 405, headers: { allow: allowed.join(", ") }, body: error_body("METHOD_NOT_ALLOWED", "Method Not Allowed", None) }
 }
 
-/// Calls the target. When it gives something the wait for the channel is over, unless an answer comes through it already.
-fn run_target(key: String, to: Target, input: Json, trace: String, within: Int, s: Socket) {
-  const out = call(to.function_id, input) with { namespace: to.namespace, timeout: within, trace } ?> {
+/// Calls the target through its observer. When it gives something the wait for the channel is over, unless an answer comes through it already.
+fn run_target(key: String, to: Target, route: String, input: Json, trace: String, baggage: Map<String, String>, within: Int, s: Socket) {
+  const out = call("http::on-request", input) with { through: route, timeout: within, trace, baggage } ?> {
     Ok(value) => Outcome.Gave { value }
     Err(e) => {
       const error_id = new_error_id()
@@ -94,7 +94,7 @@ fn reply_to(c: Connection, r: Inbound, until: Int): Reply {
   Streaming.set(key, false)
   fill_channel(body.writer, r.body.or("".bytes())) with { wait: false }
   const input: Json = { method: r.method, path: route.path, path_params: params, query_params: r.query_params, headers: r.headers, body: r.json, request_body: body.reader, response: out.writer }
-  run_target(key, to, input, r.trace, config.default_timeout, s) with { wait: false }
+  run_target(key, to, route.id, input, r.trace, r.baggage, config.default_timeout, s) with { wait: false }
   const reply = first_of(key, s, until)
   Streaming.delete(key)
   Given.delete(key)
@@ -128,7 +128,7 @@ fn pairs(all: Map<String, String>): Header[] = all.entries().map(e => Header { n
 enum Control by "type" { SetStatus "set_status" { status_code: Int, .. }, SetHeaders "set_headers" { headers: Json, .. } }
 /// A text in the channel says how the answer starts. One that says nothing is left out, and the answer goes on.
 fn control(text: String, mut status: Int, mut headers: Map<String, String>) {
-  const c: Control? = json_in(text).or(null).read()
+  const c: Control? = text.json().or(null).read()
   c ?> {
     Some(SetStatus { status_code }) if status_code >= 100 && status_code <= 599 => { status = status_code }
     Some(SetHeaders { headers: more }) => { for h in named(more).entries() { h.value.string() ?> { Some(v) => headers.set(h.key, v), None => {} } } }

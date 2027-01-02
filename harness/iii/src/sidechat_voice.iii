@@ -1,0 +1,78 @@
+// A side chat spoken aloud. What the model is told stands in notices at the end, never in the system prompt: a side chat reads the
+// prompt cache of its conversation.
+
+const VOICE_KEY = "side_chat_voice"
+const VOICE_NOTICE_KIND = "side-chat-voice"
+const VOICE_CUT_NOTICE_KIND = "side-chat-voice-cut"
+const SUMMARY_TURN_KEY = "side_chat_summary"
+const HEARD_CHARS = 600
+fn voice_words(asking: String): String = "The person is talking with you by voice: their messages are written down from speech, so a name may be misheard, and words may be somebody else's in the room, or your own, heard from the speaker. ${asking} Your replies are read aloud to them. Answer briefly, in at most three short sentences of plain prose: no lists, tables, headings or code blocks. Name the file and line you mean in brackets, like (src/sync.ts:42): the screen shows it and the voice skips it."
+fn voice_notice_text(): String = voice_words("Before anything that is hard to undo (deleting, overwriting, publishing, paying, writing to somebody), say in one sentence what you are about to do and ask whether that is right, even when it seems clear.")
+/// Where the limits' cards ask: a "yes" said aloud answers none.
+fn voice_limits_text(): String = voice_words("Don't ask aloud whether you may do something: call it, and what needs their yes waits for their tap on a card, which nothing said aloud answers. Ask only when you aren't sure what they said.")
+const TYPED_NOTICE = "The person is typing again: your replies are read on the screen, so answer as you usually would."
+
+fn voice_mark(o: TurnOptions): Json? = o.metadata.then(m => m.get(VOICE_KEY)).filter(v => is_object(v))
+fn with_voice_mark(o: TurnOptions, mark: Json): TurnOptions = { ..o, metadata: Some(o.metadata.filter(m => is_object(m)).or({}).and(VOICE_KEY, mark)) }
+/// The turn answers words said aloud. `entry_id`: the message's, when the send fixed it.
+fn voice_marked(o: TurnOptions, v: SpokenMessage, entry_id: String?): TurnOptions {
+  const none: Json = {}
+  return with_voice_mark(o, none.also("entry_id", entry_id).also("heard", v.heard.map(h => heard_end(h))).also("settles", if is_set(v.settles) { Some(true) } else { None }))
+}
+/// A message said aloud joins a running turn.
+fn voice_adopted(running: TurnOptions, incoming: TurnOptions): TurnOptions = voice_mark(incoming) ?> { Some(m) => running.with_voice_mark(m), None => running }
+/// The turn takes these messages out of its queue.
+fn voice_delivered(o: TurnOptions, rows: QueuedMessage[]): TurnOptions = rows.filter(r => r.voice != None).last() ?> { Some(r) => voice_marked(o, r.voice.or(SpokenMessage {}), Some(r.entry_id)), None => o }
+
+fn is_returnable(v: SpokenMessage?): Bool = v.map(x => is_set(x.returnable)).or(false)
+fn refuse_waiting(session_id: String, v: SpokenMessage?) throws HarnessError {
+  if is_returnable(v) && waits(session_id) { throw rejected("waits_for_person", "Something in this conversation waits for the person's tap: words said aloud are not delivered past it.", { session_id }) }
+}
+/// Such a message waits in the queue until the agent reads it: in the transcript it could not be given back.
+fn voice_parks(v: SpokenMessage?, s: TurnStatus): Bool = is_returnable(v) && !is_over(s)
+/// Something waits for the person's tap in this tree: a "yes" said before must not reach the agent after a "No".
+fn give_back_spoken(session_id: String) {
+  const rows = list_queued(session_id) ?> {
+    Ok(rows) => rows
+    Err(e) => {
+      log.warn("could not look for words to give back", { session_id, error: e.message })
+      return
+    }
+  }
+  for r in rows.filter(x => is_returnable(x.voice)) {
+    unqueue(session_id, r.entry_id) ?> {
+      Ok(a) => { if a.removed { emit_returned(session_id, r.entry_id) } }
+      Err(e) => log.warn("could not give words back", { session_id, error: e.message })
+    }
+  }
+}
+
+/// How a reply should be written, told when it changes. The notice that is still in the window goes on saying it.
+fn voice_notice(r: TurnRecord, entries: LoadedEntry[], w: Window): String? {
+  const told = latest_notice_text(entries, w, VOICE_NOTICE_KIND)
+  const spoke = told == Some(voice_notice_text()) || told == Some(voice_limits_text())
+  const text = if voice_mark(r.options) != None { if r.options.functions.map(f => f.asks()).or(false) { voice_limits_text() } else { voice_notice_text() } } else if spoke && is_typed_turn(r) { TYPED_NOTICE } else { return None }
+  return if told == Some(text) { None } else { Some(text) }
+}
+/// A person wrote its message, and not the harness, which asks for the summary and brings notifications.
+fn is_typed_turn(r: TurnRecord): Bool = r.options.metadata.then(m => m.bool_at(SUMMARY_TURN_KEY)) != Some(true) && !r.message_preview.or("").starts_with("[notification]")
+/// How far the person heard the reply that they cut, told once, after the message that cut it.
+fn voice_cut_notice(r: TurnRecord, step: Int, entries: LoadedEntry[]): String? {
+  const mark = voice_mark(r.options)?
+  const heard = mark.text_at("heard")?
+  const after_ = mark.text_at("entry_id") ?> {
+    Some(id) => entries.find_index(e => e.entry_id == id)?
+    None => if step == 0 { entries.len() } else { return None }
+  }
+  if entries.skip(after_).any(e => custom_data(e).text_at("kind") == Some(VOICE_CUT_NOTICE_KIND)) { return None }
+  return Some(if heard == "" { "The person cut in before your last reply was read aloud: they heard none of it." } else {
+    "The person cut in while your last reply was read aloud. The last words they heard were: \"${heard}\". They do not know the rest."
+  })
+}
+/// The end of a text in one line, in whole words.
+fn heard_end(text: String): String {
+  const all = one_line(text).chars()
+  if all.len() <= HEARD_CHARS { return all.join("") }
+  const end = all.skip(all.len() - HEARD_CHARS).join("")
+  return end.index_of(" ") ?> { Some(at) => "… ${end.slice(at + 1, end.len())}", None => end }
+}

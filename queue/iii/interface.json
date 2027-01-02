@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:bf77e7779cdb8933b984e27c25e332df6f85c0cb34ea3d550d808caefa3b6365",
     "src/cut.iii": "sha256:cc38d066c5bead75e8823a38cec3af81652b31d932fcfbe9bbb39eb4780a8cd6",
-    "src/dispatch.iii": "sha256:b58ec472a9228990f69596c01f4d452961968f5a2ee6b0c662c8cfad58d3629c",
+    "src/dispatch.iii": "sha256:e6a2d4f298772fe8358773d8b9bb8734ac0caf58d5bdfdfcaed85c690ca04c60",
     "src/envelope.iii": "sha256:c47f601f1c6872d772fdc661218e0c99ad73778660860c4924583a7fbf59c9a1",
     "src/functions.iii": "sha256:e46049b8033f7372a2f4818648e743fad9179687167e2fadc429e57c806d6059",
     "src/insiders.iii": "sha256:26552a682583df555ec663ca1ca707ae368e6c5a03f361d17ea28bdcc5958027",
@@ -15,7 +15,7 @@
     "src/settings.iii": "sha256:b01433216993fbdfc32903dd3c4aff1c167c8fd17f1717a0f9f6d326e0a21bb0",
     "src/steps.iii": "sha256:ec257da317c9bd095f1b83ee5a5bdcddadd462dca6bbfb275586577eb1f70282",
     "src/store.iii": "sha256:2403d4c6de39aa5013a68bd7add723e0f65074b099ee8dd21838d98eab32c2e7",
-    "src/topics.iii": "sha256:c76df22c5431d91239c7acefe94e4ca2242ed601750984439055accd322a4d5c",
+    "src/topics.iii": "sha256:b35d179b8bf067940d58050ccb6a2b47c437ee007808dbc68ed3d3fd70021b40",
     "dist/native.js": "sha256:c5dc556efaa7a6fa1dc0848c504b0d848950e672242e7ae840e558b6f3b05b7e",
     "dist/native.widgets.json": "sha256:5f9eb2d6beec8ffa83a5f6725859713f2c7ccf6ee93b796db007b8972d7d86a8"
   },
@@ -610,6 +610,11 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
           "evidence": "in code"
         },
         {
@@ -3050,6 +3055,11 @@
         },
         {
           "kind": "call",
+          "function": "queue::on-message",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "engine::functions::info",
           "evidence": "in code"
         },
@@ -3483,6 +3493,11 @@
         },
         {
           "kind": "call",
+          "function": "queue::on-message",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "engine::functions::info",
           "evidence": "in code"
         },
@@ -3911,6 +3926,11 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
           "evidence": "in code"
         },
         {
@@ -4394,6 +4414,11 @@
         },
         {
           "kind": "call",
+          "function": "queue::on-message",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "engine::functions::info",
           "evidence": "in code"
         },
@@ -4846,6 +4871,11 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
           "evidence": "in code"
         },
         {
@@ -5886,6 +5916,11 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
           "evidence": "in code"
         },
         {

@@ -1,0 +1,88 @@
+// HTTP/1.1 to this machine only, as in `devin/iii/src/http.iii`: no proxy, no TLS, and a new connection for each call.
+
+/// The port is known only when the Bridge runs, so the place cannot name it. `loopback_url` lets through what is on this machine and
+/// nothing else, and only what it gives comes to `post`.
+resource Loopback = tcp("*")
+const CONNECT = 10000
+
+type Url = { host: String, port: Int, path: String }
+/// An `http` URL of this machine, or None when it is something else.
+fn loopback_url(text: String): Url? {
+  const m = text.trim().find_match(r"^(?i:http)://(?<host>\[::1\]|127\.0\.0\.1|(?i:localhost))(:(?<port>\d{1,5}))?(?<path>/[^?#\s]*)?$")?
+  const port = m.port ?> { Some(p) => p.int().or(0), None => 80 }
+  if port < 1 || port > 65535 { return None }
+  return Some({ host: m.host.lower(), port, path: m.path.or("").replace_match("/$", "") })
+}
+type Header = { name: String, value: String }
+/// How an answer starts.
+type Head = { status: Int, reason: String, headers: Header[] }
+fn header(h: Head, name: String): String? = h.headers.find(x => x.name == name).map(x => x.value)
+fn is_good(h: Head): Bool = h.status >= 200 && h.status < 300
+/// `left`: how much is still to come. `chunked`: of this piece, and another one follows. `-1`: until the other side ends it.
+type Answered_ = { c: Connection, head: Head, left: Int, chunked: Bool, over: Bool }
+
+enum HttpError {
+  /// A value that would end the header it is in.
+  BadHeader { name: String } says "the header ${name} holds a character that no header can hold"
+  NotHttp { why: String } says "the answer is no HTTP: ${why}"
+}
+/// Sends it. The answer is for `begun`.
+fn post(u: Url, path: String, headers: Header[], body: Bytes): Connection throws NetError | HttpError {
+  const c = Loopback.connect("${u.host}:${u.port}", within: CONNECT)
+  for h in headers { if h.value.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { c.close(); throw BadHeader { name: h.name } } }
+  const top = "POST ${u.path}${path} HTTP/1.1\r\nhost: ${u.host}:${u.port}\r\naccept: */*\r\nconnection: close\r\n${headers.map(h => "${h.name}: ${h.value}\r\n").join("")}content-length: ${body.len()}\r\n\r\n"
+  c.write(top.bytes().concat(body)) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } }
+  return c
+}
+/// How the answer starts, once it does. `NoAnswer` after `within`, and then it can be asked again.
+fn begun(c: Connection, within: Int): Answered_ throws NetError | HttpError {
+  while true {
+    const raw = c.read_until("\r\n\r\n".bytes(), most: 262144, within)
+    const lines = raw.text().or("").split("\r\n")
+    const m = lines[0].find_match(r"^HTTP/1\.(?<minor>[01]) (?<status>\d{3})( (?<reason>.*))?$") ?> { Some(m) => m, None => throw NotHttp { why: lines[0].take(100) } }
+    const code = m.status.int().or(0)
+    // `100 Continue` and its like come before the answer.
+    if code < 200 && code != 101 { continue }
+    const headers = lines.skip(1).filter(l => l.contains(":")).map(l => Header { name: l.before(":").trim().lower(), value: l.after(":").trim() })
+    const head = Head { status: code, reason: m.reason.or(""), headers }
+    const chunked = header(head, "transfer-encoding").or("").lower().contains("chunked")
+    const length = header(head, "content-length").then(n => n.int())
+    const left = if code == 204 || code == 304 || chunked { 0 } else { length.or(-1) }
+    return { c, head, left, chunked, over: left == 0 && !chunked }
+  }
+}
+/// The next piece of what it says, and None after the last one. `NoAnswer` after `within`, and then it can be asked again.
+fn next_piece(mut a: Answered_, within: Int): Bytes? throws NetError | HttpError {
+  if a.over { return None }
+  if a.chunked && a.left == 0 {
+    const line = a.c.read_until("\r\n".bytes(), most: 4096, within).text().or("").before(";").trim()
+    const size = line.int_of(16) ?> { Some(n) if n >= 0 => n, _ => throw NotHttp { why: "a piece of ${line.take(40)}" } }
+    if size == 0 {
+      // What can follow are headers, up to an empty line.
+      while a.c.read_until("\r\n".bytes(), most: 65536, within: 5000).len() > 2 {}
+      a.over = true
+      return None
+    }
+    // The end of its line belongs to the piece.
+    a.left = size + 2
+  }
+  const b = a.c.read(if a.left < 0 { 65536 } else { min(a.left, 65536) }, within)
+  if b.len() == 0 {
+    if a.left >= 0 { throw Disconnected { why: "it ended in the middle of its answer" } }
+    a.over = true
+    return None
+  }
+  if a.left < 0 { return Some(b) }
+  a.left -= b.len()
+  if !a.chunked {
+    a.over = a.left == 0
+    return Some(b)
+  }
+  return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
+}
+/// A failure, for a person.
+fn in_words(e: NetError): String = e ?> {
+  Unreachable { address, why } => "${address} can not be reached: ${why}"
+  Disconnected { why } => "the connection broke: ${why}"
+  NoAnswer => "it did not answer in time"
+}

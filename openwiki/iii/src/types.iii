@@ -1,0 +1,84 @@
+// What is kept of a wiki, and how a call fails.
+
+type Category = { id: String, title: String, description: String?, .. }
+/// A section has children and no slug, a page has a slug.
+type Nav = { title: String, slug: String?, children: Nav[]?, .. }
+/// A wiki's stored metadata record.
+type Wiki = {
+  id: String,
+  repo_url: String,
+  repo_name: String,
+  ref: String?,
+  commit: String?,
+  created_at: String?,
+  updated_at: String?,
+  page_count: Int,
+  category_count: Int,
+  categories: Category[]?,
+  summary: String?,
+  model: String?,
+  generating: Bool,
+  content_hash: String?,
+  navigation: Nav[]?,
+  refresh_schedule: String?,
+  last_refresh_at: String?,
+  steer: Json?,
+  ..
+}
+/// A source citation pinned to a line range at a known commit.
+type Citation = {
+  path: String,
+  start_line: Int?,
+  end_line: Int?,
+  note: String?,
+  /// Where the host shows these lines at the pinned commit.
+  url: String?,
+  ..
+}
+type PageMeta = {
+  title: String?,
+  slug: String?,
+  category: String?,
+  source_paths: String[]?,
+  citations: Citation[]?,
+  last_updated: String?,
+  /// `low`, `medium` or `high`.
+  confidence: String?,
+  /// `current`, `needs-review` or `stale`.
+  status: String?,
+  /// `harness`, `router` or `heuristic`.
+  generator: String?,
+  quality_issues: Int?,
+  ..
+}
+type Page = { slug: String, markdown: String, meta: PageMeta, .. }
+/// The index of a wiki has one of these for each page, so that no list reads the pages themselves.
+type Entry = { slug: String, meta: PageMeta, hash: String, .. }
+type Status = {
+  /// `queued`, `cloning`, `inventorying`, `planning`, `generating`, `linting`, `ready`, `error` or `unknown`.
+  phase: String,
+  progress: Float,
+  message: String?,
+  error: String?,
+  updated_at: String?,
+  pages_done: Int?,
+  pages_total: Int?,
+  ..
+}
+/// One page that is to be written.
+type Item = { slug: String, title: String, category: String?, source_paths: String[]?, brief: String?, .. }
+type Outline = { navigation: Nav[]?, categories: Category[]?, items: Item[], .. }
+
+enum WikiError {
+  BadRequest "openwiki/bad_request" { why: String } says "${why}"
+  NoRepo "openwiki/repo_not_found" says "repo_url required"
+  NoWiki "openwiki/wiki_not_found" says "wiki not found"
+  NoPage "openwiki/page_not_found" { why: String } says "${why}"
+  IsGenerating "openwiki/generating" says "wiki is generating; stop it before deleting"
+  NotGenerating "openwiki/not_generating" says "wiki is not generating; write-page refused"
+  ThinPage "openwiki/thin_page" { slug: String, chars: Int } says "page \"${slug}\" is too thin (${chars} chars). Write a substantial, source-grounded page (at least 3 \"##\" sections and 400+ words) before calling write-page."
+  PathEscape "openwiki/path_escape" says "path escapes repository"
+  Failed "invocation_failed" { why: String } says "${why}"
+}
+fn failed(why: String): WikiError = Failed { why }
+fn stamp(): String = now().iso()

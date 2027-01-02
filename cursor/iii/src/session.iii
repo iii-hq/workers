@@ -1,0 +1,175 @@
+// What `state` keeps of a session, and who may change it: each change goes through `state::compare-and-set`, and the worker that runs
+// a turn holds a claim on the session, which it renews while it goes on.
+
+enum CursorTrouble {
+  /// The request does not fit, and nothing was changed.
+  Refused "invocation_failed" { why: String } says "${why}"
+  /// Somebody else has the session.
+  Conflict "invocation_failed" { why: String } says "${why}"
+  /// Nobody knows whether Cursor does the work. To ask again could do it twice.
+  Recovery "invocation_failed" { why: String } says "${why}"
+  /// The line to the Bridge broke.
+  LineBroke "invocation_failed" { why: String } says "${why}"
+  /// The Bridge said no.
+  Denied_ "invocation_failed" { code: String, why: String, detail: SdkDetail? } says "${why}${named(detail)}"
+  Failed "invocation_failed" { why: String } says "${why}"
+}
+
+fn named(d: SdkDetail?): String = d.then(d => d.request_id).filter(r => r != "").map(r => " (request_id: ${r})").or("")
+/// The same text as `message` of a caught one.
+fn text_of(e: CursorTrouble): String = e ?> {
+  Refused { why } | Conflict { why } | Recovery { why } | LineBroke { why } | Failed { why } => why
+  Denied_ { why, detail } => "${why}${named(detail)}"
+}
+
+enum Runtime { Local "local", Cloud "cloud" }
+enum Status { Working "working", Done "done", Broke "error", Cancelled "cancelled", RecoveryRequired "recovery-required" }
+type TokenUsage = { input_tokens: Int, output_tokens: Int, cache_read_tokens: Int, cache_write_tokens: Int, total_tokens: Int, reasoning_tokens: Int? }
+type Cost = { raw_cost_cents: Float, charged_cents: Float }
+type NotEmpty = String where it != ""
+type WebAddress = String where it.matches("^[A-Za-z][A-Za-z0-9+.-]*:.+")
+type Repository = { url: NotEmpty, starting_ref: String?, pr_url: WebAddress? }
+type SessionRecord = {
+  session_id: String,
+  agent_id: String,
+  runtime: Runtime,
+  backend: Backend?,
+  workspace: String,
+  name: String??,
+  model: String,
+  tools: String[],
+  repositories: Repository[],
+  work_on_current_branch: Bool,
+  auto_create_pr: Bool,
+  status: Status,
+  agent_created: Bool,
+  turns: Int,
+  active_turn: Int??,
+  active_run_id: String??,
+  last_run_id: String??,
+  create_idempotency_key: String,
+  send_idempotency_key: String??,
+  send_started: Bool,
+  cancel_requested: Bool,
+  claim_id: String??,
+  claim_started_at_ms: Int??,
+  pending_prompt_sha256: String??,
+  usage: TokenUsage??,
+  cost: Cost??,
+  updated_at_ms: Int,
+  ..
+}
+fn said<T>(x: T??): T? = x.then(v => v)
+/// An empty text counts as none, as in the original.
+fn has(x: String??): Bool = said(x).or("") != ""
+fn is(x: String??, y: String?): Bool = said(x) == y
+
+fn backend_of(r: SessionRecord): Backend = r.backend.or(SdkBridge)
+fn word(b: Backend): String = b ?> { CliAcp => "cli-acp", SdkBridge => "sdk-bridge" }
+fn word_of(s: Status): String = s ?> { Working => "working", Done => "done", Broke => "error", Cancelled => "cancelled", RecoveryRequired => "recovery-required" }
+fn word_for(r: Runtime): String = r ?> { Local => "local", Cloud => "cloud" }
+
+// ── changes of it
+
+fn freed(r: SessionRecord): SessionRecord = SessionRecord { ..r, claim_id: Some(None), claim_started_at_ms: Some(None), updated_at_ms: now() }
+/// The turn is over, and nothing of it waits any more.
+fn settled(r: SessionRecord, status: Status): SessionRecord = SessionRecord { ..freed(r), status, active_turn: Some(None), active_run_id: Some(None), send_idempotency_key: Some(None), send_started: false, cancel_requested: false, pending_prompt_sha256: Some(None) }
+fn for_recovery(r: SessionRecord): SessionRecord = SessionRecord { ..freed(r), status: RecoveryRequired, cancel_requested: false }
+/// It was cancelled before Cursor got the prompt.
+fn unprompted(r: SessionRecord, keeps_agent: Bool): SessionRecord = SessionRecord { ..settled(r, Cancelled), agent_created: keeps_agent && r.agent_created }
+fn ended(r: SessionRecord, run_id: String, status: Status): SessionRecord = SessionRecord { ..settled(r, status), turns: max(r.turns, said(r.active_turn).or(r.turns + 1)), last_run_id: Some(Some(run_id)) }
+
+// ── `state`
+
+const SCOPE = "cursor_sessions"
+/// A record, and the very value that `state` has of it, which a swap has to name.
+type Stored = { r: SessionRecord, raw: Json }
+fn stored(v: Json): Stored? throws CursorTrouble {
+  if v == null { return None }
+  return v.read<SessionRecord>() ?> { Some(r) => Some(Stored { r, raw: v }), None => throw Failed { why: v.misread<SessionRecord>().or("") } }
+}
+fn load(session: String): Stored? throws CursorTrouble =
+  call("state::get", { scope: SCOPE, key: session }) ?> { Ok(v) => stored(v)?, Err(e) => throw Failed { why: e.message } }
+enum Swap { Swapped { now: Stored }, Other { there: Stored? } }
+fn swap(expected: Json?, next: SessionRecord): Swap throws CursorTrouble {
+  const value: Json = next
+  let ask: Json = { scope: SCOPE, key: next.session_id, value }
+  expected ?> {
+    Some(was) => {
+      const more: Json = { expected: was }
+      ask = more.over(ask)
+    }
+    None => {}
+  }
+  const a: Json = call("state::compare-and-set", ask) ?> { Ok(v) => v, Err(e) => throw Failed { why: e.message } }
+  return a.get("swapped") ?> {
+    Some(Bool(true)) => Swapped { now: { r: next, raw: value } }
+    Some(Bool(false)) => Other { there: stored(a.get("current").or(null))? }
+    _ => throw Failed { why: "state::compare-and-set gave no answer that can be read" }
+  }
+}
+
+enum Change {
+  Put(SessionRecord)
+  Keep
+  /// It is not ours any more.
+  Lost { why: String }
+}
+/// What is there after a change, and whether the last look at it changed it. None when there is no such session.
+type Changed = { s: Stored, did: Bool }
+fn change(session: String, f: (SessionRecord) => Change): Changed? {
+  let there = load(session)
+  for _ in 0..8 {
+    const s = there ?> { Some(s) => s, None => { return None } }
+    const next = f(s.r) ?> { Put(r) => r, Keep => { return Some({ s, did: false }) }, Lost { why } => throw Conflict { why } }
+    swap(Some(s.raw), next) ?> {
+      Ok(Swapped { now }) => { return Some({ s: now, did: true }) }
+      Ok(Other { there: other }) => { there = other }
+      Err(e) => throw e
+    }
+    if there != None { sleep(2 + int(random() * 7.0)) }
+  }
+  if there == None { return None }
+  throw Failed { why: "Cursor session ${session} changed too frequently to update safely" }
+}
+const GONE = "Cursor session mapping disappeared"
+fn change_own(session: String, f: (SessionRecord) => Change): SessionRecord =
+  change(session, f) ?> { Ok(Some(c)) => c.s.r, Ok(None) => throw Conflict { why: GONE }, Err(e) => throw e }
+
+fn all_sessions(): SessionRecord[] throws CursorTrouble =
+  call("state::list", { scope: SCOPE }) ?> { Ok(v) => v.items().map(x => x.read<SessionRecord>()).compact(), Err(e) => throw Failed { why: e.message } }
+
+// ── claims
+
+fn hash(s: String): String = s.sha256().hex()
+fn fresh_key(kind: String): String = "iii-cursor-${kind}-${hash(uuid()).take(32)}"
+/// Whoever held it was silent for so long that it is gone.
+fn is_stale(r: SessionRecord): Bool {
+  const since = said(r.claim_started_at_ms) ?> { Some(t) => t, None => { return true } }
+  return !has(r.claim_id) || now() - since >= max(300000, config.startup_timeout_ms + config.rpc_timeout_ms + 10000)
+}
+fn is_held(r: SessionRecord): Bool = has(r.claim_id) && !is_stale(r)
+
+fn guidance(r: SessionRecord): String = if backend_of(r) == CliAcp {
+  "this local Cursor ACP session lost its process after prompt dispatch; start a new session to avoid duplicating work"
+} else {
+  "this local session lost its Send stream before receiving a run id; start a new session to avoid duplicating work"
+}
+
+fn test_record(): SessionRecord = {
+  session_id: "s", agent_id: "agent-1", runtime: Local, backend: Some(CliAcp), workspace: "/w", name: Some(None), model: "auto", tools: [], repositories: [],
+  work_on_current_branch: false, auto_create_pr: false, status: Working, agent_created: true, turns: 1, active_turn: Some(Some(2)), active_run_id: Some(Some("r")), last_run_id: Some(None),
+  create_idempotency_key: "c", send_idempotency_key: Some(Some("k")), send_started: true, cancel_requested: false, claim_id: Some(Some("me")), claim_started_at_ms: Some(Some(now())),
+  pending_prompt_sha256: Some(Some("h")), usage: Some(None), cost: Some(None), updated_at_ms: 1,
+}
+test "a record is kept with its nulls, and an ended turn leaves nothing behind" {
+  const j: Json = ended(test_record(), "r", Done)
+  expect j.get("claim_id") == Some(null) && j.get("turns") == Some(2) && j.get("last_run_id") == Some("r") && j.get("status") == Some("done") && j.get("backend") == Some("cli-acp")
+  expect stored(j).map(s => s.r.agent_id) == Some("agent-1") && stored(null) == None
+  expect stored({ session_id: "x" }) throws Failed
+}
+test "a claim ends when it is not renewed" {
+  const r = test_record()
+  expect is_held(r) && !is_held(SessionRecord { ..r, claim_started_at_ms: Some(Some(now() - 300001)) }) && !is_held(freed(r))
+  expect !unprompted(r, false).agent_created && unprompted(r, true).agent_created
+}

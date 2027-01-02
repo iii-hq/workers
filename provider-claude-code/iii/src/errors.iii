@@ -1,0 +1,55 @@
+// What went wrong at Anthropic, in the words of the router, and the texts that a person reads.
+
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+
+enum Refusal {
+  SignInExpired "provider/auth_expired" { why: String } says "${why}"
+  InvalidRequest "provider/invalid_request" { why: String } says "${why}"
+  UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
+}
+
+const SIGN_IN_EXPIRED = "Your Claude Code sign-in has expired. Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which need the tmux worker on this engine: sign the account in again there, then try again."
+const SIGN_IN_REJECTED = "Claude Code rejected the current sign-in. Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which need the tmux worker on this engine: sign the account in again there, then try again."
+const REQUEST_REFUSED = "Anthropic refused this request for the current Claude Code sign-in."
+const USAGE_LIMIT_REACHED = "This Claude Code account has reached its usage limit."
+
+/// The kind of an answer with this status and body. A body that names its error goes first. No status: nothing was answered.
+fn classify(status: Int?, message: String): ErrorKind {
+  json_in(message).then(v => named_kind(v, status)) ?> { Some(k) => { return k }, None => {} }
+  const s = status ?> { Some(s) => s, None => { return Transient } }
+  if s == 401 || s == 403 { return AuthExpired }
+  if s == 429 { return RateLimited }
+  if s == 413 { return ContextOverflow }
+  if s >= 500 { return Transient }
+  return if too_long(message) { ContextOverflow } else { Permanent }
+}
+/// A call of another worker that failed.
+fn classify_call(code: String): ErrorKind = if code == "router/registration_rejected" { Permanent } else { Transient }
+
+fn named_kind(v: Json, status: Int?): ErrorKind? {
+  const name = deep(v, "error/type").string() ?> { Some(t) => t, None => words(v, "type")? }
+  if name == "authentication_error" || name == "permission_error" { return Some(AuthExpired) }
+  if name == "rate_limit_error" { return Some(RateLimited) }
+  if name == "invalid_request_error" {
+    return if status == Some(413) || too_long(deep(v, "error/message").string().or("")) { Some(ContextOverflow) } else { Some(Permanent) }
+  }
+  return if name == "overloaded_error" || name == "api_error" { Some(Transient) } else { None }
+}
+fn too_long(message: String): Bool {
+  const m = message.lower()
+  return ["too many tokens", "too large", "prompt is too long", "exceeds context", "context window", "context length"].any(p => m.contains(p))
+}
+
+fn body(kind: String, message: String): String = "{\"type\":\"error\",\"error\":{\"type\":\"${kind}\",\"message\":\"${message}\"}}"
+test "kinds of errors" {
+  expect classify(Some(400), body("authentication_error", "x")) == AuthExpired
+  expect classify(Some(200), body("rate_limit_error", "x")) == RateLimited
+  expect classify(Some(400), body("invalid_request_error", "Prompt is too long")) == ContextOverflow
+  expect classify(Some(413), body("invalid_request_error", "x")) == ContextOverflow
+  expect classify(Some(400), body("invalid_request_error", "x")) == Permanent
+  expect classify(Some(400), body("overloaded_error", "x")) == Transient
+  expect classify(Some(403), body("new_error", "x")) == AuthExpired
+  expect classify(Some(429), "slow") == RateLimited && classify(Some(503), "") == Transient && classify(Some(404), "") == Permanent
+  expect classify(Some(400), "exceeds context") == ContextOverflow && classify(None, "") == Transient
+  expect classify_call("router/registration_rejected") == Permanent && classify_call("timeout") == Transient
+}

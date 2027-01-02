@@ -1,0 +1,188 @@
+// Where the text sits: `extract-items` and `extract-regions`.
+
+/// What one item is.
+enum ItemKind {
+  /// Ordinary text.
+  Text "text"
+  /// An image placeholder. The box is real; no pixels are decoded.
+  Image "image"
+  /// Text carrying a hyperlink; the target is in `link`.
+  Link "link"
+  /// A filled-in form field value.
+  FormField "form_field"
+}
+/// One positioned run of characters.
+type Item = {
+  /// The characters.
+  text: String,
+  /// 1-indexed page number.
+  page: U32,
+  /// Left edge, PDF points from the left of the page.
+  x: Float,
+  /// Baseline, PDF points from the **bottom** of the page.
+  y: Float,
+  /// Width in PDF points.
+  width: Float,
+  /// Height in PDF points, approximated from the font size.
+  height: Float,
+  /// Font name as the document names it.
+  font: String,
+  /// Font size in points.
+  font_size: Float,
+  bold: Bool,
+  italic: Bool,
+  /// Recovered from vector lines near the baseline, not from a flag.
+  underline: Bool,
+  /// Recovered from vector lines through the text, not from a flag.
+  strikeout: Bool,
+  kind: ItemKind,
+  /// Link target, for a `link` item.
+  link: String?,
+  /// Marked-content id tying this item to the document's tagged structure tree, when the document has one.
+  mcid: Int?,
+}
+
+/// Extract positioned text items: the box, font, size and styling of every run of characters on a page. Coordinates are PDF points with a bottom-left origin. Use this for layout-aware reading; use pdf::to-markdown to just read the document.
+export fn extract_items as "extract-items"(
+  /// Filesystem path to the PDF. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded PDF bytes, for a document with no path. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Filesystem jail this call runs under; stamped by the harness on agent calls, absent on operator or console calls.
+  fs_scope: FsScope?,
+  /// 1-indexed pages to read. Omit for the whole document.
+  pages: U32[]?,
+  /// Items to return before truncating; omit for the worker default, `0` returns every item (very large on a dense document).
+  max_items: U64?,
+  ..
+): Items throws PdfError {
+  const wanted = sound_pages(pages, "read")
+  const source = Source { path, bytes_base64, fs_scope }
+  const pdf = load(source)
+  const started = uptime()
+  const found: { items: Item[], total_count: Int } = reader("items", pdf, { pages: wanted, most: int(max_items.or(config.max_items)) }, { name: "item extraction", supplied: false, takes_password: false })
+  return {
+    items: found.items,
+    count: found.items.len(),
+    total_count: found.total_count,
+    truncated: found.items.len() < found.total_count,
+    coordinate_origin: "pdf-points, bottom-left",
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+type Items = {
+  /// The items, in document order, capped per `max_items`.
+  items: Item[],
+  /// Items returned.
+  count: Int,
+  /// Items the document holds for the requested pages. Equal to `count` when nothing was dropped.
+  total_count: Int,
+  /// `true` when `items` stops short. Narrow `pages`, or pass `max_items: 0`.
+  truncated: Bool,
+  /// Origin convention for `x` and `y`, always `pdf-points, bottom-left`. Stated on every response because a caller that assumed the other convention reads the wrong end of the page with no error. Note `pdf::extract-regions` takes boxes with a top-left origin instead.
+  coordinate_origin: String,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the extraction.
+  elapsed_ms: Int,
+}
+
+/// What to pull out of each box.
+enum Mode {
+  /// The characters inside the box, as flat text.
+  Flat "text"
+  /// A markdown table, when the items inside the box form one.
+  Table "table"
+}
+/// Boxes to read on one page.
+type PageRegions = {
+  /// 1-indexed page number.
+  page: U32,
+  /// Boxes as `[x1, y1, x2, y2]` in PDF points, origin at the top left.
+  boxes: Float[][],
+  ..
+}
+/// What one box held.
+type RegionResult = {
+  /// The text, or the markdown table in `table` mode.
+  text: String,
+  /// `true` when the extraction is not trustworthy: an empty box, a font the parser cannot decode, or text that decodes to nonsense. In `table` mode it also means no table structure was found.
+  needs_ocr: Bool,
+  /// Machine-readable reason, when the cause is known.
+  ocr_reason: String?,
+}
+/// Results for one page, parallel to that page's requested boxes.
+type PageBoxes = {
+  /// 1-indexed page number.
+  page: U32,
+  /// One result per requested box, in the order they were given.
+  regions: RegionResult[],
+}
+
+/// Extract the text inside bounding boxes on given pages, as text or a markdown table. Built for the hybrid path where a vision model locates a region and the exact characters come from the document rather than from a transcription. Coordinates are PDF points with a top-left origin.
+export fn extract_regions as "extract-regions"(
+  /// Filesystem path to the PDF. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded PDF bytes, for a document with no path. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Filesystem jail this call runs under; stamped by the harness on agent calls, absent on operator or console calls.
+  fs_scope: FsScope?,
+  /// One entry per page, each carrying the boxes to read on it.
+  regions: PageRegions[],
+  /// Flat text, or a markdown table.
+  mode: Mode = Flat,
+  ..
+): Regions throws PdfError {
+  check_regions(regions)
+  const source = Source { path, bytes_base64, fs_scope }
+  const pdf = load(source)
+  const started = uptime()
+  const asked = regions.map(r => { page: r.page, boxes: r.boxes })
+  const pages: PageBoxes[] = reader("regions", pdf, { regions: asked, mode }, { name: "region extraction", supplied: false, takes_password: false })
+  const all = pages.flat_map(p => p.regions)
+  return {
+    pages,
+    region_count: all.len(),
+    regions_needing_ocr: all.count(r => r.needs_ocr),
+    coordinate_origin: "pdf-points, top-left",
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+type Regions = {
+  /// One entry per requested page, in the order they were given.
+  pages: PageBoxes[],
+  /// Boxes read across every page.
+  region_count: Int,
+  /// Boxes whose result should not be trusted.
+  regions_needing_ocr: Int,
+  /// Origin convention the requested boxes were read under, always `pdf-points, top-left`. Stated on every response because a caller that assumed the other convention gets text from the wrong end of the page with no error. Note `pdf::extract-items` reports bottom-left instead.
+  coordinate_origin: String,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the extraction.
+  elapsed_ms: Int,
+}
+
+fn check_regions(regions: PageRegions[]) throws PdfError {
+  if regions.is_empty() { throw refused("`regions` was empty; give at least one page and box") }
+  for r in regions {
+    if r.boxes.is_empty() { throw refused("page ${r.page} was given no boxes") }
+    for b in r.boxes {
+      if b.len() != 4 { throw refused("page ${r.page}: a box has four numbers, [x1, y1, x2, y2], and this one has ${b.len()}") }
+      if b[2] <= b[0] || b[3] <= b[1] {
+        throw refused("page ${r.page}: box [${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}] is empty or inverted; expected [x1, y1, x2, y2] with x2 > x1 and y2 > y1")
+      }
+    }
+    if r.page == 0 { throw refused("page numbers are 1-indexed; 0 is not a page") }
+  }
+}
+fn why_no_box(r: PageRegions[]): String = check_regions(r) ?> { Ok(_) => "", Err(e) => e.message }
+test "boxes that hold nothing" {
+  expect why_no_box([]).contains("at least one page and box")
+  expect why_no_box([{ page: 3, boxes: [] }]).contains("page 3 was given no boxes")
+  expect why_no_box([{ page: 1, boxes: [[10.0, 5.5, 10.0, 9.0]] }]).contains("box [10, 5.5, 10, 9] is empty or inverted")
+  expect why_no_box([{ page: 0, boxes: [[0.0, 0.0, 1.0, 1.0]] }]).contains("1-indexed")
+  expect why_no_box([{ page: 1, boxes: [[0.0, 0.0, 1.0, 1.0]] }]) == ""
+}

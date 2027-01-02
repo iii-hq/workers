@@ -323,10 +323,12 @@ fn forget_page(p: Page) {
   if !is_open(p) { return }
   Pages.delete(p.id)
   Named.delete("${p.to.line} ${p.to.session}")
+  if p.owner == Adopted { Claims.delete(p.target) }
   Consoles.delete(p.id)
   Networks.delete(p.id)
   for k in Requests.keys(p.id) { Requests.delete(p.id, k) }
   forget_refs(p.id)
+  forget_cast(p.id)
   stir(p.id)
   for dir in p.uploads { remove_folder(Scratch.at(dir)) }
 }
@@ -377,10 +379,11 @@ fn stop_tab(id: String, reason: String): Bool {
 }
 /// Ends the browser when no tab has a page in it.
 fn close_if_idle() {
-  if Pages.list().any(p => p.owner == Ours) { return }
+  if is_browser_used() { return }
   using t = turn("browser") then t.give()
-  if !Pages.list().any(p => p.owner == Ours) { close_browser() }
+  if !is_browser_used() { close_browser() }
 }
+fn is_browser_used(): Bool = PdfPages.len() > 0 || Pages.list().any(p => p.owner == Ours)
 fn tell_updated(id: String, active: Bool) {
   Tabs.get(id) ?> { Some(t) => { on_session_updated(id, active, t.url, t.title, now()) }, None => {} }
 }

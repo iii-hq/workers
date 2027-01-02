@@ -1,0 +1,49 @@
+{
+  "description": "Worker-to-worker: whether a program still runs, or how it ended. Common error: PROGRAM_NOT_FOUND.",
+  "function_id": "shell::program::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "access_key": {
+        "type": "string"
+      },
+      "program_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "access_key",
+      "program_id"
+    ],
+    "title": "StatusRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "exit_code": {
+        "description": "Null while it runs, and when a signal ended it.",
+        "format": "int32",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "running": {
+        "type": "boolean"
+      },
+      "signal": {
+        "description": "Name of the signal that ended it, such as `SIGTERM`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "running"
+    ],
+    "title": "StatusResponse",
+    "type": "object"
+  }
+}

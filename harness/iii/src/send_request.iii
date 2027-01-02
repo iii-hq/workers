@@ -1,0 +1,210 @@
+// What harness::send is asked, and what follows from that alone.
+
+/// Opaque to the harness; session-manager checks `kind`.
+type SessionInit = {
+  title: String?,
+  metadata: Json?,
+  /// Session kind stored on creation: `user` (default), `automation` or `e2e`. Opaque to the harness; validated by session-manager.
+  kind: String?,
+  ..
+}
+/// How a caller-supplied system prompt combines with the built-in identity prompt.
+enum SystemPromptStrategy {
+  /// Caller prompt replaces the built-in prompt verbatim.
+  Override "override",
+  /// Caller prompt is appended to the built-in identity prompt.
+  Enrich "enrich",
+  /// No system prompt is sent to the model.
+  Disabled "disabled",
+}
+/// An effort the harness resolves from the model's catalog row.
+enum ReasoningPreset { Lowest "lowest" }
+/// Per-send options frozen onto the turn record.
+type SendOptions = {
+  /// Refuse a missing session and never ensure/create it. Durable ask delivery uses this so an answer cannot resurrect a deleted session.
+  require_existing_session: Bool?,
+  /// Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.
+  continuation_entry_id: String?,
+  /// Directory agent profile id (`directory::agents::*`) replacing the built-in identity; new sessions only, refused with a prompt field.
+  agent: String?,
+  system_prompt: String?,
+  /// How `system_prompt` combines with the built-in prompt; omitting both prompt fields on an existing session inherits the prior prompt.
+  system_prompt_strategy: SystemPromptStrategy?,
+  max_turns: Whole?,
+  /// Per-generation output-token ceiling forwarded to the router.
+  max_output_tokens: Whole?,
+  /// Hard input-plus-output token budget for the complete root-and-subagent session tree.
+  max_total_tokens: Whole?,
+  /// Hard USD budget for the complete root-and-subagent session tree. Every model used by the tree must advertise catalog pricing.
+  max_cost_usd: Float?,
+  /// Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it.
+  budget_ledger: BudgetLedger?,
+  /// Omitting both reasoning fields on an existing session inherits the prior turn's; naming either resolves fresh (`provider_options: {}` resets to the provider default).
+  thinking_level: ThinkingLevel?,
+  /// Provider-native per-call options, namespaced by provider id.
+  provider_options: Map<String, Json>?,
+  /// Ask the harness to pick the effort from the model's catalog row instead of naming one: `lowest` is the model's lowest reasoning effort (never `off`), or the provider default when the model offers no effort choices. Exclusive with `thinking_level` and `provider_options`; the choice is returned as `reasoning` on the send response.
+  reasoning: ReasoningPreset?,
+  /// The turn's deliverable; default `{ type: "text" }`.
+  output: OutputContract?,
+  /// Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly).
+  functions: FunctionPolicy?,
+  /// Exact skill ids advertised to the model; omitted or empty means all on a new session (existing: omitted inherits, empty resets).
+  skills: String[]?,
+  /// Tracing passthrough.
+  metadata: Json?,
+  /// Per-turn override of the validation-retry budget.
+  max_validation_retries: Whole?,
+  /// Run this request in parallel (chat-ux W3.5): the turn's first step asks the agent to split it into the parts it names, one sub-agent each (a `parallel-request` notice). Ignored on a session that may not start sub-agents, and on `/compact`.
+  parallel: Bool?,
+  /// The message was said aloud and its reply will be read aloud. In a side chat a notice asks for a short reply that names file and line; anywhere else it changes nothing. Such a message never answers a question of the agent: that takes a tap.
+  voice: SpokenMessage?,
+  /// Only in a side chat of another harness's conversation: the person's yes to the provider whose model consults that conversation.
+  consult: Json?,
+  /// Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.
+  force: Bool?,
+  ..
+}
+type SendRequest = {
+  session_id: String?, message: Json, model: String?, provider: String?, idempotency_key: String?, session: SessionInit?, options: SendOptions?, harness: String?, ..
+}
+fn opts(r: SendRequest): SendOptions = r.options.or(SendOptions {})
+
+/// What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.
+type ResolvedReasoning = { thinking_level: ThinkingLevel?, reasoning_effort: String? }
+/// What a `/compact` send started.
+type CompactionStarted = {
+  compaction_id: String,
+  /// The transcript row its start notice takes (the `idempotency_key`'s `e_idem_` id when the send carried one).
+  entry_id: String,
+}
+type SendResponse = {
+  session_id: String,
+  turn_id: String,
+  accepted: Bool,
+  /// True when folded into an in-flight turn (steering).
+  merged: Bool?,
+  /// True when the message was queued while a step was streaming; it lands in the transcript when the stream ends.
+  queued: Bool?,
+  /// True when `idempotency_key` matched an earlier send.
+  deduplicated: Bool?,
+  /// What `options.reasoning` resolved to; absent when the send named none.
+  reasoning: ResolvedReasoning?,
+  /// Set when the message was the `/compact` command: nothing was appended and no turn ran. The compaction runs in the background; its start and outcome reach every client through the transcript and `harness::on-compaction`.
+  compaction: CompactionStarted?,
+}
+type StartOutcome = { session_id: String, turn_id: String, merged: Bool, queued: Bool, deduplicated: Bool, reasoning: ResolvedReasoning? }
+fn started_turn(session_id: String, turn_id: String): StartOutcome = { session_id, turn_id, merged: false, queued: false, deduplicated: false }
+fn merged_turn(session_id: String, turn_id: String, queued: Bool): StartOutcome = { session_id, turn_id, merged: true, queued, deduplicated: false }
+fn sent_before(first: IdemRecord): StartOutcome = { session_id: first.session_id, turn_id: first.turn_id, merged: false, queued: false, deduplicated: true }
+fn only_true(b: Bool): Bool? = if b { Some(true) } else { None }
+fn response_of(o: StartOutcome): SendResponse = {
+  session_id: o.session_id, turn_id: o.turn_id, accepted: true, merged: only_true(o.merged), queued: only_true(o.queued), deduplicated: only_true(o.deduplicated), reasoning: o.reasoning,
+}
+
+// ── the message
+
+/// A text, or a whole message of a person or of a custom kind.
+fn message_of(input: Json): Message throws HarnessError {
+  const read = input ?> {
+    Text(text) => Some(Message { role: User, content: [said(text)], timestamp: now() })
+    other => message_in(other)
+  }
+  const m = read ?> { Some(m) => m, None => throw InvalidRequest { why: "`message` is a text, or a whole message" } }
+  if m.role != User && m.role != Custom { throw InvalidMessageRole { why: "message role must be `user` or `custom`, got `${input.text_at("role").or("")}`" } }
+  return { ..m, content: without_blanks(m.content) }
+}
+/// The words of a person's message.
+fn message_text(input: Json): String = input ?> {
+  Text(text) => text.trim()
+  other => message_in(other).filter(m => m.role == User).map(m => words_of(m.content).trim()).or("")
+}
+const PREVIEW_CHARS = 30
+fn message_preview(m: Message): String? = if m.role == User { filled(words_of(m.content).split_match(r"\s+").filter(w => w != "").join(" ").split("").take(PREVIEW_CHARS).join("")) } else { None }
+
+type CompactCommand = { instructions: String? }
+fn compact_command_in(text: String): CompactCommand? {
+  const all = text.trim()
+  if !all.starts_with("/compact") { return None }
+  const rest = all.slice(8, all.len())
+  if rest != "" && rest.trim_start() == rest { return None }
+  return Some({ instructions: filled(rest.trim()) })
+}
+fn compact_command(input: Json): CompactCommand? = input ?> {
+  Text(text) => compact_command_in(text)
+  other => message_in(other).filter(m => m.role == User && m.content.all(b => text_in(b) != None)).then(m => compact_command_in(joined(m.content)))
+}
+fn is_spoken(r: SendRequest): Bool = opts(r).voice != None
+/// Words said aloud are never a command.
+fn command_of(r: SendRequest): CompactCommand? = if is_spoken(r) { None } else { compact_command(r.message) }
+
+// ── who sends
+
+/// Workers that send on their own: what they say is no answer of a person.
+const AUTOMATED_SENDERS = ["a2ui", "acp-client", "canvas", "code-runner", "control-plane", "eval", "iii-cloud", "kanban", "security-scan", "sentinel", "workflow"]
+/// This call comes from an observer, or from a function that a session called.
+fn is_for_a_session(): Bool = observer() != None || metadata().then(m => m.get(SESSION_STAMP)) != None
+fn is_written_by_a_person(r: SendRequest): Bool {
+  const automated = is_for_a_session() || caller().then(c => c.worker_name).map(w => AUTOMATED_SENDERS.contains(w)).or(false)
+  const written = r.message ?> { Text(_) => true, other => other.text_at("role") == Some("user") }
+  return !automated && written && r.idempotency_key != None
+}
+fn is_person(r: SendRequest): Bool = is_written_by_a_person(r) && r.session_id != None && command_of(r) == None
+fn is_made_by_an_agent(channel: DeliveryChannel): Bool = channel != Direct || is_for_a_session()
+fn is_ask_key(key: String?): Bool = key.map(k => k.starts_with("ask:") || k.starts_with("ask-expiry:")).or(false)
+
+// ── the effort
+
+/// The model's lowest effort. The catalog's list goes up, so the first one that is not "none" wins. A model that only says that it
+/// reasons gets `minimal`, and any other none at all.
+fn lowest_reasoning(m: Model): ResolvedReasoning {
+  const efforts = m.reasoning_efforts.or([])
+  const lowest = efforts.map(e => e.effort.trim()).find(e => e != "" && e != "none" && e != "off")
+  return lowest ?> {
+    Some(e) => { thinking_level: level_named(e), reasoning_effort: Some(e) }
+    None if m.supports_thinking == Some(true) && efforts.is_empty() => { thinking_level: Some(Minimal) }
+    None => ResolvedReasoning {}
+  }
+}
+fn level_named(effort: String): ThinkingLevel? {
+  const name: Json = effort.lower()
+  return name.read<ThinkingLevel>()
+}
+const REASONING_KEYS = ["reasoning_effort", "thinking"]
+fn names_native_reasoning(options: Map<String, Json>?): Bool = options.map(all => all.values().any(v => REASONING_KEYS.any(k => v.get(k) != None))).or(false)
+/// Whether the turn names an effort itself: then that of the agent profile does not count.
+fn names_reasoning_level(level: ThinkingLevel?, options: Map<String, Json>?, provider: String?): Bool = level != None ||
+  options.map(all => all.entries().any(e => provider.map(p => p == e.key).or(true) && REASONING_KEYS.any(k => there(e.value.get(k)) != None))).or(false)
+/// The effort goes under the model's provider, as if the send had named it. Other options of a provider stay (`speed`).
+fn with_reasoning(o: TurnOptions, provider: String, r: ResolvedReasoning): TurnOptions {
+  let all: Map<String, Json> = map()
+  for e in o.provider_options.or(map()).entries() {
+    all.set(e.key, if is_object(e.value) { e.value.without("reasoning_effort").without("thinking") } else { e.value })
+  }
+  r.reasoning_effort ?> {
+    Some(effort) => all.set(provider, all.get(provider).filter(v => is_object(v)).or({}).and("reasoning_effort", effort))
+    None => {}
+  }
+  const left = all.filter((_, v) => !is_object(v) || !says_nothing(v))
+  return { ..o, thinking_level: r.thinking_level, provider_options: if left.is_empty() { None } else { Some(left) } }
+}
+fn omits_reasoning(o: SendOptions): Bool = o.thinking_level == None && o.provider_options == None
+fn omits_prompt(o: SendOptions): Bool = o.system_prompt == None && o.system_prompt_strategy == None
+
+test "/compact is a command only on its own" {
+  expect compact_command_in(" /compact keep the plan ") == Some(CompactCommand { instructions: Some("keep the plan") })
+  expect compact_command_in("/compact") == Some(CompactCommand {}) && compact_command_in("/compacted") == None && compact_command_in("do /compact") == None
+}
+test "the lowest effort is never off" {
+  const m = Model { id: "m", provider: "p", context_window: 1, max_output_tokens: 1, reasoning_efforts: Some([ReasoningEffort { effort: "none" }, ReasoningEffort { effort: "Low" }]) }
+  expect lowest_reasoning(m) == ResolvedReasoning { thinking_level: Some(Low), reasoning_effort: Some("Low") }
+  expect lowest_reasoning({ ..m, reasoning_efforts: None, supports_thinking: Some(true) }).thinking_level == Some(Minimal)
+  expect lowest_reasoning({ ..m, reasoning_efforts: None }) == ResolvedReasoning {}
+}
+test "a message of an assistant is refused" {
+  const reply: Json = { role: "assistant", content: [], stop_reason: "end", model: "m", provider: "p", timestamp: 1 }
+  const refused = message_of(reply) ?> { Ok(_) => false, Err(InvalidMessageRole) => true, Err(_) => false }
+  const long = Message { role: User, content: [said("  a   longer text than thirty characters fits")], timestamp: 1 }
+  expect refused
+  expect message_preview(long) == Some("a longer text than thirty char")
+}

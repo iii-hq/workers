@@ -1,0 +1,129 @@
+// The `harness` block of the settings, and where the harness keeps things.
+
+config "provider-claude-code" {
+  /// The Chat harness: enabled, claude, claude_args, config_dir, state_dir, stream, proxy_port, compact, debug, iii_cli, permissions
+  harness: Json?,
+}
+
+const NS = "claude-code"
+const HARNESS_NAME = "Claude Code"
+const PROVIDER = "claude-code"
+const WORKER = "provider-claude-code"
+const DEFAULT_PROXY_PORT = 47392
+/// The parts of an MCP tool's name that mark it as reading what other people wrote.
+const OTHERS_CONTENT = ["comment", "message", "mail", "inbox", "chat", "issue", "ticket", "thread", "channel", "review"]
+
+type Harness = {
+  /// The `claude` that the harness runs.
+  claude_bin: String,
+  /// More arguments for every `claude --bg`.
+  claude_args: String[],
+  /// Claude Code's own folder: transcripts, settings, sign-in.
+  config_dir: String,
+  /// `CLAUDE_CONFIG_DIR` for `claude`, when the settings name a folder.
+  config_dir_env: String?,
+  /// The worker's folder: conversations, hook socket, settings, certificates.
+  state_dir: String,
+  stream: Bool,
+  proxy_port: Int,
+  compact: Bool,
+  debug: Bool,
+  iii_cli: Bool,
+  others_content: String[],
+  home: String,
+}
+enum BadSettings { BadSettings { why: String } says "${why}" }
+
+/// One key. Another type than the one it wants is an error, as an unknown key is: the harness stays off then, rather than
+/// running with the defaults.
+fn flag(v: Json, key: String): Bool? throws BadSettings = present(v, key) ?> {
+  None => None
+  Some(x) => x.bool() ?> { Some(b) => Some(b), None => throw BadSettings { why: "harness.${key}: expected a boolean" } }
+}
+fn line(v: Json, key: String): String? throws BadSettings = present(v, key) ?> {
+  None => None
+  Some(x) => x.string() ?> { Some(s) => Some(s), None => throw BadSettings { why: "harness.${key}: expected a string" } }
+}
+fn line_list(v: Json, key: String): String[]? throws BadSettings {
+  const x = present(v, key) ?> { Some(x) => x, None => { return None } }
+  const all = x.items().map(i => i.string().or("\u{1}")).filter(s => s != "\u{1}")
+  if !is_list(x) || all.len() != x.items().len() { throw BadSettings { why: "harness.${key}: expected a list of strings" } }
+  return Some(all)
+}
+fn only_keys(v: Json, where_: String, known: String[]) throws BadSettings {
+  if !is_object(v) { throw BadSettings { why: "${where_}: expected a mapping" } }
+  for k in fields(v).keys() { if !known.contains(k) { throw BadSettings { why: "${where_}: unknown field `${k}`" } } }
+}
+
+/// The harness's settings on a host with this home folder, or nothing when they turn it off.
+fn harness_of(raw: Json?, home: String): Harness? throws BadSettings {
+  const v = raw.filter(x => x != null).or(no_fields())
+  only_keys(v, "harness", ["enabled", "claude", "claude_args", "config_dir", "state_dir", "stream", "proxy_port", "compact", "debug", "iii_cli", "permissions"])
+  const permissions = present(v, "permissions").or(no_fields())
+  only_keys(permissions, "harness.permissions", ["others_content_patterns"])
+  const port = present(v, "proxy_port") ?> {
+    None => DEFAULT_PROXY_PORT
+    Some(p) => p.int().filter(n => n >= 0 && n <= 65535) ?> { Some(n) => n, None => throw BadSettings { why: "harness.proxy_port: expected a port" } }
+  }
+  const claude = line(v, "claude")
+  const own = line(v, "config_dir").then(p => expanded(p, home))
+  const state_dir = line(v, "state_dir")
+  const stream = flag(v, "stream")
+  const compact = flag(v, "compact")
+  const debug = flag(v, "debug")
+  const iii_cli = flag(v, "iii_cli")
+  const args = line_list(v, "claude_args")
+  const others = line_list(permissions, "others_content_patterns")
+  if flag(v, "enabled") == Some(false) { return None }
+  if home == "" { throw BadSettings { why: "HOME is not set" } }
+  return Some({
+    claude_bin: claude.then(p => expanded(p, home)).or("${home}/.local/bin/claude"),
+    claude_args: args.or([]),
+    config_dir: own.or("${home}/.claude"),
+    config_dir_env: own,
+    state_dir: state_dir.then(p => expanded(p, home)).or("${home}/.local/state/provider-claude-code"),
+    stream: stream != Some(false),
+    proxy_port: port,
+    compact: compact != Some(false),
+    debug: debug == Some(true),
+    iii_cli: iii_cli != Some(false),
+    others_content: others.or(OTHERS_CONTENT),
+    home,
+  })
+}
+fn expanded(path: String, home: String): String? {
+  const p = path.trim()
+  if p == "" { return None }
+  if p == "~" { return Some(home) }
+  return if p.starts_with("~/") { Some("${home}/${p.slice(2, p.len())}") } else { Some(p) }
+}
+/// The same with Claude Code on the folder of an account, or on the worker's own.
+fn on_folder(h: Harness, folder: String?): Harness = folder ?> { Some(f) => Harness { ..h, config_dir: f, config_dir_env: Some(f) }, None => h }
+
+fn state_file(h: Harness): String = "${h.state_dir}/sessions.json"
+fn hook_socket(h: Harness): String = "${h.state_dir}/hook.sock"
+/// The settings of conversations from before each had its own.
+fn settings_file(h: Harness): String = "${h.state_dir}/claude-settings.json"
+fn delegated_settings_file(h: Harness): String = "${h.state_dir}/claude-settings-delegated.json"
+fn attach_dir(h: Harness): String = "${h.state_dir}/attachments"
+fn tls_dir(h: Harness): String = "${h.state_dir}/tls"
+/// The settings that a conversation starts with. An id that could name another file, or another conversation's, goes by its hash.
+fn conversation_settings_file(h: Harness, id: String): String {
+  const name = if id.matches("^[a-z0-9_-]{1,100}\\z") { id } else { "~${id.sha256().hex()}" }
+  return "${h.state_dir}/claude-settings/${name}.json"
+}
+
+/// For tests: settings that are on.
+fn on_with(raw: Json?): Harness throws BadSettings = harness_of(raw, "/h") ?> { Ok(Some(h)) => h, Ok(None) => throw BadSettings { why: "off" }, Err(e) => throw BadSettings { why: e.message } }
+test "harness settings" {
+  const d = on_with(None)?
+  expect d.claude_bin == "/h/.local/bin/claude" && d.config_dir == "/h/.claude" && d.config_dir_env == None && d.stream && d.compact && !d.debug && d.iii_cli
+  expect d.proxy_port == 47392 && d.others_content.len() == 10 && state_file(d) == "/h/.local/state/provider-claude-code/sessions.json"
+  expect harness_of(Some({ enabled: false }), "/h")? == None
+  const o = on_with(Some({ claude: " ~/c ", config_dir: "~", stream: false, claude_args: ["-x"], permissions: { others_content_patterns: [] } }))?
+  expect o.claude_bin == "/h/c" && o.config_dir_env == Some("/h") && !o.stream && o.claude_args == ["-x"] && o.others_content == []
+  const bads: Json[] = [{ enable: false }, { permissions: { x: 1 } }, { stream: "no" }, { claude_args: [1] }, { proxy_port: 70000 }, [1]]
+  for bad in bads { expect harness_of(Some(bad), "/h") ?> { Ok(_) => false, Err(_) => true } }
+  expect on_folder(d, Some("/a")).config_dir_env == Some("/a")
+  expect conversation_settings_file(d, "a-1").ends_with("/claude-settings/a-1.json") && conversation_settings_file(d, "../A").contains("/claude-settings/~")
+}

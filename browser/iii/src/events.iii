@@ -66,6 +66,25 @@ export event on_frame_event as "on-frame-event"(
   session_id: String?,
 ) if asked.session_id.or(session_id) == session_id
 
+/// A browser::chromium::install job moved: a new phase (resolving, downloading, extracting, verifying, done, failed) or about 1% more bytes. Returns the InstallProgress it is called with. No args; filter on input.job_id or input.phase. Private: only the browser worker calls it.
+export event on_chromium_install_progress as "on-chromium-install-progress"(
+  job_id: String,
+  phase: Phase,
+  /// Chrome for Testing version being installed, once known.
+  version: String?,
+  /// Bytes downloaded (downloading) or unpacked (extracting) so far.
+  bytes_done: Int,
+  /// Total for `bytes_done`, when known.
+  bytes_total: Int?,
+  /// The installed binary (done).
+  path: String?,
+  /// What went wrong (failed).
+  error: String?,
+  /// How to fix it, when known (failed) — e.g. the system packages a Linux machine is missing.
+  hint: String?,
+  timestamp: Int,
+)
+
 /// One captured console/log/exception entry.
 type ConsoleEntry = {
   /// Monotonic per-session cursor; pass back as `since_seq`.

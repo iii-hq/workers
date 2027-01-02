@@ -1,0 +1,50 @@
+{
+  "description": "Worker-to-worker: write base64 `data` to the input of a program and answer once the program's input took it; `end: true` closes the input. Writes of one program keep the order in which they arrive. Empty `data` writes nothing. Common errors: PROGRAM_NOT_FOUND, PROGRAM_INPUT_CLOSED, PROGRAM_BUSY too much input is waiting.",
+  "function_id": "shell::program::write",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "access_key": {
+        "type": "string"
+      },
+      "data": {
+        "description": "Base64 of the bytes for the program's standard input; may be empty.",
+        "type": "string"
+      },
+      "end": {
+        "default": null,
+        "description": "Close the input after `data`.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "program_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "access_key",
+      "data",
+      "program_id"
+    ],
+    "title": "WriteRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "written": {
+        "description": "Bytes the program's input took.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "written"
+    ],
+    "title": "WriteResponse",
+    "type": "object"
+  }
+}

@@ -86,6 +86,8 @@ fn put_in_place(b: LocalBucket, s: Stored, if_none_match: Bool, from: File): Uni
   check_open(b.folder)
   const before = taken_by(b.folder, s.key, if_none_match)
   const data = data_at(b.folder, s.data_file)
+  // On the disk before anybody is told that it is stored.
+  from.sync() ?> { Ok(_) => {}, Err(e) => throw disk_fault("sync object ${from.path}: ${e.message}") }
   from.move(data) ?> { Ok(_) => {}, Err(e) => throw disk_fault("commit object ${data.path}: ${e.message}") }
   write_meta(b.folder, s)
   before ?> { Some(was) => retire(b.folder, was), None => {} }

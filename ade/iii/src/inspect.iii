@@ -1,0 +1,94 @@
+// A look at a folder before a worker points at it: what its manifest says, the same worker in other checkouts, or the workers
+// that are in it. Git only reads, and runs nothing that a repository names.
+
+type WorkerManifest = {
+  path: String,
+  name: String,
+  language: String?,
+  description: String?,
+  dependencies: String[],
+  /// `scripts.start`: how compose starts the worker when its entry has no `run`. Without either, the container cannot start.
+  start: String?,
+  /// `bin`: the binary a Rust worker builds.
+  bin: String?,
+}
+type Checkout = {
+  /// This worker's directory inside the checkout.
+  path: String,
+  branch: String?,
+  /// Unix seconds of the checkout's HEAD commit.
+  committed_at: Int?,
+  /// Tracked files differ from HEAD.
+  dirty: Bool?,
+}
+type Inspection = {
+  path: String,
+  exists: Bool,
+  manifest: WorkerManifest?,
+  /// `Some(false)` when the run command is a relative executable missing here.
+  run_found: Bool?,
+  checkouts: Checkout[],
+  /// Workers directly inside a directory that is not itself a worker.
+  workers: WorkerManifest[],
+}
+const MOST_CHILDREN = 200
+const GIT_WITHIN = 5000
+
+/// Inspect a directory on this host: its iii.worker.yaml, whether a relative run command is built, other git checkouts of the same worker, or the workers inside a plain folder.
+export fn compose_inspect as "compose::inspect"(
+  /// Absolute directory on the daemon host; `~/` expands to the home directory.
+  path: String,
+  /// The container's run command; a relative executable is checked for existence.
+  run: String?,
+): Inspection {
+  const asked = path.trim()
+  const dir = if asked.starts_with("~/") { env("HOME").map(h => "${h}/${asked.slice(2, asked.len())}").or(asked) } else { asked }
+  const none = Inspection { path: dir, exists: false, manifest: None, run_found: None, checkouts: [], workers: [] }
+  if !holds("-d", dir) { return none }
+  const m = manifest_of(dir) ?> { Some(m) => m, None => { return Inspection { ..none, exists: true, workers: workers_in(dir) } } }
+  const program = run.then(r => one_spaced(r).split(" ").first()).filter(p => p.starts_with("./") || p.starts_with("../"))
+  return Inspection { ..none, exists: true, manifest: Some(m), run_found: program.map(p => holds("-f", "${dir}/${p}")), checkouts: checkouts_of(dir) }
+}
+/// `-d`: a folder, `-f`: a file.
+fn holds(what: String, path: String): Bool = ran("test", [what, path], GIT_WITHIN).then(r => r.code) == Some(0)
+fn manifest_of(dir: String): WorkerManifest? = text_of("${dir}/iii.worker.yaml").then(t => manifest_in(dir, t))
+fn manifest_in(dir: String, text: String): WorkerManifest? {
+  const v = yaml_in(text) ?> { Ok(v) => v, Err(_) => { return None } }
+  return Some({ path: dir, name: text_field(v, "name")?, language: text_field(v, "language"), description: text_field(v, "description"), dependencies: names_below(text, ["dependencies"], v.get("dependencies")), start: v.get("scripts").then(s => text_field(s, "start")), bin: text_field(v, "bin") })
+}
+fn workers_in(dir: String): WorkerManifest[] {
+  // One look for all of them: a folder can have thousands of others.
+  const found = ran_well("find", [dir, "-mindepth", "2", "-maxdepth", "2", "-name", "iii.worker.yaml"], GIT_WITHIN).or("").lines().filter(l => l != "").take(MOST_CHILDREN)
+  return found.map(f => manifest_of(f.slice(0, f.len() - 16))).compact().sorted_by(m => m.name)
+}
+
+/// Never takes a lock that another git may be waiting for, nor starts a program that the repository names.
+fn git(dir: String, all: String[]): String? = ran_well("git", ["-C", dir, "--no-optional-locks", "-c", "core.fsmonitor=false"].concat(all), GIT_WITHIN)
+fn real_path(path: String): String = ran_well("realpath", ["--", path], GIT_WITHIN).map(p => p.replace_match("\n$", m => "")).or(path)
+fn checkouts_of(dir: String): Checkout[] {
+  const top = git(dir, ["rev-parse", "--show-toplevel"]) ?> { Some(t) => real_path(t.trim()), None => { return [] } }
+  const own = real_path(dir)
+  if own != top && !own.starts_with("${top}/") { return [] }
+  const below = own.slice(top.len(), own.len())
+  const list = git(dir, ["worktree", "list", "--porcelain"]).or("")
+  const there = worktrees_in(list).map(w => Worktree { ..w, root: "${w.root}${below}" }).filter(w => holds("-f", "${w.root}/iii.worker.yaml"))
+  return there.at_once(w => Checkout { path: w.root, branch: w.branch, committed_at: git(w.root, ["log", "-1", "--no-show-signature", "--format=%ct"]).then(t => t.trim().int()), dirty: is_dirty(w.root) })
+}
+type Worktree = { root: String, branch: String? }
+fn worktrees_in(text: String): Worktree[] = text.split("\n\n").map(b => b.lines().find(l => l.starts_with("worktree ")).map(l => Worktree { root: l.slice(9, l.len()), branch: b.lines().find(l => l.starts_with("branch ")).map(l => l.slice(7, l.len()).replace_match("^(refs/heads/)+", m => "")) })).compact()
+/// `git status` runs the filters of a repository on what it has to compare, so each one that is set there is switched off for
+/// this call. None when one can not be: a name with `=` ends too early in `-c`.
+fn is_dirty(dir: String): Bool? {
+  const set_ = git(dir, ["config", "--name-only", "--get-regexp", r"^filter\..+\.(clean|smudge|process)$"]).or("").lines().filter(l => l != "")
+  const names = set_.map(k => k.replace_match("^filter\\.", m => "").replace_match(r"\.[^.]*$", m => "")).unique()
+  if names.any(n => n.contains("=")) { return None }
+  const off = names.flat_map(n => ["clean=", "smudge=", "process=", "required=false"].flat_map(f => ["-c", "filter.${n}.${f}"]))
+  // A submodule would have settings of its own.
+  return git(dir, off.concat(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])).map(t => t.trim() != "")
+}
+
+test "the checkouts of a repository" {
+  expect worktrees_in("worktree /a\nHEAD 1\nbranch refs/heads/main\n\nworktree /b\nHEAD 2\ndetached\n") == [{ root: "/a", branch: Some("main") }, { root: "/b", branch: None }]
+  expect manifest_in("/a", "name: web\nlanguage: rust\ndependencies:\n  state: latest\nscripts:\n  start: ./x\n").map(m => m.dependencies) == Some(["state"])
+  expect manifest_in("/a", "language: rust\n") == None
+}

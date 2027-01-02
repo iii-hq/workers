@@ -46,7 +46,7 @@ fn summary_of(e: SessionEntry, size: Int): Summary = {
 }
 /// A line as a record; None for one that is none, such as the last one of a write that was cut off.
 fn record_in(line: String): Record? {
-  const r = json_in(line)?.read<Record>()?
+  const r = line.json()?.read<Record>()?
   return r ?> {
     EntryLine { entry } => if whole(entry) { Some(EntryLine { entry: normal_entry(entry) }) } else { None }
     AppendLine { entry, meta } => if whole(entry) { Some(AppendLine { entry: normal_entry(entry), meta: normal_meta(meta) }) } else { None }

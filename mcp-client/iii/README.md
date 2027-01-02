@@ -1,6 +1,6 @@
 # mcp-client, in iii
 
-The `mcp-client` worker written in the iii language, for servers that speak Streamable HTTP: entries and their checks,
+The `mcp-client` worker written in the iii language, for servers that speak Streamable HTTP and for programs: entries and their checks,
 approvals, secrets, client credentials, browser sign-in, tools, resources, prompts, views, managed entries and the page are
 those of the Rust worker in the folder above, which stays the one that is released. Settings, approvals and sign-in sessions
 are kept in the same form, so a user can change over with what is there.
@@ -13,6 +13,9 @@ iiic test tests/wires --orders=1  # with an MCP server and a sign-in provider th
 
 What differs:
 
+- **Programs run in the `shell` worker** (`src/programs.iii`), in calls that nobody can observe. `/bin/sh` takes every variable
+  away that the entry does not name and that is not one of the nine basic ones, and then becomes the program. Without a `cwd`
+  it starts in the folder of the shell worker. Whether a folder is missing is told in the words of the shell worker.
 - **Two connections.** The functions of the servers (`mcp::<server>::<tool>`), and those of this worker that nobody may
   observe or that look at who calls, are registered by `src/mesh.iii` over a connection of its own. They belong to a worker
   `mcp-client-link`, and are not in `interface.json`.
@@ -24,9 +27,6 @@ What differs:
 
 What is NOT there yet:
 
-- **stdio servers.** iii can not start a program. Such an entry is checked, approved and shown as before, and then it is
-  `unavailable` with `spawn_failed` and a message that says so. The wait between starts (five in ten minutes, then a rest) is
-  there. `mcp-client::process::logs` answers no lines for it.
 - HTTP/2, and compressed answers of a server.
 - Host names with letters outside ASCII: write them in their `xn--` form.
 - Log lines of the language itself are not searched for secrets. This worker's own lines are.

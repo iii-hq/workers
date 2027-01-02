@@ -1,0 +1,121 @@
+// The one place that runs a call of an agent, whoever asks: the turn, `harness::function::call`, or a call that a hook had held.
+
+const START_BY_HAND = "Then send its compose_add to compose::add yourself: that call goes through approval, where a human can allow it."
+/// Given their session by the harness, never by the agent.
+const FOR_CALLER = ["harness::observers::list", "harness::observers::dispose", "harness::ask::withdraw", "harness::link-card", "shell::exec_bg"]
+
+/// Who calls. `holds_lock`: its step has the turn of its session.
+type AgentCaller = { session_id: String, policy: FunctionPolicy?, holds_lock: Bool }
+
+fn invoke_for_agent(by: AgentCaller, id: String, namespace: String?, arguments: Json): ResultData execution { in_order } {
+  if agents_never_call(id) { return denied_result(id, false, None, []) }
+  const implicit = resolve_namespace(id)
+  if namespace.map(n => n != implicit).or(false) && is_harness_control(id) {
+    return control_error("harness controls run only in this harness's namespace (${implicit}); ${id} was called in namespace ${namespace.or("")}")
+  }
+  if id == SEND_ID {
+    agent_send_refusal(arguments, by.session_id) ?> { Some(why) => return error_result(Some("agent_send_unsupported"), why), None => {} }
+  }
+  if id == OBSERVE_ID { return observe_called(by, arguments) }
+  const gate = scaffold_start_approval(by, id, arguments)
+  const start = gate ?> {
+    Denied { result } => { return result }
+    Passes { arguments, note } => StartPassed { arguments, note }
+  }
+  const ticket = begin_dispatch(by.session_id, id) ?> { Ok(t) => t, Err(e) => return error_result(Some(e.code), e.message) }
+  const done = run_agent_call(by, id, namespace, start.arguments)
+  // A call that timed out may still run over there: its witness stays, and a deletion waits for somebody who knows.
+  if !done.outcome_unknown {
+    end_dispatch(ticket) ?> { Ok(_) => {}, Err(e) => return error_result(Some(e.code), e.message) }
+  }
+  const noted = if done.result.is_error { done.result } else { { ..done.result, content: done.result.content.concat(start.note.map(n => [said(n)]).or([])) } }
+  return cap_result(noted, int(config.max_result_bytes))
+}
+fn run_agent_call(by: AgentCaller, id: String, namespace: String?, arguments: Json): Invoked {
+  if is_own_send(id, arguments, by.session_id, by.holds_lock) { return { result: send_called(by, arguments), outcome_unknown: false } }
+  if id == UNOBSERVE_ID { return { result: unobserve_called(by.session_id, arguments), outcome_unknown: false } }
+  const payload = if FOR_CALLER.contains(id) && is_object(arguments) { arguments.and("session_id", by.session_id) } else { arguments }
+  return invoke_target(by.policy, Some(by.session_id), id, namespace, payload)
+}
+/// Whether the harness answers by itself, with writes of its own that must not be cut off halfway.
+fn is_locally_intercepted(id: String, arguments: Json, session_id: String, holds_lock: Bool): Bool =
+  is_own_send(id, arguments, session_id, holds_lock) || id == OBSERVE_ID || id == UNOBSERVE_ID
+fn is_own_send(id: String, arguments: Json, session_id: String, holds_lock: Bool): Bool =
+  id == SEND_ID && holds_lock && arguments.text_at("session_id") == Some(session_id) && arguments.read<SendRequest>() != None
+
+fn control_error(why: String): ResultData = failed_result(why, { error: why })
+fn control_answer(value: Json): ResultData = { content: [said(value.text())], is_error: false, details: value }
+
+// ── send
+
+/// An agent of another harness works with its own permissions, so only a sub-agent there is given work.
+fn agent_send_refusal(arguments: Json, caller_id: String): String? {
+  const asked = foreign_send_refusal(arguments.text_at("harness"))
+  if asked != None { return asked }
+  const target = arguments.text_at("session_id").filter(id => id != "" && id != caller_id) ?> { Some(id) => id, None => { return None } }
+  return session_summary(target) ?> {
+    Ok(stored) => foreign_send_refusal(stored.then(s => s.harness))
+    Err(e) => Some("An agent's send to ${target} was refused: the harness it runs in could not be read (${e.message}).")
+  }
+}
+fn foreign_send_refusal(harness: String?): String? = harness.filter(h => h != "" && h != "iii").map(h =>
+  "An agent cannot send to a conversation that runs in another harness (${h}). To give an agent there a task, call harness::spawn with \"harness\":\"${h}\" (and the session_id of a child you started there to give it another).")
+fn send_called(by: AgentCaller, arguments: Json): ResultData = send_from_call(arguments, by.session_id, true) ?> {
+  Ok(answer) => result_of(answer)
+  Err(e) => error_result(Some(e.code), "${SEND_ID}: ${e.message}")
+}
+
+// ── observe and unobserve
+
+fn observe_called(by: AgentCaller, arguments: Json): ResultData {
+  const asked = arguments.read<ObserveRequest>() ?> { Some(r) => r, None => return control_error("invalid ${OBSERVE_ID} arguments: ${arguments.misread<ObserveRequest>().or("they do not fit")}") }
+  return observe_for(by.session_id, asked, by.policy) ?> { Ok(done) => control_answer(done), Err(e) => control_error(e.message) }
+}
+fn unobserve_called(session_id: String, arguments: Json): ResultData {
+  const id = arguments.text_at("id") ?> { Some(id) => id, None => return control_error("${UNOBSERVE_ID} requires a string `id`: ${if arguments.get("id") == None { "missing field `id`" } else { "invalid type" }}") }
+  return unobserve_for(session_id, id) ?> { Ok(done) => control_answer(done), Err(e) => control_error(e.message) }
+}
+
+type ControlContract = { description: String, request: Json, response: Json? }
+/// What a turn takes for a function that it answers itself: as registered, but for the session, which the turn knows.
+fn control_contract(id: String): ControlContract? {
+  if id != OBSERVE_ID && id != UNOBSERVE_ID { return None }
+  const description = if id == OBSERVE_ID { OBSERVE_TOOL_DESC } else { UNOBSERVE_TOOL_DESC }
+  const registered = find_function(resolve_namespace(id), id)?
+  return Some({ description, request: without_session(registered.parameters.or({ type: "object" })) })
+}
+fn without_session(schema: Json): Json {
+  const fields = schema.get("properties") ?> { Some(f) => schema.and("properties", f.without("session_id")), None => schema }
+  return if schema.get("required") == None { fields } else { fields.and("required", schema.items_at("required").filter(r => r.string() != Some("session_id"))) }
+}
+fn native_control_tools(policy: FunctionPolicy?): AgentFunction[] {
+  const c = compiled(policy)
+  return [OBSERVE_ID, UNOBSERVE_ID].filter(id => offers(c, id)).map(id => control_contract(id).map(k => AgentFunction { name: id, description: k.description, parameters: k.request, execution_mode: Some("sequential") })).compact()
+}
+
+// ── a scaffold that starts its worker
+
+/// Starting it runs compose::add inside the ide, where no hook sees it. So the gate is asked about that first.
+fn scaffold_start_approval(by: AgentCaller, id: String, arguments: Json): StartGate {
+  if !scaffold_starts(id, arguments) || !policy_allows(by.policy, COMPOSE_ADD_ID) { return Passes { arguments } }
+  return approval_verdict(COMPOSE_ADD_ID, by.session_id, {}, by.policy.map(p => p.asks()).or(false)) ?> {
+    Free => Passes { arguments }
+    Withheld { verdict, reason } => start_refused(arguments, "its compose::add is `${verdict}` for this session (${reason})", START_BY_HAND)
+    GateSilent { problem } => start_refused(arguments, "the approval gate could not be asked about its compose::add (${problem})", START_BY_HAND)
+  }
+}
+
+test "an agent gives no work to a conversation of another harness" {
+  expect foreign_send_refusal(Some("claude-code")).map(w => w.contains("harness::spawn")) == Some(true)
+  expect foreign_send_refusal(Some("iii")) == None && foreign_send_refusal(Some("")) == None
+}
+test "the turn's own contract names no session" {
+  const s: Json = { type: "object", properties: { session_id: { type: "string" }, id: { type: "string" } }, required: ["session_id", "id"] }
+  const own: Json = { type: "object", properties: { id: { type: "string" } }, required: ["id"] }
+  expect without_session(s) == own
+}
+test "only a send to itself is answered here" {
+  expect is_own_send(SEND_ID, { session_id: "s", message: "m" }, "s", true)
+  expect !is_own_send(SEND_ID, { session_id: "t", message: "m" }, "s", true)
+  expect !is_own_send(SEND_ID, { session_id: "s", message: "m" }, "s", false)
+}

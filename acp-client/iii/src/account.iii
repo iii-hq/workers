@@ -1,0 +1,94 @@
+// The account on which a turn's agent runs. The harness resolves it, and the worker that holds the family names its folder,
+// with which the agent starts: Codex's `CODEX_HOME`. An account that cannot be placed fails the turn in words and never runs on
+// another one.
+
+const CODEX_HOME = "CODEX_HOME"
+const CODEX_BUILTIN_ACCOUNT = "default"
+const ACCOUNT_MS = 5000
+/// The account the harness resolved for the turn, for an agent that runs on an account family.
+type TurnAccount = {
+  /// The account id in its family.
+  id: String,
+  /// `session`, `project`, `global` (the default account) or `fallback` (the built-in one, as the family's owner didn't answer).
+  source: String??,
+  /// The account family; absent: Claude Code's.
+  family: String??,
+  /// The name people gave it, for the turn's words.
+  name: String??,
+  /// Why a `fallback` account runs: the family's owner didn't answer.
+  why: String??,
+}
+type Placed = {
+  account_id: String?,
+  name: String?,
+  /// The folder the agent starts with. None: what its entry says.
+  home: String?,
+  /// The account is the agent's own sign-in.
+  builtin: Bool,
+  /// Why the turn runs on the built-in account and not on the one it was given.
+  fell_back: String?,
+}
+fn nowhere(): Placed = { account_id: None, name: None, home: None, builtin: false, fell_back: None }
+/// What happens on an added account says nothing of the agent's own sign-in.
+fn is_added(p: Placed): Bool = p.account_id != None && !p.builtin
+fn is_absent(message: String): Bool = message.lower().contains("function_not_found")
+
+enum Unplaced { Unplaced { why: String, retryable: Bool } says "${why}" }
+fn place(e: Entry, account: TurnAccount?): Placed throws Unplaced {
+  const a = account.filter(a => account_family(e) == Some(CODEX_FAMILY) && a.family.or(None) == Some(CODEX_FAMILY)) ?> { Some(a) => a, None => { return nowhere() } }
+  const agent = e.name
+  const named = a.name.or(None).filter(n => n != "").or(a.id)
+  const source = a.source.or(None)
+  if source == Some("fallback") {
+    return { account_id: Some(a.id), name: a.name.or(None), home: None, builtin: true, fell_back: Some(a.why.or(None).filter(w => w != "").or("${agent}'s accounts didn't answer; this ran on the built-in sign-in.")) }
+  }
+  const answer = ask("provider::openai-codex::accounts::home", { account: a.id }, ACCOUNT_MS) ?> {
+    Ok(v) => v
+    Err(why) => {
+      if !is_absent(why.message) { throw refused_account(agent, named, why.message) }
+      // An older owner names no folder: the default account runs as before, and a chosen one never on another.
+      if source == Some("global") {
+        return { account_id: Some(CODEX_BUILTIN_ACCOUNT), name: None, home: None, builtin: true, fell_back: Some("The worker that holds the ${agent} accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in.") }
+      }
+      throw Unplaced { why: "The ${agent} account ${named} can't be used now: the worker that holds the ${agent} accounts doesn't name its folder. Update provider-openai-codex, or choose the default account for this conversation.", retryable: false }
+    }
+  }
+  const builtin = answer.get("builtin") == Some(true)
+  const home = words(answer, "codex_home").filter(h => h != "")
+  const out: Placed = { account_id: Some(a.id), name: a.name.or(None), home, builtin, fell_back: None }
+  const folder = home ?> {
+    Some(f) => f
+    None => {
+      if builtin { return out }
+      throw Unplaced { why: "The ${agent} account ${named} has no folder: sign in to it again in Agents › Harnesses, or choose another account for this conversation.", retryable: false }
+    }
+  }
+  const there = real_folder(folder) ?> { Ok(f) => f != None, Err(_) => false }
+  if !there { throw Unplaced { why: "The ${agent} account ${named} has no folder on the computer ${agent} runs on (${folder}): sign in to it again in Agents › Harnesses, or choose another account for this conversation.", retryable: false } }
+  return out
+}
+/// The owner's own words when it refused, else ours, and never the error itself, which a transport may have filled.
+fn refused_account(agent: String, named: String, message: String): Unplaced {
+  const own = message.index_of("{").then(at => json_in(message.slice(at, message.len()))).then(b => words(b, "message")).filter(m => m != "")
+  return own ?> {
+    Some(m) => Unplaced { why: "The ${agent} account ${named} can't be used now. ${m}", retryable: false }
+    None => Unplaced { why: "${agent}'s accounts didn't answer in time. Try again.", retryable: true }
+  }
+}
+/// The account that `metadata.account_in_use` names. None when the entry's `env` has a folder of its own: nobody knows that one's.
+fn account_in_use(e: Entry, p: Placed): String? = p.account_id ?> { Some(a) => Some(a), None => if p.home == None && !e.env.has(CODEX_HOME) { Some(CODEX_BUILTIN_ACCOUNT) } else { None } }
+/// The latest write of each conversation: one that a later one overtook is dropped.
+resource InUse = memory<Int>() aside
+fn write_in_use(session: String, account: String?) {
+  const place_ = InUse.get(session).or(0) + 1
+  InUse.set(session, place_)
+  write_in_use_now(session, account, place_) with { wait: false }
+}
+fn write_in_use_now(session: String, account: String?, place_: Int) {
+  using t = turn("acp in use ${session}") then t.give()
+  if InUse.get(session) != Some(place_) { return }
+  const input: Json = { session_id: session, touch: false }
+  const body = account ?> { Some(a) => input.and("set", { account_in_use: a }), None => input.and("unset", ["account_in_use"]) }
+  const done = ask("session::patch-meta", body, ACCOUNT_MS) ?> { Ok(_) => true, Err(e) => { if !is_absent(e.message) { log.warn("acp-client: could not write the account in use of ${session}; once more at the next turn: ${e.message}") }; is_absent(e.message) } }
+  if done { update_live(session, l => Live { ..l, in_use_due: false }) }
+}

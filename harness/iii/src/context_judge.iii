@@ -1,0 +1,53 @@
+// Asking a judge (`judge::evaluate`) a small question. It is never needed: after any failure its provider is left alone for a while and
+// the caller goes on as without one.
+
+const JUDGE_ID = "judge::evaluate"
+const JUDGE_PAUSE = 30000
+const MAX_JUDGED_CHARS = 512
+/// Names whose values never leave for the judge: whole, or after a `_`.
+const SECRET_KEYS = ["password", "token", "api_key", "apikey", "secret", "auth", "authorization", "access_key", "access_token", "refresh_token", "private_key"]
+/// Until when a provider is left alone. Each by itself, so that one session's failing judge never stops another's.
+resource JudgePauses = memory<Int>() aside
+
+/// The judge of this session, which the step of the turn puts on its calls. The language has no way to read it yet, so the hub chooses.
+fn judge_provider_now(): String? = None
+fn is_secret_key(key: String): Bool = SECRET_KEYS.any(s => key.lower() == s || key.lower().ends_with("_${s}"))
+/// As the judge sees it: no secrets, and no long texts.
+fn judge_bounded(v: Json): Json throws Never {
+  return v ?> {
+    Text(t) => if t.char_count() > MAX_JUDGED_CHARS { "${t.chars().take(MAX_JUDGED_CHARS).join("")}…" } else { t }
+    List(all) => {
+      let out: Json[] = []
+      for x in all { out.push(judge_bounded(x)) }
+      out
+    }
+    Object(_) => {
+      let out: Json = {}
+      for e in fields_of(v).entries() { out = out.and(e.key, if is_secret_key(e.key) && e.value != null { "<redacted>" } else { judge_bounded(e.value) }) }
+      out
+    }
+    other => other
+  }
+}
+fn judge_available(): Bool = JudgePauses.get(judge_provider_now().or("")).map(until => now() >= until).or(true) && functions_now().functions.any(f => f.function_id == JUDGE_ID)
+/// The answers of one evaluation. None when there are none; why is in the log.
+fn judge_evaluate(evaluation: Json, within_ms: Int): Json? {
+  if !judge_available() { return None }
+  const provider = judge_provider_now()
+  const asked_: Json = { timeout_ms: within_ms, evaluations: [evaluation] }
+  const id = evaluation.text_at("id").or("")
+  const why = call(JUDGE_ID, asked_.also("provider", provider)) with { timeout: within_ms + 1000 } ?> {
+    Ok(r) if r.text_at("status") == Some("ok") => { return Some(r.get("results").then(x => x.get(id)).then(x => x.get("answers")).or(null)) }
+    Ok(r) => r.text_at("code").or("error")
+    Err(e) => if is_timeout(e.code) { "timeout" } else { e.message }
+  }
+  log.debug("the judge gave no answer", { reason: why })
+  // What is wrong with this question says nothing about the next.
+  if why != "invalid_request" && why != "payload_too_large" { JudgePauses.set(provider.or(""), now() + JUDGE_PAUSE) }
+  return None
+}
+
+test "the judge sees no secrets and no long texts" {
+  const v = judge_bounded({ api_token: "x", note: "a".repeat(600), list: [{ auth: 1, ok: 2 }] })
+  expect v.text_at("api_token") == Some("<redacted>") && v.text_at("note").map(t => t.char_count()) == Some(513) && v.get("list") == Some([{ auth: "<redacted>", ok: 2 }])
+}

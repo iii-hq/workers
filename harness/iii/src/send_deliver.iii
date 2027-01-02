@@ -1,0 +1,257 @@
+// A message on its way into a session: it waits in the queue of a turn that runs, or is written down and starts the next one.
+
+type Delivery = {
+  channel: DeliveryChannel,
+  continuation_entry_id: String?,
+  message: Message,
+  entry_id: String?,
+  origin: Json?,
+  lineage: Lineage,
+  /// The caller has the turn of this session already.
+  holds_lock: Bool,
+  /// The send names the skills.
+  skills_explicit: Bool,
+  /// When a person wrote it.
+  written_at: Int?,
+  /// The send has a key, so the turn notes that it took it.
+  keyed: Bool,
+  inherits_prompt: Bool,
+  budget_ledger: String?,
+  voice: SpokenMessage?,
+}
+type DeliveredAs = { outcome: StartOutcome, entry_id: String }
+fn idem_record(d: Delivery, session_id: String, turn_id: String): IdemRecord? =
+  d.entry_id.filter(_ => d.keyed).map(e => idem_of(session_id, turn_id, e, d.message, d.written_at != None && d.voice == None))
+
+fn deliver(session_id: String, options: TurnOptions, d: Delivery): DeliveredAs throws HarnessError execution { in_order } {
+  ensure_live(session_id)
+  if d.skills_explicit {
+    const running = get_turn(session_id)
+    refuse_active_skills(running.map(r => !is_over(r.status)).or(false), true)
+  }
+  const waiting = enqueued(session_id, options, d)
+  waiting ?> { Some(w) => { return w }, None => {} }
+  const own = { ..d, entry_id: Some(d.entry_id.or("e_${short_uuid()}")) }
+  note_recall(session_id, own)
+  const checked = d.skills_explicit || d.budget_ledger != None || options.keeps_to_folder() || options.filesystem_root() != None
+  if checked { return in_turn_checked(session_id, options, own) }
+  const entry_id = append_live(session_id, own)
+  return { outcome: seeded_in_turn(session_id, options, own, false), entry_id }
+}
+fn note_recall(session_id: String, d: Delivery) throws HarnessError {
+  record_delivery(session_id, d.channel, d.entry_id.or(""), d.message, d.continuation_entry_id) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      if d.continuation_entry_id != None { throw e }
+      log.warn("recall receipt unavailable; delivering without recall authority", { session_id, error: e.message })
+    }
+  }
+}
+fn append_live(session_id: String, d: Delivery): String throws HarnessError {
+  using t = turn(TOPOLOGY) then t.give()
+  ensure_live(session_id)
+  return append_message(session_id, d.message, d.entry_id, None, d.origin)
+}
+/// A send that changes what holds the turn is checked against the last one before its message is written.
+fn in_turn_checked(session_id: String, options: TurnOptions, d: Delivery): DeliveredAs throws HarnessError {
+  if d.holds_lock { return checked_and_seeded(session_id, options, d) }
+  using t = turn(session_id) then t.give()
+  return checked_and_seeded(session_id, options, d)
+}
+fn checked_and_seeded(session_id: String, options: TurnOptions, d: Delivery): DeliveredAs throws HarnessError execution { in_order } {
+  const a = checked_and_appended(session_id, options, d)
+  return { outcome: seed_or_merge(session_id, a.options, d, false), entry_id: a.entry_id }
+}
+fn checked_and_appended(session_id: String, options: TurnOptions, d: Delivery): { options: TurnOptions, entry_id: String } throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  ensure_live(session_id)
+  const last = get_turn(session_id)
+  last ?> {
+    Some(l) => {
+      refuse_other_ledger(l, d.budget_ledger)
+      refuse_wrong_folder(l, options)
+    }
+    None => {}
+  }
+  if d.skills_explicit { refuse_active_skills(last.map(l => !is_over(l.status)).or(false), true) }
+  const own = if d.skills_explicit { with_last_skills(options, last, true) } else { options }
+  return { options: own, entry_id: append_message(session_id, d.message, d.entry_id, None, d.origin) }
+}
+fn refuse_other_ledger(t: TurnRecord, asked_: String?) throws HarnessError {
+  const id = asked_ ?> { Some(id) => id, None => { return } }
+  const own = t.options.budget_ledger.map(l => l.id)
+  if own == Some(id) || own == None && is_over(t.status) { return }
+  const charges = own.map(o => "budget ledger ${o}").or("no budget ledger")
+  throw InvalidRequest { why: "options.budget_ledger ${id} cannot join session ${t.session_id}: its turn charges ${charges}; a session's budget ledger is fixed by the first send that names one" }
+}
+
+// ── while a turn runs
+
+/// None when no turn runs that would read it.
+fn enqueued(session_id: String, options: TurnOptions, d: Delivery): DeliveredAs? throws HarnessError execution { in_order } {
+  const found = get_turn(session_id)
+  const running = found ?> { Some(r) => r, None => { return None } }
+  refuse_wrong_folder(running, options)
+  if running.status != Running && !voice_parks(d.voice, running.status) { return None }
+  d.entry_id.then(id => running.took(id)) ?> { Some(s) => { return Some({ outcome: sent_before(s), entry_id: s.entry_id }) }, None => {} }
+  refuse_other_ledger(running, d.budget_ledger)
+  refuse_active_skills(true, d.skills_explicit)
+  const id = d.entry_id.or(new_queued_id())
+  const entry_id = d.entry_id.or(queued_entry_id(id))
+  const own = { ..d, entry_id: Some(entry_id) }
+  note_recall(session_id, own)
+  const row = parked(session_id, id, entry_id, running, own)
+  emit_queued(session_id, entry_id, row.queued_at)
+  const blocked = refuse_waiting(session_id, d.voice) ?> { Ok(_) => false, Err(_) => true }
+  if blocked {
+    give_back_spoken(session_id)
+    return Some({ outcome: merged_turn(session_id, running.turn_id, true), entry_id })
+  }
+  return Some({ outcome: parked_outcome(session_id, options, own, running, row), entry_id })
+}
+fn parked(session_id: String, id: String, entry_id: String, running: TurnRecord, d: Delivery): QueuedMessage throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  ensure_live(session_id)
+  if !session_exists(session_id) { throw InvalidRequest { why: "cannot queue a message into a deleted session" } }
+  const row = QueuedMessage {
+    id, session_id, message: d.message, entry_id, origin: d.origin, channel: Some(d.channel), voice: d.voice, queued_at: now(),
+    written_at: d.written_at.map(at => later_than(at, running.stopped_at)),
+  }
+  enqueue_message(row)
+  return row
+}
+/// The turn can have ended while the message was put into its queue: then it starts the next one itself.
+fn parked_outcome(session_id: String, options: TurnOptions, d: Delivery, running: TurnRecord, row: QueuedMessage): StartOutcome throws HarnessError execution { in_order } {
+  const again = get_turn(session_id)
+  const reads = again.filter(r => !is_over(r.status) && !needs_merge(r.options, options))
+  reads ?> { Some(r) => { return merged_turn(session_id, r.turn_id, true) }, None => {} }
+  return seeded_in_turn(session_id, options, d, true) ?> {
+    Ok(o) => { ..o, queued: true }
+    Err(InvalidRequest { why }) => {
+      if swap_queued(row, None) { throw InvalidRequest { why } }
+      merged_turn(session_id, running.turn_id, true)
+    }
+    Err(e) => throw e
+  }
+}
+fn moves_folder(current: TurnOptions, incoming: TurnOptions): Bool = incoming.filesystem_root().map(r => current.filesystem_root() != Some(r)).or(false)
+fn needs_merge(current: TurnOptions, incoming: TurnOptions): Bool = moves_folder(current, incoming) || current.response_language == None && incoming.response_language != None
+
+// ── the turn
+
+fn seeded_in_turn(session_id: String, options: TurnOptions, d: Delivery, queued: Bool): StartOutcome throws HarnessError {
+  if d.holds_lock { return seed_or_merge(session_id, options, d, queued) }
+  using t = turn(session_id) then t.give()
+  return seed_or_merge(session_id, options, d, queued)
+}
+/// With the turn of the session in hand: joins the turn that runs, or starts one.
+fn seed_or_merge(session_id: String, options: TurnOptions, d: Delivery, queued: Bool): StartOutcome throws HarnessError execution { in_order } {
+  ensure_live(session_id)
+  const last = get_turn(session_id)
+  last.then(l => d.entry_id.then(id => l.took(id))) ?> { Some(s) => { return sent_before(s) }, None => {} }
+  const copied = if last == None { hold_of_a_copy(session_id) } else { None }
+  let own = options
+  copied ?> {
+    Some(h) => {
+      refuse_leaving(h, own)
+      own = own.stay_held_by(h)
+    }
+    None => {
+      if last == None && own.filesystem_root() == None { own = default_root() ?> { Some(r) => own.with_root(r), None => own } }
+    }
+  }
+  const running = last.filter(l => !is_over(l.status))
+  running ?> { Some(r) => { return joined_turn(r, own, d, queued) }, None => {} }
+  return seed_new(session_id, rebased(own, last, d), last, opening_of(session_id, d, queued), d.lineage)
+}
+fn joined_turn(r: TurnRecord, options: TurnOptions, d: Delivery, queued: Bool): StartOutcome throws HarnessError {
+  refuse_wrong_folder(r, options)
+  const filtered = if d.skills_explicit { { ..r.options, skill_context: Some(filtered_as(r.options, options)) } } else { r.options }
+  const language = if filtered.response_language == None { options.response_language } else { filtered.response_language }
+  const moved = if moves_folder(filtered, options) { options.filesystem_root() ?> { Some(root) => filtered.with_root(root), None => filtered } } else { filtered }
+  const next = with_fired_observer({ ..r, options: voice_adopted({ ..moved, response_language: language }, options) }, d)
+  const written_at = d.written_at.filter(_ => !queued).map(at => later_than(at, r.stopped_at))
+  const send = idem_record(d, r.session_id, r.turn_id).filter(_ => !queued)
+  if next != r || written_at != None || send != None {
+    put_turn({ ..next, written_at: later_of(r.written_at, written_at), sends: r.sends.concat([send].compact()), updated_at: now() })
+  }
+  return merged_turn(r.session_id, r.turn_id, false)
+}
+fn later_of(a: Int?, b: Int?): Int? = a ?> { None => b, Some(x) => Some(b.map(y => max(x, y)).or(x)) }
+/// The turn read the notification of this observer: what the store says of it can be late.
+fn with_fired_observer(r: TurnRecord, d: Delivery): TurnRecord =
+  d.origin.then(o => o.text_at("binding")).filter(b => d.entry_id.or("").starts_with("e_fire_") && !r.fired_observers.contains(b)) ?> {
+    Some(b) => { ..r, fired_observers: r.fired_observers.concat([b]) }
+    None => r
+  }
+fn rebased(options: TurnOptions, last: TurnRecord?, d: Delivery): TurnOptions throws HarnessError {
+  const same = last.filter(l => d.inherits_prompt && l.options.agent == options.agent)
+  const own = same ?> { Some(l) => options.with_identity_of(l.options), None => options }
+  return if d.skills_explicit { own } else { with_last_skills(own, last, false) }
+}
+
+type Opening = { preview: String?, written_at: Int?, send: IdemRecord? }
+fn opening_of(session_id: String, d: Delivery, queued: Bool): Opening =
+  { preview: message_preview(d.message), written_at: d.written_at, send: idem_record(d, session_id, "").filter(_ => !queued) }
+
+fn seed_new(session_id: String, options: TurnOptions, prior: TurnRecord?, o: Opening, asked_: Lineage): StartOutcome throws HarnessError execution { in_order } {
+  ensure_live(session_id)
+  prior ?> { Some(p) => refuse_wrong_folder(p, options), None => {} }
+  const own = prior ?> { Some(p) => carried_options(options, p.options), None => options }
+  own.hold() ?> { Some(h) => say_what_holds(session_id, h), None => {} }
+  const turn_id = new_turn_id()
+  const spent = prior.filter(p => p.compaction_stopped).then(p => p.written_at)
+  const written_at = o.written_at.map(at => spent.map(s => max(s, at)).or(at))
+  const record = first_record(session_id, turn_id, own, prior, { ..o, written_at }, if asked_ == no_lineage() { prior.map(p => lineage_of(p)).or(asked_) } else { asked_ })
+  prior ?> { Some(p) => note_sends(p.taken()), None => {} }
+  put_turn(record)
+  stopped_since(session_id, written_at) ?> { Some(at) => stop_turn(turn_id, at), None => {} }
+  enqueue_step(record, 0) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      fail_unenqueued_turn(record, e.message)
+      throw e
+    }
+  }
+  return started_turn(session_id, turn_id)
+}
+/// What stays with the conversation whatever its message says.
+fn carried_options(o: TurnOptions, prior: TurnOptions): TurnOptions {
+  const held = o.with_folder_of(prior).keep_asking_as(prior.functions).stay_held_as(prior)
+  return {
+    ..held, response_language: if held.response_language == None { prior.response_language } else { held.response_language },
+    budget_ledger: if prior.budget_ledger == None { held.budget_ledger } else { prior.budget_ledger },
+  }
+}
+fn first_record(session_id: String, turn_id: String, options: TurnOptions, prior: TurnRecord?, o: Opening, l: Lineage): TurnRecord {
+  const stopped_at = stopped_since(session_id, o.written_at)
+  const ledger = prior.map(p => p.function_contract_ledger).or(map())
+  return {
+    turn_id, session_id, recall_sent: false, status: Running, step: 0, turn_count: 0, depth: l.depth, message_preview: o.preview, abort: stopped_at != None, stopped_at,
+    written_at: o.written_at, opened_at: o.written_at, sends: [o.send.map(s => { ..s, turn_id })].compact(), exchange_finished: false, continues: false,
+    reseed_queue_id: prior.filter(p => p.continues).then(p => p.reseed_queue_id), owes_completion: false, fired_observers: [], options, calls: map(),
+    parent: l.parent, display_parent_session_id: l.display_parent_session_id, dispatch_only_functions: l.dispatch_only_functions,
+    functions_acknowledged: prior.filter(p => p.options.functions == options.functions).then(p => p.functions_acknowledged),
+    function_contract_ledger: ledger.map_values(row => { ..row, repeats: None }), failed_calls: map(),
+    skill_ack: prior.then(p => p.skill_ack), skills_started: prior.map(p => p.skills_started).or(false),
+    pre_generate_hook_tokens: prior.then(p => p.pre_generate_hook_tokens), compaction_stopped: false, native_names: map(),
+    validation_retries: 0, transient_resumes: 0, transient_resumes_total: 0, length_cuts: 0, native_json_refused: false, created_at: now(), updated_at: now(),
+  }
+}
+
+test "a stop that came after the message is known to its turn" {
+  const o = TurnOptions { model: "m", max_turns: 1, output: FreeText, agent_extensions: [], max_validation_retries: 2, max_transient_resumes: 3 }
+  const first = first_record("s_first", "t", o, None, { written_at: Some(tick()) }, no_lineage())
+  expect !first.abort
+  const wrote = tick()
+  note_stop("s_first", tick())
+  const next = first_record("s_first", "t2", o, Some({ ..first, continues: true, reseed_queue_id: Some("q") }), { written_at: Some(wrote) }, no_lineage())
+  expect next.abort && next.reseed_queue_id == Some("q")
+}
+test "a ledger is fixed by the first send that names one" {
+  const o = TurnOptions { model: "m", max_turns: 1, output: FreeText, agent_extensions: [], max_validation_retries: 2, max_transient_resumes: 3 }
+  const r = first_record("s", "t", o, None, {}, no_lineage())
+  const joins_running = refuse_other_ledger(r, Some("wf:1")) ?> { Ok(_) => true, Err(_) => false }
+  const joins_finished = refuse_other_ledger({ ..r, status: TurnStatus::Completed }, Some("wf:1")) ?> { Ok(_) => true, Err(_) => false }
+  expect !joins_running && joins_finished
+}

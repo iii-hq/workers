@@ -1,0 +1,39 @@
+/// Translated AgentEvent frames of one Pi session (pi::run, pi::start, pi::task and the console terminal). Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// Unique per frame; `<session_id>-<epoch>-<seq:08>` unless the frame has a stable id.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Int,
+  /// Per-process uuid.
+  epoch: String,
+  /// The agent: `pi`.
+  source: String,
+  /// The AgentEvent frame, or the raw Pi event.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("pi::on-agent-event", id) }
+leaves (id, asked) => { let_go("pi::on-agent-event", id) }
+
+/// Raw Pi AgentSession events (agent_start/end, turn_start/end, message_start/update/end, tool_execution_*, queue_update, compaction_*) of one session, verbatim. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// Unique per frame; `<session_id>-<epoch>-<seq:08>` unless the frame has a stable id.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Int,
+  /// Per-process uuid.
+  epoch: String,
+  /// The agent: `pi`.
+  source: String,
+  /// The AgentEvent frame, or the raw Pi event.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("pi::on-raw-event", id) }
+leaves (id, asked) => { let_go("pi::on-raw-event", id) }

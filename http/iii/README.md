@@ -28,12 +28,10 @@ What differs:
 What is NOT there yet:
 
 - `port_up_to`: when the port is taken, the worker does not start, and does not try the next one.
-- One call of `http::on-request` for each request. The worker calls the target itself, as the http worker and not through
-  the observer: the observer's `metadata` does not reach the target, the engine counts no fires, and the trace has no call
-  of `http::on-request`.
+- One call of `http::on-request` for each request. The worker calls the target through its observer, so the trace shows that
+  call and not one of `http::on-request` around the middleware.
 - The check of `middleware_function_ids` against the iii fx tier of the worker that adds the route.
-- The request's own span, its parent span and `baggage`, and the counter `iii.http.requests`. The trace id of a
-  `traceparent` goes on.
+- The request's own span and the counter `iii.http.requests`. Its `traceparent` and `baggage` go on to the middleware and the target.
 - A target whose client went away is not told to stop: only its channel ends.
 - HTTP/2.
 - `http::on-config-change` is the function that the language makes for every worker with settings: it answers `null` and

@@ -1,0 +1,150 @@
+// Searching a wiki, asking it, drawing it, and checking it.
+
+const ASK = embed("text/ask.txt")
+const COMMON = ["a", "an", "the", "is", "of", "to", "and", "or", "in", "on"]
+fn words_in(s: String): String[] = s.lower().split_match(r"[^A-Za-z0-9_]+").filter(w => w != "" && !COMMON.contains(w))
+
+type Result = { slug: String, title: String?, category: String?, source_paths: String[]?, score: Float, snippet: String?, matched: String[]? }
+fn search_in(id: String, query: String, most: Int): Result[] throws WikiError {
+  const asked = words_in(query).unique()
+  if asked.is_empty() { return [] }
+  let found: Result[] = []
+  for e in pages_of(id) {
+    const page = page_of(id, e.slug)? ?> { Some(p) => p, None => continue }
+    const title = words_in(e.meta.title.or(""))
+    const category = words_in(e.meta.category.or(""))
+    const body = words_in(page.markdown)
+    const scores = asked.map(q => { word: q, n: 5 * title.count(w => w == q) + 2 * category.count(w => w == q) + body.count(w => w == q) }).filter(s => s.n > 0)
+    if scores.is_empty() { continue }
+    found.push(Result { slug: e.slug, title: e.meta.title, category: e.meta.category, source_paths: e.meta.source_paths, score: float(scores.map(s => s.n).sum()), snippet: snippet(page.markdown, asked), matched: scores.map(s => s.word) })
+  }
+  return found.sorted_by(r => 0.0 - r.score).take(most)
+}
+/// The text around the first word that was asked for, as it is: who shows it takes care of that it is no HTML.
+fn snippet(body: String, asked: String[]): String {
+  const chars = body.chars()
+  const at = asked.map(q => body.lower().index_of(q)).compact().min() ?> { Some(i) => body.lower().take(i).char_count(), None => { return if chars.len() > 200 { "${chars.take(200).join("")}…" } else { body } } }
+  const from = max(0, at - 80)
+  const to = min(chars.len(), at + 120)
+  return "${if from > 0 { "…" } else { "" }}${chars.slice(from, to).join("")}${if to < chars.len() { "…" } else { "" }}"
+}
+
+type Answer = { answer: String, citations: Citation[]?, filed_slug: String? }
+type Block = { slug: String, title: String, excerpt: String }
+fn answer_to(id: String, q: String, deep: Bool, file: Bool, model: String?): Answer throws WikiError {
+  const w = need_wiki(id)
+  if q.trim() == "" { return { answer: "", citations: [] } }
+  const hits = search_in(id, q, 5).map(r => r.slug)
+  const pages = (if hits.is_empty() { pages_of(id).take(5).map(e => e.slug) } else { hits }).flat_map(s => page_of(id, s)? ?> { Some(p) => [p], None => [] })
+  const blocks = pages.map(p => Block { slug: p.slug, title: p.meta.title.or(p.slug), excerpt: first_words(p.markdown, 500, ["#", "_", ">"]) })
+  let cited: Citation[] = []
+  for c in pages.flat_map(p => p.meta.citations.or([])) {
+    if c.path != "" && !cited.any(k => k.path == c.path && k.start_line == c.start_line && k.end_line == c.end_line) { cited.push(c) }
+  }
+  const use_model = model.or(w.model.or(config.model))
+  const answer = answer_from(id, q, deep, use_model, blocks)
+  const filed = if file { Some(file_answer(id, q, answer, cited)) } else { None }
+  return { answer, citations: cited, filed_slug: filed }
+}
+/// A model that reads what was found, an agent that looks further, or what was found.
+fn answer_from(id: String, q: String, deep: Bool, model: String, blocks: Block[]): String {
+  if !deep {
+    const context = blocks.map(b => "## ${b.title}\n${b.excerpt}").join("\n\n")
+    complete(model, ASK, "Question: ${q}\n\nWiki pages:\n${context}", 1200, "low") ?> {
+      Ok(t) => if t.trim() != "" { return t.trim() } else {}
+      Err(e) => log.warn("ask fast tier failed", { error: e.message })
+    }
+  }
+  return ask_agent(id, q, model, blocks) ?> { Ok(t) => t, Err(e) => { log.warn("ask deep tier failed", { error: e.message }); from_pages(q, blocks) } }
+}
+fn ask_agent(id: String, q: String, model: String, blocks: Block[]): String throws WikiError {
+  const context = blocks.filter(b => b.excerpt != "").map(b => "## ${b.title} (slug: ${b.slug})\n${b.excerpt}").join("\n\n")
+  const message = "Question: ${q}\n\nWiki id: ${id}\n\nRelevant wiki pages already retrieved for you:\n${if context == "" { "(none matched — use the functions below)" } else { context }}\n\nAnswer in Markdown, grounded in these pages, citing exact source file paths. To dig deeper, call the read functions and ALWAYS pass the wiki id as \"id\":\n- openwiki::pages { id }\n- openwiki::page { id, slug }   (slug from openwiki::pages)\n- openwiki::search { id, q }\n- openwiki::src::list { id, dir }\n- openwiki::src::read { id, path }\n- openwiki::src::grep { id, pattern }"
+  const r = run_turn({ message, model, provider: None, session: None, title: None, parent: None, system: ASK, output: None, allow: ["openwiki::page", "openwiki::pages", "openwiki::search"].concat(READERS), max_turns: 12, within: 240000 })
+  const text = [r.string(), r.get("answer").then(a => a.string()), r.get("markdown").then(a => a.string())].compact().find(t => t.trim() != "").or("")
+  if text == "" { throw failed("empty answer") }
+  return text.trim()
+}
+fn from_pages(q: String, blocks: Block[]): String {
+  if blocks.is_empty() { return "No wiki pages matched \"${q}\"." }
+  return "The most relevant pages for \"${q}\":\n\n${blocks.map(b => if b.excerpt == "" { "### ${b.title}\n" } else { "### ${b.title}\n${b.excerpt}\n" }).join("\n")}".trim()
+}
+/// Two questions can have one slug, so the page has a part of the hash of its question. The same question writes its page again.
+fn file_answer(id: String, q: String, answer: String, cited: Citation[]): String throws WikiError {
+  const slug = "ask-${slug_of(q, "answer")}-${q.bytes().sha1().hex().take(6)}"
+  save_page(id, slug, "# ${q}\n\n${answer}\n\n_Filed from a question on ${stamp()}._\n", PageMeta { title: q.take(80), slug, category: "answers", source_paths: cited.map(c => c.path).unique(), citations: cited, last_updated: stamp(), confidence: "medium", status: "current", generator: "router" })
+  return slug
+}
+
+enum Kind { Architecture "architecture", Dataflow "dataflow", Deps "deps" }
+fn kind_name(k: Kind): String = k ?> { Architecture => "architecture", Dataflow => "dataflow", Deps => "deps" }
+fn drawing(id: String, kind: Kind): { mermaid: String, kind: Kind? } throws WikiError {
+  const w = need_wiki(id)
+  const pages = pages_of(id)
+  const list = pages.map(e => "- ${e.meta.title.or(e.slug)} [${e.meta.category.or("")}]: ${e.meta.source_paths.or([]).take(4).join(", ")}").join("\n")
+  const text = complete(w.model.or(config.model), "You draw Mermaid diagrams of software repositories. Output ONLY a valid Mermaid diagram, no prose, no code fences.", "Repository: ${w.repo_name}\nDraw a ${kind_name(kind)} diagram (Mermaid flowchart) from these wiki pages and their source files:\n${list}", 900, "low") ?> { Ok(t) => t, Err(_) => "" }
+  const bare = text.find_match(r"(?is)```(?:mermaid)?\s*\n?(?<inner>.*?)\n?```").map(m => m.inner).or(text).trim()
+  const is_one = bare.matches(r"^(flowchart|graph|sequenceDiagram|classDiagram|erDiagram|stateDiagram)")
+  return { mermaid: if is_one { bare } else { drawn_from(w, pages) }, kind: Some(kind) }
+}
+fn label(s: String): String = s.replace("\"", "'").replace_match(r"[\[\]{}|<>]", m => " ").replace_match(r"\s+", m => " ").trim().take(60)
+fn drawn_from(w: Wiki, pages: Entry[]): String {
+  let out = ["flowchart TD", "  ROOT[\"${label(if w.repo_name == "" { "repository" } else { w.repo_name })}\"]"]
+  let n = 0
+  for c in pages.map(e => e.meta.category.filter(c => c != "").or("uncategorized")).unique() {
+    out = out.concat(["  C${n}[\"${label(category_title(w.categories.or([]), c))}\"]", "  ROOT --> C${n}"])
+    let i = 0
+    for p in pages.filter(p => p.meta.category.filter(c => c != "").or("uncategorized") == c).take(8) {
+      out = out.concat(["  C${n}_${i}[\"${label(p.meta.title.or(p.slug))}\"]", "  C${n} --> C${n}_${i}"])
+      i += 1
+    }
+    n += 1
+  }
+  return out.join("\n")
+}
+
+enum IssueKind { BrokenCitation "broken-citation", Orphan "orphan", MissingXref "missing-xref", Stale "stale", Thin "thin" }
+type Issue = { slug: String, kind: IssueKind, detail: String? }
+type Lint = { checked: Int, issues: Issue[] }
+fn lint_of(id: String): Lint throws WikiError {
+  need_wiki(id)
+  const has_clone = clone_of(id).exists()
+  const pages = pages_of(id)
+  let issues: Issue[] = []
+  for e in pages {
+    if has_clone { for c in e.meta.citations.or([]) { wrong_in(id, c) ?> { Some(why) => issues.push(Issue { slug: e.slug, kind: BrokenCitation, detail: why }), None => {} } } }
+    page_of(id, e.slug)? ?> { Some(p) => if p.markdown.trim().char_count() < 200 { issues.push(Issue { slug: e.slug, kind: Thin, detail: "page body under 200 chars" }) } else {}, None => {} }
+  }
+  return { checked: pages.len(), issues }
+}
+fn wrong_in(id: String, c: Citation): String? {
+  if c.path == "" { return None }
+  const s = start_of(id, c.path, MOST_FILE) ?> { Ok(s) => s, Err(_) => { return Some("missing file ${c.path}") } }
+  // Of a file that was cut nobody knows how many lines it has.
+  if s.truncated { return None }
+  const total = lines_in(s.content).len()
+  const beyond = [c.start_line.or(0), c.end_line.or(0)].find(l => l > total)?
+  return Some("${c.path}:${beyond} beyond ${total} lines")
+}
+
+fn agents_block(w: Wiki, pages: Entry[], base_url: String): String {
+  const list = pages.map(e => {
+    const c = e.meta.category.or("")
+    return "- ${e.meta.title.filter(t => t != "").or(e.slug)}${if c == "" { "" } else { " _(${c})_" }}"
+  })
+  const browse = if base_url == "" { [] } else { ["Browse: ${base_url}/#/wiki/${w.id}"] }
+  return ["## OpenWiki", "", "This repository has a generated wiki for **${w.repo_name}** (${pages.len()} pages).", "Read it before exploring the codebase to save context.", "", "Pages:"].concat(list).concat([""]).concat(browse).concat(["Ask: `openwiki::ask { \"id\": \"${w.id}\", \"q\": \"<question>\" }`"]).join("\n")
+}
+
+test "what is shown of a page" {
+  expect words_in("The Queue, and its run_loop") == ["queue", "its", "run_loop"]
+  expect snippet("short text", ["nothing"]) == "short text"
+  const s = snippet("${"x ".repeat(100)}needle${" y".repeat(100)}", ["needle"])
+  expect s.starts_with("…") && s.ends_with("…") && s.contains("needle")
+}
+test "a drawing without a model" {
+  const w = Wiki { id: "1", repo_url: "u", repo_name: "a/[b]", page_count: 1, category_count: 1, generating: false }
+  const pages = [Entry { slug: "p", hash: "", meta: PageMeta { title: "Say \"hi\"", category: "Core" } }]
+  expect drawn_from(w, pages) == "flowchart TD\n  ROOT[\"a/ b\"]\n  C0[\"Core\"]\n  ROOT --> C0\n  C0_0[\"Say 'hi'\"]\n  C0 --> C0_0"
+  expect agents_block(w, pages, "http://x").contains("- Say \"hi\" _(Core)_\n\nBrowse: http://x/#/wiki/1\nAsk: `openwiki::ask { \"id\": \"1\"")
+}

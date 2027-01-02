@@ -1,0 +1,96 @@
+// Where the turns of a conversation run: here, or in the worker of another harness.
+
+/// Where a foreign harness's turns go: the namespace whose `<namespace>::harness::describe` claims the id, and what that says of it.
+type ForeignTarget = {
+  harness: String, namespace: String, name: String, worker: String,
+  /// The accounts that its turns run on: `claude-code` with `accounts`, else what it declares. None: no account.
+  account_family: String?,
+  accounts: Bool, retry: Bool, compact: Bool, steer: Bool, said: Bool, effort: Bool, permissions: Bool, delegation: Bool, side_chats: Bool, instructions: Bool, limits: Bool,
+  /// Why it does not hold a conversation to its limits now.
+  limits_detail: String?,
+}
+enum Route { OwnLoop, Foreign { target: ForeignTarget } }
+type Way = { route: Route, stored: SessionSummary? }
+
+/// Who is who, as of one state of the catalog of functions. Any change of that makes it old.
+type RouteMap = { changes: Int, targets: ForeignTarget[] }
+resource RoutesNow = memory<RouteMap>() aside
+fn remember_routes(changes: Int, all: HarnessSaid[]) { RoutesNow.set("", { changes, targets: targets_in(all) }) }
+/// What a harness says of itself changes without the catalog, too: the next lookup asks again.
+fn forget_routes() { RoutesNow.delete("") }
+fn known_targets(): ForeignTarget[]? = RoutesNow.get("").filter(r => r.changes == functions_now().changes).map(r => r.targets)
+/// The names of those that hold a conversation to a policy that asks, as far as they are known now.
+fn harnesses_holding(): String[] = known_targets().or([]).filter(t => t.limits).map(t => t.name).sorted()
+
+/// Only the namespace that the id names serves it, so nobody else takes the conversations of a harness.
+fn targets_in(all: HarnessSaid[]): ForeignTarget[] = entries_in(all).filter(d => d.entry.id == describer_namespace(d.by)).map(d => target_of(d.entry))
+fn target_of(e: HarnessEntry): ForeignTarget {
+  const c = e.capabilities
+  return {
+    harness: e.id, namespace: e.id, name: e.name, worker: e.worker, account_family: family_in(e), limits_detail: e.limits_detail,
+    accounts: c.accounts, retry: c.retry, compact: c.compact, steer: c.steer, said: c.said, effort: c.effort, permissions: c.permissions, delegation: c.delegation,
+    side_chats: c.side_chats, instructions: c.instructions, limits: c.limits,
+  }
+}
+/// Internal functions count too: a harness registers its turn as one.
+fn is_registered(id: String): Bool {
+  const c = functions_now()
+  return c.all_ids.has(id) || c.functions.any(f => f.function_id == id)
+}
+fn find_target(harness: String): ForeignTarget? {
+  const known = known_targets().then(all => all.find(t => t.harness == harness))
+  return if known != None { known } else { targets_in(describe_harnesses()).find(t => t.harness == harness) }
+}
+
+/// Where a send runs, and the session as it was read for that.
+fn resolve_route(requested: String?, session_id: String?): Way throws HarnessError {
+  const stored = session_id ?> { Some(id) => session_summary(id), None => None }
+  const harness = wanted_harness(requested, session_id, stored)
+  if harness == "iii" { return { route: OwnLoop, stored } }
+  const target = find_target(harness) ?> { Some(t) => t, None => throw no_target(harness, session_id, stored) }
+  if !is_registered("${target.namespace}::harness::turn") { throw unavailable_harness(harness, target.name, target.worker) }
+  return { route: Foreign { target }, stored }
+}
+fn no_target(harness: String, session_id: String?, stored: SessionSummary?): HarnessError throws HarnessError {
+  const id = session_id.filter(_ => stored.then(s => s.harness) == Some(harness)) ?> {
+    Some(id) => id
+    None => { return rejected("unsupported_harness", "No harness called \"${harness}\" is on this engine. Settings › Harnesses lists the ones you can use.", { harness }) }
+  }
+  const last = get_external(id)
+  return last ?> {
+    Some(x) => unavailable_harness(harness, x.name, x.worker)
+    None => rejected("harness_unavailable", "${harness} is not available: its worker is not running.", { harness })
+  }
+}
+fn unavailable_harness(harness: String, name: String, worker: String): HarnessError = rejected("harness_unavailable", "${name} is not available: the ${worker} worker is not running.", { harness })
+
+/// The request's, which must be the session's when there is one.
+fn wanted_harness(requested: String?, session_id: String?, stored: SessionSummary?): String throws HarnessError {
+  const asked = filled(requested)
+  const s = stored ?> { Some(s) => s, None => { return asked.or("iii") } }
+  const current = filled(s.harness).or("iii")
+  check_session_harness(asked, session_id.or(""), current)
+  return current
+}
+/// Only `harness::switch` moves a session to another harness.
+fn check_session_harness(requested: String?, session_id: String, stored: String) throws HarnessError {
+  const asked = requested.filter(r => r != stored) ?> { Some(r) => r, None => { return } }
+  const next = if stored != "iii" { "Its harness can be switched from the harness selector." } else { "Start a new chat in ${asked} instead." }
+  throw rejected("harness_mismatch", "Session ${session_id} runs in \"${stored}\", not \"${asked}\". ${next}", { session_id, harness: stored, requested: asked })
+}
+/// A turn of this harness, for a notification or a child with a new task, never runs in a session of another one.
+fn refuse_iii_turn(session_id: String, stored_harness: String?) throws HarnessError {
+  filled(stored_harness) ?> { Some(s) => check_session_harness(Some("iii"), session_id, s), None => {} }
+}
+
+test "a session stays in its harness" {
+  const s = SessionSummary { session_id: "s", harness: Some("codex") }
+  expect wanted_harness(None, Some("s"), Some(s)) == "codex"
+  expect wanted_harness(Some("codex"), None, None) == "codex" && wanted_harness(Some(""), None, None) == "iii"
+  expect wanted_harness(Some("iii"), Some("s"), Some(s)) throws Rejected
+}
+test "only its own namespace serves a harness" {
+  const all = [HarnessSaid { by: "x::harness::describe", value: { id: "codex", name: "Fake", state: "ready" } }, HarnessSaid { by: "b::harness::describe", value: { id: "b", name: "B", state: "ready", capabilities: { limits: true } } }]
+  expect targets_in(all).map(t => t.harness) == ["b"]
+  expect targets_in(all)[0].limits && !targets_in(all)[0].steer
+}

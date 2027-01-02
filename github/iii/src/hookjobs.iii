@@ -21,7 +21,7 @@ fn accept(endpoint: String, headers: Map<String, String>, raw: Bytes) throws Hoo
   if hook_id == None || hook_id != known.value.hook_id { throw BadSignature }
   const delivery = header_of(headers, "x-github-delivery").filter(s => s != "" && s.len() <= 128) ?> { Some(d) => d, None => throw Invalid { why: "missing delivery" } }
   const event = header_of(headers, "x-github-event") ?> { Some(e) => e, None => throw Invalid { why: "missing event" } }
-  const body = raw.text().then(t => json_of(t)) ?> { Some(b) => b, None => throw BadJson { why: "the delivery is no JSON" } }
+  const body = raw.text().then(t => t.json()) ?> { Some(b) => b, None => throw BadJson { why: "the delivery is no JSON" } }
   if text_at(body, "repository/full_name").map(r => r.lower()) != Some(known.key.lower()) { throw BadSignature }
   const key = "${hook_id.or(0)}:${delivery}"
   change(d => {

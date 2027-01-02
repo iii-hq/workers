@@ -9,7 +9,7 @@ resources:
   memory: 4096
   cpus: 2
 scripts:
-  build: iiic build .
+  build: sh build.sh
   start: ./build/browser
 dependencies:
   configuration: "latest"

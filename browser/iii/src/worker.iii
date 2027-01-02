@@ -1,6 +1,7 @@
 // A browser on the iii bus: tabs that agents and people share.
 
 fn start() {
+  show_screens()
   restore_tabs()
   for t in Tabs.list() { expire_later(t.id) with { wait: false } }
   // Said now, and not when the first tab opens.
@@ -15,6 +16,8 @@ fn tell_chromium() {
 }
 /// Closes the pages and the browser, which writes the profile to the disk. Regular tabs come back asleep.
 fn stop() {
+  Stopping.set("", true)
+  for id in Drawings.keys() { end_drawing(id, STOPPING) }
   using t = turn("browser") then t.give()
   for p in Pages.list() { put_to_sleep(p.id, "stopped") }
   close_browser()

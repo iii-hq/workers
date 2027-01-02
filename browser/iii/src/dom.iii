@@ -1,0 +1,388 @@
+// HTML as a tree, read as libxml2 reads it, which the selectors of Scrapling are written for. Not as a browser does: a
+// `tbody` that nobody wrote is not there, and what a parser of HTML 5 would move stays where it stands.
+
+type Attr = {
+  name: String,
+  value: String,
+  /// Written without `=`.
+  alone: Bool,
+}
+/// An element, or a text when `name` is empty. `end` is the last node in it: the nodes stand in the order of the document.
+type HtmlNode = { name: String, text: String, attrs: Attr[], kids: Int[], up: Int, end: Int }
+/// The first node is the document. `root` is its `html`.
+type Doc = { nodes: HtmlNode[], root: Int }
+
+const DOCUMENT = "#document"
+/// Most nodes and attributes that one page can have.
+const MOST_PAGE_NODES = 2000000
+const DEEPEST = 256
+const VOIDS = set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "basefont", "frame", "isindex"])
+/// They are written without their value.
+const SWITCHES = set(["checked", "compact", "declare", "defer", "disabled", "ismap", "multiple", "nohref", "noresize", "noshade", "nowrap", "readonly", "selected"])
+const IN_HEAD = set(["title", "meta", "link", "base", "style", "script", "noscript"])
+const NO_TEXT = set(["script", "style"])
+/// Blanks count after these, and at the start of them.
+const MIXED = set(["body", "div", "p", "span", "a", "b", "i", "u", "s", "strike", "tt", "big", "small", "cite", "q", "kbd", "ins", "del", "em", "strong", "h1", "h2", "h3", "h4", "h5", "h6", "li", "dt", "dd", "td", "th", "caption", "pre", "code", "label", "button", "legend", "address", "blockquote", "form"])
+const KEEPS_BLANKS = set(["script", "style", "title", "textarea"])
+const AFTER_P = set(["p", "div", "ul", "ol", "dl", "pre", "table", "blockquote", "address", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "form", "fieldset", "section", "article", "aside", "header", "footer", "nav", "figure", "figcaption", "main", "details", "summary", "tr", "td", "th"])
+
+enum DocError {
+  TooBig "HTML not parsed" says "HTML not parsed: more than 2000000 nodes and attributes"
+  TooDeep "too deep" says "too deep"
+}
+
+// ── reading
+
+type Reading = { nodes: HtmlNode[], open: Int[], depth: Int, attrs: Int }
+
+fn doc_of(input: String): Doc throws DocError {
+  const text = input.trim().replace("\u{0}", "").replace("\r\n", "\n").replace("\r", "\n")
+  const first = tree_of(if text == "" { "<html></html>" } else { text })?
+  const r = if root_of(first) == None { tree_of("<html><body>${text}</body></html>")? } else { first }
+  const starts_odd = (text.starts_with("<!--") || text.starts_with("<![CDATA[")) && !text.lower().contains("<body")
+  return put_in_order(if starts_odd { trimmed_body(r) } else { r })
+}
+fn root_of(r: Reading): Int? = r.nodes[0].kids.find(k => r.nodes[k].name != "")
+/// Reads all of it. What goes too deep gives an empty page.
+fn tree_of(text: String): Reading throws DocError {
+  return filled_tree(text) ?> {
+    Ok(r) => r
+    Err(TooBig) => throw TooBig
+    Err(TooDeep) => {
+      let r = no_tree()
+      const _html = root_part(mut r, "html")
+      r
+    }
+  }
+}
+fn no_tree(): Reading = { nodes: [{ name: DOCUMENT, text: "", attrs: [], kids: [], up: -1, end: 0 }], open: [], depth: 0, attrs: 0 }
+fn filled_tree(text: String): Reading throws DocError {
+  let r = no_tree()
+  for m in text.match_all(r"(?s)<!--(?:-?>|.*?(?:--!?>|$))|<(?i:script)(?<script_attrs>(?:(?:[ \t\r\n=<\x22']|[^ \t\r\n=>/<\x22'A-Za-z0-9_:.\-][^ \t\r\n=>/<\x22']*(?:[ \t\r\n]*=[ \t\r\n]*(?:\x22[^\x22]*(?:\x22|$)|'[^']*(?:'|$)|(?:\\(?:.|$)|[^ \t\r\n><\x60\x22'\\])*))?)(?:[ \t\r\n=<\x22']|[^ \t\r\n=>/<\x22']+(?:[ \t\r\n]*=[ \t\r\n]*(?:\x22[^\x22]*(?:\x22|$)|'[^']*(?:'|$)|(?:\\(?:.|$)|[^ \t\r\n><\x60\x22'\\])*))?)*)?)>(?<script>.*?)(?:</(?i:script)[ \t\r\n]*>?|$)|<(?i:style)(?<style_attrs>(?:(?:[ \t\r\n=<\x22']|[^ \t\r\n=>/<\x22'A-Za-z0-9_:.\-][^ \t\r\n=>/<\x22']*(?:[ \t\r\n]*=[ \t\r\n]*(?:\x22[^\x22]*(?:\x22|$)|'[^']*(?:'|$)|(?:\\(?:.|$)|[^ \t\r\n><\x60\x22'\\])*))?)(?:[ \t\r\n=<\x22']|[^ \t\r\n=>/<\x22']+(?:[ \t\r\n]*=[ \t\r\n]*(?:\x22[^\x22]*(?:\x22|$)|'[^']*(?:'|$)|(?:\\(?:.|$)|[^ \t\r\n><\x60\x22'\\])*))?)*)?)>(?<style>.*?)(?:</(?i:style)[ \t\r\n]*>?|$)|</(?<shut>[A-Za-z0-9_:.\-]*)[^>]*(?:>|$)|<(?<open>[A-Za-z][A-Za-z0-9_:.\-]*)(?<attrs>(?:[ \t\r\n=<\x22']|[^ \t\r\n=>/<\x22']+(?:[ \t\r\n]*=[ \t\r\n]*(?:\x22[^\x22]*(?:\x22|$)|'[^']*(?:'|$)|(?:\\(?:.|$)|[^ \t\r\n><\x60\x22'\\])*))?)*)(?:(?<own>/)[^>]*(?:>|$)|>|(?<lost>$))|<(?:\?|!\[|!(?i:doctype))[^>]*(?:>|$)|<!|(?<text_>[^<]+)|(?<less><)") {
+    if r.nodes.len() + r.attrs > MOST_PAGE_NODES { throw TooBig }
+    if m.text_ != None { add_text(mut r, resolved(m.text_.or(""))); continue }
+    if m.less != None { add_less(mut r); continue }
+    if m.shut != None { shut_tag(mut r, m.shut.or("").lower()); continue }
+    if m.script != None { add_raw(mut r, "script", m.script_attrs.or(""), m.script.or("")); continue }
+    if m.style != None { add_raw(mut r, "style", m.style_attrs.or(""), m.style.or("")); continue }
+    if m.open != None && m.lost == None {
+      const name = m.open.or("").lower()
+      open_tag(mut r, name, attrs_of(m.attrs.or("")), m.own != None)
+      if name == "plaintext" && m.own == None { add_text(mut r, text.slice(m.end, text.len())); break }
+    }
+  }
+  if r.nodes.len() + r.attrs > MOST_PAGE_NODES { throw TooBig }
+  return r
+}
+fn here(r: Reading): Int = r.open.last().or(0)
+fn stands_open(r: Reading, name: String): Bool = r.open.any(o => r.nodes[o].name == name)
+fn add_node(mut r: Reading, up: Int, name: String, text: String, attrs: Attr[]): Int {
+  const id = r.nodes.len()
+  r.nodes.push({ name, text, attrs, kids: [], up, end: id })
+  r.nodes[up].kids.push(id)
+  r.attrs = r.attrs + attrs.len()
+  return id
+}
+/// Two texts that stand side by side are one.
+fn join_text(mut r: Reading, up: Int, text: String) {
+  const last = r.nodes[up].kids.last().filter(k => r.nodes[k].name == "")
+  last ?> {
+    Some(k) => { r.nodes[k].text = "${r.nodes[k].text}${text}" }
+    None => { const _t = add_node(mut r, up, "", text, []) }
+  }
+}
+fn add_text(mut r: Reading, text: String) {
+  if text == "" { return }
+  if r.open.len() == 0 {
+    if text.trim() == "" { return }
+    const _b = body_part(mut r)
+  }
+  join_text(mut r, here(r), text)
+}
+fn add_less(mut r: Reading) {
+  if r.open.len() == 0 { const _b = body_part(mut r) }
+  join_text(mut r, here(r), "<")
+}
+/// An element whose inside is text, whatever it looks like.
+fn add_raw(mut r: Reading, name: String, attrs: String, inside: String) {
+  make_place(mut r, name)
+  const id = add_node(mut r, here(r), name, "", attrs_of(attrs))
+  if inside != "" { join_text(mut r, id, inside) }
+}
+
+/// The `html` that there is, or a new one, which is then open.
+fn root_part(mut r: Reading, name: String): Int throws Never {
+  const up = if name == "html" { 0 } else { root_part(mut r, "html") }
+  const there = r.nodes[up].kids.find(k => r.nodes[k].name == name)
+  there ?> { Some(k) => { return k }, None => {} }
+  const id = add_node(mut r, up, name, "", [])
+  r.open.push(id)
+  return id
+}
+fn body_part(mut r: Reading): Int = root_part(mut r, "body")
+/// The head, which comes before the body, and is not opened by this.
+fn head_part(mut r: Reading): Int {
+  const html = root_part(mut r, "html")
+  const there = r.nodes[html].kids.find(k => r.nodes[k].name == "head")
+  there ?> { Some(k) => { return k }, None => {} }
+  const body = r.nodes[html].kids.find(k => r.nodes[k].name == "body")
+  const id = add_node(mut r, html, "head", "", [])
+  body ?> {
+    Some(b) => {
+      const _last = r.nodes[html].kids.pop()
+      r.nodes[html].kids.insert(r.nodes[html].kids.index_of(b).or(0), id)
+    }
+    None => {}
+  }
+  return id
+}
+fn leave_head(mut r: Reading) { if r.nodes[here(r)].name == "head" { const _h = r.open.pop() } }
+
+fn open_tag(mut r: Reading, name: String, attrs: Attr[], own_end: Bool) throws DocError {
+  if r.depth >= DEEPEST { throw TooDeep }
+  if name == "html" || name == "head" || name == "body" && !stands_open(r, "frameset") {
+    if name == "body" { leave_head(mut r) }
+    const id = if name == "head" { head_part(mut r) } else { root_part(mut r, name) }
+    const new = attrs.filter(a => !r.nodes[id].attrs.any(b => b.name == a.name))
+    r.nodes[id].attrs = r.nodes[id].attrs.concat(new)
+    if !stands_open(r, name) { r.open.push(id) }
+    return
+  }
+  make_place(mut r, name)
+  const id = add_node(mut r, here(r), name, "", attrs)
+  if VOIDS.has(name) || own_end { return }
+  r.open.push(id)
+  r.depth = r.depth + 1
+}
+/// Ends what this element ends by starting, and opens what it has to stand in.
+fn make_place(mut r: Reading, name: String) {
+  while ends_by(r.nodes[here(r)].name, name) {
+    const _o = r.open.pop()
+    r.depth = max(r.depth - 1, 0)
+  }
+  if name == "frameset" {
+    leave_head(mut r)
+    const _h = root_part(mut r, "html")
+    return
+  }
+  if IN_HEAD.has(name) && !stands_open(r, "body") {
+    const head = head_part(mut r)
+    if !stands_open(r, "head") { r.open.push(head) }
+    return
+  }
+  if !stands_open(r, "frameset") {
+    leave_head(mut r)
+    const _b = body_part(mut r)
+  }
+}
+fn ends_by(open: String, name: String): Bool = open ?> {
+  "a" => ["fieldset", "table", "td", "th", "a"].contains(name)
+  "b" => ["p", "td", "th"].contains(name)
+  "i" => ["p", "td", "th"].contains(name)
+  "u" => ["p", "td", "th"].contains(name)
+  "s" => name == "p"
+  "small" => name == "p"
+  "big" => name == "p"
+  "span" => name == "td" || name == "th"
+  "font" => name == "td" || name == "th"
+  "p" => AFTER_P.has(name)
+  "li" => name == "li"
+  "dt" => name == "dt" || name == "dd"
+  "dd" => name == "dt"
+  "tr" => name == "tr"
+  "td" => ["td", "th", "tr"].contains(name)
+  "th" => ["td", "th", "tr"].contains(name)
+  "thead" => name == "tbody" || name == "tfoot"
+  "tbody" => name == "tbody" || name == "tfoot"
+  "tfoot" => name == "tbody"
+  "option" => name == "option" || name == "optgroup"
+  "optgroup" => name == "optgroup"
+  "colgroup" => ["thead", "tbody", "tfoot", "tr", "colgroup"].contains(name)
+  "head" => name == "body" || name == "frameset"
+  _ => false
+}
+/// An end that would close a table or a block from the inside counts for nothing.
+fn shut_tag(mut r: Reading, name: String) {
+  if VOIDS.has(name) { return }
+  let at = r.open.len() - 1
+  while at >= 0 && r.nodes[r.open[at]].name != name {
+    if holds_back(r.nodes[r.open[at]].name, name) { return }
+    at = at - 1
+  }
+  if at < 0 { return }
+  r.depth = max(r.depth - (r.open.len() - at), 0)
+  r.open = r.open.slice(0, at)
+}
+fn holds_back(open: String, name: String): Bool = name ?> {
+  "table" => false
+  "thead" => ["table", "tbody", "tfoot"].contains(open)
+  "tbody" => ["table", "tfoot"].contains(open)
+  "tfoot" => ["table", "tbody"].contains(open)
+  "tr" => ["table", "thead", "tbody", "tfoot"].contains(open)
+  "td" => ["table", "thead", "tbody", "tfoot", "tr", "td", "th"].contains(open)
+  "th" => ["table", "thead", "tbody", "tfoot", "tr", "td", "th"].contains(open)
+  _ => ["div", "table", "thead", "tbody", "tfoot", "tr", "td", "th"].contains(open)
+}
+
+fn attrs_of(text: String): Attr[] {
+  let out: Attr[] = []
+  let seen: Set<String> = set()
+  for m in text.match_all(r"(?s)(?<name>[^ \t\r\n=>/<\x22']+)(?:[ \t\r\n]*(?<is>=)[ \t\r\n]*(?:\x22(?<double>[^\x22]*)(?:\x22|$)|'(?<single>[^']*)(?:'|$)|(?<plain>(?:\\(?:.|$)|[^ \t\r\n><\x60\x22'\\])*)))?") {
+    const name = m.name.lower()
+    if seen.has(name) { continue }
+    seen.add(name)
+    const value = if m.is == None { if SWITCHES.has(name) { name } else { "" } } else { resolved(m.double.or(m.single.or(m.plain.or("")))) }
+    out.push({ name, value, alone: m.is == None })
+  }
+  return out
+}
+
+// ── characters by name and number
+
+const NAMED = read_names(embed("texts/entities.json"))
+fn read_names(text: String): Map<String, String> = text.json().then(j => j.read<Map<String, String>>()).or(map())
+/// With `&amp;` and its like as what they stand for.
+fn resolved(text: String): String {
+  if !text.contains("&") { return text }
+  return text.replace_match(r"&(?:#[xX](?<hex>[0-9a-fA-F]+);?|#(?<number>[0-9]+);?|(?<name>[A-Za-z0-9]+)(?<end_>;?))", m => {
+    if m.name != None { return by_name(m.name.or(""), m.end_ == Some(";")).or(m.text) }
+    return numbered(if m.hex != None { m.hex.then(h => h.int_of(16)) } else { m.number.then(n => n.int()) }).or(m.text)
+  })
+}
+fn by_name(name: String, ended: Bool): String? {
+  const whole = NAMED.get(name)
+  if whole != None || !ended { return whole }
+  const cut = range_down(name.len() - 1).find(i => NAMED.get(name.slice(0, i)) != None)?
+  return Some("${NAMED.get(name.slice(0, cut)).or("")}${name.slice(cut, name.len())};")
+}
+fn range_down(n: Int): Int[] = (1..n + 1).map(i => n + 1 - i)
+/// What Windows wrote for the numbers that Unicode leaves to controls.
+const OLD = ["€", "\u{81}", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u{8d}", "Ž", "\u{8f}", "\u{90}", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "\u{9d}", "ž", "Ÿ"]
+fn numbered(code: Int?): String? {
+  const n = code?
+  if n > 4294967295 { return None }
+  if n >= 128 && n < 160 { return Some(OLD[n - 128]) }
+  if n <= 0 || n > 1114111 || n >= 55296 && n < 57344 { return Some("\u{fffd}") }
+  return Some(n.char())
+}
+
+// ── in the order of the document
+
+fn trimmed_body(r: Reading): Reading {
+  let out = r
+  const body = r.nodes.find_index(n => n.name == "body") ?> { Some(b) => b, None => return r }
+  const first = r.nodes[body].kids.first().filter(k => r.nodes[k].name == "") ?> { Some(k) => k, None => return r }
+  out.nodes[first].text = r.nodes[first].text.trim_start()
+  return out
+}
+fn put_in_order(r: Reading): Doc {
+  let out: HtmlNode[] = []
+  const _all = place(r, 0, -1, mut out)
+  return { nodes: out, root: out[0].kids.find(k => out[k].name != "").or(0) }
+}
+fn place(r: Reading, old: Int, up: Int, mut out: HtmlNode[]): Int throws Never {
+  const n = r.nodes[old]
+  const id = out.len()
+  out.push({ ..n, kids: [], up })
+  let kids: Int[] = []
+  let before: String? = None
+  for k in n.kids {
+    const c = r.nodes[k]
+    if c.name == "" && (c.text == "" || c.text.trim() == "" && !keeps_blanks(before, n.name)) { continue }
+    before = if c.name == "" { before } else { Some(c.name) }
+    kids.push(place(r, k, id, mut out))
+  }
+  out[id].kids = kids
+  out[id].end = out.len() - 1
+  return id
+}
+fn keeps_blanks(before: String?, up: String): Bool = before ?> { Some(name) => MIXED.has(name), None => MIXED.has(up) || KEEPS_BLANKS.has(up) }
+
+// ── what it says
+
+fn is_element(n: HtmlNode): Bool = n.name != "" && n.name != DOCUMENT
+fn attribute_of(n: HtmlNode, name: String): String? = n.attrs.find(a => a.name == name).map(a => a.value)
+/// The elements in it, in the order of the document.
+fn elements_in(d: Doc, id: Int): Int[] = (id + 1..d.nodes[id].end + 1).filter(i => d.nodes[i].name != "")
+fn element_kids(d: Doc, id: Int): Int[] = d.nodes[id].kids.filter(k => d.nodes[k].name != "")
+fn parent_of(d: Doc, id: Int): Int? = Some(d.nodes[id].up).filter(u => u > 0)
+/// The text that the element starts with, before any other element in it.
+fn leading_text(d: Doc, id: Int): String = d.nodes[id].kids.first().map(k => d.nodes[k].text).or("")
+fn says_something(d: Doc, id: Int): Bool = d.nodes[id].kids.find(k => d.nodes[k].name == "").map(k => d.nodes[k].text.matches(r"[^ \t\r\n]")).or(false)
+/// All texts in it that are not blank, without scripts and styles.
+fn texts_in(d: Doc, id: Int, without: Set<String> = NO_TEXT): String[] {
+  let out: String[] = []
+  let i = id
+  while i <= d.nodes[id].end {
+    const n = d.nodes[i]
+    if without.has(n.name) { i = n.end + 1; continue }
+    if n.name == "" && n.text.trim() != "" { out.push(n.text) }
+    i = i + 1
+  }
+  return out
+}
+fn all_text(d: Doc, id: Int): String = texts_in(d, id).join("\n")
+fn shown_text(d: Doc, id: Int): String = texts_in(d, id).map(t => t.trim()).join("\n")
+
+/// The same page without the elements that `drop` names, and without characters that nobody sees.
+fn lighter(d: Doc, drop: Int[]): Doc {
+  let out: HtmlNode[] = []
+  const gone = set(drop)
+  const _all = copied(d, 0, -1, gone, mut out)
+  return { nodes: out, root: out[0].kids.find(k => out[k].name != "").or(0) }
+}
+fn visible(text: String): String = text.replace_match(r"[\x{200B}\x{200C}\x{200D}\x{FEFF}\x{2060}\x{180E}]", "")
+fn copied(d: Doc, old: Int, up: Int, gone: Set<Int>, mut out: HtmlNode[]): Int throws Never {
+  const n = d.nodes[old]
+  const id = out.len()
+  out.push({ ..n, text: visible(n.text), kids: [], up })
+  let kids: Int[] = []
+  for k in n.kids {
+    if gone.has(k) { continue }
+    // What stood at both sides of an element that is gone is one text now.
+    const before = kids.last().filter(b => out[b].name == "" && d.nodes[k].name == "")
+    before ?> {
+      Some(b) => { out[b].text = "${out[b].text}${visible(d.nodes[k].text)}" }
+      None => { kids.push(copied(d, k, id, gone, mut out)) }
+    }
+  }
+  out[id].kids = kids
+  out[id].end = out.len() - 1
+  return id
+}
+
+fn outer_html(d: Doc, id: Int): String throws Never {
+  const n = d.nodes[id]
+  if n.name == "" { return escaped(n.text) }
+  const attrs = n.attrs.map(a => if a.alone || SWITCHES.has(a.name) { " ${a.name}" } else { " ${a.name}=\"${escaped(a.value).replace("\"", "&quot;")}\"" }).join("")
+  if VOIDS.has(n.name) { return "<${n.name}${attrs}>" }
+  const inside = n.kids.map(k => if NO_TEXT.has(n.name) && d.nodes[k].name == "" { d.nodes[k].text } else { outer_html(d, k) }).join("")
+  return "<${n.name}${attrs}>${inside}</${n.name}>"
+}
+fn escaped(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+fn first_named(d: Doc, name: String): Int = elements_in(d, 0).find(i => d.nodes[i].name == name).or(0)
+fn html_of(source: String, name: String): String throws DocError {
+  const d = doc_of(source)?
+  return outer_html(d, first_named(d, name))
+}
+test "HTML is read as libxml2 reads it" {
+  expect html_of("<span>CONDITION: <!-- hi -->Excellent</span>", "span") == "<span>CONDITION: Excellent</span>"
+  expect html_of("<!--c--> b", "html") == "<html><body>b</body></html>"
+  expect html_of("<div><!--c--> b</div>", "div") == "<div> b</div>"
+  expect html_of("", "html") == "<html></html>"
+  expect html_of(">", "html") == "<html><body>&gt;</body></html>"
+  expect html_of("<table><td>A<td>B<div>C", "table") == "<table><td>A</td><td>B<div>C</div></td></table>"
+  expect html_of("<input z=1 disabled a='' z=2 checked=checked>", "input") == "<input z=\"1\" disabled a=\"\" checked>"
+  expect html_of("<p title='a>b' class=x/y>1 < 2 &eacute;&#128;&nope;<p>z", "body") == "<body><p title=\"a&gt;b\" class=\"x/y\">1 &lt; 2 é€&amp;nope;</p><p>z</p></body>"
+  expect html_of("<div>".repeat(300), "html") == "<html></html>"
+  expect html_of("<title>A &amp; B</title><p>x", "html") == "<html><head><title>A &amp; B</title></head><body><p>x</p></body></html>"
+  expect html_of("<script>if (a<b) '</p>'</script><p>x</p>", "html") == "<html><head><script>if (a<b) '</p>'</script></head><body><p>x</p></body></html>"
+}
+test "texts, and blanks that do not count" {
+  const d = doc_of("<div>a<script>bad()</script>b<style>.x{}</style>c</div>")?
+  expect all_text(d, first_named(d, "div")) == "a\nb\nc"
+  const m = doc_of("<main>  <h1>a</h1>  <p>b</p>  <h2>c</h2>  <table><tr><td>d</td></tr></table>  <p>e</p></main>")?
+  const main = m.nodes[first_named(m, "main")]
+  expect main.kids.filter(k => m.nodes[k].name == "").map(k => m.nodes[k].text) == ["  ", "  ", "  "]
+}

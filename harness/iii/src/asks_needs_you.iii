@@ -1,0 +1,215 @@
+// The Needs-you index: everything that waits on a person, across every session of this harness, in one list that the apps count and
+// notify from. An open card is an item, and so are an answer that the worker's agent did not take and a call that approval-gate holds.
+// It lives in memory, built again at the start. Its one counter keeps growing across restarts: a mark ahead of it is kept in the state.
+
+const ASK_PREFIX = "ny_q_"
+const APPROVAL_PREFIX = "ny_a_"
+const MOST_TREE_DEPTH = 64
+/// These make a request high risk whatever level the provider wrote.
+const HIGH_RISK_MARKS = ["outside_project", "others_content", "network", "folder_trust", "fresh_clone"]
+const REVISION_SCOPE = "harness_needs_you"
+const REVISION_KEY = "revision"
+/// How far ahead of the counter the kept mark runs: at most one write for so many changes.
+const REVISION_RESERVE = 1000
+/// How long a resolved approval keeps a late created event out.
+const RESOLVED_MEMORY_MS = 600_000
+const NOTE_RETRY_FIRST = 2000
+const NOTE_RETRY_MOST = 60_000
+const BOOT_TRIES = 20
+const BOOT_WAIT = 250
+
+/// What waits on the person. A `message` is another session's, held until the person delivers or declines it: always high risk, read before it is answered.
+enum ItemKind {
+  NeedsPermission "permission", NeedsAnswer "question", NeedsTrust "trust", NeedsTerminal "terminal", NeedsReading "message", AnswerNotTaken "relay_failed", NeedsApproval "approval"
+}
+/// Whether a notification may carry actions (`normal`) or the person must open the card (`high`).
+enum Risk { NormalRisk "normal", HighRisk "high" }
+/// The card or held call an item stands for.
+type ItemRef = { question_id: String?, function_call_id: String? }
+/// The sub-agent that asks.
+type Subagent = { session_id: String, name: String, .. }
+/// A call a notification action runs, as a template: the client adds `by` (who answered, from which channel) to `payload` before it calls; the harness never answers for anyone.
+type QuickCall = { function_id: String, payload: Json }
+type Quick = { allow: QuickCall, deny: QuickCall }
+/// One thing that waits on the person (permission-requests §8.2).
+type Item = {
+  /// `ny_q_<n>_<session_id>.<question_id>` for a card and `ny_a_<n>_<session_id>.<function_call_id>` for a held call, `<n>` being the session id's length in bytes: no two items share an id.
+  id: String,
+  /// The index revision of this item's last change.
+  revision: Whole,
+  kind: ItemKind,
+  session_id: String,
+  root_session_id: String,
+  parent_session_id: String?,
+  ref: ItemRef,
+  /// Since when it waits (epoch ms).
+  since_ms: Int,
+  /// The harness the session runs in (`iii`, `claude-code`, …).
+  harness: String,
+  /// The conversation's (root session's) title.
+  title: String?,
+  summary: String,
+  risk: Risk,
+  subagent: Subagent?,
+  quick: Quick?,
+}
+/// An item before its tree and revision are known. `hint`: the worker namespace an ask's answer goes to, for when the session's stored
+/// harness is unknown. `own_title`: the asking session's own title, when the source carries it.
+type Draft = {
+  id: String, kind: ItemKind, session_id: String, ref: ItemRef, since_ms: Int, hint: String?, own_title: String?, summary: String, risk: Risk,
+  subagent: Subagent?, quick: Quick?,
+}
+/// Where a session sits in its conversation tree. `title` is the root's, `name` the session's own. `known`: every lookup it took
+/// answered. `failed`: one answered an error, so the tree may still be found later.
+type Tree = { root_session_id: String, parent_session_id: String?, title: String?, name: String?, harness: String?, known: Bool, failed: Bool }
+fn alone(session_id: String): Tree = { root_session_id: session_id, known: false, failed: false }
+
+/// The length of the session id makes the split certain whatever either id contains.
+fn item_id(prefix: String, session_id: String, ref: String): String = "${prefix}${session_id.len()}_${session_id}.${ref}"
+fn ask_item_id(session_id: String, question_id: String): String = item_id(ASK_PREFIX, session_id, question_id)
+fn approval_item_id(session_id: String, call_id: String): String = item_id(APPROVAL_PREFIX, session_id, call_id)
+fn is_approval_id(id: String): Bool = id.starts_with(APPROVAL_PREFIX)
+fn words_at(j: Json, path: String): String? = filled(j.text_at(path))
+
+// ── from a card or a held call to a draft
+
+/// `normal` only when its provider says so and none of its marks is a high one. An unknown or missing level is high.
+fn permission_risk(permission: Json): Risk {
+  const marked = permission.items_at("risk.marks").any(m => {
+    const mark = m.string() ?> { Some(s) => Some(s), None => m.text_at("mark") }
+    return mark.map(s => HIGH_RISK_MARKS.contains(s)).or(false)
+  })
+  return if permission.words_at("risk.level") == Some("normal") && !marked { NormalRisk } else { HighRisk }
+}
+/// The quick answers of an open, normal-risk permission card with one single-select question that offers both labels.
+fn permission_quick(e: AskEntry, permission: Json): Quick? {
+  if !is_open(e) || permission_risk(permission) != NormalRisk || e.questions.len() != 1 { return None }
+  const q = e.questions[0]
+  if takes_several(q) { return None }
+  const allow = offered_label(q, permission, "allow_once")?
+  const deny = offered_label(q, permission, "deny")?
+  return Some({ allow: quick_answer(e, q, allow), deny: quick_answer(e, q, deny) })
+}
+fn offered_label(q: AskQuestion, permission: Json, kind: String): String? =
+  permission.items_at("choices").find(c => c.text_at("kind") == Some(kind)).then(c => c.text_at("label")).filter(l => q.options.any(o => o.label == l))
+fn quick_answer(e: AskEntry, q: AskQuestion, choice: String): QuickCall = {
+  function_id: "harness::ask::answer",
+  payload: { session_id: e.session_id, question_id: e.question_id, answers: [{ header: q.header, choice }], dismissed: false },
+}
+
+/// The item that a card stands for, if any: an open or answering card, or an answer that its worker's agent did not take. `agent` is
+/// what the person calls that agent.
+fn ask_draft(e: AskEntry, agent: String?): Draft? {
+  const base: Draft = {
+    id: ask_item_id(e.session_id, e.question_id), kind: NeedsAnswer, session_id: e.session_id, ref: { question_id: Some(e.question_id) }, since_ms: e.asked_at,
+    hint: e.deliver_to, summary: "", risk: NormalRisk,
+  }
+  if relay_has_failed(e) && (e.state == Answering || e.state == WasAnswered) {
+    return Some({ ..base, kind: AnswerNotTaken, summary: "${agent.or("The agent")} didn't take your answer", since_ms: e.relay.map(r => r.at_ms).or(e.asked_at) })
+  }
+  if !holds_session(e) { return None }
+  if e.terminal != None { return Some({ ..base, kind: NeedsTerminal, summary: "Needs you in the terminal" }) }
+  e.trust ?> {
+    Some(t) => { return Some({ ..base, kind: NeedsTrust, summary: "Trust ${t.words_at("display").or(t.words_at("path").or("this folder"))}", risk: HighRisk }) }
+    None => {}
+  }
+  e.held_message ?> {
+    Some(h) => { return Some({ ..base, kind: NeedsReading, summary: "Message from ${h.words_at("sender.name").or("another conversation")}", risk: HighRisk }) }
+    None => {}
+  }
+  const lead = e.questions.first().map(q => question_lead(q.question)).or("")
+  return e.permission ?> {
+    Some(p) => Some({
+      ..base, kind: NeedsPermission, summary: p.words_at("plain").or(lead), risk: permission_risk(p),
+      subagent: p.get("subagent").then(s => s.read<Subagent>()), quick: permission_quick(e, p),
+    })
+    None => Some({ ..base, summary: lead })
+  }
+}
+fn relay_has_failed(e: AskEntry): Bool = e.relay.map(r => r.state == RelayFailed).or(false)
+
+/// The item that a held call stands for. None for one already allowed and resuming, or one without ids.
+fn approval_draft(record: Json): Draft? {
+  const session_id = record.text_at("session_id")?
+  const call_id = record.text_at("function_call_id")?
+  if record.bool_at("approved") == Some(true) { return None }
+  const root = if record.text_at("kind") == Some("filesystem_access") { record.text_at("access_request.requested_root") } else { None }
+  // The gate marks no call ordinary today: every held call is high risk, so its notification carries no actions.
+  const ordinary = record.bool_at("ordinary") == Some(true)
+  // The gate refuses to allow a call held in another namespace without it.
+  const namespace = record.text_at("namespace").filter(n => n != "")
+  return Some({
+    id: approval_item_id(session_id, call_id), kind: NeedsApproval, session_id, ref: { function_call_id: Some(call_id) },
+    since_ms: record.int_at("pending_at").or(now()), own_title: record.text_at("session_title"),
+    summary: root ?> { Some(r) => "Allow access to ${r}", None => "Call ${record.text_at("function_id").or("a function")}" },
+    risk: if ordinary { NormalRisk } else { HighRisk },
+    quick: if ordinary { Some({ allow: decision_call(session_id, call_id, namespace, "allow"), deny: decision_call(session_id, call_id, namespace, "deny") }) } else { None },
+  })
+}
+fn decision_call(session_id: String, call_id: String, namespace: String?, decision: String): QuickCall {
+  const payload: Json = { session_id, function_call_id: call_id, decision }
+  return { function_id: "approval::resolve", payload: payload.also("namespace", namespace) }
+}
+
+/// The item that a draft becomes in its tree, with revision 0 until it is applied.
+fn placed_in(d: Draft, t: Tree): Item {
+  const is_root = d.session_id == t.root_session_id
+  const name = t.name ?> { Some(n) => n, None => d.own_title.or("") }
+  return {
+    id: d.id, revision: 0, kind: d.kind, session_id: d.session_id, root_session_id: t.root_session_id, parent_session_id: t.parent_session_id, ref: d.ref,
+    since_ms: d.since_ms, harness: t.harness.or(d.hint.or("iii")), title: if t.title == None && is_root { d.own_title } else { t.title },
+    summary: d.summary, risk: d.risk,
+    subagent: if d.subagent == None && !is_root { Some({ session_id: d.session_id, name }) } else { d.subagent }, quick: d.quick,
+  }
+}
+
+// ── the tree of a session
+
+type SessionFacts = { title: String?, harness: String?, parent: String? }
+/// None when there is no such session.
+fn session_facts(session_id: String): SessionFacts? throws HarnessError {
+  const answer = call("session::get", { session_id }) with { timeout: int(config.session_timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) => throw Dependency { why: "session::get: ${e.message}" }
+  }
+  if answer == null { return None }
+  return Some({ title: answer.words_at("meta.title"), harness: answer.words_at("meta.harness"), parent: answer.words_at("meta.metadata.parent_session_id") })
+}
+/// As far as it can be found. `known` only when the walk reached a session that exists and has no parent. Otherwise the root is the last
+/// one that it got to.
+fn tree_of(session_id: String): Tree {
+  const own = session_facts(session_id) ?> { Ok(f) => f, Err(_) => { return { ..alone(session_id), failed: true } } }
+  const facts = own ?> { Some(f) => f, None => return alone(session_id) }
+  let t: Tree = { ..alone(session_id), parent_session_id: facts.parent, title: facts.title, name: facts.title, harness: facts.harness, known: true }
+  let next = facts.parent
+  let seen = [session_id]
+  while true {
+    const id = next ?> { Some(id) => id, None => return t }
+    if seen.len() > MOST_TREE_DEPTH || seen.contains(id) { return { ..t, known: false } }
+    seen.push(id)
+    t = { ..t, root_session_id: id, title: None }
+    const above = session_facts(id) ?> { Ok(f) => f, Err(_) => { return { ..t, known: false, failed: true } } }
+    above ?> {
+      Some(f) => {
+        t = { ..t, title: f.title }
+        next = f.parent
+      }
+      None => { return { ..t, known: false } }
+    }
+  }
+}
+/// The tree of an item: the one that a good lookup gave before, or one looked up now.
+fn tree_for(id: String, session_id: String): Tree = ItemTrees.get(id) ?> {
+  Some(t) => t
+  None => {
+    const t = tree_of(session_id)
+    if t.known { ItemTrees.set(id, t) }
+    t
+  }
+}
+fn place(d: Draft): Item = placed_in(d, tree_for(d.id, d.session_id))
+/// The root of a card's tree, for its events: None when the tree is not known, never a guess.
+fn ask_root(session_id: String, question_id: String): String? {
+  const t = tree_for(ask_item_id(session_id, question_id), session_id)
+  return if t.known { Some(t.root_session_id) } else { None }
+}

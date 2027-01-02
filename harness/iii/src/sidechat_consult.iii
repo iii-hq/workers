@@ -1,0 +1,50 @@
+// A side chat of a conversation that another harness runs: it looks things up there with a model of its own, and may do what that
+// conversation may. All of it is NOT here yet: reading the conversation, asking its harness what it may, the cards, the talk.
+// What stands here fails closed: such a side chat starts nothing and calls nothing, and no ordinary one is taken for it.
+
+const CONSULT_SCOPE = "harness_side_chat_consult"
+const SIDE_CHAT_CONSULTS = "side_chat_consults"
+const CONSULT_HOLDER = "harness::side-chat::judge"
+type ConsultModel = { model: String, provider: String, .. }
+type ConsultRecord = {
+  session_id: String,
+  /// The conversation that it consults, and the harness that runs it.
+  conversation_id: String,
+  harness: String,
+  name: String,
+  model: ConsultModel?,
+  /// Providers the person agreed to for this side chat.
+  agreed: String[]?,
+  /// What the person allowed in it: rules that the conversation's harness reads, and ids of functions it has no name for.
+  allowed: String[]?,
+  allowed_functions: String[]?,
+  created_at_ms: Int,
+  ..
+}
+fn consultation(session_id: String): ConsultRecord? throws HarnessError {
+  const kept = state_get(CONSULT_SCOPE, session_id)
+  if kept == null { return None }
+  return kept.read<ConsultRecord>() ?> { Some(r) => Some(r), None => throw State { why: "side chat consult ${session_id}: ${kept.misread<ConsultRecord>().or("unreadable")}" } }
+}
+fn is_consultation(session_id: String): Bool throws HarnessError = consultation(session_id) != None
+fn drop_consultation(session_id: String) throws HarnessError { state_delete(CONSULT_SCOPE, session_id) }
+fn no_consult_record(session_id: String): HarnessError = rejected("side_chat_no_record", "This side chat no longer knows which conversation it is about, so it can do nothing. Open a new one from the conversation.", { session_id })
+fn consult_not_here(name: String, harness: String): HarnessError = rejected("side_chat_unsupported", "A side chat of a conversation that ${name} runs can't be used here yet.", { harness })
+
+/// Whose record can't be read counts as one: nothing of it runs.
+/// This comes before the hooks. Any other session goes on to them.
+fn consults_in(r: TurnRecord): Bool = consultation(r.session_id) ?> { Ok(c) => c != None, Err(_) => true }
+fn consult_pre_call(r: TurnRecord, c: PreCall, may_hold: Bool): PreCallOutcome = if consults_in(r) {
+  Deny { why: "${c.function_id} did not run: a side chat of another harness's conversation can't ask that harness here yet what it may do${if may_hold { "." } else { ", and nobody can be asked." }}" }
+} else { run_pre_call(r, c, None) }
+/// The hooks that run when a held call goes on: those after the one that held it, and all of them when this held it, before any hook.
+fn resumes_after(held_by: String): String? = if held_by == CONSULT_HOLDER { None } else { Some(held_by) }
+fn consult_release(r: TurnRecord, c: PreCall): Release = if consults_in(r) { StillHeld { why: "${c.function_id} stays held: what this side chat may do can't be asked here yet" } } else { Released { arguments: c.arguments } }
+fn consult_answered(e: AskEntry): Bool {
+  log.warn("a card of a consulting side chat was answered, which is not here yet", { session_id: e.session_id })
+  return false
+}
+fn withdraw_consult_cards(session_id: String, turn_id: String) { log.debug("no cards of a consulting side chat to withdraw", { session_id, turn_id }) }
+fn is_consult_source(id: String): Bool = id == "harness::side-chat::source::search" || id == "harness::side-chat::source::read"
+/// What a function answered in such a side chat, without the secrets of the conversation. Nothing can tell them here yet, so nothing is shown.
+fn consult_masked(r: TurnRecord, content: ContentBlock[]): ContentBlock[] = if consults_in(r) { [said("This result is not shown: a side chat of another harness's conversation can't mask its secrets here yet.")] } else { content }

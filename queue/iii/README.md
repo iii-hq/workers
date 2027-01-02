@@ -14,14 +14,13 @@ The queue worker of the folder above, written in iii. It has the same functions,
 
 ## What is not there yet
 
-- `queue::on-message` refuses every observer with a clear error. iii can not call one observer and hear its answer yet. What is
-  published to a topic is stored and waits. Everything around it is written: one function, `deliver_through`, is missing.
 - `rabbitmq` is no transport here. With `adapter.name: rabbitmq` the worker does not start, and says so. `run_jobs_in: worker`
   needs it, so it does not start with that either.
-- The trace and the baggage of a call through a queue are stored, but the call does not carry them on.
 
 ## What is different
 
+- The schema of `queue::on-message` says `{ message }`. The target gets what was published as its whole input, as before. This was
+  not run with an engine yet.
 - A change of `adapter` takes effect at the next start. The worker above changes it while it runs.
 - A changed rule of a named queue counts for the next messages. What runs at that moment is not started again.
 - `queue::define` does not put an old definition back when a step after saving fails: no step is left after saving.

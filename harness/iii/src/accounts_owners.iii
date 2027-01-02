@@ -1,0 +1,142 @@
+// The workers that hold the accounts of an agent's family, like Codex's. Claude Code's are tmux's, and never asked for here.
+
+const OWNERS_CONTRACT = 1
+const OWNER_MS = 10000
+const DESCRIBE_OWNER_WITHIN = 3000
+const DESCRIBE_SUFFIX_ACCOUNTS = "::accounts::describe"
+/// A worker that could not say what it holds is asked again after this.
+const ASK_OWNER_AGAIN = 15000
+/// Families that one worker alone holds.
+const KNOWN_OWNERS = [{ family: "codex", prefix: "provider::openai-codex" }, { family: "antigravity", prefix: "provider::antigravity" }]
+
+type FamilyAccount = { id: String, name: String, builtin: Bool?, .. }
+/// A family as its worker lists it: what a turn needs of it.
+type Family = { id: String, owner: String?, state: String, detail: String?, default: String?, accounts: FamilyAccount[], error: { message: String, .. }?, .. }
+/// `HolderSilent`: a worker holds it and can't say. Then no turn runs, for it could run on another account.
+enum Holder { HeldBy { listed: Family }, HeldByNobody, HolderSilent { why: String } }
+type FamilyListed = { default: String?, builtin: FamilyAccount? }
+resource FamiliesListed = memory<FamilyListed>() aside
+/// What the worker of the family listed last, while this one runs.
+fn last_listed(family: String): FamilyListed? = FamiliesListed.get(family)
+/// A family's name is a key in projects and in sessions.
+fn is_family_id(id: String): Bool = id.len() <= 64 && id.matches(r"^[a-z0-9._-]+$")
+/// Nobody listens for a change of the pins yet: `harness::accounts::on-changed` is not there.
+fn accounts_see_projects() {}
+
+fn owner_family(family: String): Holder {
+  const first = owner_of(family)
+  const answer = ask_owner(family, first)
+  return answer ?> {
+    // It left, or gave the family away: whoever has it now is asked, once.
+    OwnerMoved => {
+      OwnersSeen.delete("")
+      ask_owner(family, owner_of(family)) ?> { OwnerMoved => HolderSilent { why: "No worker holds these accounts right now: try again." }, OwnerSaid { holder } => holder }
+    }
+    OwnerSaid { holder } => holder
+  }
+}
+enum OwnerAnswer { OwnerSaid { holder: Holder }, OwnerMoved }
+fn ask_owner(family: String, owner: OwnerFound): OwnerAnswer {
+  const prefix = owner ?> {
+    OwnerNone => { return OwnerSaid { holder: HeldByNobody } }
+    OwnerMute { prefix } => prefix
+    OwnerAt { prefix } => prefix
+  }
+  const id = "${prefix}::accounts::list"
+  return call(id, { harness: family }) with { timeout: OWNER_MS } ?> {
+    Ok(answer) => OwnerSaid { holder: listed_family(family, prefix, answer) }
+    Err(e) => if is_absent_owner(e.code, e.message) { OwnerMoved } else {
+      log.warn("the worker of these accounts did not list them", { family, prefix, code: e.code })
+      OwnerSaid { holder: HolderSilent { why: "The ${prefix.replace("::", "-")} worker could not list these accounts: try again." } }
+    }
+  }
+}
+fn is_absent_owner(code: String, message: String): Bool = code == "function_not_found" || code == "NOT_FOUND" || json_in(message).then(j => j.text_at("code")) == Some("not_owner")
+/// What it answered is never quoted: it can hold a sign-in.
+fn listed_family(family: String, prefix: String, answer: Json): Holder {
+  const worker = prefix.replace("::", "-")
+  if answer.int_at("contract") != Some(OWNERS_CONTRACT) {
+    return HolderSilent { why: "The ${worker} worker speaks another version of the accounts than this harness: update them." }
+  }
+  const f = answer.items_at("harnesses").find(h => h.text_at("id") == Some(family)).then(h => h.read<Family>()) ?> {
+    Some(f) => f
+    None => { return HolderSilent { why: "The answer of ${prefix}::accounts::list is in a shape this harness can't read." } }
+  }
+  if f.state == "unavailable" || f.error != None {
+    const said_ = filled(f.error.map(e => e.message)) ?> { Some(m) => Some(m), None => filled(f.detail) }
+    return HolderSilent { why: said_.or("${f.owner.or(worker)} can't read its accounts now") }
+  }
+  FamiliesListed.set(family, { default: f.default, builtin: f.accounts.find(a => is_set(a.builtin)) })
+  return HeldBy { listed: f }
+}
+
+// ── who holds what
+
+/// What a worker said. `silent`: it could not say.
+type OwnerClaim = { prefix: String, families: String[], silent: Bool }
+type OwnersKnown = { changes: Int, until: Int?, claims: OwnerClaim[] }
+resource OwnersSeen = memory<OwnersKnown>() aside
+enum OwnerFound { OwnerNone, OwnerMute { prefix: String }, OwnerAt { prefix: String } }
+
+/// Who had it last: when that one falls silent, its family does not go to nobody.
+resource HeldLast = memory<String>() aside
+fn owner_of(family: String): OwnerFound {
+  const found = owner_among(family, owner_claims(), HeldLast.get(family))
+  found ?> { OwnerAt { prefix } => HeldLast.set(family, prefix), _ => {} }
+  return found
+}
+fn owner_claims(): OwnerClaim[] {
+  using t = turn("who holds the accounts") then t.give()
+  const c = functions_now()
+  const seen = OwnersSeen.get("").filter(s => s.changes == c.changes && !s.until.map(u => uptime() >= u).or(false))
+  seen ?> { Some(s) => { return s.claims }, None => {} }
+  const prefixes = c.all_ids.list().concat(c.functions.map(f => f.function_id)).filter(id => id.ends_with(DESCRIBE_SUFFIX_ACCOUNTS)).map(id => id.slice(0, id.len() - DESCRIBE_SUFFIX_ACCOUNTS.len())).filter(p => p != "" && p != "harness").unique().sorted()
+  const claims = prefixes.at_once(p => owner_claim(p)).compact()
+  OwnersSeen.set("", { changes: c.changes, until: if claims.any(x => x.silent) { Some(uptime() + ASK_OWNER_AGAIN) } else { None }, claims })
+  return claims
+}
+type OwnerDescribed = { contract: Int, families: { id: String, .. }[], owner: Bool, .. }
+fn owner_claim(prefix: String): OwnerClaim? {
+  const said_: Json = call("${prefix}${DESCRIBE_SUFFIX_ACCOUNTS}", {}) with { timeout: DESCRIBE_OWNER_WITHIN } ?> {
+    Ok(v) => v
+    Err(e) => { return if is_absent_owner(e.code, e.message) { None } else { mute_claim(prefix) } }
+  }
+  const d = said_.read<OwnerDescribed>().filter(d => d.contract == OWNERS_CONTRACT) ?> { Some(d) => d, None => { return mute_claim(prefix) } }
+  return Some({ prefix, families: if d.owner { d.families.map(f => f.id) } else { [] }, silent: false })
+}
+fn mute_claim(prefix: String): OwnerClaim? {
+  log.warn("an accounts owner could not say what it holds", { prefix })
+  return Some({ prefix, families: [], silent: true })
+}
+/// Nobody takes the family of a known worker, nor Claude Code's. Of several, the one with the family's name has it; of several alike, none.
+fn owner_among(family: String, claims: OwnerClaim[], before: String?): OwnerFound {
+  if family == CLAUDE_CODE || !is_family_id(family) { return OwnerNone }
+  const known = KNOWN_OWNERS.find(k => k.family == family).map(k => k.prefix)
+  const mute = claims.find(c => c.silent && (Some(c.prefix) == known || Some(c.prefix) == before || known == None && namesake(c.prefix, family)))
+  mute ?> { Some(c) => { return OwnerMute { prefix: c.prefix } }, None => {} }
+  const held = claims.filter(c => c.families.contains(family) && known.map(k => k == c.prefix).or(true))
+  const named_ = held.filter(c => namesake(c.prefix, family))
+  const best = if named_.is_empty() { held } else { named_ }
+  if best.len() > 1 { log.warn("several workers claim the same accounts; none of them is taken", { family, workers: best.map(c => c.prefix) }) }
+  return if best.len() == 1 { OwnerAt { prefix: best[0].prefix } } else { OwnerNone }
+}
+fn namesake(prefix: String, family: String): Bool = prefix.split("::").last() == Some(family)
+
+test "no worker takes the accounts of another" {
+  const own = OwnerClaim { prefix: "provider::openai-codex", families: ["codex"], silent: false }
+  const thief = OwnerClaim { prefix: "x", families: ["codex", "claude-code", "acp-a"], silent: false }
+  expect owner_among("codex", [thief], None) == OwnerNone
+  expect owner_among("codex", [own, thief], None) == OwnerAt { prefix: "provider::openai-codex" }
+  expect owner_among("codex", [{ ..own, families: [], silent: true }, thief], None) == OwnerMute { prefix: "provider::openai-codex" }
+  expect owner_among("claude-code", [thief], None) == OwnerNone
+  expect owner_among("acp-a", [thief], None) == OwnerAt { prefix: "x" }
+  expect owner_among("acp-a", [thief, { ..thief, prefix: "y" }], None) == OwnerNone
+  expect owner_among("acp-a", [{ ..thief, families: [], silent: true }], Some("x")) == OwnerMute { prefix: "x" }
+}
+test "a listing that says nothing decides nothing" {
+  const good: Json = { contract: 1, harnesses: [{ id: "codex", state: "ready", default: "a", accounts: [{ id: "a", name: "A", builtin: true }] }] }
+  expect listed_family("codex", "p", good) ?> { HeldBy { listed } => listed.default == Some("a"), _ => false }
+  expect last_listed("codex").then(l => l.builtin).map(b => b.name) == Some("A")
+  expect listed_family("codex", "p", { contract: 2, harnesses: [] }) ?> { HolderSilent => true, _ => false }
+  expect listed_family("codex", "p", { contract: 1, harnesses: [{ id: "codex", state: "unavailable", detail: "locked", accounts: [] }] }) == HolderSilent { why: "locked" }
+}

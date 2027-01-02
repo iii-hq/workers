@@ -258,6 +258,25 @@ scanning runs the regex over each file's bytes and fans files out across
 a small thread pool while results are consumed in walk order, so caps and
 budgets cut at the same place every time.
 
+## Programs over pipes (`src/program.rs`)
+
+`shell::program::*` shares policy and spawning with `shell::exec`
+(`exec::policy::build_overrides`, `exec::host::build_command`); the contract is
+in the README. Each open program has these tasks:
+
+| Task | Owns |
+|---|---|
+| two readers (`program/output.rs`) | One pipe each. They hand pieces to a channel that holds one, so a receiver that does not answer stops the reading, the pipe fills and the program blocks. |
+| delivery (`program/output.rs`) | Numbers the pieces, calls the output function and waits for each answer, then gives the last word and frees the program's place. |
+| supervisor (`program/process.rs`) | The only owner of the child. It waits for it or, on a stop, sends TERM and then KILL to the process group. It signals a group only while the leader is not reaped or a member is left, so never a reused id. |
+
+One more task ends the programs of workers that are gone. It compares the
+owners with `engine::workers::list` whenever `engine::on-workers-changed` is
+called, also when this worker itself reconnects, so an engine restart is covered.
+
+The requests have no `Debug`, and errors of the output function are logged by
+code only: neither can put a secret into the log.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

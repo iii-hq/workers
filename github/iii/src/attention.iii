@@ -120,7 +120,7 @@ fn read_pull(id: String, r: Repo, number: U64): PullRead throws GhError {
   const args = ["api", "graphql", "-f", "owner=${r.owner}", "-f", "name=${r.name}", "-F", "number=${number}", "-f", "query=${ATTENTION_QUERY}"].concat(on_host(r))
   const o = gh(args)
   // gh exits 1 when the answer carries `errors`; the body says why.
-  const refused = if exit_of(o) == Some(1) && !o.stdout_truncated { json_of(o.stdout.trim()).filter(b => b.get("errors") != None) } else { None }
+  const refused = if exit_of(o) == Some(1) && !o.stdout_truncated { o.stdout.trim().json().filter(b => b.get("errors") != None) } else { None }
   const body = refused ?> { Some(b) => b, None => json_from(id, ended_well(id, o)) }
   items_at(body, "errors").first() ?> { Some(e) => throw handler_error("${id}: ${text_at(e, "message").or("pull request not found")}"), None => {} }
   return inside(body, "data/repository/pullRequest") ?> {

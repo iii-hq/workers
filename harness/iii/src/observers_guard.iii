@@ -4,7 +4,6 @@
 const OBSERVE_ID = "harness::observe"
 const UNOBSERVE_ID = "harness::unobserve"
 const COMPOSE_ADD_ID = "compose::add"
-const SCAFFOLD_WORKER = "coder::scaffold-worker"
 const APPROVAL_EVALUATE_ID = "approval::evaluate"
 
 const NEVER_BY_AGENTS = [
@@ -68,7 +67,7 @@ enum ApprovalVerdict {
   Free
   Withheld { verdict: String, reason: String }
   /// Nobody can say, which counts as no.
-  Unclear { problem: String }
+  GateSilent { problem: String }
 }
 /// What the approval gate would say, without a question to anybody.
 fn approval_verdict(target: String, session_id: String, arguments: Json, limited: Bool): ApprovalVerdict {
@@ -77,12 +76,12 @@ fn approval_verdict(target: String, session_id: String, arguments: Json, limited
   const probe: Json = { session_id, function_id: target, arguments, namespace, implicit_namespace: namespace, limited }
   const said: Json = call("approval::evaluate", probe) with { timeout: int(config.dispatch_timeout_ms) } ?> {
     Ok(v) => v
-    Err(e) => return if is_function_absent(e.code, e.message) { Free } else { Unclear { problem: e.message } }
+    Err(e) => return if is_function_absent(e.code, e.message) { Free } else { GateSilent { problem: e.message } }
   }
   return said.text_at("verdict") ?> {
     Some("allow") => Free
     Some(other) => Withheld { verdict: other, reason: said.text_at("reason").or("no reason given") }
-    None => Unclear { problem: "the approval gate returned no verdict" }
+    None => GateSilent { problem: "the approval gate returned no verdict" }
   }
 }
 fn is_function_absent(code: String, message: String): Bool {
@@ -93,7 +92,7 @@ fn is_function_absent(code: String, message: String): Bool {
 fn approval_refuses(target: String, session_id: String, arguments: Json, limited: Bool): String? = approval_verdict(target, session_id, arguments, limited) ?> {
   Free => None
   Withheld { verdict, reason } => Some("`${target}` is `${verdict}` for this session: ${reason}. A call an observer delivers runs outside any turn and cannot ask for approval, so it cannot be bound. Call it yourself on a turn its notification starts, or have an operator allow it.")
-  Unclear { problem } => Some("could not check whether `${target}` needs approval (${problem}); refusing to bind a reaction that would run unattended")
+  GateSilent { problem } => Some("could not check whether `${target}` needs approval (${problem}); refusing to bind a reaction that would run unattended")
 }
 
 test "agents do not reach what acts for the person" {

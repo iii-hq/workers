@@ -69,7 +69,7 @@ fn hear_link(s: Socket) execution { in_order } {
   let asked = false
   while true {
     next_message(s, within: QUIET_MOST) ?> {
-      Ok(Words { text }) => { asked = false; json_in(text) ?> { Some(v) => heard_frame(s, v), None => {} } }
+      Ok(Words { text }) => { asked = false; text.json() ?> { Some(v) => heard_frame(s, v), None => {} } }
       Ok(Ended { code: _, why: _ }) => break
       Ok(_) => { asked = false }
       Err(Quiet) => { if asked { break }; asked = true; ping(s, "".bytes()) }

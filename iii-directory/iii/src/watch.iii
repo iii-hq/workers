@@ -1,0 +1,68 @@
+// Changes that somebody else made on the disk. The folders are looked at every few seconds, and what changed since the last
+// time is told with `op: "external"`, unless this worker wrote it.
+
+const LOOK_EVERY = 3000
+/// What the last look saw: the time and the size of each Markdown file, by its path.
+resource Seen = memory<String>() aside
+/// Files that this worker wrote or took away itself, until the next look.
+resource OwnWrites = memory<Bool>() aside
+
+type Watched = { path: String, kind: SourceKind, state: String }
+fn state_of(f: File): String = f.info() ?> { Ok(Some(i)) => "${i.changed} ${i.size}", _ => "" }
+/// Everything that is watched. The folder of the skills that is further in owns a file that lies in two.
+fn watched(): Watched[] {
+  const roots = [skills_root(), local_root()].distinct()
+  let all: Watched[] = []
+  for root in roots {
+    for f in markdown_in(root) {
+      if roots.any(r => r.path.len() > root.path.len() && is_in(f.file, r)) { continue }
+      const kind = class_of(f.rel) ?> { Some(k) if k != Agent => k, _ => continue }
+      all.push({ path: f.file.path, kind, state: state_of(f.file) })
+    }
+  }
+  for root in agents_roots() { for f in listed(root).filter(f => f.name().ends_with(".md") && is_file(f)) { all.push({ path: f.path, kind: Agent, state: state_of(f) }) } }
+  for root in foreign_roots() { for s in foreign_skills(root) { all.push({ path: s.file.path, kind: Skill, state: state_of(s.file) }) } }
+  return all
+}
+fn kind_name(k: SourceKind): String = k ?> { Skill => "skill", SystemPrompt => "prompt", Agent => "agent" }
+/// The kinds of which a file is new, other or gone since the last look.
+fn look(): String[] {
+  const now_ = watched().key_by(w => w.path)
+  let changed: String[] = []
+  for w in now_.values() {
+    const state = "${kind_name(w.kind)} ${w.state}"
+    if Seen.get(w.path) != Some(state) {
+      Seen.set(w.path, state)
+      if OwnWrites.get(w.path) == None { changed.push(kind_name(w.kind)) }
+    }
+  }
+  for path in Seen.keys() {
+    if now_.has(path) { continue }
+    if OwnWrites.get(path) == None { changed.push(Seen.get(path).or("").before(" ")) }
+    Seen.delete(path)
+  }
+  for path in OwnWrites.keys() { OwnWrites.delete(path) }
+  return changed.unique()
+}
+fn keep_looking() {
+  look()
+  while true {
+    sleep(LOOK_EVERY)
+    for kind in look() {
+      kind ?> { "skill" => skills_changed(op: "external"), "prompt" => prompts_changed(op: "external"), _ => agents_changed(op: "external") }
+    }
+  }
+}
+
+test "only what somebody else changed is told" {
+  put(Skills.at("a/index.md"), "one")
+  look()
+  expect look() == []
+  Skills.at("a/more.md").write_text("by hand")
+  Agents.at("x.md").write_text("by hand")
+  expect look().sorted() == ["agent", "skill"] && look() == []
+  put(Skills.at("a/index.md"), "own words")
+  expect look() == []
+  Skills.at("a/more.md").remove()
+  expect look() == ["skill"]
+}

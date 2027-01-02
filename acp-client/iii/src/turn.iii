@@ -1,0 +1,542 @@
+// One turn: the agent starts in the conversation's folder, opens its session, takes the model, the effort and the options, gets
+// the prompt, and what it says goes to the transcript until it ends.
+
+const REOPEN_MS = 120000
+const CANCEL_GRACE_MS = 10000
+const PROGRESS_MS = 5000
+const RENDER_MS = 15000
+const MOST_REASON = 200
+const MOST_TAIL = 2000
+const MOST_UNSHOWN = 3
+/// A turn as the harness gives it.
+type TurnAsked = {
+  session_id: String, turn_id: String, message: Json, user_entry_id: String, model: String?, thinking_level: String?, cwd: String?,
+  account: TurnAccount?, instructions: String?, limited: Bool, unheld: Bool, person: Bool, said: String?,
+}
+/// Why a turn ended early: `sign_in`, `other`, `taken` (another client has the agent's session open), `lost` (the agent ended or
+/// went silent: the reply ends with `message`, and the report has the shorter `reason`) or `stopped`, before its prompt.
+type Fall = { how: String, message: String, reason: String, kind: String? }
+enum TurnFailure { Fell { f: Fall } says "${f.message}" }
+fn fall(how: String, message: String): Fall = { how, message, reason: message, kind: None }
+fn other(why: String): Fall = fall("other", why)
+type NoResume = { plain: String, with_context: String }
+enum Asked { ForPermission { card: Card, reject: String? }, ForForm { form: Form } }
+/// The card that waits for the person. One at a time.
+type Question = { id: Json, question_id: String, asked: Asked }
+type Turn = {
+  e: Entry,
+  req: TurnAsked,
+  row: ChatRow,
+  m: Mapper,
+  w: Writer,
+  context: Json?,
+  last_progress: Int?,
+  stale: Bool,
+  requests: Int,
+  unshown: Int,
+  question: Question?,
+  cancelling: Bool,
+  held_notice: NoResume?,
+  early: Json?,
+  said_before: Int,
+  placed: Placed,
+  fallback: String?,
+  /// What the report says beside the words, when trying again may do.
+  failure: Json?,
+  idle_ms: Int,
+}
+
+/// The process is back where others find it before the report goes out, so that the next turn has it.
+fn run_turn(e: Entry, req: TurnAsked, row: ChatRow) {
+  const report = turn_alone(e, req, row)
+  const session = req.session_id
+  report ?> {
+    Some(r) => {
+      report_until_heard(r, Some(req.turn_id))
+      clear_turn(session, req.turn_id)
+    }
+    None => clear_turn(session, req.turn_id)
+  }
+  if Convs.get(session).then(c => c.turn_id) == Some(req.turn_id) { Convs.set(session, { key: e.key, turn_id: None, running: false }) }
+  if enabled(settings_now(), e.key) == None { stop_idle(session); forget_conv(session, e.key) }
+}
+/// The report, or None for a turn that the harness ended already.
+fn turn_alone(e: Entry, req: TurnAsked, row: ChatRow): Json? {
+  using lock = turn("acp run ${req.session_id}") then lock.give()
+  const session = req.session_id
+  // Another agent's process ends before this one starts.
+  Lives.get(session).filter(l => l.key != e.key) ?> { Some(l) => stop_live(l), None => {} }
+  let t: Turn = {
+    e, req, row, m: mapper(req.turn_id), w: writer(session, req.turn_id, harness_id(e)), context: None, last_progress: None, stale: false, requests: 0, unshown: 0,
+    question: None, cancelling: false, held_notice: None, early: None, said_before: 0, placed: nowhere(), fallback: None, failure: None, idle_ms: settings_now().turn_idle_ms,
+  }
+  let live = Lives.get(session)
+  let error: FailureSaid? = None
+  const stop = drive(mut t, mut live) ?> {
+    Ok(s) => s
+    Err(Fell { f }) => {
+      if f.how == "sign_in" { error = Some(signed_out_words(t)) } else if f.how != "stopped" { error = Some({ message: f.message, reason: f.reason, kind: f.kind }) }
+      if f.how == "stopped" { STOP_ABORTED } else { STOP_ERROR }
+    }
+  }
+  take_back_card(mut t)
+  // From here nobody can send into it.
+  for ev in Events.get(event_key(session, req.turn_id)).or([]) { refuse_event(ev); if ev == TurnIsStale { go_stale(mut t) } }
+  Events.delete(event_key(session, req.turn_id))
+  const report = end_turn(mut t, stop, error)
+  settle_task(session, req.turn_id, report, t.m.reply)
+  Convs.get(session).filter(c => c.turn_id == Some(req.turn_id)) ?> { Some(c) => Convs.set(session, { ..c, running: false }), None => {} }
+  live ?> { Some(l) => { if Lines.get(l.line) != None { park(l, t.m) } }, None => {} }
+  if t.stale { return None }
+  t.row.report = Some(report)
+  save(t)
+  return Some(report)
+}
+type FailureSaid = { message: String, reason: String, kind: String? }
+fn signed_out_words(t: Turn): FailureSaid {
+  const text = if is_added(t.placed) {
+    "The ${t.e.name} account ${t.placed.name.filter(n => n != "").or(t.placed.account_id.or(""))} isn't signed in: sign in to it in Agents › Harnesses, or choose another account for this conversation."
+  } else {
+    const detail = sign_in_detail(Knowns.get(t.e.key).or(unknown("")), t.e)
+    outcome(t, k => Known { ..k, status: SignedOut, detail })
+    detail
+  }
+  return { message: text, reason: text, kind: Some("auth_required") }
+}
+/// What a turn found is newer than a probe that runs now. Nothing for an entry that changed meanwhile.
+fn outcome(t: Turn, change: (Known) => Known) {
+  if enabled(settings_now(), t.e.key).map(e => fingerprint(e) == fingerprint(t.e)).or(false) { change_known(t.e.key, true, change) }
+}
+fn save(t: Turn) {
+  if t.stale { return }
+  save_row(t.row) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: could not save the row of ${t.row.session_id}: ${e.message}") }
+}
+fn go_stale(mut t: Turn) { t.stale = true; mute(mut t.w) }
+fn notice(mut t: Turn, suffix: String, data: Json) { put(mut t.w, [notice_write(t.m, suffix, data)]) }
+/// Writes, and keeps the reply that the sweep would close.
+fn write_all(mut t: Turn, writes: Write[]) {
+  for x in writes { x ?> { OpenReply { entry_id } => { t.row.assistant_entry_id = Some(entry_id); save(t) }, _ => {} } }
+  put(mut t.w, writes)
+}
+
+// ── events
+
+fn refuse_event(ev: TurnEvent) {
+  ev ?> {
+    CardAnswer { reply } => say(reply, "no")
+    Steer { reply } => say(reply, "the turn did not take it: it had not prompted yet, or it ended")
+    _ => {}
+  }
+}
+fn next_event(t: Turn): TurnEvent? {
+  const key = event_key(t.req.session_id, t.req.turn_id)
+  const all = Events.get(key)?
+  const first = all.first()?
+  Events.set(key, all.skip(1))
+  return Some(first)
+}
+/// Before the prompt there is no card to answer and nothing to join.
+fn check_stop(mut t: Turn): Unit throws TurnFailure {
+  while true {
+    const ev = next_event(t) ?> { Some(ev) => ev, None => { return } }
+    ev ?> {
+      Cancel => { throw Fell { f: fall("stopped", "stopped") } }
+      TurnIsStale => { go_stale(mut t); throw Fell { f: fall("stopped", "stopped") } }
+      Remove { why } => { throw Fell { f: other(why) } }
+      _ => refuse_event(ev)
+    }
+  }
+}
+
+// ── requests to the agent
+
+fn failure_of(f: Fault): Fall {
+  const taken = in_use(f)
+  return if taken != None { fall("taken", taken.or("")) } else if f.code == AUTH_REQUIRED { fall("sign_in", "") } else { other(fault_text(f)) }
+}
+fn in_seconds(ms: Int): String = if ms % 1000 == 0 { "${ms / 1000}" } else { "${float(ms) / 1000.0}" }
+/// Waits for an answer, and ends early when the turn is stopped. `read` gets what the agent says before the answer's fence.
+fn wait_for(mut t: Turn, line: String, method: String, id: Int, within: Int): Json throws TurnFailure {
+  const until = uptime() + within
+  while true {
+    answer_now(line, id) ?> {
+      Some(Good { result }) => { return result }
+      Some(Bad { fault }) => { throw Fell { f: failure_of(fault) } }
+      Some(_) => { throw Fell { f: other(CLOSED) } }
+      None => {}
+    }
+    check_stop(mut t)
+    if uptime() >= until { throw Fell { f: other("The agent did not answer ${method} within ${in_seconds(within)} s.") } }
+    look_after(line)
+    sleep(LOOK_MS)
+  }
+}
+fn call_agent(mut t: Turn, line: String, method: String, params: Json): Json throws TurnFailure = wait_for(mut t, line, method, send_request(line, method, params, false), RPC_MS)
+
+// ── the process
+
+fn drive(mut t: Turn, mut live: Live?): String throws TurnFailure {
+  missing_adapter(t.e) ?> { Some(m) => { throw Fell { f: other(m) } }, None => {} }
+  not_held(t) ?> { Some(why) => { throw Fell { f: other(why) } }, None => {} }
+  if has_files(t.req.message, true) { throw Fell { f: other(files_not_there(t.e.name)) } }
+  const cwd = turn_folder(t)
+  t.placed = place(t.e, t.req.account) ?> {
+    Ok(p) => p
+    Err(Unplaced { why, retryable }) => {
+      if retryable { t.failure = Some({ code: "harness.accounts_unavailable", retryable: true }) }
+      throw Fell { f: other(why) }
+    }
+  }
+  t.fallback = t.placed.fell_back
+  live ?> { Some(l) => { if !fits(t, l, cwd) { stop_live(l); live = None } }, None => {} }
+  if live == None { live = Some(start_agent(mut t, cwd)) }
+  let l = live ?> { Some(l) => l, None => throw Fell { f: other(CLOSED) } }
+  Lives.set(l.session_id, l)
+  if l.in_use_due {
+    if account_family(t.e) != None { write_in_use(l.session_id, account_in_use(t.e, l.placed)) } else if replaces_family(t.e) { write_in_use(l.session_id, None) } else { l.in_use_due = false }
+  }
+  if is_held(t) && !t.req.unheld {
+    // Whether a rule of the person's lets the agent past the limits is not read yet, so nothing says that they hold.
+    stop_live(l)
+    live = None
+    t.failure = Some({ code: "limits_not_held", retryable: true })
+    throw Fell { f: other("Nothing would hold ${t.e.name} to this conversation's limits, so it didn't get the message. ${RULES_NOT_READ}") }
+  }
+  const out = with_live(mut t, mut l) ?> {
+    Ok(s) => s
+    Err(Fell { f: why }) => {
+      live = if Lines.get(l.line) == None { None } else { Some(l) }
+      if live != None && is_closed(l.line) { const gone = agent_gone(mut t, mut l); live = None; throw Fell { f: gone } }
+      throw Fell { f: why }
+    }
+  }
+  live = if Lines.get(l.line) == None { None } else { Some(l) }
+  return out
+}
+fn with_live(mut t: Turn, mut l: Live): String throws TurnFailure {
+  apply_wanted(mut t, mut l)
+  const model = model_of(l.values).then(m => m.current).or("")
+  t.w.model = model
+  l.writer.model = model
+  return prompt(mut t, mut l)
+}
+const RULES_NOT_READ = "acp-client does not read the agent's own rules yet, so it cannot tell whether one of them goes past the limits."
+fn is_held(t: Turn): Bool = t.req.limited && !asks_in(t.e).is_empty()
+fn not_held(t: Turn): String? {
+  if is_held(t) && agents_url() == None {
+    return Some("${t.e.name} is not told which iii engine it works for (`iii_cli` is off, or the worker's engine address cannot be passed on), so nothing would hold this conversation to its limits.")
+  }
+  if t.req.limited && !t.req.person && may_be_command(first_text(t.req.message)) { return Some("A message no person wrote cannot start with \"/\": ${t.e.name} would read it as a command.") }
+  return None
+}
+fn turn_folder(t: Turn): String throws TurnFailure {
+  const cwd = t.req.cwd.filter(c => c != "") ?> { Some(c) => Some(c), None => t.e.cwd }
+  const c = cwd ?> { Some(c) => c, None => throw Fell { f: other("This conversation has no folder: open the chat in a folder, or set a working folder for ${t.e.name} in the acp-client settings.") } }
+  const there = real_folder(c) ?> { Ok(f) => f, Err(e) => throw Fell { f: other(e.message) } }
+  if there == None { throw Fell { f: other("The folder ${c} does not exist any more: open the chat in another folder.") } }
+  return c
+}
+/// Whether the process that the last turn left can serve this one.
+fn fits(t: Turn, l: Live, cwd: String): Bool {
+  const same = l.key == t.e.key && l.fingerprint == fingerprint(t.e) && l.builtin == t.e.builtin && l.cwd == cwd && l.placed.home == t.placed.home && l.placed.account_id == t.placed.account_id
+  // At `edits` the folder decides, so `cwd` must still lead there.
+  const level = allows_alone(t.req.session_id, t.e.key)
+  const place_ = level != Edits || (real_folder(cwd) ?> { Ok(f) => f == l.folder, Err(_) => false })
+  return same && place_ && !is_closed(l.line) && (!is_held(t) || l.limited)
+}
+fn start_agent(mut t: Turn, cwd: String): Live throws TurnFailure {
+  const path = path_for(t.e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(e) => throw Fell { f: other(e.message) } }
+  let home: Map<String, String> = map()
+  t.placed.home ?> { Some(h) => home.set(CODEX_HOME, h), None => {} }
+  let v = if t.e.protocol == 2 && Knowns.get(t.e.key).then(k => k.v2_refused) != Some(true) { 2 } else { 1 }
+  while true {
+    // Before the process starts, as `cwd` can lead elsewhere later. The process starts in that same folder.
+    const folder = real_folder(cwd) ?> { Ok(f) => f, Err(e) => throw Fell { f: other(e.message) } }
+    const line = open_line(launch_of(t.e, path, folder.map(f => f.path).or(cwd), agents_url(), Some(t.req.session_id), home)) ?> {
+      Ok(l) => l
+      Err(e) => throw Fell { f: other(e.message) }
+    }
+    const opened = open_session(mut t, line, cwd, path, v) ?> {
+      Ok(o) => o
+      Err(Fell { f: why }) => {
+        if refused_second(line) { note_refusal(t.e.key, fingerprint(t.e), true); stop_line(line); v = 1; continue }
+        if no_command(line) { stop_line(line); throw Fell { f: other("`${t.e.command}` was not found on the worker's PATH.") } }
+        if why.how != "stopped" && is_closed(line) { throw Fell { f: lost_words(t, line) } }
+        stop_line(line)
+        throw Fell { f: why }
+      }
+    }
+    const wants = t.row.context_owed || t.row.adopted
+    const iii_ok = wants && (t.row.note_in_system || iii_reaches(t, path, cwd))
+    const owed = iii_ok && !t.row.note_in_system && (if opened.new { t.row.context_owed } else { t.row.adopted })
+    const before = "${t.req.turn_id}_before"
+    return {
+      line, acp: opened.id, session_id: t.req.session_id, limited: is_held(t), values: opened.values, key: t.e.key, fingerprint: fingerprint(t.e), builtin: t.e.builtin, cwd,
+      placed: t.placed, in_use_due: true, folder, note_in_system: t.row.note_in_system, note_owed: owed, iii_note: t.row.context_owed && iii_ok,
+      between: mapper(before), writer: writer(t.req.session_id, before, harness_id(t.e)), message_id: None, last_word: uptime(), last_heard: uptime(), declined: 0, named: map(), parked: 0,
+    }
+  }
+}
+fn iii_reaches(t: Turn, path: String, cwd: String): Bool {
+  if agents_url() == None { return false }
+  const there = finds_iii(t.e, path, cwd)
+  if !there { log.warn("acp-client: iii is not on the PATH of ${t.e.key}, so the agent is not told how to call iii functions") }
+  return there
+}
+type Opened = { id: String, values: Known, new: Bool }
+/// `initialize`, then the session that the row names where the agent can take it up, else a new one.
+fn open_session(mut t: Turn, line: String, cwd: String, path: String, v: Int): Opened throws TurnFailure {
+  const print_ = fingerprint(t.e)
+  const init = call_agent(mut t, line, "initialize", initialize_params(v))
+  let values = took_initialize(unknown(print_), init)
+  const second_ = speaks(line) == 2
+  outcome(t, k => if second_ { Known { ..took_initialize(k, init), v2_refused: false } } else { took_initialize(k, init) })
+  let reopened: String? = None
+  t.row.acp_session_id ?> {
+    Some(id) => {
+      const why = why_new(t, print_, cwd)
+      if why == None { reopened = reopen(mut t, line, mut values, id, cwd) }
+      why ?> { Some(w) => { t.held_notice = Some({ plain: "${w}${if w.ends_with("there") { ", which does" } else { ", so this conversation starts a new agent session that does" }} not remember the earlier messages.", with_context: "${w}${if w.ends_with("there") { "" } else { ", so this conversation starts a new agent session" }}, which gets the earlier messages as text." }) }, None => {} }
+    }
+    None => {}
+  }
+  const own = !is_added(t.placed)
+  const old = reopened ?> { Some(id) => id, None => "" }
+  if old != "" {
+    const commands = values.available_commands
+    outcome(t, k => works_now(if commands != None { Known { ..k, available_commands: commands } } else { k }, own))
+    // Taken up in another folder: the next turn compares with this one.
+    if t.row.cwd != cwd { t.row.cwd = cwd; save(t) }
+    return { id: old, values, new: false }
+  }
+  let params: Json = { cwd, mcpServers: [] }
+  const in_system = values.caps.system_prompt == Some(true) && iii_reaches(t, path, cwd)
+  if in_system { params = params.and("systemPrompt", system_note(t.idle_ms, t.req.instructions)) }
+  const session = call_agent(mut t, line, "session/new", params)
+  const id = words(session, "sessionId") ?> { Some(i) => i, None => throw Fell { f: other("The agent opened a session without an id.") } }
+  values = took_session(values, session)
+  outcome(t, k => works_now(took_session(k, session), own))
+  t.row = { ..t.row, acp_session_id: Some(id), fingerprint: print_, cwd, context_owed: true, context_before: if t.req.user_entry_id == "" { None } else { Some(t.req.user_entry_id) }, adopted: false, note_in_system: in_system, home: t.placed.home }
+  save(t)
+  return { id, values, new: true }
+}
+/// A session opened, so the agent works now, whatever the last probe found.
+fn works_now(k: Known, own: Bool): Known = if own { Known { ..k, status: Ready, detail: None } } else { k }
+/// Why the session of before is not offered to the agent, as the start of a sentence.
+fn why_new(t: Turn, print_: String, cwd: String): String? {
+  const name = t.e.name
+  // A built-in's command changes only when what is installed does.
+  if t.row.fingerprint != print_ { return Some(if t.e.builtin { "${name} now starts with another command" } else { "${name}'s settings changed" }) }
+  // Another account's agent keeps its sessions in another folder, and no history goes from one account to another.
+  if t.row.home != t.placed.home {
+    const where = t.placed.name.filter(n => n != "")
+    return Some(where ?> { Some(n) => "This conversation now runs on the ${name} account ${n}, so ${name} starts a new agent session there", None => "This conversation now runs on ${name}'s own account, so ${name} starts a new agent session there" })
+  }
+  // Taken up in another folder, an agent may keep the session in its first one, or refuse. Never for one that was adopted.
+  if t.row.cwd == "" || t.row.adopted || t.row.cwd == cwd || moves_sessions(t.e) { return None }
+  const was = real_folder(t.row.cwd) ?> { Ok(f) => f.map(f => f.path), Err(_) => None }
+  const now_ = real_folder(cwd) ?> { Ok(f) => f.map(f => f.path), Err(_) => None }
+  return if was != None && was == now_ { None } else { Some("This chat's folder changed, so ${name} starts a new agent session there") }
+}
+/// Takes up the session, or loads it. None when the agent can do neither or failed, and then a new one follows.
+fn reopen(mut t: Turn, line: String, mut values: Known, id: String, cwd: String): String? throws TurnFailure {
+  const method = if values.caps.resume { "session/resume" } else if values.caps.load_session { "session/load" } else { "" }
+  if method != "" {
+    let params: Json = { sessionId: id, cwd, mcpServers: [] }
+    if t.row.note_in_system && values.caps.system_prompt == Some(true) && agents_url() != None { params = params.and("systemPrompt", system_note(t.idle_ms, t.req.instructions)) }
+    const result = replay(mut t, line, mut values, method, id, params) ?> {
+      Ok(r) => Some(r)
+      Err(Fell { f: why }) => {
+        // The agent ended: the session that it may still remember is kept.
+        if why.how != "other" || is_closed(line) { throw Fell { f: why } }
+        log.warn("acp-client: the agent of ${t.req.session_id} could not reopen its session (${method}): ${why.message}")
+        None
+      }
+    }
+    result ?> { Some(r) => { values = took_session(values, r); return Some(id) }, None => {} }
+  }
+  t.held_notice = Some({ plain: "${t.e.name} could not resume this conversation and does not remember the earlier messages.", with_context: "${t.e.name} could not resume this conversation, so a new agent session gets the earlier messages as text." })
+  return None
+}
+/// Until the answer, drops what the agent replays of the conversation: the transcript has it. What comes after the fence is new.
+fn replay(mut t: Turn, line: String, mut values: Known, method: String, id: String, params: Json): Json throws TurnFailure {
+  const asked_ = send_request(line, method, params, true)
+  const until = uptime() + REOPEN_MS
+  while true {
+    const m = next_inbound(line) ?> {
+      Some(m) => m
+      None => {
+        check_stop(mut t)
+        if uptime() >= until { throw Fell { f: other("The agent did not answer ${method} within ${in_seconds(REOPEN_MS)} s.") } }
+        look_after(line)
+        sleep(LOOK_MS)
+        continue
+      }
+    }
+    m ?> {
+      Fence { id } => { if id == asked_ { return wait_for(mut t, line, method, asked_, RPC_MS) } }
+      Request { id, method } => { const _told = respond(line, id, unshown(method)) }
+      Notification { method, params } => { if method == "session/update" && is(params, "sessionId", id) { replayed(mut t, line, mut values, params.get("update").or(null)) } }
+      _ => {}
+    }
+  }
+}
+fn replayed(mut t: Turn, line: String, mut values: Known, u: Json) {
+  const two = speaks(line) == 2
+  words(u, "sessionUpdate").or("") ?> {
+    "config_option_update" | "current_mode_update" | "usage_update" => { values = took_update(values, u) }
+    // v2 gives the list of the answer here. A v1 agent may replay an old one.
+    "available_commands_update" => { if two { values = took_update(values, u) } }
+    "session_info_update" => pass_name(t.req.session_id, u)
+    "notice" | "compaction_update" => { if two { write_all(mut t, mapped(mut t.m, u)) } }
+    _ => {}
+  }
+}
+
+// ── the model, the effort and the options of the chat
+
+fn option_request(l: Live, id: String, value: String): Json? = l.values.config_options.find(o => is(o, "id", id)).map(raw => option_params(speaks(l.line), l.acp, id, words(raw, "type"), value))
+fn offers_line(values: Choice[]): String = values.map(c => c.value).join(", ")
+fn apply_wanted(mut t: Turn, mut l: Live): Unit throws TurnFailure {
+  read_waiting(mut l, false, None)
+  for kind in [ModelOption, EffortOption] {
+    const wanted = (if kind == ModelOption { t.req.model } else { t.req.thinking_level }) ?> { Some(v) => v, None => continue }
+    const o = select_of(l.values, kind) ?> { Some(o) => o, None => continue }
+    if !o.values.any(c => c.value == wanted) { throw Fell { f: other("${t.e.name} has no ${if kind == ModelOption { "model" } else { "effort level" }} \"${wanted}\". It offers: ${offers_line(o.values)}.") } }
+    if o.current == Some(wanted) { continue }
+    const params = option_request(l, o.id, wanted)
+    // v2 sets config options alone.
+    if params == None && speaks(l.line) == 2 { continue }
+    const listed_ = set_option(mut t, mut l, if params == None { "session/set_model" } else { "session/set_config_option" }, params.or({ sessionId: l.acp, modelId: wanted }), None)
+    if !listed_ { l.values = with_current(l.values, kind, wanted) }
+  }
+  apply_options(mut t, mut l)
+}
+/// Sends one change. True when the answer lists the options, which then replace the session's. What the agent said before its
+/// answer is older than that list, and what it said after is newer.
+fn set_option(mut t: Turn, mut l: Live, method: String, params: Json, chat_option_: String?): Bool throws TurnFailure {
+  const id = send_request(l.line, method, params, true)
+  const answer = wait_for(mut t, l.line, method, id, RPC_MS)
+  chat_option_ ?> { Some(o) => { l.values = forgot_option(l.values, o) }, None => {} }
+  read_waiting(mut l, false, Some(id))
+  const now_ = took_answer(l.values, answer)
+  now_ ?> {
+    Some(k) => {
+      l.values = k
+      outcome_list(l, k => took_answer(k, answer).or(k))
+    }
+    None => {}
+  }
+  read_waiting(mut l, false, None)
+  return now_ != None
+}
+/// The list of the agent's options changed, and not what each chat picked in it.
+fn outcome_list(l: Live, change: (Known) => Known) {
+  if enabled(settings_now(), l.key).map(e => fingerprint(e) == l.fingerprint).or(false) { change_known(l.key, false, k => keeping_values(k, change(k))) }
+}
+/// What the agent sent so far, read as between turns, and no further than the fence when one is given.
+fn read_waiting(mut l: Live, agents_own: Bool, fence: Int?) {
+  for _ in 0..inbound_waits(l.line) {
+    const m = next_inbound(l.line) ?> { Some(m) => m, None => { return } }
+    if fence != None && m == (Fence { id: fence.or(0) }) { return }
+    heard_between(mut l, m, agents_own)
+  }
+}
+fn option_text(v: Json): String = v.string().or(v.text())
+/// The values of the chat, else the entry's `mode` for the mode, else what a new session starts with for one that was reset. A
+/// permission option that a person picked and that the agent does not take fails the turn, and any other is left out.
+fn apply_options(mut t: Turn, mut l: Live): Unit throws TurnFailure {
+  const session = t.req.session_id
+  const name = t.e.name
+  settle_options(session)
+  let record = chat_record(session, t.e.key)
+  const shared = Knowns.get(t.e.key).or(unknown(""))
+  const mode = mode_id(l.values) ?> { Some(m) => Some(m), None => mode_id(shared) }
+  let change = " Pick a mode in the composer."
+  if is_held(t) {
+    // A mode that holds the limits is set as one that the person picked: the turn fails where the agent does not take it.
+    const id = mode ?> { Some(m) => m, None => throw Fell { f: other("${name} offers no mode in which it asks before it runs a command, which this conversation's limits need.") } }
+    const asks = asks_in(t.e)
+    if !record.values.get(id).then(v => v.string()).map(v => asks.contains(v)).or(false) { let values = record.values; values.set(id, asks[0]); record.values = values }
+    record.picks = with_id(record.picks, id)
+    change = " This conversation's limits need that mode."
+  }
+  // A mode that was picked while the agent's thinking levels were offered as one was never a mode.
+  const levels = l.values.modes_were_thinking_levels == Some(true) || shared.modes_were_thinking_levels == Some(true)
+  const shared_options = chat_options(shared)
+  const all_ids = chat_options(l.values).concat(shared_options).map(o => o.id).concat(record.values.keys()).unique()
+  // The mode last: an option that is set after it could make the agent leave it.
+  const ids = all_ids.filter(i => Some(i) != mode).concat(all_ids.filter(i => Some(i) == mode))
+  t.e.mode ?> {
+    Some(m) => {
+      const o = mode_of(l.values)
+      const listed_ = chat_options(l.values).any(x => Some(x.id) == mode)
+      if o.map(o => !o.values.any(c => c.value == m)).or(false) && !listed_ && !mode.map(i => record.values.has(i)).or(false) {
+        throw Fell { f: other("${name} has no mode \"${m}\". It offers: ${offers_line(o.map(o => o.values).or([]))}.") }
+      }
+    }
+    None => {}
+  }
+  let config = record.picks.filter(i => is_config_option(l.values, i))
+  for id in ids {
+    const mine = record.values.get(id)
+    const by_entry = if Some(id) == mode { t.e.mode.map(m => text_json(m)) } else { None }
+    const reset = if record.waiting.contains(id) { shared_options.find(o => o.id == id).then(o => o.current) } else { None }
+    let value = mine ?> { Some(v) => v, None => by_entry ?> { Some(v) => v, None => reset ?> { Some(v) => v, None => continue } } }
+    const person = record.picks.contains(id)
+    // The entry's own mode is changed in the settings and not in the composer.
+    let again = if mine != None { change } else { "" }
+    const here = chat_options(l.values).find(o => o.id == id)
+    if here == None && mine == None && !record.waiting.contains(id) { continue }
+    const o = here ?> {
+      Some(o) => o
+      None => shared_options.find(o => o.id == id) ?> {
+        Some(o) => {
+          l.values = with_option_of(l.values, shared, id)
+          config = config.concat(record.picks.filter(i => is_config_option(l.values, i))).unique()
+          ChatOption { ..o, current: None }
+        }
+        None => {
+          if person && !never_a_mode(l.values, shared, levels, id) { throw Fell { f: other("${name} has no ${id} ${value.text()}.${again}") } }
+          continue
+        }
+      }
+    }
+    // Nobody picked this value: only a pick or the settings may fail the turn.
+    if o.permission && !person && !offers(o, value) { by_entry ?> { Some(m) => { value = m; again = "" }, None => continue } }
+    if !offers(o, value) {
+      if !o.permission { continue }
+      throw Fell { f: other("${name} has no ${if Some(id) == mode { "mode" } else { o.name }} ${value.text()}. It offers: ${offered(o).join(", ")}.${again}") }
+    }
+    if o.current == Some(value) { continue }
+    const params = option_request(l, id, option_text(value))
+    if params == None && speaks(l.line) == 2 { continue }
+    // An answer with no list is taken at its word, unless the agent reports another value than the one that was picked. That
+    // may be older than the change, so it is sent once more.
+    for _ in 0..2 {
+      const listed_ = set_option(mut t, mut l, if params == None { "session/set_mode" } else { "session/set_config_option" }, params.or({ sessionId: l.acp, modeId: option_text(value) }), Some(id))
+      config = config.concat(record.picks.filter(i => is_config_option(l.values, i))).unique()
+      if listed_ { break }
+      const now_ = reported(l.values, id).then(r => r.now)
+      if person && now_ != None && now_ != Some(value) { continue }
+      l.values = with_option(l.values, id, value)
+      break
+    }
+  }
+  // Also when the answer to a change left a picked option with one value, or none.
+  for id in record.picks {
+    if never_a_mode(l.values, shared, levels, id) { continue }
+    const wanted = record.values.get(id) ?> { Some(v) => v, None => continue }
+    const r = if config.contains(id) { listed(l.values, id) } else { reported(l.values, id) }
+    const what = r ?> {
+      Some(r) => {
+        if r.now == None || r.now == Some(wanted) { continue }
+        "did not take the ${if Some(id) == mode { "mode" } else { r.name }} ${wanted.text()}: it reports ${r.now.or(null).text()}"
+      }
+      None => "has no ${id} ${wanted.text()}"
+    }
+    throw Fell { f: other("${name} ${what}.${change}") }
+  }
+  options_applied(session, t.e.key, record)
+}
+fn never_a_mode(values: Known, shared: Known, levels: Bool, id: String): Bool = levels && id == "mode" && reported(values, id) == None && reported(shared, id) == None

@@ -1,0 +1,328 @@
+// The account that a turn runs on: what the conversation names, else what its project is pinned to, else the default.
+
+const CLAUDE_CODE = "claude-code"
+/// Session metadata: the account of a conversation (an id, or `global`), and by family for every other family than Claude Code's.
+const ACCOUNT_KEY = "claude_account"
+const ACCOUNTS_KEY = "accounts"
+/// Session metadata: what the conversation's agent runs on now. A fork, and the conversation on another harness, drop it.
+const IN_USE_KEY = "account_in_use"
+/// Follows the default account, also in a project that is pinned.
+const GLOBAL = "global"
+const UNKNOWN_ACCOUNT_CODE = "harness.unknown_account"
+/// tmux, or the projects that a pin may come from, could not be read: another try can go well.
+const ACCOUNTS_UNAVAILABLE_CODE = "harness.accounts_unavailable"
+const ACCOUNTS_UNAVAILABLE_MESSAGE = "The Claude Code account for this turn could not be decided."
+const TMUX_WITHIN = 10000
+const FOREIGN_RETRY_MS = 500
+
+// ── the account among the options of a provider
+
+fn is_claude_code(provider: String?, model: String): Bool = provider ?> { Some(p) => p == CLAUDE_CODE, None => model.starts_with("${CLAUDE_CODE}/") }
+fn runs_on_claude_code(o: TurnOptions): Bool = is_claude_code(o.provider, o.model)
+fn account_option(options: Map<String, Json>?): String? = options.then(o => o.get(CLAUDE_CODE)).then(c => c.text_at("account")).filter(id => id != "")
+fn with_account_option(options: Map<String, Json>?, id: String): Map<String, Json> {
+  let all = options.or(map())
+  const mine = all.get(CLAUDE_CODE).filter(c => is_object(c)).or({})
+  all.set(CLAUDE_CODE, mine.and("account", id))
+  return all
+}
+/// A namespace that held nothing else goes with it.
+fn without_account_option(options: Map<String, Json>): Map<String, Json> {
+  const mine = options.get(CLAUDE_CODE) ?> { Some(c) => c, None => { return options } }
+  if mine.get("account") == None { return options }
+  let all = options
+  const left = mine.without("account")
+  if fields_of(left).is_empty() { all.delete(CLAUDE_CODE) } else { all.set(CLAUDE_CODE, left) }
+  return all
+}
+/// For comparing two sets of options: an empty namespace says nothing, and no options at all are None.
+fn without_account(options: Map<String, Json>?): Map<String, Json>? =
+  options.map(o => without_account_option(o).filter((k, v) => !is_object(v) || !fields_of(v).is_empty())).filter(o => !o.is_empty())
+
+// ── what tmux says of Claude Code's accounts
+
+type TmuxLimit = { used_percent: Float?, resets_at_ms: Int?, reset_since_read: Bool?, .. }
+type TmuxUsage = { week: TmuxLimit?, .. }
+type TmuxAccount = { id: String, name: String?, usage: TmuxUsage?, .. }
+/// `available`: there is a `claude`, or its folder. `global`: the id of the default account.
+type TmuxClaude = { available: Bool?, global: String?, accounts: TmuxAccount[]?, .. }
+fn tmux_has(t: TmuxClaude, id: String): Bool = t.accounts.or([]).any(a => a.id == id)
+
+enum Asked_ { Got { value: Json }, Missing, Trouble { why: String } }
+/// `Missing`: nobody here has this function.
+fn ask_optional(id: String, input: Json, within_: Int): Asked_ = call(id, input) with { timeout: within_ } ?> {
+  Ok(value) => Got { value }
+  Err(e) if ["function_not_found", "NOT_FOUND"].contains(e.code) || e.message.contains("function_not_found") => Missing
+  Err(e) => Trouble { why: e.message }
+}
+/// `NoTmux`: no tmux, an old one, or no Claude Code on its computer. `TmuxSilent` is no reason to run a pinned turn on another sign-in.
+enum TmuxAccounts { NoTmux, TmuxListed { list: TmuxClaude }, TmuxSilent { why: String } }
+fn tmux_accounts(): TmuxAccounts = ask_optional("tmux::accounts::list", {}, TMUX_WITHIN) ?> {
+  Got { value } => value.read<TmuxClaude>() ?> {
+    Some(list) => if is_set(list.available) { TmuxListed { list } } else { NoTmux }
+    None => TmuxSilent { why: "tmux::accounts::list answered an unknown shape: ${value.misread<TmuxClaude>().or("")}" }
+  }
+  Missing => NoTmux
+  Trouble { why } => TmuxSilent { why: "tmux::accounts::list failed: ${why}" }
+}
+
+// ── what a conversation asks for
+
+enum Resolved {
+  /// There is nothing to run an account on: the provider's own sign-in.
+  NoAccount,
+  OnAccount { account: TurnAccount },
+  /// The pin names an account that is gone.
+  GoneAccount { account: TurnAccount },
+  Undecided { why: String },
+}
+type AccountPin = { id: String?, source: AccountSource, project_id: String? }
+
+/// The account that `{mode: "pinned", account_id}` names.
+fn pinned_account(account: Json): String? = if account.text_at("mode") == Some("pinned") { account.text_at("account_id").filter(id => id != "") } else { None }
+fn pinned_in(p: Project, family: String): String? = pinned_account(if family == CLAUDE_CODE { p.account } else { p.accounts.or(null).get(family).or(null) })
+/// What the session itself says: an id, or `global`.
+fn session_choice(metadata: Map<String, Json>, family: String): String? =
+  filled((if family == CLAUDE_CODE { metadata.get(ACCOUNT_KEY) } else { metadata.get(ACCOUNTS_KEY).then(a => a.get(family)) }).then(v => v.string()))
+fn pin_of(family: String, metadata: Map<String, Json>, projects: Project[]): AccountPin {
+  const project_id = named_project(metadata)
+  return session_choice(metadata, family) ?> {
+    Some("global") => { id: None, source: Global, project_id }
+    Some(id) => { id: Some(id), source: Session, project_id }
+    None => { id: project_id.then(id => projects.find(p => p.id == id)).then(p => pinned_in(p, family)), source: Project, project_id }
+  }
+}
+/// The projects are read only when one of them may hold the pin.
+fn projects_for(family: String, metadata: Map<String, Json>): Project[] throws HarnessError {
+  if session_choice(metadata, family) != None || named_project(metadata) == None { return [] }
+  return projects_document() ?> { Ok(d) => d.projects, Err(e) => throw Internal { why: "the projects could not be read: ${e.message}" } }
+}
+fn plain_account(id: String, source: AccountSource, project_id: String?): TurnAccount = { id, source, project_id }
+
+fn resolve_session(metadata: Map<String, Json>): Resolved {
+  const list = tmux_accounts() ?> { TmuxListed { list } => list, NoTmux => { return NoAccount }, TmuxSilent { why } => { return Undecided { why } } }
+  const projects = projects_for(CLAUDE_CODE, metadata) ?> { Ok(p) => p, Err(e) => { return Undecided { why: plain_why(e.message) } } }
+  return pick_account(list, pin_of(CLAUDE_CODE, metadata, projects))
+}
+/// The text of an `Internal` without its code.
+fn plain_why(message: String): String = message.replace_match(r"^harness/internal: ", m => "")
+fn pick_account(list: TmuxClaude, pin: AccountPin): Resolved = pin.id ?> {
+  Some(id) => {
+    const account = plain_account(id, pin.source, pin.project_id)
+    if tmux_has(list, id) { OnAccount { account } } else { GoneAccount { account } }
+  }
+  None => list.global.filter(g => g != "") ?> { Some(g) => OnAccount { account: plain_account(g, Global, pin.project_id) }, None => NoAccount }
+}
+/// An account that was decided elsewhere (the lock of a side chat, the parent of a sub-agent). A tmux that can't answer does not take it away.
+fn settled_account(account: TurnAccount, session_id: String): Resolved = tmux_accounts() ?> {
+  TmuxListed { list } => if tmux_has(list, account.id) { OnAccount { account } } else { GoneAccount { account } }
+  NoTmux => NoAccount
+  TmuxSilent { why } => {
+    log.warn("tmux could not list the accounts; the turn keeps the account it was given", { session_id, error: why, account: account.id })
+    OnAccount { account }
+  }
+}
+fn metadata_or_none(session_id: String): Map<String, Json> throws HarnessError {
+  const m = session_metadata(session_id)
+  return m.or(map())
+}
+/// A sub-agent runs on what its parent's turn runs on now. Without a record of the parent, on what it took over when it was started.
+fn inherited_account(session_id: String, parent: ParentLink, taken_over: String?): Resolved throws HarnessError {
+  const above = get_turn_unhydrated(parent.session_id)
+  const account = above ?> { Some(r) => r.account, None => taken_over.map(id => plain_account(id, Session, None)) }
+  return account ?> { Some(a) => settled_account(a, session_id), None => resolve_session(metadata_or_none(session_id)) }
+}
+/// A side chat runs on the account of its lock. An old lock has none: then it takes the conversation's, and keeps it.
+fn side_chat_account(session_id: String, parent: String, metadata: Map<String, Json>): Resolved throws HarnessError {
+  if is_consultation(session_id) { return resolve_session(metadata_or_none(parent)) }
+  const found = side_chat_lock(session_id)
+  const lock = found ?> { Some(l) => l, None => { return resolve_session(metadata) } }
+  const locked = lock.account ?> { Some(a) => Some(a), None => account_option(lock.provider_options).map(id => plain_account(id, Session, named_project(metadata))) }
+  locked ?> { Some(a) => { return settled_account(a, session_id) }, None => {} }
+  const resolved = resolve_session(metadata_or_none(parent))
+  resolved ?> {
+    OnAccount { account } => keep_lock({ ..lock, account: Some(account), provider_options: Some(with_account_option(lock.provider_options, account.id)) })
+    _ => {}
+  }
+  return resolved
+}
+
+// ── a turn that starts
+
+enum Resolution {
+  Same,
+  /// The record has another account or other options: store it.
+  Changed { record: TurnRecord },
+  /// Its account is gone; `record.account` names it. The turn fails with `UNKNOWN_ACCOUNT_CODE`.
+  NoSuchAccount { record: TurnRecord },
+  /// Try again, and then fail with `ACCOUNTS_UNAVAILABLE_CODE`.
+  CannotTell { why: String },
+}
+/// Once, at the first step. A turn that is not on `claude-code` gets none, and loses one that it took over.
+fn resolve_turn(r: TurnRecord): Resolution throws HarnessError {
+  if r.account != None { return Same }
+  const bare = r.options.provider_options.map(o => without_account_option(o))
+  const stripped: TurnRecord = { ..r, options: { ..r.options, provider_options: bare } }
+  const nothing: Resolution = if bare != r.options.provider_options { Changed { record: stripped } } else { Same }
+  if !runs_on_claude_code(r.options) { return nothing }
+  return account_for(r)? ?> {
+    Undecided { why } => CannotTell { why }
+    NoAccount => nothing
+    OnAccount { account } => Changed { record: { ..r, account: Some(account), options: { ..r.options, provider_options: Some(with_account_option(bare, account.id)) } } }
+    GoneAccount { account } => NoSuchAccount { record: { ..stripped, account: Some(account) } }
+  }
+}
+fn account_for(r: TurnRecord): Resolved throws HarnessError = r.parent ?> {
+  Some(parent) => inherited_account(r.session_id, parent, account_option(r.options.provider_options))
+  None => {
+    const metadata = metadata_or_none(r.session_id)
+    side_chat_parent(metadata) ?> { Some(above) => side_chat_account(r.session_id, above, metadata), None => resolve_session(metadata) }
+  }
+}
+fn being_removed(r: Removal): String = r ?> {
+  Seen => "the account is being removed"
+  Unanswered => "the account is being removed, and tmux isn't answering: it is kept from use until tmux says that it is through"
+}
+/// Why the turn, which is written with its account already, must leave it: its folder is being deleted, or was since `given`.
+/// The caller takes the account from the record, and asks again once it is gone or back.
+fn must_leave(given: Int, r: TurnRecord): String? = r.account.then(a => removal_since(given, a.id)).map(x => being_removed(x))
+
+/// A turn in another harness, each time that one starts. What can't answer is asked once more.
+fn resolve_foreign(session_id: String, family: String): Resolved {
+  const first = resolve_foreign_once(session_id, family)
+  first ?> { Undecided => {}, _ => { return first } }
+  sleep(FOREIGN_RETRY_MS)
+  return resolve_foreign_once(session_id, family)
+}
+fn resolve_foreign_once(session_id: String, family: String): Resolved = metadata_or_none(session_id) ?> {
+  Ok(m) => if family == CLAUDE_CODE { resolve_session(m) } else { resolve_owned(family, m) }
+  Err(e) => Undecided { why: "the conversation's metadata could not be read: ${e.message}" }
+}
+/// A family that another worker holds. A pin is never kept on another account: without its worker the turn can't be decided.
+fn resolve_owned(family: String, metadata: Map<String, Json>): Resolved {
+  const projects = projects_for(family, metadata) ?> { Ok(p) => p, Err(e) => { return Undecided { why: plain_why(e.message) } } }
+  const pin = pin_of(family, metadata, projects)
+  return owner_family(family) ?> {
+    HeldBy { listed } => pick_owned(family, listed, pin)
+    HeldByNobody => pin.id ?> {
+      None => own_sign_in(family, pin.project_id)
+      Some(id) => Undecided { why: "no worker holds the ${family_name(family).or(family)} accounts, and the conversation runs on ${id}" }
+    }
+    HolderSilent { why } => Undecided { why }
+  }
+}
+/// The agent's own sign-in. When the owner listed another default last, the turn says so, and nobody reads that one's name over it.
+fn own_sign_in(family: String, project_id: String?): Resolved {
+  const listed = last_listed(family) ?> { Some(l) => l, None => { return NoAccount } }
+  const own = listed.builtin ?> { Some(b) => b, None => { return NoAccount } }
+  if listed.default.or(own.id) == own.id { return NoAccount }
+  return OnAccount { account: { id: own.id, source: Fallback, project_id, family: Some(family), name: Some(own.name), why: Some(fallback_why(family)) } }
+}
+fn fallback_why(family: String): String = "${family_name(family).or(family)}'s accounts didn't answer; this ran on the built-in sign-in."
+fn pick_owned(family: String, listed: Family, pin: AccountPin): Resolved {
+  return pin.id ?> {
+    Some(id) => {
+      const account = owned_account(family, listed, id, pin.source, pin.project_id)
+      if account.name != None { OnAccount { account } } else { GoneAccount { account } }
+    }
+    None => listed.default ?> { Some(id) => OnAccount { account: owned_account(family, listed, id, Global, pin.project_id) }, None => NoAccount }
+  }
+}
+fn owned_account(family: String, listed: Family, id: String, source: AccountSource, project_id: String?): TurnAccount =
+  { id, source, project_id, family: Some(family), name: listed.accounts.find(a => a.id == id).map(a => a.name) }
+
+// ── outside a turn
+
+type CompactionAccount = { id: String, provider_options: Json }
+/// The account of a `/compact`. None: the summary runs on the provider's own sign-in.
+fn compaction_account(session_id: String, provider: String?, model: String): CompactionAccount? {
+  if !is_claude_code(provider, model) { return None }
+  const resolved = conversation_account(session_id) ?> { Ok(r) => r, Err(e) => Undecided { why: e.message } }
+  return resolved ?> {
+    OnAccount { account } => Some({ id: account.id, provider_options: with_account_option(None, account.id) })
+    NoAccount => None
+    GoneAccount { account } => {
+      log.warn("the conversation's Claude Code account is gone; the compaction runs on the provider's own sign-in", { session_id, account: account.id })
+      None
+    }
+    Undecided { why } => {
+      log.warn("the compaction's Claude Code account could not be decided; it runs on the provider's own sign-in", { session_id, error: why })
+      None
+    }
+  }
+}
+fn conversation_account(session_id: String): Resolved throws HarnessError {
+  const metadata = metadata_or_none(session_id)
+  return side_chat_parent(metadata) ?> { Some(above) => side_chat_account(session_id, above, metadata), None => resolve_session(metadata) }
+}
+/// The name that people gave it, else its id.
+fn account_name(id: String): String = tmux_accounts() ?> {
+  TmuxListed { list } => list.accounts.or([]).find(a => a.id == id).then(a => a.name).filter(n => n.trim() != "").or(id)
+  _ => id
+}
+fn unknown_account_message(family: String, id: String): String = "The ${family_name(family).or("Claude Code")} account ${id} no longer exists."
+fn accounts_unavailable_message(family: String): String = family_name(family) ?> {
+  Some(name) => "The ${name} account for this turn could not be decided."
+  None => ACCOUNTS_UNAVAILABLE_MESSAGE
+}
+/// None for Claude Code's.
+fn family_name(family: String): String? = family ?> { "claude-code" => None, "codex" => Some("Codex"), "antigravity" => Some("Antigravity"), other => Some(other) }
+
+// ── once more
+
+/// Re-run a session's last turn, which must have failed (e.g. on a Claude Code account's usage limit), from its transcript: no new user message, the failed turn's options and a newly resolved Claude Code account (chat-projects D142). When the failed turn left partial output, the turn resumes from it. For a sub-agent whose parent already heard it fail, the parent is notified again when the retried turn ends (`report_to_parent`, default true). A conversation in another harness is retried by its worker when that harness declares `retry` (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns the new turn's id.
+export fn retry_last as "retry"(
+  session_id: String,
+  /// For a sub-agent whose parent already heard it end: notify the parent again when the retried turn ends. Default true.
+  report_to_parent: Bool?,
+  ..
+): {
+  /// The turn that re-runs the failed one.
+  turn_id: String,
+} throws HarnessError metadata { internal: true } {
+  const elsewhere = retry_foreign(session_id)
+  elsewhere ?> {
+    Some(answer) => { return { turn_id: answer.text_at("turn_id") ?> { Some(id) => id, None => throw HarnessError::Internal { why: "the retry named no turn: ${answer.text()}" } } } }
+    None => {}
+  }
+  ensure_live(session_id)
+  const metadata = session_metadata(session_id)
+  metadata ?> { Some(m) => ensure_writable(m, session_id), None => {} }
+  using t = turn(session_id) then t.give()
+  const last = get_turn(session_id)
+  const failed = may_retry(last, session_id)
+  const options = next_turn_options(failed)
+  const again = if report_to_parent == Some(false) { None } else { observe_again_for_retry(failed) }
+  const turn_id = seed_new(session_id, options, Some(failed), { preview: failed.message_preview }, lineage_of(failed)) ?> {
+    Ok(started) => started.turn_id
+    Err(e) => {
+      again ?> { Some(b) => roll_back_report(b), None => {} }
+      throw e
+    }
+  }
+  if failed.result != None { append_resume_nudge(session_id, turn_id, 0, failed.result_error.or("the turn failed")) }
+  return { turn_id }
+}
+fn may_retry(last: TurnRecord?, session_id: String): TurnRecord throws HarnessError {
+  const r = last ?> { Some(r) => r, None => throw nothing_to_retry(session_id) }
+  if !is_over(r.status) || r.continues || r.owes_completion { throw rejected("busy", "The conversation is still working. Try again when it stops.", { session_id }) }
+  if r.status != TurnStatus::Failed { throw nothing_to_retry(session_id) }
+  return r
+}
+fn nothing_to_retry(session_id: String): HarnessError =
+  rejected("nothing_to_retry", "There is nothing to retry: the conversation's last turn did not fail.", { session_id })
+
+test "a session's own account comes first, then its project's, then the default" {
+  const p = { ..some_project("prj_1", ["/w"]), account: { mode: "pinned", account_id: "b" } }
+  const list: TmuxClaude = { available: Some(true), global: Some("g"), accounts: Some([{ id: "a" }, { id: "b" }, { id: "g" }]) }
+  const in_project = fields_of({ project_id: "prj_1" })
+  expect pick_account(list, pin_of(CLAUDE_CODE, in_project, [p])) == OnAccount { account: { id: "b", source: AccountSource::Project, project_id: Some("prj_1") } }
+  expect pick_account(list, pin_of(CLAUDE_CODE, fields_of({ project_id: "prj_1", claude_account: " a " }), [p])) == OnAccount { account: { id: "a", source: AccountSource::Session, project_id: Some("prj_1") } }
+  expect pick_account(list, pin_of(CLAUDE_CODE, fields_of({ project_id: "prj_1", claude_account: "global" }), [p])) == OnAccount { account: { id: "g", source: AccountSource::Global, project_id: Some("prj_1") } }
+  expect pick_account(list, pin_of(CLAUDE_CODE, fields_of({ project_id: "none", claude_account: "gone" }), [p])) == GoneAccount { account: { id: "gone", source: AccountSource::Session } }
+}
+test "the account leaves the options without a trace" {
+  const both = with_account_option(Some(fields_of({ other: { x: 1 } })), "a")
+  expect account_option(Some(both)) == Some("a") && without_account_option(both) == fields_of({ other: { x: 1 } })
+  expect without_account(Some(with_account_option(None, "a"))) == None && is_claude_code(None, "claude-code/opus") && !is_claude_code(Some("anthropic"), "claude-code/opus")
+}

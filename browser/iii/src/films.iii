@@ -1,0 +1,105 @@
+// A recording: the pictures of the live view go into `ffmpeg`, a program of the `shell` worker, which writes the file.
+
+type Film = { launch: String, program: Program, path: String, started: Int }
+/// What is being recorded, by tab.
+resource Films = memory<Film>() aside
+/// Pictures that wait for the encoder, and how many it took, by launch. Few wait: what does not fit is left out.
+resource Reels = memory<Reel>() aside
+type Reel = { waiting: String[], written: Int, busy: Bool, closed: Bool }
+const MOST_WAITING = 8
+const LAST_WORDS = 5000
+
+/// Record a session's live viewport to a video file (webm or mp4). Turns the screencast on if needed and pipes it through ffmpeg, which must be on PATH; browser::doctor reports whether it is available.
+export fn start_recording as "recording::start"(
+  session_id: String,
+  /// Output file path. The extension should match `format`.
+  path: String,
+  /// `webm` (VP9) or `mp4` (H.264). Defaults to webm.
+  format: String?,
+): { ok: Bool, path: String, format: String } throws BrowserError {
+  const p = awake(session_id)
+  const kind = format.or("webm").lower()
+  const codec = codec_of(kind)
+  using t = turn("recording ${session_id}") then t.give()
+  if Films.get(session_id) != None { throw failed("session '${session_id}' is already recording; stop it first") }
+  hold_cast(p) ?> { Ok(_) => {}, Err(e) => throw failed(e.message) }
+  const launch = new_launch()
+  const program = open_program(launch, "ffmpeg", film_args(codec, path)) ?> {
+    Ok(x) => x
+    Err(e) => {
+      release_cast(p)
+      throw failed("failed to launch ffmpeg (${e.message}); install ffmpeg and put it on PATH")
+    }
+  }
+  const f = Film { launch, program, path, started: now() }
+  Reels.set(launch, { waiting: [], written: 0, busy: false, closed: false })
+  if !is_open(p) {
+    const _n = finish_film(f)
+    throw failed("session '${session_id}' closed meanwhile")
+  }
+  Films.set(session_id, f)
+  change_page(session_id, q => { ..q, recording: true })
+  return { ok: true, path, format: kind }
+}
+/// Stop a session's recording, finalize the file, and return its path, duration, and frame count. Idempotent: stopping when nothing is recording returns ok=false.
+export fn stop_recording as "recording::stop"(session_id: String): {
+  /// False when no recording was running.
+  ok: Bool,
+  path: String?,
+  /// Wall-clock duration captured, milliseconds.
+  duration_ms: Int,
+  /// Frames written to the encoder.
+  frames: Int,
+} {
+  using t = turn("recording ${session_id}") then t.give()
+  const f = Films.get(session_id) ?> { Some(f) => f, None => return { ok: false, path: None, duration_ms: 0, frames: 0 } }
+  Films.delete(session_id)
+  const frames = finish_film(f)
+  Pages.get(session_id) ?> { Some(p) => { change_page(session_id, q => { ..q, recording: false }); release_cast(p) }, None => {} }
+  return { ok: true, path: Some(f.path), duration_ms: now() - f.started, frames }
+}
+
+fn codec_of(format: String): String throws BrowserError = format ?> { "webm" => "libvpx-vp9", "mp4" => "libx264", _ => throw failed("unknown format '${format}' (use webm or mp4)") }
+/// `yuv420p` is what browsers and QuickTime play. A path that starts with `-` would be an option.
+fn film_args(codec: String, path: String): String[] = ["-y", "-f", "image2pipe", "-framerate", "15", "-i", "-", "-c:v", codec, "-pix_fmt", "yuv420p", if path.starts_with("-") { "./${path}" } else { path }]
+
+/// One more picture, when somebody records.
+fn film(id: String, data: String) {
+  const f = Films.get(id) ?> { Some(f) => f, None => return }
+  const r = Reels.get(f.launch) ?> { Some(r) => r, None => return }
+  if r.closed || r.waiting.len() >= MOST_WAITING { return }
+  Reels.set(f.launch, { ..r, waiting: r.waiting.concat([data]), busy: true })
+  if !r.busy { feed(f) with { wait: false } }
+}
+/// Gives the encoder what waits. When it takes no more, nothing more is kept for it.
+fn feed(f: Film) {
+  while true {
+    const r = Reels.get(f.launch) ?> { Some(r) => r, None => return }
+    const next = r.waiting.first() ?> { Some(x) => x, None => { Reels.set(f.launch, { ..r, busy: false }); return } }
+    Reels.set(f.launch, { ..r, waiting: r.waiting.skip(1) })
+    const took = write_to(f.program, next, false)
+    const q = Reels.get(f.launch) ?> { Some(q) => q, None => return }
+    if !took { Reels.set(f.launch, { ..q, waiting: [], busy: false, closed: true }); return }
+    Reels.set(f.launch, { ..q, written: q.written + 1 })
+  }
+}
+fn write_to(p: Program, data: String, last: Bool): Bool = call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data, end: last }) with { timeout: 30000 } ?> { Ok(_) => true, Err(_) => false }
+/// Lets the encoder end its file, for five seconds, and says how many pictures it took.
+fn finish_film(f: Film): Int {
+  const end = uptime() + LAST_WORDS
+  while Reels.get(f.launch).map(r => r.busy).or(false) && uptime() < end { sleep(20) }
+  const _told = write_to(f.program, "", true)
+  await_exit(f.launch, max(end - uptime(), 0))
+  if Endings.get(f.launch) == None { end_program(f.launch, f.program) } else { forget_launch(f.launch) }
+  Endings.delete(f.launch)
+  const n = Reels.get(f.launch).map(r => r.written).or(0)
+  Reels.delete(f.launch)
+  return n
+}
+
+test "what the encoder is told" {
+  expect codec_of("mp4") == "libx264"
+  expect codec_of("gif") throws Failed
+  expect film_args("libx264", "-weird.mp4").last() == Some("./-weird.mp4")
+  expect film_args("libx264", "/tmp/-weird.mp4").last() == Some("/tmp/-weird.mp4")
+}

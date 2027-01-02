@@ -1,0 +1,299 @@
+// Calls whose result comes later: somebody delivers it, or a held call is let go. And a call from outside, through the same checks.
+
+/// One-shot folders that the caller trusts, added to what the session was granted.
+type ResolveFolders = { grants: String[], .. }
+/// `by_card`: the person answered the call's own card. Never from outside: whoever else asks to run a call that waits for one would say yes in their place.
+type ResolveRequest = {
+  session_id: String, turn_id: String, function_call_id: String, action: String?, by_card: Bool?, content: ContentBlock[]?, is_error: Bool?, details: Json?, fs_scope: ResolveFolders?,
+}
+type ResolveAnswer = {
+  /// False when the call is unknown, already done, or (execute) not held or held for the person's own card.
+  resolved: Bool,
+  /// True when this resolve re-enqueued the turn.
+  turn_resumed: Bool,
+}
+fn nothing_resolved(): ResolveAnswer = { resolved: false, turn_resumed: false }
+
+fn resolve_call(r: ResolveRequest): ResolveAnswer throws HarnessError execution { in_order } {
+  using t = turn(r.session_id) then t.give()
+  return resolve_in_turn(r)
+}
+/// For who holds the turn of the session.
+fn resolve_in_turn(q: ResolveRequest): ResolveAnswer throws HarnessError execution { in_order } {
+  if guard_owner(q.session_id) != None { return settle_deleted(q) }
+  const waiting = waiting_turn(q)
+  const r = waiting ?> { Some(r) => r, None => { return nothing_resolved() } }
+  const c = r.calls.get(q.function_call_id) ?> { Some(c) => c, None => { return nothing_resolved() } }
+  return q.action.or("deliver") ?> {
+    "deliver" => deliver_result(q, r, c)
+    "execute" => let_go(q, r, c)
+    other => throw InvalidRequest { why: "unknown resolve action `${other}`" }
+  }
+}
+fn waiting_turn(q: ResolveRequest): TurnRecord? throws HarnessError {
+  const found = get_turn(q.session_id)
+  return found.filter(r => r.turn_id == q.turn_id && !is_over(r.status) && r.calls.get(q.function_call_id).map(c => c.state == Pending).or(false))
+}
+fn deliver_result(q: ResolveRequest, r: TurnRecord, c: CallCheckpoint): ResolveAnswer throws HarnessError {
+  const sent = ResultData { content: q.content.or([said("")]), is_error: q.is_error.or(false), details: q.details.or(null) }
+  const s = with_repairs({ result: cap_result(sent, int(config.max_result_bytes)), origin: no_origin() }, c.reconciled, c.function_id.or(""))
+  return call_settled(r, q.function_call_id, c.function_id.or(""), { ..s, result: as_consulted(r, s.result) }, no_updates(), c)
+}
+fn no_origin(): Map<String, Json> = map()
+fn no_updates(): Map<String, ContractRow> = map()
+/// What a side chat that consults a conversation gets of a call: without the secrets in it.
+fn as_consulted(r: TurnRecord, d: ResultData): ResultData = { ..d, content: consult_masked(r, d.content) }
+
+/// Writes the result down, marks the call, and lets the turn go on when nothing else waits.
+fn call_settled(
+  r: TurnRecord, call_id: String, id: String, s: Settled_, updates: Map<String, ContractRow>, done: CallCheckpoint,
+): ResolveAnswer throws HarnessError execution { in_order } {
+  return go_on(written_down(r, call_id, id, s, updates, done))
+}
+fn written_down(r: TurnRecord, call_id: String, id: String, s: Settled_, updates: Map<String, ContractRow>, done: CallCheckpoint): TurnRecord throws HarnessError {
+  const entry_id = function_result_entry_id(r.turn_id, call_id)
+  const origin: Json = s.origin
+  append_message(r.session_id, result_message(call_id, id, s.result.content, s.result.details, s.result.is_error), Some(entry_id), None, Some(origin.and("turn_id", r.turn_id)))
+  return { ..r.with_call(call_id, { ..done, state: Done, entry_id: Some(entry_id) }), function_contract_ledger: with_contract_updates(r.function_contract_ledger, call_id, updates) }
+}
+fn with_call(r: TurnRecord, call_id: String, c: CallCheckpoint): TurnRecord {
+  let calls = r.calls
+  calls.set(call_id, c)
+  return { ..r, calls }
+}
+fn go_on(r: TurnRecord): ResolveAnswer throws HarnessError execution { in_order } {
+  if r.calls.values().any(c => c.state == Pending) {
+    const kept = { ..r, updated_at: now() }
+    put_turn(kept)
+    write_phase(kept, PARKED_PHASE)
+    return { resolved: true, turn_resumed: false }
+  }
+  advance(r)
+  return { resolved: true, turn_resumed: true }
+}
+fn held_again(r: TurnRecord, call_id: String, c: CallCheckpoint, holder: String, arguments: Json): TurnRecord throws HarnessError {
+  const at = now()
+  const held = { ..r.with_call(call_id, { ..c, state: Pending, held_by: Some(holder), held_arguments: Some(arguments), pending_at: Some(at) }), status: TurnStatus::AwaitingFunctions, updated_at: at }
+  put_turn(held)
+  return held
+}
+
+// ── a held call is let go: through the rest of the hooks, then it runs
+
+fn let_go(q: ResolveRequest, r: TurnRecord, c: CallCheckpoint): ResolveAnswer throws HarnessError execution { in_order } {
+  const holder = c.held_by.filter(h => h != LIMITS_HOLDER || q.by_card == Some(true)) ?> { Some(h) => h, None => { return nothing_resolved() } }
+  const id = c.function_id.or("")
+  const call_id = q.function_call_id
+  const namespace = resolve_namespace(id, c.namespace)
+  const implicit = resolve_namespace(id)
+  const gate = if namespace != implicit && approval_gate_bound() { Some(approval_gate_calls_namespaces()) } else { None }
+  old_gate_refusal(id, namespace, implicit, gate) ?> { Some(no) => { return call_settled(r, call_id, id, { result: no, origin: no_origin() }, no_updates(), c) }, None => {} }
+  const call_ = PreCall { step: r.step, call_id, function_id: id, namespace, arguments: c.held_arguments.or(sent_arguments(r, call_id)), description: sent_description(r, call_id) }
+  return limits_release(r, holder, call_) ?> {
+    Continue { arguments, annotations } => run_released(q, r, c, { ..call_, arguments }, annotations, holder, implicit)
+    Deny { why } => call_settled(r, call_id, id, with_repairs({ result: hook_denied(why), origin: no_origin() }, c.reconciled, id), no_updates(), c)
+    Held { held_by, arguments } => {
+      held_again(r, call_id, c, held_by, arguments)
+      ResolveAnswer { resolved: true, turn_resumed: false }
+    }
+  }
+}
+fn run_released(
+  q: ResolveRequest, r: TurnRecord, c: CallCheckpoint, call_: PreCall, annotations: Map<String, Json>, holder: String, implicit: String,
+): ResolveAnswer throws HarnessError execution { in_order } {
+  if call_.function_id == "harness::spawn" && call_.namespace == implicit { return spawn_released(r, c, call_, annotations, holder) }
+  const granted = session_grants_in(call_.namespace, implicit, granted_roots(r.session_id)).concat(q.fs_scope.map(f => f.grants).or([])).unique().sorted()
+  const boundary = release_boundary(c.held_arguments, filesystem_boundary(call_.function_id, Some(r.options)))
+  const aimed_ = { ..call_, arguments: stamp_scope(call_.function_id, call_.arguments, filesystem_root(r.options), granted, boundary) }
+  const sent = r.with_call(call_.call_id, { ..c, state: Dispatched })
+  put_turn(sent)
+  write_phase(sent, "running tools")
+  const raw = invoke_unless_stopped(sent, aimed_, c.namespace) ?> {
+    Some(d) => d
+    None => { return go_on(append_stopped(sent, aimed_)) }
+  }
+  return run_post_call(sent, aimed_, raw) ?> {
+    HeldBack { held_by } => {
+      write_phase(held_again(sent, call_.call_id, c, held_by, aimed_.arguments), PARKED_PHASE)
+      ResolveAnswer { resolved: true, turn_resumed: false }
+    }
+    Kept_ { result, annotations: later, root } => keep_released(sent, c, aimed_, raw, result, annotations.merge(later), root, implicit)
+  }
+}
+fn keep_released(
+  r: TurnRecord, c: CallCheckpoint, call_: PreCall, raw: ResultData, result: ResultData, origin: Map<String, Json>, root: String?, implicit: String,
+): ResolveAnswer throws HarnessError execution { in_order } {
+  const id = call_.function_id
+  const prepared = if id == FUNCTIONS_INFO { prepare_info_result(call_.call_id, call_.arguments, result, r.function_contract_ledger, raw == result) } else { Prepared { result, updates: no_updates() } }
+  const s = settle_result({ result: prepared.result, origin }, r, c.reconciled, call_.namespace, id, call_.arguments.without(FS_SCOPE))
+  const moved = moved_to(r, s.result, root)
+  const kept = written_down(moved.record, call_.call_id, id, { ..s, result: moved.result }, prepared.updates, c)
+  if call_.namespace == implicit { record_file_result(r.session_id, id, call_.arguments, moved.result, function_result_entry_id(r.turn_id, call_.call_id), filesystem_root(kept.options)) }
+  const answer = go_on(kept) ?> {
+    Ok(a) => a
+    Err(e) => {
+      moved.from ?> { Some(f) => mirror_moved_root(kept, f), None => {} }
+      throw e
+    }
+  }
+  moved.from ?> { Some(f) => mirror_moved_root(kept, f), None => {} }
+  return answer
+}
+fn spawn_released(r: TurnRecord, c: CallCheckpoint, call_: PreCall, annotations: Map<String, Json>, holder: String): ResolveAnswer throws HarnessError execution { in_order } {
+  const sent = r.with_call(call_.call_id, { ..c, state: Dispatched })
+  put_turn(sent)
+  const spawned = spawn_from_turn(sent, call_.call_id, call_.arguments, holder == APPROVAL_GATE_ID)
+  const child = spawned ?> { Child { child } => Some(child), NotSpawned => None }
+  const result = spawned ?> { Child { child } => spawned_result(child), NotSpawned { result } => result }
+  const s = settle_result({ result, origin: annotations }, sent, c.reconciled, call_.namespace, call_.function_id, call_.arguments)
+  const done = { ..c, held_by: None, child_session_id: child.map(x => x.session_id), child_turn_id: child.map(x => x.turn_id), child_session_reused: child.map(x => x.reused).or(false) }
+  return call_settled(sent, call_.call_id, call_.function_id, { ..s, result: as_consulted(sent, s.result) }, no_updates(), done)
+}
+
+// ── what the model had sent: for records from before the arguments were kept with the hold
+
+fn replies_of(r: TurnRecord): Message[] = session_messages(r.session_id, false) ?> { Ok(all) => all.map(e => e.message).compact().filter(m => m.role == Assistant).reverse(), Err(_) => [] }
+fn sent_arguments(r: TurnRecord, call_id: String): Json = replies_of(r).flat_map(m => plan_calls(m, expose_of(r))).find(p => p.id == call_id).map(p => p.arguments).or(null)
+fn sent_description(r: TurnRecord, call_id: String): String? = replies_of(r).map(m => call_description(m.content, call_id)).compact().first()
+/// Why the model makes this call, in its own words.
+fn call_description(content: ContentBlock[], call_id: String): String? = content.map(b => b ?> {
+  FunctionCall { id, function_id, arguments } if id == call_id && is_agent_call(function_id) => given(arguments).text_at("description")
+  _ => None
+}).compact().first()
+
+// ── the folder that a hook moved the session to
+
+type Moved = { record: TurnRecord, result: ResultData, from: String? }
+/// A failed call, a relative path and a session without a folder never move it.
+fn moved_to(r: TurnRecord, d: ResultData, proposed: String?): Moved {
+  const stays = Moved { record: r, result: d }
+  const before = filesystem_root(r.options) ?> { Some(b) => b, None => { return stays } }
+  const root = proposed.filter(p => !d.is_error && p.starts_with("/") && p != before) ?> { Some(p) => p, None => { return stays } }
+  if r.calls.values().any(c => c.state == Pending && c.held_by != None) {
+    const why = "The session's working directory did not move to ${root}: another call of this turn is awaiting approval. Use absolute paths or `cwd` to work there."
+    return { ..stays, result: { ..d, content: d.content.concat([said(why)]) } }
+  }
+  return { record: { ..r, options: with_root(r.options, root), failed_calls: map() }, result: d, from: Some(before) }
+}
+/// `moved_from` is there for a client, which compares it with the folder it shows before it follows.
+fn mirror_moved_root(r: TurnRecord, from: String) {
+  const root = filesystem_root(r.options) ?> { Some(x) => x, None => { return } }
+  mirror_root(r.session_id, { root, moved_from: from }) ?> { Ok(_) => {}, Err(e) => log.warn("could not mirror the moved working directory into session metadata", { session_id: r.session_id, error: e.message }) }
+}
+fn mirror_root(session_id: String, scope: Json) throws HarnessError {
+  let about = session_metadata(session_id).or(map())
+  about.set(FS_SCOPE, scope)
+  set_metadata(session_id, about)
+}
+
+// ── a sub-agent that ends, a call that waited too long, a session that is being deleted
+
+/// Whether the turn of the parent took it. Mostly it is over by then, and a child report tells it.
+fn resolve_parent(parent: ParentLink, status: String, result: Json?, reason: String?): Bool {
+  const q = ResolveRequest { session_id: parent.session_id, turn_id: parent.turn_id, function_call_id: parent.function_call_id, action: Some("deliver") }
+  const waits = waiting_turn(q) ?> { Ok(r) => r != None, Err(_) => true }
+  if !waits { return false }
+  const why = reason.or(status)
+  const answer = if status == "completed" {
+    ResolveRequest { ..q, content: Some([said(result.map(v => v.string().or(v.text())).or(""))]), is_error: Some(false), details: Some(result.or(null)) }
+  } else {
+    ResolveRequest { ..q, content: Some([said(why)]), is_error: Some(true), details: Some(also({ error: status, message: why }, "partial_result", result)) }
+  }
+  return resolve_call(answer) ?> {
+    Ok(a) => a.resolved
+    Err(e) => {
+      log.warn("resolving parent call from child completion failed", { parent_session: parent.session_id, error: e.message })
+      false
+    }
+  }
+}
+/// What a hook holds waits for ever.
+fn has_expired(c: CallCheckpoint, at: Int): Bool = c.state == Pending && c.held_by == None && max(at - c.pending_at.or(at), 0) >= c.pending_timeout_ms.or(int(config.default_pending_timeout_ms))
+fn sweep_expired(records: TurnRecord[]): Int execution { in_order } {
+  const at = now()
+  let resolved = 0
+  for r in records.filter(r => r.status == TurnStatus::AwaitingFunctions) {
+    for e in r.calls.entries().filter(e => has_expired(e.value, at)) {
+      const late = ResolveRequest {
+        session_id: r.session_id, turn_id: r.turn_id, function_call_id: e.key, action: Some("deliver"), content: Some([said("pending call timed out")]), is_error: Some(true), details: Some({ error: "pending_timeout" }),
+      }
+      if resolve_call(late) ?> { Ok(a) => a.resolved, Err(_) => false } { resolved += 1 }
+    }
+  }
+  return resolved
+}
+/// Somebody outside owns the call, and nothing here can say that it stopped.
+fn waits_for_outside(r: TurnRecord): Bool = r.calls.values().any(c => is_outside(c))
+fn is_outside(c: CallCheckpoint): Bool = c.state == Pending && c.held_by == None && c.child_session_id == None
+/// A session that is being deleted never goes on. But a late result must count, or it could neither run nor be deleted: it is taken without an entry and without a step.
+fn settle_deleted(q: ResolveRequest): ResolveAnswer throws HarnessError execution { in_order } {
+  if q.action.or("deliver") != "deliver" { return nothing_resolved() }
+  const waiting = waiting_turn(q)
+  const r = waiting ?> { Some(r) => r, None => { return nothing_resolved() } }
+  const c = r.calls.get(q.function_call_id).filter(c => is_outside(c)) ?> { Some(c) => c, None => { return nothing_resolved() } }
+  const done = r.with_call(q.function_call_id, { ..c, state: Done })
+  if waits_for_outside(done) { put_turn({ ..done, updated_at: now() }) } else { finalize_cancelled(done, "cancelled by deletion") }
+  deletion_moved()
+  return { resolved: true, turn_resumed: false }
+}
+
+// ── the functions
+
+/// Internal: settle a pending call's result (or release a held call) and resume the parked turn.
+export fn function_resolve as "function::resolve"(
+  session_id: String, turn_id: String, function_call_id: String,
+  /// `deliver` (default) supplies the result; `execute` releases a hook-held call through the remaining call pipeline.
+  action: String?,
+  /// execute only: one-shot additional roots trusted by the caller and unioned with the session's durable filesystem grants.
+  fs_scope: ResolveFolders?,
+  content: ContentBlock[]?, is_error: Bool?, details: Json?, ..
+): ResolveAnswer throws HarnessError metadata { internal: true } = resolve_call({ session_id, turn_id, function_call_id, action, by_card: Some(false), content, is_error, details, fs_scope })
+
+type CallAsked = {
+  /// function_call id, echoed into the result.
+  id: String,
+  /// The iii function to invoke (already unwrapped from `agent_call`).
+  function_id: String,
+  arguments: Json,
+  ..
+}
+type CallAnswer = { function_call_id: String, function_id: String, content: ContentBlock[]?, is_error: Bool?, details: Json??, duration_ms: Int?, pending: Bool? }
+fn answered(c: CallAsked, d: ResultData, began: Int): CallAnswer = {
+  function_call_id: c.id, function_id: c.function_id, content: Some(d.content), is_error: Some(d.is_error), details: Some(Some(d.details)), duration_ms: Some(max(uptime() - began, 0)),
+}
+fn still_pending(c: CallAsked): CallAnswer = { function_call_id: c.id, function_id: c.function_id, pending: Some(true) }
+
+/// Internal: invoke one iii function (unwrapped from agent_call), enforce the dispatch policy, and capture the normalised result — or report it pending.
+export fn function_call as "function::call"(session_id: String, call: CallAsked, ..): CallAnswer throws HarnessError metadata { internal: true } execution { in_order } {
+  using t = turn(session_id) then t.give()
+  ensure_live(session_id)
+  const r = get_turn(session_id)
+  const policy = r.then(x => x.options.functions)
+  const id = call.function_id
+  const began = uptime()
+  if !policy_offers(policy, id) { return answered(call, denied_result(id, r.map(x => keeps_to_folder(x.options)).or(false), None, []), began) }
+  const grants = if r == None { [] } else { granted_roots(session_id) }
+  const root = r.then(x => filesystem_root(x.options))
+  const boundary = filesystem_boundary(id, r.map(x => x.options))
+  const first = PreCall { step: r.map(x => x.step).or(0), call_id: call.id, function_id: id, namespace: resolve_namespace(id), arguments: stamp_scope(id, call.arguments, root, grants, boundary) }
+  const passed = r.map(x => limits_pre_call(x, first, false)) ?> {
+    None => first.arguments
+    Some(Continue { arguments }) => stamp_scope(id, arguments, root, grants, boundary)
+    Some(Deny { why }) => { return answered(call, hook_denied(why), began) }
+    Some(Held) => { return still_pending(call) }
+  }
+  const raw = invoke_for_agent({ session_id, policy, holds_lock: true }, id, None, passed)
+  const done = r.map(x => run_post_call(x, { ..first, arguments: passed }, raw)) ?> {
+    None => raw
+    Some(Kept_ { result }) => result
+    Some(HeldBack) => { return still_pending(call) }
+  }
+  return answered(call, done, began)
+}
+
+test "a hold waits for ever, and another pending call does not" {
+  const c = CallCheckpoint { state: Pending, child_session_reused: false, pending_at: Some(0), pending_timeout_ms: Some(10) }
+  expect has_expired(c, 10) && !has_expired(c, 9)
+  expect !has_expired({ ..c, held_by: Some("gate") }, 1000)
+  expect is_outside(c) && !is_outside({ ..c, child_session_id: Some("s") })
+}

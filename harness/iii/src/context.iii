@@ -1,0 +1,98 @@
+// What the context-manager does for the harness: a request that fits the model, a summary, a count.
+
+type ByRole = { user: Int?, assistant: Int?, function_result: Int?, custom: Int?, .. }
+type Breakdown = { system_prompt_tokens: Int?, summary_tokens: Int?, tools_tokens: Int?, by_role: ByRole?, by_part: Map<String, Int>?, estimator: String?, .. }
+type AppliedToRequest = {
+  initial_token_count: Int?, pruned: Bool?, compacted: Bool?, summary: String?, tail_start_index: Int?, tokens_before: Int?, summarized_head_tokens: Int?, ..
+}
+/// A compaction that the assembly tried. `trigger`: `budget`, or the model's own limit.
+type AssemblyCompaction = { trigger: String, status: String, failure: CompactFailure?, .. }
+fn is_by_budget(c: AssemblyCompaction): Bool = c.trigger == "budget"
+fn failed_or_busy(c: AssemblyCompaction): Bool = c.status == "failed" || c.status == "busy"
+type Assembled = {
+  input_indices: Int[]?,
+  system_prompt: String?,
+  messages: Json[]?,
+  token_count: Int,
+  usable: Int,
+  effective_max_output_tokens: Int,
+  applied: AppliedToRequest?,
+  breakdown: Breakdown?,
+  /// Absent from a context-manager that knows no budget, and null when there was none.
+  compaction_budget: Int??,
+  compaction: AssemblyCompaction?,
+  ..
+}
+type AssembleAsk = {
+  messages: Json[],
+  model: String,
+  provider: String?,
+  system_prompt: String?,
+  parts: Map<String, String>?,
+  previous_summary: String?,
+  lease_key: String,
+  thinking_level: ThinkingLevel?,
+  response_format: Json?,
+  tools: AgentFunction[],
+  request_overhead_tokens: Int,
+  allow_prune: Bool?,
+  provenance: Bool,
+  compaction_budget: Int?,
+  compaction_instructions: String?,
+  provider_options: Json?,
+  notice_indices: Int[],
+}
+enum ContextError { NoContext { why: String } says "${why}" }
+fn ask_context(id: String, input: Json): Json throws ContextError = call(id, input) with { timeout: int(config.context_timeout_ms) } ?> {
+  Ok(v) => v
+  Err(e) => throw NoContext { why: "${id}: ${e.message}" }
+}
+fn model_ref(model: String, provider: String?): Json = also({ id: model }, "provider", provider)
+fn some_indices(all: Int[]): Int[]? = if all.is_empty() { None } else { Some(all) }
+fn assemble(a: AssembleAsk): Assembled throws ContextError {
+  const v = ask_context("context::assemble", assemble_input(a))
+  return v.read<Assembled>() ?> { Some(x) => x, None => throw NoContext { why: "context::assemble parse: ${v.misread<Assembled>().or("")}" } }
+}
+fn assemble_input(a: AssembleAsk): Json {
+  const options = also({ lease_key: a.lease_key, request_overhead_tokens: a.request_overhead_tokens }, "previous_summary", a.previous_summary)
+    .also("thinking_level", a.thinking_level).also("response_format", a.response_format).also("allow_prune", a.allow_prune).also("provenance", only_true(a.provenance))
+    .also("compaction_budget", a.compaction_budget).also("compaction_instructions", a.compaction_instructions)
+    .also("provider_options", a.provider_options.filter(o => is_object(o))).also("notice_indices", some_indices(a.notice_indices))
+  return also({ messages: a.messages, model: model_ref(a.model, a.provider), options, tools: a.tools }, "system_prompt", a.system_prompt).also("parts", a.parts)
+}
+
+type SummaryAsk = {
+  messages: Json[], model: String, provider: String?, previous_summary: String?, instructions: String?, lease_key: String, provider_options: Json?,
+  preserve_recent_tokens: Int?, tail_turns: Int?, notice_indices: Int[],
+}
+enum SummaryAnswer by "status" {
+  SummaryOk "ok" { summary: String, tail_start_index: Int?, tokens_before: Int, tokens_after: Int?, .. }
+  SummaryBusy "busy"
+  SummaryEmpty "empty"
+  SummaryOverflow "overflow" { failure: CompactFailure?, .. }
+}
+fn summarised(a: SummaryAsk): SummaryAnswer throws ContextError {
+  const options = also({ lease_key: a.lease_key }, "previous_summary", a.previous_summary).also("instructions", a.instructions)
+    .also("provider_options", a.provider_options.filter(o => is_object(o))).also("preserve_recent_tokens", a.preserve_recent_tokens).also("tail_turns", a.tail_turns)
+    .also("notice_indices", some_indices(a.notice_indices))
+  const v = ask_context("context::compact", { messages: a.messages, model: model_ref(a.model, a.provider), options })
+  return v.read<SummaryAnswer>() ?> { Some(x) => x, None => throw NoContext { why: "context::compact parse: ${v.misread<SummaryAnswer>().or("")}" } }
+}
+/// The failure that an error of the context-manager carries along.
+fn failure_in(error: String): CompactFailure? {
+  const marked = error.split_once("; compaction failed: ").map(p => p.after)
+  const raw = if marked != None { marked } else { error.index_of("{").map(i => error.slice(i, error.len())) }
+  const j = json_in(raw?.trim())?
+  return j.get("failure").or(j).read<CompactFailure>()
+}
+
+type ContextCount = { tokens: Int, by_role: ByRole?, .. }
+fn count_context(messages: Json[], model: String, provider: String?, system_prompt: String?, tools: AgentFunction[]): ContextCount throws ContextError {
+  const v = ask_context("context::count-tokens", also({ messages, model: model_ref(model, provider), tools }, "system_prompt", system_prompt))
+  return v.read<ContextCount>() ?> { Some(x) => x, None => throw NoContext { why: "context::count-tokens parse: ${v.misread<ContextCount>().or("")}" } }
+}
+
+test "the context-manager hears only what is there" {
+  const a = AssembleAsk { messages: [], model: "m", lease_key: "s", tools: [], request_overhead_tokens: 3, provenance: false, notice_indices: [], compaction_budget: Some(9) }
+  expect assemble_input(a) == { messages: [], model: { id: "m" }, options: { lease_key: "s", request_overhead_tokens: 3, compaction_budget: 9 }, tools: [] }
+}

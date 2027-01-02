@@ -1,0 +1,169 @@
+// harness::send: from a message to the turn that answers it.
+
+const SEND_ID = "harness::send"
+/// Entry point: ensure the session, persist the incoming message, and kick off a turn; returns fast (or merges into a running turn).
+export fn send(
+  /// Omit to create a new session.
+  session_id: String?,
+  /// The incoming user message text.
+  message: Json,
+  /// Required on a new session unless `options.agent` supplies a model; an existing session inherits its last turn's model when omitted. The `id` of a row of `harness::harnesses::models`.
+  model: String?,
+  /// The model's group: the `provider` of its `harness::harnesses::models` row. Omit to let the model id pick it.
+  provider: String?,
+  /// Webhook dedupe: a repeated key returns the original `{session_id, turn_id}` and appends nothing.
+  idempotency_key: String?,
+  /// Applied when this send creates/ensures the session.
+  session: SessionInit?,
+  options: SendOptions?,
+  /// The harness that runs the conversation (`harness::harnesses::list`). Omit it to run in the session's own harness, else in `iii`, this worker's own loop; only `harness::switch` moves a conversation to another harness. Another described harness runs in its worker, which writes the replies. Refused with `unsupported_harness` when nobody describes the id, `harness_unavailable` when its worker is not running, `harness_mismatch` when the session runs in another harness, and `unsupported_by_harness` for `/compact` on a harness whose capabilities do not name `compact` (one that does gets the command as its turn's message).
+  harness: String?,
+  ..
+): SendResponse throws HarnessError metadata { internal: true } execution { in_order } {
+  const r = SendRequest { session_id, message, model, provider, idempotency_key, session, options, harness }
+  const sent_at = now()
+  const person = is_person(r)
+  const answer = if person && !is_spoken(r) { filled(message_text(message)) } else { None }
+  const done = routed(r, { channel: Direct, holds_lock: false, ask_key: false, written_at: if person { Some(tick()) } else { None } })
+  answer ?> { Some(text) => settle_cards(done, sent_at, text) with { wait: false }, None => {} }
+  return done
+}
+/// A person's words can answer a card that waits.
+fn settle_cards(done: SendResponse, sent_at: Int, text: String) {
+  if done.deduplicated == None {
+    note_message(done.session_id, sent_at, text)
+    return
+  }
+  let only: Set<String> = set()
+  only.add(done.session_id)
+  heal_asks(Some(only)) ?> { Ok(_) => {}, Err(e) => log.warn("could not check the cards a repeated message answered", { error: e.message }) }
+}
+
+/// How a send came in.
+type SentBy = { channel: DeliveryChannel, holds_lock: Bool, ask_key: Bool, written_at: Int? }
+fn request_in(j: Json): SendRequest throws HarnessError = j.read<SendRequest>() ?> { Some(r) => r, None => throw InvalidRequest { why: j.misread<SendRequest>().or("a send needs a `message`") } }
+/// The answer to a card, under the card's own key.
+fn send_ask(request: Json) throws HarnessError {
+  const r = request_in(request)
+  if !is_ask_key(r.idempotency_key) { throw InvalidRequest { why: "internal ask delivery requires an ask: or ask-expiry: idempotency key" } }
+  routed(r, { channel: Direct, holds_lock: false, ask_key: true })
+}
+/// An agent calls harness::send. `holds_lock`: its step has the turn of `caller_session_id`.
+fn send_from_call(request: Json, caller_session_id: String, holds_lock: Bool): SendResponse throws HarnessError {
+  const r = request_in(request)
+  return routed(r, { channel: InvokedAgent, holds_lock: holds_lock && r.session_id == Some(caller_session_id), ask_key: false })
+}
+
+fn routed(r: SendRequest, by: SentBy): SendResponse throws HarnessError execution { in_order } {
+  if !by.ask_key && is_ask_key(r.idempotency_key) { throw InvalidRequest { why: "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery" } }
+  if opts(r).functions.map(f => f.asks()).or(false) && is_made_by_an_agent(by.channel) {
+    throw rejected("limits_not_yours", "What a conversation asks the person about is set by the person, not by an agent: send without `functions.ask` and `functions.ask_each`.")
+  }
+  const way = resolve_route(r.harness, r.session_id)
+  return way.route ?> {
+    Foreign { target } => {
+      refuse_foreign_command(r, target)
+      ext_send(r, target, way.stored, by.channel == Direct && !is_spoken(r) && is_written_by_a_person(r))
+    }
+    OwnLoop => command_of(r) ?> {
+      Some(c) => start_compaction(r, c)
+      None => response_of(start_turn(r, by))
+    }
+  }
+}
+fn refuse_foreign_command(r: SendRequest, t: ForeignTarget) throws HarnessError {
+  if is_spoken(r) && COMMAND_PREFIXES.any(p => message_text(r.message).starts_with(p)) {
+    throw rejected("spoken_command", "Words said aloud are never a command, and ${t.name} would read these as one.", { harness: t.harness })
+  }
+  if !t.compact && compact_command(r.message) != None {
+    throw rejected("unsupported_by_harness", "${t.name} does not support /compact.", { harness: t.harness, what: "compact" })
+  }
+}
+
+// ── /compact
+
+fn start_compaction(r: SendRequest, c: CompactCommand): SendResponse throws HarnessError execution { in_order } {
+  const session_id = r.session_id ?> { Some(id) => id, None => throw InvalidRequest { why: "nothing to compact: /compact needs an existing session (`session_id`)" } }
+  const prev = compactable_session(session_id)
+  const noted = r.idempotency_key ?> { Some(k) => get_idem(k), None => None }
+  noted ?> {
+    Some(first) => {
+      refuse_other_session(first, r.session_id)
+      return response_of(sent_before(first))
+    }
+    None => {}
+  }
+  const route = model_route(None, r, prev.map(p => p.options), None)
+  const id = new_compaction_id()
+  const entry_id = r.idempotency_key.map(k => idem_user_entry_id(k)).or(compaction_command_entry_id(id))
+  compact_row(r, session_id, entry_id) ?> {
+    Some(row) => {
+      const turn_id = prev.map(p => p.turn_id).or(row.text_at("custom.data.compaction_id").or(id))
+      note_compact_send(r, session_id, turn_id, entry_id)
+      return { ..response_of(started_turn(session_id, turn_id)), deduplicated: Some(true) }
+    }
+    None => {}
+  }
+  const turn_id = prev.map(p => p.turn_id).or(id)
+  const ask_ = { ..compaction_by_command(session_id, route.model, route.provider), instructions: c.instructions, mark_working: true, force: opts(r).force.or(false) }
+  if begin_compaction(session_id, id) {
+    append_custom(session_id, COMMAND_ROW, command_data(message_text(r.message), c.instructions, id, now()), entry_id, Some({ compaction_id: id })) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        end_compaction(session_id)
+        throw e
+      }
+    }
+    note_compact_send(r, session_id, turn_id, entry_id)
+    run_claimed_compaction(ask_, id) with { wait: false }
+  } else {
+    note_compact_send(r, session_id, turn_id, entry_id)
+    run_busy_compaction({ ..ask_, entry_id: Some(entry_id) }, id) with { wait: false }
+  }
+  return { ..response_of(started_turn(session_id, turn_id)), compaction: Some({ compaction_id: id, entry_id }) }
+}
+/// The row of the same send, when it came before and was not noted.
+fn compact_row(r: SendRequest, session_id: String, entry_id: String): Json? = if r.idempotency_key == None { None } else {
+  stored_entry(session_id, entry_id) ?> {
+    Ok(row) => row
+    Err(e) => {
+      log.debug("could not look for the /compact row", { session_id, error: e.message })
+      None
+    }
+  }
+}
+fn note_compact_send(r: SendRequest, session_id: String, turn_id: String, entry_id: String) {
+  const key = r.idempotency_key ?> { Some(k) => k, None => { return } }
+  put_idem(key, { session_id, turn_id, entry_id, ts: now() }) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("the /compact send's idempotency record was not written", { session_id, error: e.message })
+  }
+}
+fn refuse_other_session(first: IdemRecord, asked_: String?) throws HarnessError {
+  if asked_.map(a => a != first.session_id).or(false) { throw InvalidRequest { why: "idempotency key belongs to another session" } }
+}
+
+// ── a notification
+
+/// A text that the harness itself puts into a session that had a turn.
+fn inject(session_id: String, text: String, entry_id: String, origin: Json) throws HarnessError {
+  inject_message(session_id, { role: User, content: [said(text)], timestamp: now() }, entry_id, origin)
+}
+fn inject_message(session_id: String, m: Message, entry_id: String, origin: Json): StartOutcome throws HarnessError execution { in_order } {
+  const stored = session_summary(session_id)
+  if stored != None {
+    refuse_read_only(stored.map(s => metadata_of(s)), session_id)
+    if wanted_harness(None, Some(session_id), stored) != "iii" { return ext_inject(session_id, m, entry_id, origin) }
+  }
+  const last = get_turn(session_id)
+  const options = last ?> {
+    Some(l) => l.options
+    None => throw InvalidRequest { why: "cannot deliver notification to session `${session_id}`: it has no prior turn to inherit model/options from" }
+  }
+  return deliver(session_id, options, {
+    channel: Notification, message: m, entry_id: Some(entry_id), origin: Some(origin), lineage: no_lineage(), holds_lock: false, skills_explicit: false, keyed: false, inherits_prompt: true,
+  }).outcome
+}
+fn refuse_read_only(about: Map<String, Json>?, session_id: String) throws HarnessError {
+  if about.then(a => a.get("read_only")) == Some(true) { throw InvalidRequest { why: "session `${session_id}` is read-only and cannot accept messages" } }
+}

@@ -166,7 +166,6 @@ fn rewritten_key(stored: Json, s: SourceSpec): Json = {
   target: stored.get("target").or(null),
   conditions: stored.get("conditions").or(null),
 }
-fn or_null(s: String?): Json = s ?> { Some(s) => s, None => null }
 
 type Migrated = { rewritten: Int, retired: Int }
 /// Before anything else compares a record with the one that is stored.

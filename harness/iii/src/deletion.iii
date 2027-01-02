@@ -1,0 +1,414 @@
+// The deletion of a conversation with everything below it. It is planned and written down first, so that it goes on after a restart; then all
+// turns are stopped, and only what surely stands still is deleted, from the bottom up.
+
+const DELETION_SCOPE = "harness_deletion"
+const DELETION_WITHIN = 120000
+
+enum DeletionStatus { Deleting "deleting", Deleted "completed", DeletionFailed "failed" }
+type DeletionSnapshot = {
+  operation_id: String,
+  /// Initial attempt is 1; only an explicit failed-operation retry increments it.
+  attempt: Int,
+  session_id: String,
+  status: DeletionStatus,
+  deleted_session_ids: String[],
+  error: String?,
+}
+/// `members` are written before anything is destroyed, and so is the parent.
+type Deletion = { snapshot: DeletionSnapshot, deadline: Int, members: String[], parent: String?, name: String, planned: Bool, notified: Bool, .. }
+
+/// Durably cancel and delete only the selected session subtree; returns an operation snapshot.
+export fn delete_session_tree as "delete-session-tree"(session_id: String, ..): DeletionSnapshot throws HarnessError metadata { internal: true } = delete_tree(session_id)
+/// Read a durable session subtree deletion snapshot, or null if unknown.
+export fn deletion_status as "delete-session-tree-status"(operation_id: String, ..): DeletionSnapshot? throws HarnessError metadata { internal: true } {
+  const d = load_deletion(operation_id)
+  return d.map(x => x.snapshot)
+}
+/// Internal queued subtree deletion continuation.
+export fn run_deletion as "delete-session-tree-run"(operation_id: String, ..): DeletionSnapshot? throws HarnessError metadata { internal: true } = go_on_deleting(operation_id)
+
+/// A subtree deletion changed status. Observe it before requesting deletion, with filters on input.session_id or input.operation_id, and recover once by operation_id.
+export event on_session_tree_deletion as "on-session-tree-deletion"(
+  operation_id: String,
+  /// Initial attempt is 1; only an explicit failed-operation retry increments it.
+  attempt: Int,
+  session_id: String,
+  status: DeletionStatus,
+  deleted_session_ids: String[],
+  error: String?,
+) for ()
+fn tell_deletion(s: DeletionSnapshot) { on_session_tree_deletion(s.operation_id, s.attempt, s.session_id, s.status, s.deleted_session_ids, s.error) }
+
+fn load_deletion(id: String): Deletion? throws HarnessError {
+  const stored = state_get(DELETION_SCOPE, id)
+  return if stored == null { None } else { Some(deletion_in(stored)) }
+}
+/// An old record has no `attempt`.
+fn deletion_in(stored: Json): Deletion throws HarnessError {
+  const snapshot = stored.get("snapshot").or(null)
+  const whole = stored.and("snapshot", snapshot.over({ attempt: 1 }))
+  const d = whole.read<Deletion>() ?> { Some(d) => d, None => throw HarnessError::State { why: whole.misread<Deletion>().or("it does not fit") } }
+  if d.snapshot.attempt < 1 { throw HarnessError::State { why: "deletion attempt must be at least 1" } }
+  return d
+}
+fn save_deletion(d: Deletion) throws HarnessError { state_set(DELETION_SCOPE, d.snapshot.operation_id, d) }
+fn enqueue_deletion(operation_id: String) throws HarnessError {
+  run_deletion({ operation_id }) with { queue: "harness-session-deletion" } ?> { Ok(_) => {}, Err(e) => throw HarnessError::Dependency { why: "enqueue deletion: ${e.message}" } }
+}
+fn with_status(d: Deletion, status: DeletionStatus, error: String?): Deletion = { ..d, snapshot: { ..d.snapshot, status, error } }
+
+// ── asking for it
+
+fn delete_tree(session_id: String): DeletionSnapshot throws HarnessError execution { in_order } {
+  if session_id.trim() == "" { throw refused_deletion("session_id must not be empty") }
+  const id = "delete_${session_id.sha256().hex()}"
+  const before = load_deletion(id)
+  before ?> { Some(d) if d.snapshot.status != DeletionFailed => { return asked_again(d) }, _ => {} }
+  using t = turn("deletion ${id}") then t.give()
+  const known = load_deletion(id)
+  const d = known ?> {
+    Some(d) if d.snapshot.status != DeletionFailed => { return asked_again(d) }
+    Some(d) => with_status({ ..d, snapshot: { ..d.snapshot, attempt: d.snapshot.attempt + 1 }, deadline: now() + DELETION_WITHIN }, Deleting, None)
+    None => {
+      snapshot: { operation_id: id, attempt: 1, session_id, status: Deleting, deleted_session_ids: [] },
+      deadline: now() + DELETION_WITHIN, members: [], name: session_id, planned: false, notified: false,
+    }
+  }
+  save_deletion(d)
+  return reserve_and_enqueue(d) ?> {
+    Ok(_) => d.snapshot
+    Err(e) => {
+      const failed = with_status(d, DeletionFailed, Some(e.message))
+      save_deletion(failed)
+      tell_deletion(failed.snapshot)
+      failed.snapshot
+    }
+  }
+}
+fn asked_again(d: Deletion): DeletionSnapshot throws HarnessError {
+  if d.snapshot.status == Deleting { enqueue_deletion(d.snapshot.operation_id) }
+  return d.snapshot
+}
+fn reserve_and_enqueue(d: Deletion) throws HarnessError {
+  reserve_in_turn(d)
+  enqueue_deletion(d.snapshot.operation_id)
+}
+fn reserve_in_turn(d: Deletion) throws HarnessError {
+  using t = turn(TOPOLOGY) then t.give()
+  reserve_root(d)
+}
+/// Puts the tombstone at the root, unless another deletion holds something above or below it. Who calls has the turn `TOPOLOGY`.
+/// What an attempt wanted that never planned was never its own, so it does not count here.
+fn reserve_root(d: Deletion) throws HarnessError execution { in_order } {
+  const root = d.snapshot.session_id
+  const own = d.snapshot.operation_id
+  release_unplanned_above(d)
+  const above = guard_owner_read(root)
+  const conflict = if above != None && above != Some(own) { above } else { conflict_below(d) }
+  conflict ?> {
+    Some(c) => {
+      if !d.planned { release_guard(root, own) }
+      throw refused_deletion("overlapping deletion owned by ${c}")
+    }
+    None => claim_guard(root, own)
+  }
+}
+fn conflict_below(d: Deletion): String? throws HarnessError {
+  const tree = session_tree_of(d.snapshot.session_id)
+  if !tree.complete && !tree.sessions.is_empty() { throw refused_deletion("incomplete durable session tree") }
+  for id in tree.sessions.map(s => s.session_id).concat(if d.planned { d.members } else { [] }).unique().sorted() {
+    const guard = state_get(GUARD_SCOPE, id)
+    if guard != null && guard.string() != Some(d.snapshot.operation_id) { return Some("${id}: ${guard.text()}") }
+  }
+  return None
+}
+/// Only for a deletion that holds its root already: a deletion further up that never planned anything lets go, and claims again later.
+fn release_unplanned_above(d: Deletion) throws HarnessError {
+  const own = d.snapshot.operation_id
+  const root = state_get(GUARD_SCOPE, d.snapshot.session_id)
+  if root.string() != Some(own) { return }
+  let current = d.snapshot.session_id
+  let seen = [current]
+  while true {
+    const up = parent_session(current)
+    const parent = up ?> { Some(p) => p, None => return }
+    if seen.contains(parent) { throw refused_deletion("cyclic session ancestry") }
+    seen.push(parent)
+    const guard = state_get(GUARD_SCOPE, parent)
+    const owner = guard.string().filter(o => o != own)
+    const other = owner ?> { Some(o) => load_deletion(o), None => None }
+    if other.map(x => !x.planned && x.snapshot.session_id == parent).or(false) { release_guard(parent, owner.or("")) }
+    current = parent
+  }
+}
+/// At the start. A record that can't be read is left out, and its tombstones stay: what is below them keeps being refused.
+fn recover_deletions() throws HarnessError {
+  for row in state_list(DELETION_SCOPE) {
+    const id = row.text_at("snapshot.operation_id").or("<unknown>")
+    deletion_in(row) ?> {
+      Ok(d) if d.snapshot.status == Deleting => enqueue_deletion(id) ?> { Ok(_) => {}, Err(e) => log.warn("could not re-enqueue session deletion during recovery", { operation_id: id, error: e.message }) }
+      Ok(_) => {}
+      Err(e) => log.error("skipping malformed session deletion during recovery; its guards remain", { operation_id: id, error: e.message })
+    }
+  }
+}
+
+// ── doing it
+
+fn go_on_deleting(id: String): DeletionSnapshot? throws HarnessError execution { in_order } {
+  using t = turn("deletion ${id}") then t.give()
+  const known = load_deletion(id)
+  const d = known ?> { Some(d) => d, None => { return None } }
+  if d.snapshot.status != Deleting {
+    tell_deletion(d.snapshot)
+    return Some(d.snapshot)
+  }
+  const done = delete_all(d) ?> {
+    Ok(x) => with_status(x, Deleted, None)
+    // What was planned and deleted until then is stored already.
+    Err(e) => {
+      const so_far = load_deletion(id)
+      with_status(so_far.or(d), DeletionFailed, Some(e.message))
+    }
+  }
+  save_deletion(done)
+  tell_deletion(done.snapshot)
+  return Some(done.snapshot)
+}
+fn delete_all(d: Deletion): Deletion throws HarnessError execution { in_order } {
+  const planned = plan_deletion(d)
+  stop_members(planned)
+  wait_for_members(planned)
+  return erase_members(tell_parent_once(planned))
+}
+fn in_time(d: Deletion) throws HarnessError { if now() >= d.deadline { throw refused_deletion("deletion deadline expired; unconfirmed sessions and data retained") } }
+
+fn plan_deletion(d: Deletion): Deletion throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  in_time(d)
+  reserve_root(d)
+  const p = if d.planned { d } else { planned_now(d) }
+  for id in p.members { claim_guard(id, d.snapshot.operation_id) }
+  return p
+}
+fn planned_now(d: Deletion): Deletion throws HarnessError execution { in_order } {
+  const root = d.snapshot.session_id
+  const metadata = session_metadata(root)
+  const tree = session_tree_of(root)
+  if metadata != None && !tree.complete { throw refused_deletion("incomplete durable session tree") }
+  const members = with_side_chats(tree.sessions.map(s => s.session_id))
+  const about: Json = metadata.or(map())
+  for id in members {
+    const guard = state_get(GUARD_SCOPE, id)
+    if guard != null && guard.string() != Some(d.snapshot.operation_id) { throw refused_deletion("overlapping deletion of ${id}: ${guard.text()}") }
+  }
+  const name = about.text_at("display.name") ?> { Some(n) => n, None => turn_hints(root).title.or(root) }
+  const p = { ..d, members, parent: about.text_at("parent_session_id"), name, planned: true }
+  save_deletion(p)
+  return p
+}
+/// The side chats of these sessions, with all below them, and the side chats of those. They stand behind, so they are deleted first.
+fn with_side_chats(sessions: String[]): String[] throws HarnessError {
+  let members = sessions
+  let level = sessions
+  while !level.is_empty() {
+    const from = members.len()
+    for chats in level.at_once(id => side_chats_of(id).map(s => s.session_id)) {
+      for chat in chats.filter(c => !members.contains(c)) {
+        const tree = session_tree_of(chat)
+        if !tree.complete && !tree.sessions.is_empty() { throw refused_deletion("incomplete durable session tree of side chat ${chat}") }
+        for s in tree.sessions { if !members.contains(s.session_id) { members.push(s.session_id) } }
+      }
+    }
+    level = members.skip(from)
+  }
+  return members
+}
+
+fn stop_members(d: Deletion) throws HarnessError execution { in_order } {
+  for id in d.members {
+    stop_external(id) ?> { Ok(_) => {}, Err(e) => log.warn("could not stop a foreign member before its deletion", { session_id: id, error: e.message }) }
+  }
+  let running: TurnRecord[] = []
+  for id in d.members {
+    const r = get_turn_unhydrated(id)
+    r ?> { Some(r) if !is_over(r.status) => {
+        fire(r.turn_id)
+        running.push(r)
+      }, _ => {} }
+  }
+  let unsure: String[] = []
+  for r in running {
+    in_time(d)
+    stop_one(r.session_id, r.turn_id) ?> {
+      Ok(reasons) => { for why in reasons { unsure.push("${r.session_id}: ${why}") } }
+      Err(e) => unsure.push(e.message)
+    }
+  }
+  if !unsure.is_empty() { throw refused_deletion(unsure.join("; ")) }
+}
+/// Until every turn is over and every call that went out was answered.
+fn wait_for_members(d: Deletion) throws HarnessError execution { in_order } {
+  const bell = hung_up("deletion ${d.snapshot.operation_id}")
+  WaitingDeletions.set(bell, true)
+  using waiting = bell then stop_waiting(waiting)
+  while true {
+    in_time(d)
+    if stand_still(d) { return }
+    nap_short(bell, uptime() + max(d.deadline - now(), 0))
+  }
+}
+fn stop_waiting(bell: String) {
+  WaitingDeletions.delete(bell)
+  put_away(bell)
+}
+fn stand_still(d: Deletion): Bool throws HarnessError execution { in_order } {
+  let still = true
+  for id in d.members { if !is_still(id) { still = false } }
+  const witnesses = strict_list(DISPATCH_SCOPE)
+  return still && !witnesses.any(w => w.text_at("session_id").map(s => d.members.contains(s)).or(true))
+}
+fn is_still(id: String): Bool throws HarnessError {
+  using t = turn(id) then t.give()
+  const found = get_turn_unhydrated(id)
+  const r = found ?> { Some(r) => r, None => { return true } }
+  if r.calls.values().any(c => c.state == Dispatched) { throw refused_deletion("${id} has a function call with unknown completion; data retained") }
+  return is_over(r.status)
+}
+
+fn erase_members(d: Deletion): Deletion throws HarnessError execution { in_order } {
+  let done = d
+  for id in d.members.reverse() {
+    if now() >= d.deadline { throw refused_deletion("deletion cleanup deadline expired; remaining data retained") }
+    if done.snapshot.deleted_session_ids.contains(id) { continue }
+    erase_session(id)
+    done = { ..done, snapshot: { ..done.snapshot, deleted_session_ids: done.snapshot.deleted_session_ids.concat([id]) } }
+    save_deletion(done)
+  }
+  return done
+}
+fn erase_session(id: String) throws HarnessError execution { in_order } {
+  using t = turn(id) then t.give()
+  // Who holds it now may have looked for the tombstone before it was there.
+  turn(TOPOLOGY).give()
+  const r = get_turn_unhydrated(id)
+  if r.map(x => !is_over(x.status)).or(false) { throw refused_deletion("${id} became nonterminal; refusing erase") }
+  clean_session(id)
+  const answer = call("session::delete", { session_id: id }) with { timeout: int(config.session_timeout_ms) } ?> { Ok(v) => v, Err(e) => throw HarnessError::Dependency { why: "session::delete ${id}: ${e.message}" } }
+  const deleted = answer.bool_at("deleted") ?> { Some(b) => b, None => throw HarnessError::Dependency { why: "session::delete ${id}: malformed acknowledgement: missing field `deleted`" } }
+  if session_exists(id) { throw refused_deletion("session::delete ${id} returned deleted=${deleted} but the session still exists") }
+  delete_turn(id)
+  drop_consultation(id)
+  forget_always(id)
+  forget_said(id)
+}
+fn clean_session(id: String) throws HarnessError execution { in_order } {
+  dispose_validators_of(id)
+  for b in bindings_of(id) {
+    if b.observer_id != None && !dispose_observer(b.id) { throw refused_deletion("failed to dispose observer ${b.id}") }
+    delete_binding(b.id)
+  }
+  const slots = state_get(BINDING_OWNER_SCOPE, id)
+  const changed = cas_value(BINDING_OWNER_SCOPE, id, Some(slots), null)
+  if changed != None { throw refused_deletion("binding owner index changed during deletion") }
+  for q in list_queued(id) { delete_queued(id, q.id) }
+  purge_recall(id)
+  purge_grants(id)
+  purge_budget(id)
+  drop_context_snapshot(id)
+  drop_todo(id)
+  forget_settlements(id)
+  purge_asks(id)
+  drop_side_chat_lock(id)
+  forget_file_ledger(id)
+  forget_context_items(id)
+  purge_approvals(id)
+}
+/// What the approval gate keeps of a session goes too, and is looked for after: a grant must not outlive its conversation.
+fn purge_approvals(id: String) throws HarnessError execution { in_order } {
+  if function_known_absent("approval::on-session-deleted") { return }
+  call("approval::on-session-deleted", approval_purge(id)) with { timeout: int(config.session_timeout_ms) } ?> {
+    Ok(_) => {}
+    Err(e) if e.code.lower() == "function_not_found" => return
+    Err(e) => throw HarnessError::Dependency { why: "approval cleanup ${id}: ${e.message}" }
+  }
+  const pending = ask_approval("approval::list-pending", { session_id: id, limit: 1 }, "approval verification")
+  if pending.get("pending") != Some([]) { throw refused_deletion("approval cleanup not confirmed for ${id}") }
+  const settings = ask_approval("approval::get-settings", { session_id: id }, "approval settings verification")
+  if settings.text_at("source") != Some("defaults") { throw refused_deletion("approval settings cleanup not confirmed for ${id}") }
+}
+fn ask_approval(id: String, input: Json, what: String): Json throws HarnessError =
+  call(id, input) with { timeout: int(config.session_timeout_ms) } ?> { Ok(v) => v, Err(e) => throw HarnessError::Dependency { why: "${what}: ${e.message}" } }
+/// As an observer of `session::on-deleted` gets it, and with the `session_id` that an older gate reads.
+fn approval_purge(id: String): Json = {
+  observer_id: "harness::delete-session-tree", activation_id: "harness-delete-${id}", function_id: "session::on-deleted", invocation_id: "harness-delete-${id}",
+  status: "success", started_at_ms: now(), duration_ms: 0.0, output: { session_id: id }, session_id: id,
+}
+
+// ── the session above
+
+fn tell_parent_once(d: Deletion): Deletion throws HarnessError execution { in_order } {
+  if d.notified { return d }
+  d.parent.filter(p => !d.members.contains(p)) ?> { Some(p) => tell_parent(p, d), None => {} }
+  const told = { ..d, notified: true }
+  save_deletion(told)
+  return told
+}
+fn deletion_notice(d: Deletion): String =
+  "User-requested cancellation and deletion of session ${d.name} (${d.snapshot.session_id}) and its subtree: ${d.members.join(", ")}. All turns have stopped; these sessions are being deleted. Do not await their results and do not recreate them automatically. Your history, execution and other children are preserved. Operation: ${d.snapshot.operation_id}."
+fn tell_parent(parent: String, d: Deletion) throws HarnessError execution { in_order } {
+  const entry_id = "e_${d.snapshot.operation_id}_parent"
+  const queued_at = queue_notice(parent, entry_id, d)
+  const at = queued_at ?> { Some(at) => at, None => return }
+  const latest = get_turn(parent)
+  latest ?> {
+    Some(r) if !is_over(r.status) => { if r.status != AwaitingFunctions { enqueue_step(r, 0) } }
+    _ => { if !wake_parent(parent, entry_id) { return } }
+  }
+  emit_queued(parent, entry_id, at)
+}
+/// None when there is nobody to tell, or it was told.
+fn queue_notice(parent: String, entry_id: String, d: Deletion): Int? throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  const gone = is_going(parent)
+  if gone { return None }
+  const r = get_turn(parent)
+  if r == None { throw refused_deletion("surviving parent ${parent} has no model/options for notification") }
+  const told = has_entry(parent, entry_id)
+  if told { return None }
+  const at = now()
+  enqueue_message({
+    id: entry_id, session_id: parent, entry_id, message: user_text(deletion_notice(d)), origin: Some({ deletion_operation_id: d.snapshot.operation_id }),
+    channel: Some(Notification), queued_at: at,
+  })
+  return Some(at)
+}
+fn is_going(session_id: String): Bool throws HarnessError {
+  const owner = guard_owner_read(session_id)
+  if owner != None { return true }
+  const there_ = session_exists(session_id)
+  return !there_
+}
+fn has_entry(session_id: String, entry_id: String): Bool throws HarnessError {
+  const all = messages_strict(session_id)
+  return all.any(e => e.entry_id == entry_id)
+}
+/// Starts a turn for the notice in a session that has none running. False when the session is going too.
+fn wake_parent(parent: String, entry_id: String): Bool throws HarnessError execution { in_order } {
+  using s = turn(parent) then s.give()
+  using t = turn(TOPOLOGY) then t.give()
+  const gone = is_going(parent)
+  if gone { return false }
+  const latest = get_turn(parent)
+  const prior = latest ?> { Some(r) if is_over(r.status) => r, _ => { return true } }
+  const told = has_entry(parent, entry_id)
+  if !told { seed_new(parent, prior.options, Some(prior), { preview: Some("User cancelled a child subtree") }, lineage_of(prior)) }
+  return true
+}
+
+test "an old deletion is read, and one that counts from nought is not" {
+  const d = Deletion { snapshot: { operation_id: "o", attempt: 1, session_id: "s", status: Deleting, deleted_session_ids: [] }, deadline: 1, members: ["s"], name: "s", planned: true, notified: false }
+  const j: Json = d
+  expect deletion_in(j.and("snapshot", j.get("snapshot").or(null).without("attempt"))) == d
+  expect deletion_in(j.and("snapshot", j.get("snapshot").or(null).and("attempt", 0))) throws State
+}

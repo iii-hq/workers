@@ -1,0 +1,270 @@
+// A page as Markdown, as markdownify 1.2 writes it without options.
+
+const MOST_RENDERED = 67108864
+enum RenderFault { TooLarge "HTML not rendered" { kind: String } says "HTML not rendered: the ${kind} needs more than 64 MiB" }
+
+enum PageKind { AsMarkdown "markdown", AsText "text", AsHtml "html" }
+/// Convert HTML to compact Markdown (or text/html); optional CSS scope + main-content clean.
+export fn to_markdown as "to-markdown"(
+  html: String,
+  format: PageKind = AsMarkdown,
+  /// convert only the subtree matching this CSS selector
+  css_selector: String?,
+  /// strip nav/scripts/hidden nodes first
+  main_content_only: Bool?,
+): { format: PageKind, content: String } throws BrowserError {
+  const whole = read_html(html)
+  const d = if main_content_only.or(false) { main_part(whole) } else { whole }
+  const root = if main_content_only.or(false) { body_or_root(d) } else { d.root }
+  const hits = given(css_selector) ?> { Some(s) => by_css(d, root, s), None => [Tagged { id: root }] }
+  const content = rendered(d, hits, format) ?> { Ok(c) => c, Err(e) => throw failed(e.message) }
+  return { format, content }
+}
+fn rendered(d: Doc, hits: Hit[], format: PageKind): String throws RenderFault {
+  const parts = hits.map(h => one_rendered(d, h, format))
+  if parts.map(p => p.len()).sum() > MOST_RENDERED { throw TooLarge { kind: kind_text(format) } }
+  return parts.join("").trim()
+}
+fn kind_text(k: PageKind): String = k ?> { AsMarkdown => "markdown", AsText => "text", AsHtml => "html" }
+fn one_rendered(d: Doc, h: Hit, format: PageKind): String throws RenderFault = h ?> {
+  Tagged { id } => format ?> {
+    AsMarkdown => markdown_of(d, id)
+    AsText => single_marks(texts_in(d, id, NO_READING).map(t => t.trim()).join("\n"))
+    AsHtml => outer_html(d, id)
+  }
+  // What a page says in one place is text, also where it looks like tags.
+  Phrase { value } => format ?> { AsMarkdown => marked_text(value).trim(), AsText => single_marks(value), AsHtml => value }
+}
+const NO_READING = set(["script", "style", "noscript", "svg", "iframe"])
+/// One end of line, tab or blank where there were more of the same.
+fn single_marks(text: String): String = text.replace_match(r"\n+", "\n").replace_match(r"\r+", "\r").replace_match(r"\t+", "\t").replace_match(r" +", " ")
+
+// ── what people do not see
+
+const NOISE = set(["script", "style", "noscript", "svg", "template"])
+const HIDDEN = ["display:none", "display: none", "visibility:hidden", "visibility: hidden", "opacity:0", "opacity: 0", "font-size:0", "font-size: 0", "height:0", "height: 0", "width:0", "width: 0"]
+fn body_or_root(d: Doc): Int = elements_in(d, 0).find(i => d.nodes[i].name == "body").or(d.root)
+/// Without scripts, hidden elements and characters that nobody sees: orders for a model hide there.
+fn main_part(d: Doc): Doc {
+  const body = body_or_root(d)
+  const drop = elements_in(d, 0).filter(i => i != body && is_hidden(d.nodes[i]))
+  return lighter(d, drop)
+}
+fn is_hidden(n: HtmlNode): Bool {
+  const style = attribute_of(n, "style").or("")
+  return NOISE.has(n.name) || attribute_of(n, "aria-hidden") == Some("true") || HIDDEN.any(h => style.contains(h))
+}
+
+// ── writing
+
+/// What stands around: in a line that can not break, where nothing is marked, in a `pre`, in an item of a list.
+type Around = { in_line: Bool, plain: Bool, pre: Bool, item: Bool }
+const MARKDOWN_BLOCKS = set(["p", "blockquote", "article", "div", "section", "ol", "ul", "li", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr", "td", "th"])
+fn heading(name: String): Int? = name.find_match(r"^h(?<n>[0-9]{1,9})").then(m => m.n.int())
+fn is_block(name: String): Bool = MARKDOWN_BLOCKS.has(name) || heading(name) != None
+fn eats_blanks(d: Doc, id: Int?): Bool = id.map(i => is_block(d.nodes[i].name) || d.nodes[i].name == "pre").or(false)
+
+fn markdown_of(d: Doc, id: Int): String throws RenderFault = one_tag(d, id, None, None, { in_line: false, plain: false, pre: false, item: false }).trim_marks()
+fn trim_marks(text: String): String = text.replace_match(r"^\n+|\n+$", "")
+/// Without blanks, tabs and ends of lines around it. Other blanks, such as those that do not break, stay.
+fn trim_plain(text: String): String = text.replace_match(r"^[ \t\r\n]+|[ \t\r\n]+$", "")
+
+fn one_tag(d: Doc, id: Int, before: Int?, after: Int?, a: Around): String throws RenderFault {
+  const n = d.nodes[id]
+  const inside = Around {
+    in_line: a.in_line || heading(n.name) != None || n.name == "td" || n.name == "th",
+    plain: a.plain || ["pre", "code", "kbd", "samp"].contains(n.name),
+    pre: a.pre || n.name == "pre",
+    item: a.item || n.name == "li",
+  }
+  let parts: String[] = []
+  for k in n.kids.indexed() {
+    const prev = if k.index == 0 { None } else { Some(n.kids[k.index - 1]) }
+    const next = n.kids.get(k.index + 1)
+    if is_left_out(d, k.value, prev, next, is_block(n.name)) { continue }
+    const text = if d.nodes[k.value].name == "" { one_text(d, k.value, n.name, prev, next, inside) } else { one_tag(d, k.value, prev, next, inside) }
+    if text != "" { parts.push(text) }
+  }
+  if parts.map(p => p.len()).sum() > MOST_RENDERED { throw TooLarge { kind: "markdown" } }
+  return converted(d, id, if inside.pre { parts.join("") } else { closed_up(parts) }, a)
+}
+fn is_left_out(d: Doc, id: Int, prev: Int?, next: Int?, in_block: Bool): Bool {
+  const n = d.nodes[id]
+  if n.name != "" { return NO_TEXT.has(n.name) }
+  if n.text.trim() != "" { return false }
+  return in_block && (prev == None || next == None) || eats_blanks(d, prev) || eats_blanks(d, next)
+}
+/// Two blocks are never more than two ends of lines apart.
+fn closed_up(parts: String[]): String {
+  let out: String[] = []
+  let ends = ""
+  for p in parts {
+    const m = p.find_match(r"(?s)^(?<lead>\n*)(?<rest>.*)$") ?> { Some(m) => m, None => continue }
+    const rest = m.rest.replace_match(r"\n+$", "")
+    const trail = m.rest.slice(rest.len(), m.rest.len())
+    if ends != "" && m.lead != "" { out.push("\n".repeat(min(2, max(ends.len(), m.lead.len())))) } else { out.push(ends); out.push(m.lead) }
+    out.push(rest)
+    ends = trail
+  }
+  out.push(ends)
+  return out.join("")
+}
+fn marked_text(text: String): String = text.replace_match(r"[ \t\r\n]+", m => if m.text.matches(r"[\r\n]") { "\n" } else { " " }).replace("*", "\\*").replace("_", "\\_")
+fn one_text(d: Doc, id: Int, up: String, prev: Int?, next: Int?, a: Around): String {
+  const raw = d.nodes[id].text
+  const flowed = if a.pre { raw } else { raw.replace_match(r"[ \t\r\n]+", m => if m.text.matches(r"[\r\n]") { "\n" } else { " " }) }
+  const marked = if a.plain { flowed } else { flowed.replace("*", "\\*").replace("_", "\\_") }
+  const led = if eats_blanks(d, prev) || is_block(up) && prev == None { marked.replace_match(r"^[ \t\r\n]+", "") } else { marked }
+  return if eats_blanks(d, next) || is_block(up) && next == None { led.trim_end() } else { led }
+}
+
+fn converted(d: Doc, id: Int, text: String, a: Around): String throws RenderFault {
+  const n = d.nodes[id]
+  heading(n.name) ?> { Some(h) => { return as_heading(h, text, a) }, None => {} }
+  return n.name ?> {
+    "a" => as_link(n, text, a)
+    "b" => between(text, "**", a)
+    "strong" => between(text, "**", a)
+    "em" => between(text, "*", a)
+    "i" => between(text, "*", a)
+    "del" => between(text, "~~", a)
+    "s" => between(text, "~~", a)
+    "sub" => between(text, "", a)
+    "sup" => between(text, "", a)
+    "code" => as_code(text, a)
+    "kbd" => as_code(text, a)
+    "samp" => as_code(text, a)
+    "blockquote" => if a.in_line { " ${trim_plain(text)} " } else if trim_plain(text) == "" { "\n" } else { "\n${indented(trim_plain(text), "> ", ">")}\n\n" }
+    "br" => if !a.in_line { "  \n${text}" } else if text == "" { " " } else { "${text} " }
+    "div" => as_block(text.trim(), a)
+    "article" => as_block(text.trim(), a)
+    "section" => as_block(text.trim(), a)
+    "dl" => as_block(text.trim(), a)
+    "p" => as_block(trim_plain(text), a)
+    "dd" => if a.in_line { " ${text.trim()} " } else if text.trim() == "" { "\n" } else { ":${past(indented(text.trim(), "    ", ""), 1)}\n" }
+    "dt" => if a.in_line { " ${one_line(text.trim())} " } else if text.trim() == "" { "\n" } else { "\n\n${one_line(text.trim())}\n" }
+    "hr" => "\n\n---\n\n"
+    "img" => as_picture(n, a)
+    "video" => as_video(d, id, text, a)
+    "ul" => as_list(d, id, text, a)
+    "ol" => as_list(d, id, text, a)
+    "li" => as_item(d, id, text)
+    "pre" => if text == "" { "" } else { "\n\n```\n${text.replace_match(r"^[ \n]*\n", "").replace_match(r"[ \n]+$", "")}\n```\n\n" }
+    "q" => "\"${text}\""
+    "table" => "\n\n${text.trim()}\n\n"
+    "caption" => "${text.trim()}\n\n"
+    "figcaption" => "\n\n${text.trim()}\n\n"
+    "td" => " ${text.trim().replace("\n", " ")}${" |".repeat(span_of(n))}"
+    "th" => " ${text.trim().replace("\n", " ")}${" |".repeat(span_of(n))}"
+    "tr" => as_row(d, id, text)
+    _ => text
+  }
+}
+fn one_line(text: String): String = text.replace_match(r"[\t \r\n]+", " ")
+fn as_block(text: String, a: Around): String = if a.in_line { " ${text} " } else if text == "" { "" } else { "\n\n${text}\n\n" }
+/// Each line with this in front of it.
+fn indented(text: String, before: String, before_empty: String): String throws RenderFault {
+  const lines = text.split("\n")
+  if text.len() + lines.len() * before.len() > MOST_RENDERED { throw TooLarge { kind: "markdown" } }
+  return lines.map(l => if l == "" { before_empty } else { "${before}${l}" }).join("\n")
+}
+fn past(text: String, n: Int): String = text.slice(n, text.len())
+fn as_heading(level: Int, text: String, a: Around): String {
+  if a.in_line { return text }
+  const t = text.trim()
+  if level > 2 { return "\n\n${"#".repeat(min(level, 6))} ${one_line(t)}\n\n" }
+  return if t == "" { "" } else { "\n\n${t}\n${(if level == 2 { "-" } else { "=" }).repeat(t.char_count())}\n\n" }
+}
+/// The blank at each side stays outside of the marks.
+fn between(text: String, mark: String, a: Around): String {
+  if a.plain { return text }
+  const inner = text.trim()
+  return if inner == "" { "" } else { "${outer_blank(text.starts_with(" "))}${mark}${inner}${mark}${outer_blank(text.ends_with(" "))}" }
+}
+fn outer_blank(there: Bool): String = if there { " " } else { "" }
+fn as_code(text: String, a: Around): String {
+  const longest_run = text.match_all(r"`+").map(m => m.text.len()).max().or(0)
+  if a.plain || longest_run == 0 { return between(text, "`", a) }
+  const mark = "`".repeat(longest_run + 1)
+  return "${outer_blank(text.starts_with(" "))}${mark} ${text.trim()} ${mark}${outer_blank(text.ends_with(" "))}"
+}
+fn titled(n: HtmlNode): String = attribute_of(n, "title").filter(t => t != "").map(t => " \"${t.replace("\"", "\\\"")}\"").or("")
+fn as_link(n: HtmlNode, text: String, a: Around): String {
+  if a.plain { return text }
+  const inner = text.trim()
+  if inner == "" { return "" }
+  const href = attribute_of(n, "href").or("")
+  if href == "" { return inner }
+  if inner.replace("\\_", "_") == href && titled(n) == "" { return "<${href}>" }
+  return "${outer_blank(text.starts_with(" "))}[${inner}](${href}${titled(n)})${outer_blank(text.ends_with(" "))}"
+}
+fn as_picture(n: HtmlNode, a: Around): String {
+  const alt = attribute_of(n, "alt").or("")
+  return if a.in_line { alt } else { "![${alt}](${attribute_of(n, "src").or("")}${titled(n)})" }
+}
+fn as_video(d: Doc, id: Int, text: String, a: Around): String {
+  if a.in_line { return text }
+  const n = d.nodes[id]
+  const own = attribute_of(n, "src").or("")
+  const src = if own != "" { own } else { elements_in(d, id).filter(i => d.nodes[i].name == "source").flat_map(i => attribute_of(d.nodes[i], "src") ?> { Some(s) => [s], None => [] }).first().or("") }
+  const poster = attribute_of(n, "poster").or("")
+  if src == "" { return if poster == "" { text } else { "![${text}](${poster})" } }
+  return if poster == "" { "[${text}](${src})" } else { "[![${text}](${poster})](${src})" }
+}
+fn is_list(d: Doc, id: Int): Bool = d.nodes[id].name == "ul" || d.nodes[id].name == "ol"
+fn as_list(d: Doc, id: Int, text: String, a: Around): String {
+  if a.item { return "\n${text.trim_end()}" }
+  const up = d.nodes[id].up
+  const next = if up < 0 { None } else { d.nodes[up].kids.find(k => k > id && (d.nodes[k].name != "" || d.nodes[k].text.trim() != "")) }
+  return "\n\n${text}${if next.map(k => !is_list(d, k)).or(false) { "\n" } else { "" }}"
+}
+fn as_item(d: Doc, id: Int, text: String): String throws RenderFault {
+  const t = text.trim()
+  if t == "" { return "\n" }
+  const marker = "${bullet_of(d, id)} "
+  return "${marker}${past(indented(t, " ".repeat(marker.len()), ""), marker.len())}\n"
+}
+fn bullet_of(d: Doc, id: Int): String {
+  const up = d.nodes[id].up
+  if up >= 0 && d.nodes[up].name == "ol" {
+    const first = attribute_of(d.nodes[up], "start").filter(s => s.matches(r"^[0-9]+$")).then(s => s.int()).or(1)
+    return "${first + d.nodes[up].kids.filter(k => k < id && d.nodes[k].name == "li").len()}."
+  }
+  const deep = lineage(d, id).filter(i => d.nodes[i].name == "ul").len()
+  return ["-", "*", "+"][deep % 3]
+}
+fn span_of(n: HtmlNode): Int = held(attribute_of(n, "colspan").filter(s => s.matches(r"^[0-9]+$")).then(s => s.int()).or(1), 1, 1000)
+/// A table in Markdown has a head, so one without gets an empty one.
+fn as_row(d: Doc, id: Int, text: String): String {
+  const cells = elements_in(d, id).filter(i => d.nodes[i].name == "td" || d.nodes[i].name == "th")
+  const up = max(d.nodes[id].up, 0)
+  const part = d.nodes[up].name
+  const first = is_first(d, id)
+  const only_row = part == "thead" && elements_in(d, up).filter(i => d.nodes[i].name == "tr").len() == 1
+  const is_head = cells.all(c => d.nodes[c].name == "th") || only_row
+  const has_head = d.nodes[up].up >= 0 && elements_in(d, d.nodes[up].up).any(i => d.nodes[i].name == "thead")
+  const width = cells.map(c => span_of(d.nodes[c])).sum()
+  const line = "| ${(1..width + 1).map(_ => "---").join(" | ")} |\n"
+  if is_head && first { return "|${text}\n${line}" }
+  const lacks_head = first && (part != "tbody" || !has_head)
+  if lacks_head || first && part == "tbody" && is_first(d, up) { return "| ${(1..width + 1).map(_ => "").join(" | ")} |\n${line}|${text}\n" }
+  return "|${text}\n"
+}
+fn is_first(d: Doc, id: Int): Bool = d.nodes[id].up < 0 || element_kids(d, d.nodes[id].up).first() == Some(id)
+
+fn md(html: String): String throws BrowserError = to_markdown(html, AsMarkdown, None, None).content
+test "pages become the Markdown of markdownify" {
+  expect md("<h1>Hi</h1><p>a <b>bold</b> <i>x</i>_y</p><p>z</p>") == "Hi\n==\n\na **bold** *x*\\_y\n\nz"
+  expect md("<h3> a\n b </h3><a href='/x' title='t'>link</a> <a href='http://a_b'>http://a_b</a>") == "### a b\n\n[link](/x \"t\") <http://a_b>"
+  expect md("<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul><p>d</p>") == "* a\n  + b\n* c\n\nd"
+  expect md("<ol start=3><li>a</li><li>b</li></ol>") == "3. a\n4. b"
+  expect md("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>") == "| A | B |\n| --- | --- |\n| 1 | 2 |"
+  expect md("<table><tr><td>1</td><td>2</td></tr></table>") == "|  |  |\n| --- | --- |\n| 1 | 2 |"
+  expect md("<pre>\n  a\n b\n</pre><blockquote>q<br>r</blockquote><code>x`y</code>") == "```\n  a\n b\n```\n\n> q  \n> r\n\n`` x`y ``"
+  expect md("<p>a</p>\n\n<div><div>b</div></div>") == "a\n\nb"
+}
+test "what is hidden is not read" {
+  const page = "<body><p>a</p><p style='display:none'>x</p><p aria-hidden=true>y</p><script>z</script><p>b\u{200b}c</p></body>"
+  expect to_markdown(page, AsText, None, Some(true)).content == "a\nbc"
+  expect to_markdown(page, AsHtml, Some("p"), Some(true)).content == "<p>a</p><p>bc</p>"
+}

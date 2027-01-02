@@ -1,0 +1,20 @@
+iii: v1
+name: pi
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [coding-agent, pi, cli, headless, terminal, console-ui, agent]
+description: pi coding agent as an iii worker — pi::run drives headless turns and pi::terminal::* runs the same agent in a shell::pty session on its own console page. Both publish raw events on the pi::on-raw-event function and AgentEvent frames on pi::on-agent-event.
+
+scripts:
+  build: iiic build .
+  start: ./build/pi
+
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  # shell::program runs the headless turns. The terminal half: shell::pty runs the CLI, shell::exec installs it and
+  # equips the workspace, coder::read-file reads the files back.
+  ide: "latest"
+  # The page this worker injects.
+  ade: "latest"

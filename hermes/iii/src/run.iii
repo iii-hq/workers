@@ -1,0 +1,155 @@
+// The functions of this worker. A turn is one `hermes -z`, which says only its last words: there are no frames while it goes on.
+
+/// The iii runtime context, for the `iii` CLI that the agent reaches through its shell.
+const CONTEXT = embed("context.md").trim_end()
+enum HermesTrouble { HermesFailed "invocation_failed" { why: String } says "${why}" }
+type Message = { role: String, content: Json }
+
+/// A message as it comes, and what has no text or list in it counts as empty.
+fn message_of(m: Json): Message = {
+  role: m.get("role").then(r => r.string()).or(""),
+  content: m.get("content").or(null) ?> { Text(s) => s, List(all) => all.filter(b => b ?> { Object(_) => true, _ => false }), _ => [] },
+}
+type RunRequest = { prompt: String?, messages: Json[]?, model: String?, cwd: String?, tools: String?, iii_context: Bool? }
+type RunAnswer = {
+  session_id: String,
+  result: String?,
+  is_error: Bool?,
+  stop_reason: String?,
+  usage: Json?,
+  total_cost_usd: Json?,
+  cost_source: Json?,
+  busy: Bool?,
+  reason: String?,
+}
+fn first_said(a: String?, b: String?): String = a.filter(x => x != "").or(b.or(""))
+
+/// Run one Hermes turn and wait. Accepts `prompt` or a `messages` array; returns {session_id, result}. Carries the iii runtime context by default. Final-text only (Hermes one-shot exposes no per-tool event stream).
+export fn run(
+  /// iii session id; reuse to continue a Hermes conversation
+  session_id: String?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt; the last user entry becomes the prompt
+  messages: Json[]?,
+  /// HERMES_INFERENCE_MODEL value; empty = Hermes default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Comma-separated Hermes toolsets (-t); empty = Hermes default
+  tools: String?,
+  /// Prepend the iii runtime discovery context
+  iii_context: Bool?,
+  ..
+): RunAnswer throws HermesTrouble = turn_in(session_of(session_id), RunRequest { prompt, messages, model, cwd, tools, iii_context })?
+fn session_of(given: String?): String = given.filter(s => s != "").or_else(() => uuid())
+
+fn turn_in(session: String, q: RunRequest): RunAnswer throws HermesTrouble {
+  const run = reserve(session) ?> { Some(r) => r, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  using place = run then release(session, place)
+  const prompt = prompt_of(q.prompt, q.messages.map(all => all.map(m => message_of(m)))) ?> { Ok(p) => p, Err(e) => throw HermesFailed { why: e.message } }
+  const cwd = first_said(q.cwd, config.defaults.cwd)
+  const model = first_said(q.model, config.defaults.model)
+  const prior = load_record(session) ?> { Ok(r) => r, Err(e) => throw HermesFailed { why: e.message } }
+  // Hermes has the context in its history after the first turn.
+  const whole = if q.iii_context.or(config.iii_context) && prior == None { "${CONTEXT}\n\n---\n\n${prompt}" } else { prompt }
+
+  let is_error = false
+  const result = said_by("hermes -z", run, turn_args(whole, session, q.tools.or(default_tools())), cwd, model_env(model), "") ?> { Ok(s) => s, Err(e) => { is_error = true; e.message } }
+  const spent = if is_error { None } else { latest_usage() }
+  const costs = spent.map(s => costs_of(s)).or({})
+  const record: Json = { session_id: session, cwd, model, status: if is_error { "error" } else { "done" }, turns: prior.then(p => p.get("turns")).then(t => t.int()).or(0) + 1, updated_at_ms: now() }
+  save_record(session, costs.over(record)) ?> { Ok(_) => {}, Err(e) => throw HermesFailed { why: e.message } }
+
+  const message: Json = { role: "assistant", content: [{ type: "text", text: result }], provider: "hermes" }
+  tell_raw(session, { type: "result", text: result, is_error })
+  tell_agent(session, { type: "turn_end", message, function_results: [] })
+  tell_agent(session, costs.over({ type: "agent_end", messages: [message] }))
+  return { session_id: session, result, is_error, stop_reason: if is_error { "error" } else { "end" }, usage: spent.map(s => s.usage), total_cost_usd: spent.map(s => s.total_cost_usd), cost_source: spent.map(s => s.cost_source) }
+}
+
+fn costs_of(s: Spent): Json = { usage: s.usage, total_cost_usd: s.total_cost_usd }
+
+/// Start a Hermes turn and return immediately; observe hermes::on-agent-event with args { session_id } for the turn_end / agent_end frames, or poll hermes::status. Returns {session_id, started}.
+export fn start_turn as "start"(
+  /// iii session id; reuse to continue a Hermes conversation
+  session_id: String?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt; the last user entry becomes the prompt
+  messages: Json[]?,
+  /// HERMES_INFERENCE_MODEL value; empty = Hermes default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Comma-separated Hermes toolsets (-t); empty = Hermes default
+  tools: String?,
+  /// Prepend the iii runtime discovery context
+  iii_context: Bool?,
+  ..
+): { session_id: String, started: Bool, busy: Bool?, reason: String? } {
+  const session = session_of(session_id)
+  if is_live(session) { return { session_id: session, started: false, busy: true, reason: BUSY } }
+  background(session, RunRequest { prompt, messages, model, cwd, tools, iii_context }) with { wait: false }
+  return { session_id: session, started: true }
+}
+fn background(session: String, q: RunRequest) {
+  turn_in(session, q) ?> { Ok(_) => {}, Err(e) => log.error("hermes::start background run failed", { session_id: session, error: e.message }) }
+}
+
+/// Send a message to a Hermes gateway platform: telegram, discord, slack, and 27+ others.
+export fn send(
+  /// Gateway platform, e.g. telegram, discord, slack
+  platform: String,
+  /// Message body to deliver
+  message: String,
+  ..
+): { platform: String, sent: Bool, detail: String } throws HermesTrouble misread (_) => HermesFailed { why: "hermes::send requires `platform` and `message`" } {
+  if platform == "" { throw HermesFailed { why: "hermes::send requires `platform` and `message`" } }
+  return { platform, sent: true, detail: answer_to("hermes send --to ${platform}", ["send", "--to", platform], message)? }
+}
+
+/// List Hermes sessions this worker has run, plus the raw `hermes sessions list` output.
+export fn sessions_list as "sessions::list"(): { sessions: Json[], hermes_sessions_raw: String } throws HermesTrouble {
+  const sessions = list_records() ?> { Ok(all) => all, Err(e) => throw HermesFailed { why: e.message } }
+  return { sessions, hermes_sessions_raw: answer_to("hermes sessions list", ["sessions", "list"], "")? }
+}
+
+/// Check a Hermes session's status: live flag and stored record.
+export fn status(session_id: String = "", ..): { session_id: String, live: Bool, record: Json } throws HermesTrouble =
+  load_record(session_id) ?> { Ok(r) => { session_id, live: is_live(session_id), record: r.or(null) }, Err(e) => throw HermesFailed { why: e.message } }
+
+/// Interrupt an interruptible live Hermes run. One-shot turns are not interruptible and return stopped: false.
+export fn stop_turn as "stop"(session_id: String = "", ..): { session_id: String, stopped: Bool, reason: String } =
+  { session_id, stopped: false, reason: "hermes one-shot turns are not interruptible" }
+
+// ── what the gateway delivers
+
+/// Inbound Hermes gateway delivery sink (platform messages + webhooks).
+export fn inbound(body: Json?, headers: Json?, ..): { statusCode: Int, body: Json, headers: Json } {
+  const given = body.filter(b => !is_nothing(b)).or({})
+  const session = [given.get("session_id"), given.get("chat_id")].compact().find(v => !is_nothing(v)) ?> { Some(Text(s)) => s, Some(v) => v.text(), None => uuid() }
+  tell_raw(session, { type: "inbound", body: given })
+  log.info("hermes inbound delivery", { session_id: session })
+  return { statusCode: 200, body: { ok: true }, headers: { "Content-Type": "application/json" } }
+}
+fn is_nothing(v: Json): Bool = v == null || v == false || v == "" || v == 0 || v.text() == "{}" || v.text() == "[]"
+/// Said when this worker starts, as the route is a setting.
+fn open_route() { observe("hermes-inbound", "http::on-request", to: inbound, args: { method: "POST", path: config.inbound_api_path }) }
+
+test "the prompt comes from the last message of the user" {
+  const last: Json = { role: "user", content: [{ type: "text", text: "a" }, "no block", { type: "text", text: "b" }] }
+  const all: Json[] = [{ role: "user", content: "old" }, last, { role: "assistant", content: "x" }]
+  expect prompt_of(None, Some(all.map(m => message_of(m))))? == "a\nb"
+  expect prompt_of(None, Some([message_of({ role: "user" })]))? == ""
+  expect prompt_of(None, Some([])) throws NoPrompt
+}
+test "a delivery is answered, whatever is in it" {
+  expect inbound(Some({ chat_id: 7 }), None).statusCode == 200 && next_place("raw", "7").seq == 1
+  expect inbound(None, None).body == { ok: true }
+}
+test "a session runs one turn at a time, and none can be stopped" {
+  const run_ = reserve("s")
+  expect run(Some("s"), Some("hi"), None, None, None, None, None)?.busy == Some(true) && start_turn(Some("s"), Some("hi"), None, None, None, None, None).started == false
+  expect !stop_turn("s").stopped && run_ != None
+}

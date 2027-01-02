@@ -1,0 +1,200 @@
+// What is written into an archive and read from it.
+
+type Message = {
+  sequence: Int, message_id: String, chat_id: String, sender_id: String, sender_name: String?, from_me: Bool, timestamp_ms: Int,
+  kind: String, text: String, source: String, status: String?,
+}
+type Entry = { message: Message, expires_at_ms: Int?, edited: Bool }
+type Receipt = { message_id: String, chat_id: String, status: String, sent_at_ms: Int? }
+type Coverage = { capture_started_at_ms: Int, last_history_sync_at_ms: Int?, last_history_sync_progress: Int?, message_limit: Int, retention_truncated: Bool }
+type ChatView = { chat_id: String, title: String, is_group: Bool, last_message: Message?, message_count: Int }
+type ChatPage = { chats: ChatView[], next_cursor: String?, coverage: Coverage }
+type MessagePage = { messages: Message[], next_cursor: String?, coverage: Coverage }
+
+/// Without NUL, which PostgreSQL refuses, and cut at a whole character.
+fn clipped(text: String, most: Int): String {
+  const t = text.replace("\u{0}", "")
+  if t.len() <= most { return t }
+  let end = most
+  while end > 0 && t.byte(end) >= 128 && t.byte(end) < 192 { end -= 1 }
+  return t.slice(0, end)
+}
+fn archive_chat(raw: String): String throws WaError {
+  if raw.starts_with("cloud:") { return "cloud:${conversation(raw.after("cloud:"))}" }
+  const m = raw.find_match("^(?<user>[^@:]+)(:[^@]*)?@(?<server>c\\.us|s\\.whatsapp\\.net|lid|g\\.us)$") ?> { Some(m) if raw.len() <= 256 => m, _ => throw plain("invalid inbox chat_id") }
+  if !m.user.matches("^[0-9-]+$") || m.server != "g.us" && m.user.contains("-") { throw plain("invalid inbox chat_id") }
+  return "${m.user}@${if m.server == "c.us" { "s.whatsapp.net" } else { m.server }}"
+}
+fn is_group_chat(chat: String): Bool = chat.ends_with("@g.us") || chat.starts_with("cloud:group:")
+const HIDDEN = ["view_once", "deleted", "expired"]
+fn checked(all: Entry[]): Entry[] throws WaError {
+  if all.len() > 10000 { throw plain("inbox batch exceeds limit") }
+  let out: Entry[] = []
+  for e in all {
+    const m = e.message
+    const chat_id = archive_chat(m.chat_id)
+    if m.message_id == "" || m.message_id.len() > 512 || m.timestamp_ms < 0 || m.sender_id.len() > 512 { throw plain("invalid inbox message metadata") }
+    const kind = clipped(m.kind, 64)
+    out.push(Entry { ..e, message: Message { ..m, chat_id, kind, text: if HIDDEN.contains(kind) { "" } else { clipped(m.text, 16384) }, sender_name: m.sender_name.map(n => clipped(n, 512)) } })
+  }
+  return out
+}
+
+// ── statements that the databases say differently
+
+const INTO_CHATS = "INSERT INTO inbox_chats(chat_id,title,is_group) VALUES(?,?,?) "
+fn chat_upsert(d: Dialect): String = if d == Mysql { "${INTO_CHATS}ON DUPLICATE KEY UPDATE title=CASE WHEN title=chat_id THEN VALUES(title) ELSE title END" } else { "${INTO_CHATS}ON CONFLICT(chat_id) DO UPDATE SET title=CASE WHEN inbox_chats.title=inbox_chats.chat_id THEN excluded.title ELSE inbox_chats.title END" }
+fn title_upsert(d: Dialect): String = if d == Mysql { "${INTO_CHATS}ON DUPLICATE KEY UPDATE title=CASE WHEN OCTET_LENGTH(VALUES(title))>0 THEN VALUES(title) ELSE title END" } else { "${INTO_CHATS}ON CONFLICT(chat_id) DO UPDATE SET title=CASE WHEN excluded.title!='' THEN excluded.title ELSE inbox_chats.title END" }
+const INTO_MESSAGES = "INSERT INTO inbox_messages(chat_id,sender_key,message_id,sender_id,sender_name,from_me,timestamp_ms,kind,text,source,status,expires_at_ms,edited) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+/// What was hidden stays hidden, and what was edited is not undone by an older copy. MySQL sets one field after the other, so
+/// `text` comes before `kind`, and both before `edited`.
+fn message_upsert(d: Dialect): String {
+  const gone = "('view_once','expired','deleted')"
+  if d == Mysql {
+    return "${INTO_MESSAGES}ON DUPLICATE KEY UPDATE sender_name=COALESCE(VALUES(sender_name),sender_name),text=CASE WHEN kind IN ${gone} OR VALUES(kind) IN ${gone} THEN '' WHEN edited=1 AND VALUES(edited)=0 THEN text ELSE VALUES(text) END,kind=CASE WHEN kind IN ${gone} THEN kind WHEN VALUES(kind) IN ${gone} THEN VALUES(kind) WHEN edited=1 AND VALUES(edited)=0 THEN kind ELSE VALUES(kind) END,expires_at_ms=COALESCE(expires_at_ms,VALUES(expires_at_ms)),edited=GREATEST(edited,VALUES(edited))"
+  }
+  const old = "inbox_messages"
+  return "${INTO_MESSAGES}ON CONFLICT(chat_id,sender_key,message_id) DO UPDATE SET sender_name=COALESCE(excluded.sender_name,${old}.sender_name),kind=CASE WHEN ${old}.kind IN ${gone} THEN ${old}.kind WHEN excluded.kind IN ${gone} THEN excluded.kind WHEN ${old}.edited=1 AND excluded.edited=0 THEN ${old}.kind ELSE excluded.kind END,text=CASE WHEN ${old}.kind IN ${gone} OR excluded.kind IN ${gone} THEN '' WHEN ${old}.edited=1 AND excluded.edited=0 THEN ${old}.text ELSE excluded.text END,expires_at_ms=COALESCE(${old}.expires_at_ms,excluded.expires_at_ms),edited=CASE WHEN ${old}.edited>excluded.edited THEN ${old}.edited ELSE excluded.edited END"
+}
+fn receipt_upsert(d: Dialect): String {
+  const r = rank(d)
+  const into = "INSERT INTO inbox_external_receipts(message_id,chat_id,status,${r},received_at_ms,sent_at_ms) VALUES(?,?,?,?,?,?) "
+  if d == Mysql {
+    return "${into}ON DUPLICATE KEY UPDATE status=CASE WHEN VALUES(${r})>${r} THEN VALUES(status) ELSE status END,received_at_ms=CASE WHEN VALUES(${r})>${r} THEN VALUES(received_at_ms) ELSE received_at_ms END,${r}=GREATEST(VALUES(${r}),${r}),sent_at_ms=COALESCE(sent_at_ms,VALUES(sent_at_ms))"
+  }
+  const old = "inbox_external_receipts"
+  const newer = "excluded.rank>${old}.rank"
+  return "${into}ON CONFLICT(message_id) DO UPDATE SET status=CASE WHEN ${newer} THEN excluded.status ELSE ${old}.status END,received_at_ms=CASE WHEN ${newer} THEN excluded.received_at_ms ELSE ${old}.received_at_ms END,rank=CASE WHEN ${newer} THEN excluded.rank ELSE ${old}.rank END,sent_at_ms=COALESCE(${old}.sent_at_ms,excluded.sent_at_ms)"
+}
+/// A part of a text and no pattern, so `%` and `_` mean themselves.
+fn chat_search(d: Dialect): String {
+  const where_ = d ?> {
+    Sqlite => "instr(lower(c.title),lower(?))>0 OR instr(c.chat_id,?)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND instr(lower(search.text),lower(?))>0)"
+    Postgres => "strpos(lower(c.title),lower(CAST(? AS TEXT) COLLATE \"C\"))>0 OR strpos(c.chat_id,?)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND strpos(lower(search.text),lower(?))>0)"
+    Mysql => "LOCATE(CAST(LOWER(CAST(? AS CHAR CHARACTER SET utf8mb4)) AS BINARY),CAST(LOWER(c.title) AS BINARY))>0 OR LOCATE(?,c.chat_id)>0 OR EXISTS(SELECT 1 FROM inbox_messages search WHERE search.chat_id=c.chat_id AND LOCATE(CAST(LOWER(CAST(? AS CHAR CHARACTER SET utf8mb4)) AS BINARY),CAST(LOWER(search.text) AS BINARY))>0)"
+  }
+  const last = "COALESCE(MAX(m.timestamp_ms),0)"
+  return "SELECT c.chat_id,c.title,c.is_group,${last} AS last_ms,COUNT(m.row_id) AS message_count FROM inbox_chats c LEFT JOIN inbox_messages m ON m.chat_id=c.chat_id WHERE (?='' OR ${where_}) GROUP BY c.chat_id,c.title,c.is_group HAVING ${last}<? OR (${last}=? AND c.chat_id<?) ORDER BY ${last} DESC,c.chat_id DESC LIMIT ?"
+}
+
+// ── writing
+
+fn flag(b: Bool): Int = if b { 1 } else { 0 }
+fn put_messages(b: Box, tx: String, all: Entry[]) throws WaError {
+  for e in all {
+    const m = e.message
+    const group = is_group_chat(m.chat_id)
+    run(b, tx, chat_upsert(b.dialect), [m.chat_id, if m.from_me || group { m.chat_id } else { m.sender_name.or(m.chat_id) }, flag(group)])
+    run(b, tx, message_upsert(b.dialect), [m.chat_id, if m.from_me { "me" } else { m.sender_id }, m.message_id, m.sender_id, m.sender_name, flag(m.from_me), m.timestamp_ms, m.kind, m.text, m.source, m.status, e.expires_at_ms, flag(e.edited)])
+  }
+}
+fn status_rank(s: String): Int = s ?> { "sent" => 1, "failed" => 2, "delivered" => 3, "read" => 4, _ => 0 }
+/// Whether this event was not there before.
+fn claimed(b: Box, tx: String, key: String): Bool throws WaError {
+  const digest = key.sha256().hex()
+  return b.dialect ?> {
+    Sqlite => run(b, tx, "INSERT INTO inbox_cloud_event_markers(event_key) VALUES(?) ON CONFLICT(event_key) DO NOTHING", [key]) == 1
+    Postgres => run(b, tx, "INSERT INTO inbox_cloud_event_markers(event_key) VALUES(decode(?,'hex')) ON CONFLICT(event_key) DO NOTHING", [digest]) == 1
+    // What a duplicate answers depends on the pool there, so it is looked up first.
+    Mysql => {
+      if rows(b, tx, "SELECT COUNT(*) AS n FROM inbox_cloud_event_markers WHERE event_key=unhex(?)", [digest]).first().then(r => number_at(r, "n")).or(0) > 0 { return false }
+      return run(b, tx, "INSERT INTO inbox_cloud_event_markers(event_key) VALUES(unhex(?))", [digest]) == 1
+    }
+  }
+}
+/// Keeps what the Cloud API told, in one piece, and gives the events that are new. An event that comes again after a restart
+/// is known by its marker.
+fn keep_cloud(b: Box, most: Int, messages: Message[], receipts: Receipt[], events: CloudEvent[]): CloudEvent[] throws WaError {
+  if messages.len() + receipts.len() > 1000 { throw plain("Cloud API update batch exceeds 1000 items") }
+  if events.len() > 1000 { throw plain("Cloud API event batch exceeds 1000 items") }
+  const ready_ = checked(messages.map(m => Entry { message: Message { ..m, source: if m.from_me { "sent" } else { "live" } }, expires_at_ms: None, edited: false }))
+  if ready_.any(e => !e.message.chat_id.starts_with("cloud:")) { throw plain("invalid Cloud API chat identifier") }
+  for r in receipts {
+    if !r.chat_id.starts_with("cloud:") || r.message_id == "" || r.message_id.len() > 512 || status_rank(r.status) == 0 { throw plain("invalid Cloud API receipt") }
+    archive_chat(r.chat_id)
+    if r.sent_at_ms.map(t => r.status != "sent" || t < 0).or(false) { throw plain("invalid Cloud API sent timestamp") }
+  }
+  using t = turn("archive ${b.prefix}") then t.give()
+  return together(b, tx => kept(b, tx, most, ready_, receipts, events))
+}
+fn kept(b: Box, tx: String, most: Int, messages: Entry[], receipts: Receipt[], events: CloudEvent[]): CloudEvent[] throws WaError {
+  put_messages(b, tx, messages)
+  for r in receipts { run(b, tx, receipt_upsert(b.dialect), [r.message_id, r.chat_id, r.status, status_rank(r.status), now(), r.sent_at_ms]) }
+  const same = "FROM inbox_external_receipts r WHERE r.message_id=inbox_messages.message_id"
+  run(b, tx, "UPDATE inbox_messages SET status=(SELECT status ${same}) WHERE from_me=1 AND EXISTS(SELECT 1 ${same} AND r.${rank(b.dialect)}>CASE inbox_messages.status WHEN 'sent' THEN 1 WHEN 'failed' THEN 2 WHEN 'delivered' THEN 3 WHEN 'read' THEN 4 ELSE 0 END)", [])
+  run(b, tx, "UPDATE inbox_messages SET timestamp_ms=(SELECT sent_at_ms ${same}) WHERE from_me=1 AND EXISTS(SELECT 1 ${same} AND r.sent_at_ms IS NOT NULL AND r.sent_at_ms!=inbox_messages.timestamp_ms)", [])
+  let fresh: CloudEvent[] = []
+  for e in events {
+    const parts: Json = [e.business_account_id, e.phone_number_id, e.kind, if e.kind == "webhook.received" { said(e.event_id) } else { e.message_id }, said(e.status)].concat(told(e.participant_id).map(p => [p]).or([]))
+    if claimed(b, tx, "${parts}") { fresh.push(e) }
+  }
+  trim_archive(b, tx, most)
+  return fresh
+}
+
+// ── reading
+
+type Cursor = { scope: String, query: String, timestamp_ms: Int, key: String }
+const LAST_MS = 9223372036854775807
+fn cursor_in(text: String?, scope: String, query: String): Cursor? throws WaError {
+  const t = told(text) ?> { Some(t) => t, None => { return None } }
+  const c = if t.len() > 2048 { None } else { t.replace("-", "+").replace("_", "/").pad_end((t.len() + 3) / 4 * 4, "=").from_base64().then(b => b.text()).then(s => json_in(s)).then(j => j.read<Cursor>()) }
+  const k = c ?> { Some(k) => k, None => throw plain("invalid cursor") }
+  if k.scope != scope || k.query != query { throw plain("cursor belongs to another chat or search") }
+  return Some(k)
+}
+fn cursor_text(c: Cursor): String {
+  const j: Json = { scope: c.scope, query: c.query, timestamp_ms: c.timestamp_ms, key: c.key }
+  return "${j}".bytes().base64url()
+}
+const COLUMNS = "row_id,message_id,chat_id,sender_id,sender_name,from_me,timestamp_ms,kind,text,source,status"
+fn message_in(b: Box, r: Json): Message = {
+  sequence: number_at(r, "row_id").or(0), message_id: word_at(b, r, "message_id"), chat_id: word_at(b, r, "chat_id"), sender_id: text_at(r, "sender_id"), sender_name: r.get("sender_name").then(s => s.string()),
+  from_me: number_at(r, "from_me") == Some(1), timestamp_ms: number_at(r, "timestamp_ms").or(0), kind: word_at(b, r, "kind"), text: text_at(r, "text"), source: text_at(r, "source"), status: r.get("status").then(s => s.string()),
+}
+fn coverage(b: Box, most: Int): Coverage throws WaError {
+  const r = rows(b, "", "SELECT capture_started_at_ms,last_history_sync_at_ms,last_history_sync_progress,retention_truncated FROM inbox_meta WHERE id=1", []).first().or({})
+  return { capture_started_at_ms: number_at(r, "capture_started_at_ms").or(0), last_history_sync_at_ms: number_at(r, "last_history_sync_at_ms"), last_history_sync_progress: number_at(r, "last_history_sync_progress"), message_limit: most, retention_truncated: number_at(r, "retention_truncated") == Some(1) }
+}
+fn messages_page(b: Box, most: Int, chat_id: String, cursor: String?, limit: Int): MessagePage throws WaError {
+  if limit < 1 || limit > 200 { throw plain("limit must be 1..200") }
+  const chat = archive_chat(chat_id)
+  const c = cursor_in(cursor, chat, "")
+  const before = c.map(k => k.timestamp_ms).or(LAST_MS)
+  const row = c ?> { Some(k) => k.key.int() ?> { Some(n) => n, None => throw plain("invalid cursor") }, None => LAST_MS }
+  expire(b, "")
+  const all = rows(b, "", "SELECT ${COLUMNS} FROM inbox_messages WHERE chat_id=? AND (timestamp_ms<? OR (timestamp_ms=? AND row_id<?)) ORDER BY timestamp_ms DESC,row_id DESC LIMIT ?", [chat, before, before, row, limit + 1]).map(r => message_in(b, r))
+  const messages = all.take(limit)
+  const next_cursor = if all.len() > limit { messages.last().map(m => cursor_text({ scope: chat, query: "", timestamp_ms: m.timestamp_ms, key: "${m.sequence}" })) } else { None }
+  return { messages, next_cursor, coverage: coverage(b, most) }
+}
+fn chats_page(b: Box, most: Int, query: String, cursor: String?, limit: Int): ChatPage throws WaError {
+  const q = query.trim()
+  if limit < 1 || limit > 200 { throw plain("limit must be 1..200") }
+  if q.len() > 256 { throw plain("query must be at most 256 bytes") }
+  const c = cursor_in(cursor, "chats", q)
+  const before = c.map(k => k.timestamp_ms).or(LAST_MS)
+  expire(b, "")
+  const all = rows(b, "", chat_search(b.dialect), [q, q, q, q, before, before, c.map(k => k.key).or("\u{10ffff}"), limit + 1])
+  const shown = all.take(limit)
+  const chats = shown.map(r => {
+    const chat_id = word_at(b, r, "chat_id")
+    const last = rows(b, "", "SELECT ${COLUMNS} FROM inbox_messages WHERE chat_id=? ORDER BY timestamp_ms DESC,row_id DESC LIMIT 1", [chat_id]).first().map(m => message_in(b, m))
+    return ChatView { chat_id, title: text_at(r, "title"), is_group: number_at(r, "is_group") == Some(1), last_message: last, message_count: number_at(r, "message_count").or(0) }
+  })
+  const next_cursor = if all.len() > limit { shown.last().map(r => cursor_text({ scope: "chats", query: q, timestamp_ms: number_at(r, "last_ms").or(0), key: word_at(b, r, "chat_id") })) } else { None }
+  return { chats, next_cursor, coverage: coverage(b, most) }
+}
+
+test "what an archive calls a chat" {
+  expect archive_chat("15551234567:3@c.us") == "15551234567@s.whatsapp.net" && archive_chat("12-34@g.us") == "12-34@g.us"
+  expect archive_chat("cloud:+1 (555) 123-4567") == "cloud:+15551234567"
+  for bad_ in ["x", "a@lid", "12-3@lid", "@lid", "1@example.com"] { expect archive_chat(bad_) throws Plain }
+  expect clipped("aé", 2) == "a" && clipped("a\u{0}b", 5) == "ab"
+}
+test "a cursor is for one list" {
+  const c = Cursor { scope: "chats", query: "é", timestamp_ms: 12, key: "cloud:+1" }
+  expect cursor_in(Some(cursor_text(c)), "chats", "é") == Some(c)
+  expect cursor_in(Some(cursor_text(c)), "chats", "x") throws Plain
+  expect cursor_in(Some("%%"), "chats", "x") throws Plain
+}

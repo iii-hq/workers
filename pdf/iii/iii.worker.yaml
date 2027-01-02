@@ -1,0 +1,13 @@
+iii: v1
+name: pdf
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [pdf, document, markdown, text-extraction, ocr-routing, tables]
+description: Read PDFs locally — classify text-based vs scanned, convert to markdown, extract positioned text and tables, and report which pages still need OCR.
+scripts:
+  build: iiic build .
+  start: ./build/pdf
+dependencies:
+  configuration: "latest"
+  pdf-read: "latest"

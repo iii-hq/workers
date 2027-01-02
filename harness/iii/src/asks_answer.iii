@@ -110,7 +110,7 @@ fn answered_by_message(e: AskEntry): Bool = e.deliver_to == None && named_object
 fn closed_by_message(e: AskEntry, text: String): AskEntry {
   const said = text.trim()
   const kept = if said.len() <= MOST_MESSAGE_ANSWER { said } else { "${said.take(MOST_MESSAGE_ANSWER - 3)}…" }
-  return { ..e, state: Answered, answers: None, answer_text: Some(kept), by: Some({ channel: ByMessage }), outcome: Some(EndAnswered), settled_at: Some(now()) }
+  return { ..e, state: WasAnswered, answers: None, answer_text: Some(kept), by: Some({ channel: ByMessage }), outcome: Some(EndAnswered), settled_at: Some(now()) }
 }
 /// Closed the way `harness::ask::settle` recorded it: answered through the console's own send, whose text that call does
 /// not carry, or dismissed.
@@ -118,7 +118,7 @@ fn closed_by_console(e: AskEntry, outcome: AskOutcome): AskEntry {
   const answered = outcome == CardAnswered
   return {
     ..e,
-    state: if answered { Answered } else { Dismissed },
+    state: if answered { WasAnswered } else { Dismissed },
     answers: None,
     answer_text: if answered { Some("(answered in the chat)") } else { None },
     by: Some({ channel: Chat }),

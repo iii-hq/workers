@@ -1,0 +1,207 @@
+// iii cloud's routes as the person, the environments to choose from, and the notice of records set aside.
+
+const HIDDEN = "[redacted]"
+type ApiAnswer = {
+  status: Int,
+  body: Json,
+  /// Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are hidden.
+  hidden: Int?,
+}
+
+fn valid_path(path: String): Bool = path.starts_with("/") && !path.contains("//") && !path.matches(r"[\\?#\p{Cc}]") && !path.split("/").contains("..") && !path.lower().matches("%(2e|2f|5c|00)")
+/// The parts of a path as a server may read them: every `%XX` undone, small letters, without `;..` and `.`.
+fn route(path: String): String[] {
+  let plain = path.split_match("[?#]").first().or("").replace("\\", "/")
+  while true {
+    const next = plain.replace_match("%[0-7][0-9A-Fa-f]", m => m.text.url_decode().or(m.text))
+    if next == plain { break }
+    plain = next
+  }
+  return plain.lower().split("/").map(p => p.before(";").trim()).filter(p => p != "" && p != ".")
+}
+const EXPORT = "A person downloads this export on the iii cloud screen: its link opens all of the data to whoever has it."
+const DATA = "What a resource holds is people's data: a person opens it on the iii cloud screen. Its tables (/data/tables, /data/table) and topics (/data/topics, /data/topic) can be read without it."
+/// Why a route is only for the person's eyes.
+fn persons_data(path: String): String? {
+  const r = route(path)
+  for at in 0..r.len() {
+    if r[at] != "resources" { continue }
+    const what = r.get(at + 2).or("")
+    const which = r.get(at + 3).or("")
+    if what == "exports" && r.get(at + 4) == Some("download") { return Some(EXPORT) }
+    const names = r.len() == at + 4 && ["session", "tables", "table", "topics", "topic"].contains(which)
+    if what == "data" && which != "" && !names { return Some(DATA) }
+  }
+  return None
+}
+fn has_part(path: String, parts: String[]): Bool = route(path).any(p => parts.contains(p))
+fn refuses_secret(verb: Verb, path: String, body: Json?): Bool {
+  const writes = verb != Get && verb != Delete && has_part(path, ["variables"])
+  return has_part(path, ["temporary-credential"]) || writes && body.then(b => b.get("type")).then(t => t.string()) == Some("secret")
+}
+
+/// A text without the signature of any signed link: without it the link opens nothing.
+fn without_signature(text: String): String = text.replace_match(r"://[^\s\x22'<>`]+", m => {
+  const at = m.text.index_of("?") ?> { Some(n) => n, None => { return m.text } }
+  return "${m.text.slice(0, at)}${unsigned(m.text.slice(at, m.text.len()))}"
+})
+fn unsigned(asked: String): String throws Never = asked.replace_match(r"(?i)(?<name>(signature|[?&;]sig)(=|%3d))(?<value>[^&;#\\]+)", m => {
+  const end = m.value.index_of("%26").or(m.value.len())
+  return if end == 0 { m.text } else { "${m.name}${HIDDEN}${unsigned(m.value.slice(end, m.value.len()))}" }
+})
+fn without_signatures(j: Json): Json throws Never = j ?> {
+  Text(s) => without_signature(s)
+  List(all) => all.map(x => without_signatures(x))
+  Object(all) => all.map_values(x => without_signatures(x))
+  _ => j
+}
+
+/// Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. /variables, /config and the log routes (/logs, a deployment's /events and /diagnoses) are PERSON_ONLY too in this version. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /plan, /resources, /domains, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.
+export fn api(
+  method: String,
+  /// Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme.
+  path: String,
+  query: Json? = None,
+  body: Json? = None,
+  if_match: String? = None,
+  idempotency_key: String? = None,
+): ApiAnswer {
+  if verb_of(method) != Get { throw person_only("iii-cloud::api only reads (GET). Changes to iii cloud (deploys, variables, settings) are the person's: ask them to make it on the iii cloud page.") }
+  persons_data(path) ?> { Some(why) => throw no(trouble("PERSONS_DATA", why)), None => {} }
+  if has_part(path, ["variables", "config", "logs", "events", "diagnoses"]) && !is_person() {
+    throw person_only("An environment's variables, configuration and log can hold secrets, and this version can't hide them yet: the person reads them on the iii cloud page.")
+  }
+  const a = send_route(Get, path, query, body, if_match, idempotency_key)
+  return { ...a, body: without_signatures(a.body) }
+}
+/// The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.
+export fn api_write as "api::write"(
+  method: String,
+  /// Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme.
+  path: String,
+  query: Json? = None,
+  body: Json? = None,
+  if_match: String? = None,
+  idempotency_key: String? = None,
+): ApiAnswer {
+  guard("iii-cloud::api::write")
+  return send_route(verb_of(method), path, query, body, if_match, idempotency_key)
+}
+fn verb_of(method: String): Verb throws No = method ?> {
+  "GET" | "get" => Get
+  "POST" | "post" => Post
+  "PUT" | "put" => Put
+  "PATCH" | "patch" => Patch
+  "DELETE" | "delete" => Delete
+  _ => throw invalid("unknown variant `${cut(method, 40)}`, expected one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`")
+}
+fn params_of(query: Json?): Param[] throws No = query ?> {
+  None => []
+  Some(Null) => []
+  Some(Object(all)) => all.entries().map(e => Param { name: e.key, value: e.value.string().or(e.value.text()) })
+  _ => throw invalid("query must be an object")
+}
+fn send_route(verb: Verb, path: String, query: Json?, body: Json?, if_match: String?, idempotency_key: String?): ApiAnswer throws No {
+  if !valid_path(path) { throw invalid("path must start with / and have no .., //, scheme or query") }
+  if refuses_secret(verb, path, body) { throw no(trouble("SECRET_VIA_API", "Secret values go through the page, not through the agent.")) }
+  const req: Req = { verb, path, query: params_of(query), body: body.filter(b => b != null), if_match, idempotency_key }
+  const changed_env = if verb == Put || verb == Delete { path.find_match("^/teams/[^/]*/environments/(?<env>[^/]+)/variables/[^/]+$").map(m => m.env) } else { None }
+  const a = raw(req) ?> {
+    Ok(a) => a
+    Err(CloudAway { t, said }) => {
+      values_saved(changed_env)
+      throw CloudAway { t, said }
+    }
+    Err(CloudSaid { t, said }) => {
+      if t.status.map(s => s >= 500 || is_good(s)).or(false) { values_saved(changed_env) }
+      throw CloudSaid { t, said }
+    }
+    Err(e) => throw e
+  }
+  if is_good(a.status) || a.status >= 500 { values_saved(changed_env) }
+  return { status: a.status, body: a.body, hidden: None }
+}
+/// A check made before is of other values. A write that may have landed counts.
+fn values_saved(env: String?) {
+  env ?> {
+    Some(e) => keep(s => {
+      const was = s.get("values_saved_at") ?> { Some(Object(all)) => all, _ => map() }
+      return with_section(s, "values_saved_at", with_section(was, e, now().iso()))
+    })
+    None => {}
+  }
+}
+
+type EnvironmentOption = { value: String, label: String, detail: String? }
+type Found = { id: String, name: String, production: Bool, project: String, team: String }
+type KeptOptions = { at: Int, of: Json, options: EnvironmentOption[] }
+resource Offered = memory<KeptOptions>() aside
+const MOST_OPTIONS = 64
+
+/// The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer. An agent gets the environment of its own hand-off, and no other.
+export fn environment_options as "environments::options"(): { options: EnvironmentOption[] } {
+  const conn = connection()
+  if conn.status != Connected || !on_a_screen() { return { options: [] } }
+  const any: EnvironmentOption = { value: "any", label: "The one that needs a look", detail: None }
+  conn.api_key ?> { Some(k) => { return { options: [any].concat(of_key(k.environment_id)) } }, None => {} }
+  const of: Json = conn
+  Offered.get("all").filter(k => k.of == of && uptime() - k.at < 60000) ?> { Some(k) => { return { options: [any].concat(k.options) } }, None => {} }
+  const read = conn.teams.map(t => of_team(t, conn.teams))
+  let found = read.flat_map(r => r.or([]))
+  found.sort_by(f => "${if f.production { "0" } else { "1" }}\t${f.project.lower()}\t${f.team.lower()}\t${f.name.lower()}\t${f.id}")
+  const options = found.take(MOST_OPTIONS - 1).map(f => EnvironmentOption { value: f.id, label: "${f.project} ${f.name}", detail: Some(f.team) })
+  if !read.is_empty() && read.all(r => r != None) { Offered.set("all", { at: uptime(), of, options }) }
+  return { options: [any].concat(options) }
+}
+/// None: iii cloud did not say.
+fn of_team(team: TeamRole, teams: TeamRole[]): Found[]? {
+  const body = read_cloud(get("/teams/${team.id}/projects/summary", query: [Param { name: "period", value: "1h" }]), within: 8000) ?> { Ok(b) => b, Err(_) => { return None } }
+  const twin = teams.any(t => t.id != team.id && t.name == team.name)
+  const named_ = if twin { "${team.name} (${team.slug})" } else { team.name }
+  return body.get("projects").map(all => all.items().flat_map(p => active_of(p, named_)))
+}
+fn active_of(project: Json, team: String): Found[] {
+  const all = project.get("environments").or([]).items().filter(e => text_at(e, "status") == Some("active") && text_at(e, "id") != None && text_at(e, "name") != None)
+  return text_at(project, "name") ?> {
+    Some(p) => all.map(e => Found { id: text_at(e, "id").or(""), name: text_at(e, "name").or(""), production: e.get("production") == Some(true), project: p, team })
+    None => []
+  }
+}
+fn of_key(id: String): EnvironmentOption[] {
+  const p = record("project").or(null)
+  const env = p.get("environments").or([]).items().find(e => text_at(e, "id") == Some(id))
+  const project = p.get("cloud_project").then(c => text_at(c, "name")).or(text_at(p, "repository").or(""))
+  return env ?> { Some(e) => [EnvironmentOption { value: id, label: "${project} ${text_at(e, "name").or("")}", detail: p.get("team").then(t => text_at(t, "name")) }], None => [] }
+}
+
+/// The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.
+export fn dismiss_reset as "state::reset::dismiss"(): { dismissed: Int } {
+  guard("iii-cloud::state::reset::dismiss")
+  const had = record("reset") != None
+  keep(s => with_section(s, "reset", null))
+  return { dismissed: if had { 1 } else { 0 } }
+}
+
+enum StartError { NoSeed says "--config is not read any more: change the entry iii-cloud of the configuration worker" }
+fn start() {
+  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw NoSeed }
+  load_records()
+  resume()
+  log.info("iii-cloud ready")
+}
+/// Internal: reload iii-cloud configuration when it changes.
+export fn on_config_change as "on-config-change"(id: String? = None, ..): { ok: Bool } metadata { internal: true } { return { ok: true } }
+
+test "what only a person opens" {
+  expect persons_data("/teams/t/resources/r/data/rows") == Some(DATA) && persons_data("/teams/t/Resources/r/d%61ta/rows") == Some(DATA)
+  expect persons_data("/teams/t/resources/r/%2564ata/table;x") == None && persons_data("/teams/t/resources/r/data/table/rows") == Some(DATA)
+  expect persons_data("/teams/t/resources/r/exports/e/download") == Some(EXPORT) && persons_data("/teams/t/resources/./r/data/rows") == Some(DATA)
+}
+test "paths and secrets" {
+  expect valid_path("/teams/t") && !valid_path("teams") && !valid_path("/a/../b") && !valid_path("/a%2Fb") && !valid_path("/a?b") && !valid_path("/a\\b")
+  expect refuses_secret(Get, "/x/temporary-credential", None) && refuses_secret(Put, "/e/vari%61bles/A", Some({ type: "secret" })) && !refuses_secret(Put, "/e/variables/A", Some({ type: "plain" }))
+}
+test "a signed link opens nothing" {
+  expect without_signature("see https://a/b?X-Amz-Signature=ab12&x=1 now") == "see https://a/b?X-Amz-Signature=[redacted]&x=1 now"
+  expect without_signature("https://a/b?sig=ab%26signature%3Dcd") == "https://a/b?sig=[redacted]%26signature%3D[redacted]" && without_signature("https://a/b?design=1") == "https://a/b?design=1"
+}

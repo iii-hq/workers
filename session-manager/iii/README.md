@@ -20,11 +20,9 @@ What differs:
 
 - A name of a file is not brought into the Unicode form NFC, so `e` with a separate accent and `é` are two names.
 - A fork copies the bytes of its attachments, where the Rust worker links them.
-- The finish of an upload reads the whole file into memory for its SHA-256, and a piece that was written halfway is taken
-  back by writing the file anew.
+- A piece of an upload that was written halfway is taken back by writing the file anew.
 - After a write that was cut off, the log keeps the piece of a line, and the next line starts after it. Both workers leave
   such a piece out.
-- The traces of a turn do not carry `iii.tag.hidden`.
 - The answers with messages and entries say in their schema one record with optional fields, not one for each role. The
   values are the same.
 - An error of base64 says that it is not valid, not at which character.

@@ -1,0 +1,185 @@
+// The contracts that engine::functions::info gives: short, and not twice while the model still has them in front of it.
+
+fn contract_key(namespace: String, id: String): String = "${namespace}/${id}"
+type Prepared = { result: ResultData, updates: Map<String, ContractRow> }
+type Candidate = { index: Int?, id: String }
+fn prepare_info_result(call_id: String, arguments: Json, r: ResultData, ledger: Map<String, ContractRow>, is_pristine: Bool): Prepared {
+  const pristine = !r.is_error && is_pristine && blocks_of(r.details) == r.content
+  let display = (if pristine { Some(r.details) } else { whole_json(r.content) }) ?> { Some(j) => j, None => { return { result: r, updates: map() } } }
+  const before = display
+  let updates: Map<String, ContractRow> = map()
+  const candidates = if pristine { contract_candidates(arguments, display) } else { [] }
+  for c in candidates {
+    const contract = c.index ?> { Some(i) => r.details.items_at("functions")[i], None => r.details }
+    const contract_digest = digest_of(contract)
+    const key = contract.text_at("namespace").map(n => contract_key(n, c.id)).or(c.id)
+    const known = ledger.get(key)
+    const repeats = known.filter(k => k.contract_digest == contract_digest).map(k => k.repeats.or(0)).or(0)
+    const source = known.filter(k => k.source_function_call_id != call_id)
+    if known != None && source == None { continue }
+    const shown = source.filter(k => k.eligible && k.contract_digest == contract_digest) ?> {
+      None => {
+        updates.set(key, { contract_digest, source_function_call_id: call_id, source_content_digest: "", eligible: false, repeats: Some(repeats) })
+        continue
+      }
+      Some(k) if repeats == 1 => {
+        updates.set(key, { contract_digest, source_function_call_id: call_id, source_content_digest: "", eligible: false, repeats: Some(2) })
+        contract.and("note", "This contract was already in your context (call ${k.source_function_call_id}) and is sent again in full because it was requested again. Call ${contract_target(contract, c.id)} now instead of fetching its contract.")
+      }
+      Some(k) => {
+        updates.set(key, { ..k, repeats: Some(repeats + 1) })
+        contract_marker(contract, c.id, k.source_function_call_id, repeats)
+      }
+    }
+    display = c.index ?> { Some(i) => put_at(display, "/functions/${i}", shown), None => shown }
+  }
+  display = if display.get("functions") != None { display.and("functions", display.items_at("functions").map(f => compact_contract(f))) } else { compact_contract(display) }
+  const result = if display == before { r } else { { ..r, content: blocks_of(display) } }
+  const source_content_digest = content_digest(result.content)
+  return { result, updates: updates.map_values(u => if u.source_function_call_id == call_id { { ..u, source_content_digest } } else { u }) }
+}
+fn whole_json(content: ContentBlock[]): Json? = if content.len() == 1 { text_in(content[0]).then(t => json_in(t)).filter(j => is_object(j)) } else { None }
+fn contract_target(contract: Json, id: String): String = contract.text_at("namespace").filter(n => n != resolve_namespace(id)).map(n => "${id} in namespace `${n}`").or(id)
+fn contract_marker(contract: Json, id: String, source: String, repeats: Int): Json {
+  const marker = also({ function_id: id, contract_status: "unchanged_in_context", source_function_call_id: source }, "namespace", contract.text_at("namespace"))
+  return if repeats >= 2 { marker.and("note", "This contract was already sent in full (call ${source}). Do not fetch it again: call ${contract_target(contract, id)} now.") } else { marker }
+}
+/// Only what was asked for once and came once can be told apart.
+fn contract_candidates(arguments: Json, answer: Json): Candidate[] {
+  arguments.text_at("function_id") ?> { Some(id) => { return if valid_contract(answer) == Some(id) { [{ id }] } else { [] } }, None => {} }
+  const asked_ = arguments.items_at("function_ids").map(x => x.string()).compact()
+  const rows = answer.items_at("functions")
+  const ids = rows.map(r => contract_id(r))
+  return rows.indexed().flat_map(r => valid_contract(r.value).filter(id => asked_.count(a => a == id) == 1 && ids.count(i => i == Some(id)) == 1) ?> { Some(id) => [Candidate { index: Some(r.index), id }], None => [] })
+}
+fn valid_contract(row: Json): String? {
+  const schema_of = ["parameters", "request_format", "request_schema"].any(k => row.get(k) != None)
+  const answers = ["response_format", "response_schema"].any(k => row.get(k) != None)
+  return if is_object(row) && row.get("error") == None && schema_of && answers { contract_id(row) } else { None }
+}
+
+// ── which contracts the model still sees
+
+fn with_visible_sources(ledger: Map<String, ContractRow>, messages: Json[]): Map<String, ContractRow> =
+  ledger.filter((_, s) => visible_digest(messages, s.source_function_call_id) == Some(s.source_content_digest)).map_values(s => { ..s, eligible: true })
+fn with_contract_updates(ledger: Map<String, ContractRow>, call_id: String, updates: Map<String, ContractRow>): Map<String, ContractRow> {
+  const kept = ledger.filter((_, s) => s.source_function_call_id != call_id)
+  return if kept.len() < ledger.len() { kept } else { kept.merge(updates) }
+}
+/// The digest of the one result of this call in what goes to the model. None when there are several, or the call was another one.
+fn visible_digest(messages: Json[], call_id: String): String? {
+  const blocks = messages.flat_map(m => m.items_at("content"))
+  const calls = blocks.filter(b => b.text_at("type") == Some("function_call") && b.text_at("id") == Some(call_id))
+  if calls.len() > 1 || calls.any(c => !is_info_call(c)) { return None }
+  const nested = blocks.any(b => b.text_at("type") == Some("function_result") && b.text_at("function_call_id") == Some(call_id))
+  const results = messages.filter(m => m.text_at("role") == Some("function_result") && m.text_at("function_call_id") == Some(call_id))
+  if nested || results.len() != 1 || results[0].text_at("function_id") != Some(FUNCTIONS_INFO) { return None }
+  return results[0].get("content").map(c => digest_of(c))
+}
+fn is_info_call(c: Json): Bool = c.text_at("function_id") == Some(FUNCTIONS_INFO) || is_agent_call(c.text_at("function_id").or("")) && c.text_at("arguments.function") == Some(FUNCTIONS_INFO)
+
+// ── a contract made short
+
+const NOT_FOR_THE_MODEL = ["response_schema", "response_format", "metadata", "observer_count", "worker_name", "sealed", "$schema", "title", "grade"]
+fn compact_contract(row: Json): Json {
+  if !is_object(row) { return row }
+  let out = row
+  for key in NOT_FOR_THE_MODEL { out = out.without(key) }
+  const effects = out.get("effects")
+  out = also(out.without("effects"), "touches", effects.then(e => touches(e)))
+  for key in ["request_schema", "request_format", "parameters"] { out.get(key) ?> { Some(s) => { out = out.and(key, compact_schema(s)) }, None => {} } }
+  return out
+}
+fn touches(effects: Json): Json? {
+  const list = effects.get("list").filter(l => l.is_list())?
+  const grade = effects.text_at("grade").filter(g => g != "unknown")?
+  let out: Map<String, Json> = map()
+  for e in list.items() {
+    const name = e.text_at("name")
+    const t = e.text_at("kind")? ?> {
+      "read" => { key: "reads", name }
+      "write" => { key: "writes", name }
+      "delete" => { key: "deletes", name }
+      "connect" => { key: "connects", name }
+      "call" => { key: "calls", name: e.text_at("function") }
+      "io" => { key: "reaches", name: Some("the outside world") }
+      _ => { key: "unknown", name: if e.text_at("function") != None { e.text_at("function") } else { name } }
+    }
+    const word: Json = t.name.or("something without a name")
+    const had = out.get(t.key).map(h => h.items()).or([])
+    if !had.contains(word) { out.set(t.key, had.concat([word])) }
+  }
+  if out.is_empty() { return Some("nothing") }
+  out.set("proof", grade)
+  return Some(out)
+}
+/// Without what says nothing to a model. A definition that is used once stands where it is used.
+fn compact_schema(schema: Json): Json {
+  const key = ["definitions", "$defs"].find(k => schema.get(k) != None) ?> { Some(k) => k, None => { return without_boilerplate(schema) } }
+  const all = schema.get(key).filter(d => is_object(d)) ?> { Some(d) => fields_of(d), None => { return without_boilerplate(schema) } }
+  const bare = schema.without(key)
+  const refs = refs_in(bare).concat(all.values().flat_map(d => refs_in(d)))
+  const once = all.filter((name, _) => refs.count(r => r == name) == 1)
+  const body = inlined(bare, once, [])
+  let defs: Map<String, Json> = map()
+  let waiting = refs_in(body)
+  while !waiting.is_empty() {
+    const name = waiting[0]
+    waiting = waiting.skip(1)
+    all.get(name).filter(_ => !defs.has(name)) ?> {
+      Some(d) => {
+        const own = inlined(d, once, [name])
+        defs.set(name, own)
+        waiting = waiting.concat(refs_in(own))
+      }
+      None => {}
+    }
+  }
+  const defs_: Json = defs
+  return without_boilerplate(if defs.is_empty() { body } else { body.and(key, defs_) })
+}
+fn ref_name(node: Json): String? = node.text_at("$ref").filter(r => r.starts_with("#/definitions/") || r.starts_with("#/$defs/")).then(r => r.split("/").last())
+const KEYED = ["properties", "patternProperties", "definitions", "$defs"]
+const PLAIN = ["items", "additionalProperties", "additionalItems", "not", "if", "then", "else", "contains", "propertyNames", "anyOf", "oneOf", "allOf"]
+/// The schema with each schema in it changed. What is data (`default`, `enum`) stays.
+fn with_schemas(node: Json, f: (Json) => Json): Json = node ?> {
+  Object(o) => {
+    let out = node
+    for e in o.entries() {
+      if KEYED.contains(e.key) && is_object(e.value) { out = out.and(e.key, each_value(e.value, f)) } else if PLAIN.contains(e.key) { out = out.and(e.key, e.value ?> { List(l) => l.map(x => f(x)), Object(_) => f(e.value), _ => e.value }) }
+    }
+    out
+  }
+  _ => node
+}
+fn schemas_in(node: Json): Json[] = node ?> {
+  Object(o) => o.entries().flat_map(e => if KEYED.contains(e.key) && is_object(e.value) { fields_of(e.value).values() } else if PLAIN.contains(e.key) { if e.value.is_list() { e.value.items() } else { [e.value] } } else { [] })
+  _ => []
+}
+fn refs_in(node: Json): String[] throws Never = [ref_name(node)].compact().concat(schemas_in(node).flat_map(s => refs_in(s)))
+fn inlined(node: Json, once: Map<String, Json>, within_: String[]): Json throws Never {
+  const name = ref_name(node) ?> { Some(n) => n, None => { return with_schemas(node, s => inlined(s, once, within_)) } }
+  if within_.contains(name) { return node }
+  return once.get(name) ?> { Some(body) => inlined(node.without("$ref").over(body), once, within_.concat([name])), None => node }
+}
+fn without_boilerplate(node: Json): Json throws Never {
+  if !is_object(node) { return node }
+  const bare = node.without("$schema").without("title")
+  return with_schemas(if bare.get("default").map(d => d.kind() == "null").or(false) { bare.without("default") } else { bare }, s => without_boilerplate(s))
+}
+
+test "a contract is not sent twice" {
+  const contract: Json = { function_id: "a::b", namespace: "default", parameters: { type: "object", title: "T" }, response_schema: {}, effects: { grade: "confirmed", list: [{ kind: "read", name: "Disk" }] } }
+  const asked_: Json = { function_id: "a::b" }
+  const first = prepare_info_result("c1", asked_, result_of(contract), map(), true)
+  expect whole_json(first.result.content) == Some({ function_id: "a::b", namespace: "default", parameters: { type: "object" }, touches: { reads: ["Disk"], proof: "confirmed" } })
+  const content: Json = first.result.content
+  const seen: Json[] = [{ role: "function_result", function_call_id: "c1", function_id: FUNCTIONS_INFO, content }]
+  const ledger = with_visible_sources(with_contract_updates(map(), "c1", first.updates), seen)
+  const again = prepare_info_result("c2", asked_, result_of(contract), ledger, true)
+  expect whole_json(again.result.content).then(j => j.text_at("contract_status")) == Some("unchanged_in_context") && with_visible_sources(ledger, []).is_empty()
+}
+test "a definition that is used once stands in its place" {
+  const s: Json = { "$schema": "x", title: "t", properties: { a: { "$ref": "#/definitions/A", description: "own" }, b: { "$ref": "#/definitions/B" }, c: { "$ref": "#/definitions/B" } }, definitions: { A: { type: "string", default: null }, B: { type: "integer" }, C: {} } }
+  expect compact_schema(s) == { properties: { a: { type: "string", description: "own" }, b: { "$ref": "#/definitions/B" }, c: { "$ref": "#/definitions/B" } }, definitions: { B: { type: "integer" } } }
+}

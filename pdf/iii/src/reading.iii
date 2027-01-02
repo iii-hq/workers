@@ -1,0 +1,230 @@
+// What the document is, and what it says: `classify`, `to-markdown` and `extract-text`.
+
+/// What a document is made of.
+enum DocumentType {
+  /// Real text throughout. Extract locally.
+  TextBased "text_based"
+  /// Pictures of pages. Every page needs OCR.
+  Scanned "scanned"
+  /// Images with little or no text layer.
+  ImageBased "image_based"
+  /// Some pages carry text, others do not. Read `pages_needing_ocr`.
+  Mixed "mixed"
+}
+/// Why one page cannot be read without OCR.
+type PageOcrReason = {
+  /// 1-indexed page number.
+  page: U32,
+  /// Machine-readable reasons: `scanned` (a raster page), `no_text` (nothing extractable and nothing to OCR), `vector_text` (characters drawn as outlines rather than text) or `suspected_garbled_text` (a text layer that decodes to nonsense).
+  reasons: String[],
+}
+type Verdict = {
+  document_type: DocumentType, confidence: Float, page_count: U32, pages_sampled: U32?, pages_with_text: U32?,
+  pages_needing_ocr: U32[], ocr_reasons: PageOcrReason[], ocr_recommended: Bool?, title: String?, has_encoding_issues: Bool?,
+}
+
+/// Classify a PDF as text-based, scanned, image-based or mixed, and report which pages need OCR and why. Samples content streams rather than extracting text, so it answers in tens of milliseconds. Call this before any other pdf function.
+export fn classify(
+  /// Filesystem path to the PDF. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded PDF bytes, for a document with no path. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Filesystem jail this call runs under; stamped by the harness on agent calls, absent on operator or console calls.
+  fs_scope: FsScope?,
+  /// Password for an encrypted document. Never logged or echoed back.
+  password: String?,
+  /// Pages sampled for the verdict, overriding the worker default; `0` scans every page (slower, settles a borderline mixed document).
+  sample_pages: U64?,
+  ..
+): Classified throws PdfError {
+  const source = Source { path, bytes_base64, fs_scope }
+  const pdf = load(source)
+  const started = uptime()
+  const v: Verdict = reader("detect", pdf, { detection: detection(sample_pages), password }, { name: "classify", supplied: password != None, takes_password: true })
+  return {
+    document_type: v.document_type,
+    confidence: v.confidence,
+    page_count: v.page_count,
+    pages_sampled: v.pages_sampled,
+    pages_with_text: v.pages_with_text,
+    pages_needing_ocr: v.pages_needing_ocr,
+    ocr_reasons: v.ocr_reasons,
+    ocr_recommended: v.ocr_recommended,
+    title: Some(v.title),
+    has_encoding_issues: v.has_encoding_issues,
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+type Classified = {
+  /// The document-level verdict.
+  document_type: DocumentType,
+  /// How much to trust the verdict, from 0.0 to 1.0.
+  confidence: Float,
+  /// Pages in the document.
+  page_count: U32,
+  /// Pages actually inspected. Lower than `page_count` when sampling, so a verdict from a sample can be told apart from one that read everything. Absent for an encrypted document, which takes a decryption path that does not report the counters.
+  pages_sampled: U32?,
+  /// Inspected pages that carry text operators. Absent for an encrypted document, for the same reason as `pages_sampled`.
+  pages_with_text: U32?,
+  /// 1-indexed pages that cannot be read without OCR. Empty for a clean text-based document.
+  pages_needing_ocr: U32[],
+  /// Per-page explanation for `pages_needing_ocr`.
+  ocr_reasons: PageOcrReason[],
+  /// `true` when the images carry meaning the text layer does not, so OCR adds something even on a text-based document. Absent for an encrypted document, for the same reason as `pages_sampled`.
+  ocr_recommended: Bool?,
+  /// Document title from the PDF metadata, when it has one.
+  title: String??,
+  /// `true` when font encodings decoded badly. Only known on the encrypted path, which extracts far enough to notice; absent otherwise, where `suspected_garbled_text` in `ocr_reasons` carries the same signal.
+  has_encoding_issues: Bool?,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the classification.
+  elapsed_ms: Int,
+}
+
+/// How faithful the markdown should be to the source characters.
+enum Profile {
+  /// Preserve the source text as written.
+  Fidelity "fidelity"
+  /// Prefer shorter output, collapsing runs like the dot leaders in a table of contents. Not character-faithful to the source.
+  Compact "compact"
+}
+/// One page of markdown, with its own OCR verdict.
+type PageMarkdown = {
+  /// 1-indexed page number.
+  page: U32,
+  /// Markdown for this page.
+  markdown: String,
+  /// `true` when this page's text is not trustworthy and OCR would do better.
+  needs_ocr: Bool,
+  /// Machine-readable reason, when the cause is known.
+  ocr_reason: String?,
+}
+type Converted = {
+  document_type: DocumentType, markdown: String?, page_count: U32, pages_with_tables: U32[], pages_with_columns: U32[],
+  pages_needing_ocr: U32[], ocr_reasons: PageOcrReason[], has_encoding_issues: Bool,
+}
+
+/// Convert a text-based PDF to markdown, preserving headings, lists, links and tables. Returns nothing for a scanned document — call pdf::classify first. Responses are capped; pass max_chars 0 to take the whole document, or pages to take a slice of it.
+export fn to_markdown as "to-markdown"(
+  /// Filesystem path to the PDF. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded PDF bytes, for a document with no path. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Filesystem jail this call runs under; stamped by the harness on agent calls, absent on operator or console calls.
+  fs_scope: FsScope?,
+  /// Password for an encrypted document. Never logged or echoed back.
+  password: String?,
+  /// 1-indexed pages to convert; omit for the whole document (a page filter is the cheap way to read a long report).
+  pages: U32[]?,
+  /// Characters to return before truncating. Omit for the configured default; `0` returns the whole document.
+  max_chars: U64?,
+  /// Source fidelity versus token efficiency.
+  profile: Profile = Fidelity,
+  /// Include `[Image: …]` placeholders. Off by default: nothing here decodes pixels, so a placeholder adds noise without adding information.
+  include_images: Bool = false,
+  /// Strip repeated running headers and footers.
+  strip_headers_footers: Bool = true,
+  /// Return markdown per page as well as the joined document. Useful when a caller wants to route some pages to OCR and keep the rest.
+  per_page: Bool = false,
+  ..
+): Markdown throws PdfError {
+  // By page nothing can be decrypted: that would fail only after the whole document had been converted.
+  if per_page && password != None {
+    throw refused("`per_page` cannot be combined with `password`: per-page extraction cannot              decrypt. Call without `per_page`, or convert one page at a time with `pages`.")
+  }
+  const source = Source { path, bytes_base64, fs_scope }
+  const pdf = load(source)
+  const started = uptime()
+  const wanted = sound_pages(pages, "convert")
+  const options = { detection: detection(None), password, pages: wanted, profile, include_images, strip_headers_footers }
+  const c: Converted = reader("markdown", pdf, options, { name: "markdown conversion", supplied: password != None, takes_password: true })
+  const by_page: PageMarkdown[]? = if per_page {
+    Some(reader("pages", pdf, { pages }, { name: "per-page extraction", supplied: false, takes_password: false }))
+  } else { None }
+  return {
+    document_type: c.document_type,
+    body: body_of(c.markdown.or(""), max_chars),
+    page_count: c.page_count,
+    // A filter can name pages after the end: those were not read.
+    pages_converted: wanted.map(w => min(w.len(), int(c.page_count))).or(int(c.page_count)),
+    pages: by_page,
+    pages_with_tables: c.pages_with_tables,
+    pages_with_columns: c.pages_with_columns,
+    pages_needing_ocr: c.pages_needing_ocr,
+    ocr_reasons: c.ocr_reasons,
+    has_encoding_issues: c.has_encoding_issues,
+    source: source.label(),
+    elapsed_ms: uptime() - started,
+  }
+}
+type Markdown = {
+  /// The document-level verdict, so a caller that skipped `pdf::classify` still learns it got nothing because the document is a scan.
+  document_type: DocumentType,
+  /// The markdown, capped per `max_chars`.
+  body: Body,
+  /// Pages in the document.
+  page_count: U32,
+  /// Pages actually converted. Equal to `page_count` unless `pages` was set.
+  pages_converted: Int,
+  /// Per-page markdown, when `per_page` was requested.
+  pages: PageMarkdown[]?,
+  /// 1-indexed pages holding a detected table.
+  pages_with_tables: U32[],
+  /// 1-indexed pages laid out in multiple columns.
+  pages_with_columns: U32[],
+  /// 1-indexed pages that need OCR.
+  pages_needing_ocr: U32[],
+  /// Per-page explanation for `pages_needing_ocr`.
+  ocr_reasons: PageOcrReason[],
+  /// `true` when font encodings decoded badly. The markdown, if any, is not to be trusted.
+  has_encoding_issues: Bool,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the conversion.
+  elapsed_ms: Int,
+}
+
+/// The pages to read, each once. An empty list would read nothing and look like an empty document, and so would page 0.
+fn sound_pages(pages: U32[]?, verb: String): U32[]? throws PdfError {
+  const all = pages?
+  if all.is_empty() { throw refused("`pages` was empty; omit it to ${verb} the whole document") }
+  if all.contains(0) { throw refused("page numbers are 1-indexed; 0 is not a page") }
+  return Some(all.unique())
+}
+
+/// Extract a PDF as plain text, with no structure recovery. Cheaper than pdf::to-markdown and the right call when the text will be searched or embedded rather than read.
+export fn extract_text as "extract-text"(
+  /// Filesystem path to the PDF. Mutually exclusive with `bytes_base64`.
+  path: String?,
+  /// Base64-encoded PDF bytes, for a document with no path. Mutually exclusive with `path`.
+  bytes_base64: String?,
+  /// Filesystem jail this call runs under; stamped by the harness on agent calls, absent on operator or console calls.
+  fs_scope: FsScope?,
+  /// Characters to return before truncating. Omit for the configured default; `0` returns the whole document.
+  max_chars: U64?,
+  ..
+): PlainText throws PdfError {
+  const source = Source { path, bytes_base64, fs_scope }
+  const pdf = load(source)
+  const started = uptime()
+  const text: String = reader("text", pdf, {}, { name: "text extraction", supplied: false, takes_password: false })
+  return { body: body_of(text, max_chars), source: source.label(), elapsed_ms: uptime() - started }
+}
+type PlainText = {
+  /// The text, capped per `max_chars`.
+  body: Body,
+  /// Source label: the file name, or `<inline>` for an in-memory document.
+  source: String,
+  /// Wall-clock time for the extraction.
+  elapsed_ms: Int,
+}
+
+test "what is refused before anything is read" {
+  const why = (to_markdown({ bytes_base64: "AAAA", per_page: true, password: "x" }) ?> { Ok(_) => "", Err(e) => e.message })
+  expect why.contains("cannot be combined with `password`")
+  expect (sound_pages(Some([]), "convert") ?> { Ok(_) => "", Err(e) => e.message }).contains("omit it to convert the whole document")
+  expect (sound_pages(Some([1, 0]), "read") ?> { Ok(_) => "", Err(e) => e.message }).contains("1-indexed")
+  expect (sound_pages(Some([2, 2, 1]), "read") ?> { Ok(p) => p, Err(_) => None }) == Some([2, 1])
+}

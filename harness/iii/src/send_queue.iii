@@ -1,0 +1,83 @@
+// The messages that wait in a session's queue, as the person changes them.
+
+/// Internal control-plane: remove a still-parked queued message by entry_id (the console's edit-queued path).
+export fn unqueue(session_id: String, entry_id: String, ..): { removed: Bool } throws HarnessError metadata { internal: true } execution { in_order } {
+  const found = parked_row(session_id, entry_id)
+  const row = found ?> { Some(r) => r, None => { return { removed: false } } }
+  using t = turn(queue_turn(row)) then t.give()
+  if !is_still_parked(row) { return { removed: false } }
+  delete_queued(session_id, row.id)
+  return { removed: true }
+}
+
+/// Internal control-plane: edit a still-parked queued message in place by entry_id, preserving its queue position.
+export fn edit_queued as "edit_queued"(session_id: String, entry_id: String, message: Json, ..): { updated: Bool } throws HarnessError metadata { internal: true } execution { in_order } {
+  if compact_command(message) != None { throw InvalidRequest { why: "/compact cannot replace a queued message; send it on its own" } }
+  const replaced = replaced_row(session_id, entry_id, message)
+  const at = replaced ?> { Some(at) => at, None => { return { updated: false } } }
+  emit_queued(session_id, entry_id, at)
+  return { updated: true }
+}
+fn replaced_row(session_id: String, entry_id: String, message: Json): Int? throws HarnessError execution { in_order } {
+  const found = parked_row(session_id, entry_id)
+  const row = found ?> { Some(r) => r, None => { return None } }
+  using t = turn(queue_turn(row)) then t.give()
+  if !is_still_parked(row) { return None }
+  const next = message_of(message)
+  enqueue_message({ ..row, message: next })
+  edit_delivery(session_id, row.entry_id, row.message, next)
+  return Some(row.queued_at)
+}
+fn parked_row(session_id: String, entry_id: String): QueuedMessage? throws HarnessError = list_queued(session_id).find(r => r.entry_id == entry_id)
+/// In hand: still in the queue, and not in the conversation.
+fn is_still_parked(row: QueuedMessage): Bool throws HarnessError = still_queued(row) && stored_entry(row.session_id, row.entry_id) == None
+
+/// Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).
+export fn move_queued as "move_queued"(session_id: String, entry_id: String, before_entry_id: String?, ..): { moved: Bool } throws HarnessError metadata { internal: true } execution { in_order } {
+  const rows = list_queued(session_id)
+  const next = reordered(rows, entry_id, before_entry_id) ?> { Some(n) => n, None => { return { moved: false } } }
+  const changes = next.flat_map(row => rows.filter(old => old.id == row.id && old.queued_at != row.queued_at).map(old => QueueChange { old, row }))
+  const others = changes.filter(c => c.row.entry_id != entry_id)
+  const own = changes.filter(c => c.row.entry_id == entry_id)
+  let applied: QueueChange[] = []
+  let moved = own.is_empty()
+  for c in others.concat(own) {
+    const swapped = swap_queued(c.old, Some(c.row)) ?> {
+      Ok(s) => s
+      Err(e) => {
+        for a in applied.reverse() { swap_queued(a.row, Some(a.old)) ?> { _ => {} } }
+        throw e
+      }
+    }
+    if swapped { applied = applied.concat([c]) }
+    if c.row.entry_id == entry_id {
+      moved = swapped
+      if swapped { emit_queued(session_id, entry_id, c.row.queued_at) }
+    }
+  }
+  return { moved }
+}
+type QueueChange = { old: QueuedMessage, row: QueuedMessage }
+/// The rows keep the times that they had together, in the new order, and no two have the same.
+fn reordered(rows: QueuedMessage[], entry_id: String, before: String?): QueuedMessage[]? {
+  const moving = rows.find(r => r.entry_id == entry_id)?
+  if before == Some(entry_id) { return Some(rows) }
+  const rest = rows.filter(r => r.entry_id != entry_id)
+  const to = before ?> { None => rest.len(), Some(b) => rest.indexed().find(r => r.value.entry_id == b).map(r => r.index)? }
+  const times = rows.map(r => r.queued_at).sorted_by(t => t)
+  let out: QueuedMessage[] = []
+  for r in rest.take(to).concat([moving]).concat(rest.skip(to)) {
+    const at = times[out.len()]
+    out = out.concat([{ ..r, queued_at: out.last().map(l => max(at, l.queued_at + 1)).or(at) }])
+  }
+  return Some(out)
+}
+
+test "a queue keeps its times in another order" {
+  const m = Message { role: User, content: [said("x")], timestamp: 1 }
+  const row = QueuedMessage { id: "a", session_id: "s", message: m, entry_id: "a", queued_at: 5 }
+  const rows = [row, { ..row, id: "b", entry_id: "b" }, { ..row, id: "c", entry_id: "c", queued_at: 9 }]
+  const first = reordered(rows, "c", Some("a")).or([])
+  expect first.map(r => r.entry_id) == ["c", "a", "b"] && first.map(r => r.queued_at) == [5, 6, 9]
+  expect reordered(rows, "a", Some("gone")) == None && reordered(rows, "b", Some("b")) == Some(rows)
+}

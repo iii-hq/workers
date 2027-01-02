@@ -1,0 +1,83 @@
+// A session that runs as an agent profile takes the prompt of a second one into its own, for good.
+
+const AGENT_EXTEND_ID = "harness::agent::extend"
+const EXTEND_TOOL_DESC = "Add another agent profile's prompt to this session's system prompt for the rest of the session: the profile's text, with the function contracts it preloads, is in your system prompt from your next reply. Only for a session that runs as an agent profile; at most 4 profiles per session, and a profile already added changes nothing. Call it only when your instructions name the profile to add."
+const MAX_EXTENSIONS = 4
+
+type ExtendRequest = {
+  /// The directory agent profile id whose prompt joins this session's.
+  profile: String,
+  ..
+}
+type ExtendResponse = {
+  /// false only when the session had already added this profile: nothing changed.
+  extended: Bool,
+  profile: String,
+  /// How many function contracts the added text rendered.
+  functions: Int,
+  /// The profile's function ids named in the text as not available in this session (unknown to the engine, or denied by the session's policy).
+  unavailable: String[],
+  /// The profile's function ids whose contracts could not be read (the lookup failed, which says nothing about the functions): fetch one with `engine::functions::info` before its first call.
+  contracts_unread: String[]?,
+  note: String,
+}
+
+/// Add another agent profile's prompt to this session's system prompt for the rest of the session: the profile's text, with the function contracts it preloads, is in your system prompt from your next reply. Only for a session that runs as an agent profile; at most 4 profiles per session, and a profile already added changes nothing. Call it only when your instructions name the profile to add.
+export fn agent_extend as "agent::extend"(
+  /// The directory agent profile id whose prompt joins this session's.
+  profile: String,
+  ..
+): ExtendResponse throws HarnessError {
+  // Only the turn knows whose prompt it is, so it answers the call itself.
+  throw InvalidRequest { why: "harness::agent::extend only works inside an agent turn, for the session the turn runs in: call it from a model turn, not directly" }
+}
+
+enum ExtendDecision { ExtendRefused { why: String }, ExtendedBefore { answer: ExtendResponse }, ExtendWith { profile: String } }
+/// Before the directory is asked.
+fn decide_extend(o: TurnOptions, arguments: Json): ExtendDecision {
+  const r = arguments.read<ExtendRequest>() ?> { Some(r) => r, None => { return ExtendRefused { why: "invalid arguments: ${arguments.misread<ExtendRequest>().or("")}" } } }
+  const own = o.agent ?> { Some(a) => a.id, None => { return ExtendRefused { why: "harness::agent::extend works only in a session that runs as an agent profile; this one runs as none" } } }
+  const profile = r.profile.trim()
+  if profile == "" { return ExtendRefused { why: "`profile` must name a directory agent profile id" } }
+  if profile == own { return ExtendRefused { why: "`${profile}` is this session's own profile: its text is already the system prompt" } }
+  if o.agent_extensions.contains(profile) {
+    return ExtendedBefore { answer: { extended: false, profile, functions: 0, unavailable: [], note: "The `${profile}` profile's text is already in your system prompt." } }
+  }
+  if o.agent_extensions.len() >= MAX_EXTENSIONS {
+    return ExtendRefused { why: "this session already added ${MAX_EXTENSIONS} profiles (${o.agent_extensions.join(", ")}), the most one session may add" }
+  }
+  return ExtendWith { profile }
+}
+type Extended = { options: TurnOptions, answer: ExtendResponse }
+/// Also how a sub-agent that runs as its parent's profile takes what the parent added.
+fn extended_by(o: TurnOptions, a: ResolvedAgent): Extended {
+  const profile = a.identity.id
+  const answer: ExtendResponse = {
+    extended: true, profile, functions: a.contract_digests.values().filter(d => d != null).len(),
+    unavailable: a.functions.filter(id => a.contract_digests.get(id) == Some(null) && !a.contracts_unread.contains(id)),
+    contracts_unread: some_of(a.contracts_unread), note: "The `${profile}` profile's text is in your system prompt from your next reply.",
+  }
+  // No text leaves the prompt as it is, and with it what the provider has in its cache.
+  const system_prompt = if a.prompt.trim() == "" { o.system_prompt } else { Some(append_block(o.system_prompt.or(""), a.prompt)) }
+  return { options: { ..o, system_prompt, preloaded_contracts: Some(o.preloaded_contracts.or(map()).merge(a.contract_digests)), agent_extensions: o.agent_extensions.concat([profile]) }, answer }
+}
+/// `o` with the profile `id` added, held to what `o` may call.
+fn extended(o: TurnOptions, id: String, skills_index: Bool): TurnOptions throws HarnessError {
+  const a = resolve_extension(id, compiled(o.functions), o.preloaded_contracts, skills_index)
+  return extended_by(o, a).options
+}
+fn extend_result(a: ExtendResponse): ResultData {
+  const details: Json = a
+  return { content: [said(details.text())], is_error: false, details }
+}
+fn extend_refused(why: String): ResultData = { content: [said(why)], is_error: true, details: null }
+
+test "only an agent's session takes another profile, and each once" {
+  const o = TurnOptions { model: "m", max_turns: 1, output: FreeText, agent_extensions: ["b"], max_validation_retries: 2, max_transient_resumes: 3, agent: Some({ id: "a" }) }
+  expect decide_extend({ ..o, agent: None }, { profile: "c" }) ?> { ExtendRefused => true, _ => false }
+  expect decide_extend(o, { profile: "a" }) ?> { ExtendRefused => true, _ => false }
+  expect decide_extend(o, { profile: " b " }) ?> { ExtendedBefore { answer } => !answer.extended, _ => false }
+  expect decide_extend(o, { profile: "c" }) == ExtendWith { profile: "c" }
+  const x = extended_by(o, agent_of("c", { name: "c", system_prompt: "more" }))
+  expect x.options.system_prompt == Some("more") && x.options.agent_extensions == ["b", "c"]
+}

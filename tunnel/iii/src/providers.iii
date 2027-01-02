@@ -1,15 +1,119 @@
-// What opens a tunnel. Neither of the two can be written in iii yet: one is a program to run, and the other a library with
-// TLS for visitors. What stands here is what the rest of the worker needs of them, and how the output of cloudflared reads.
+// What opens a tunnel. cloudflared is a program that the shell worker runs. opentunnel is a library in Rust with TLS for visitors,
+// and is not there.
 
 enum NoProvider { NotYet { why: String } says "${why}" }
 
 /// Starts it. From then on it says with `take_signal` what happens, and `close_session` ends it.
 fn begin_session(id: String, generation: String) throws NoProvider {
+  if provider() == Cloudflared { begin_cloudflared(id, generation)?; return }
   log.warn("a tunnel can not be opened", { tunnel_id: id, generation, provider: provider_name() })
-  throw NotYet { why: "${provider_name()} is not there yet in this iii version of tunnel; use the Rust worker" }
+  throw NotYet { why: "${provider_name()} is not there yet in this iii version of tunnel; use the Rust worker, or the provider cloudflared" }
 }
 /// Ends it, and waits until it is over.
-fn close_session(id: String) { log.debug("nothing is open", { tunnel_id: id }) }
+fn close_session(id: String) { Running.get(id) ?> { Some(r) => end_running(id, r), None => {} } }
+
+// ── cloudflared
+
+const SHELL_WITHIN = 30000
+/// A longer line is none of its log.
+const LINE_MOST = 16384
+/// The executable: a path as it is, and a bare name only in these four folders, never in `PATH`. It gets two variables.
+const FIND = "case \"$1\" in */*) p=\"$1\" ;; *) p=; for d in /opt/homebrew/bin /usr/local/bin /usr/bin /bin; do if [ -f \"$d/$1\" ] && [ -x \"$d/$1\" ]; then p=\"$d/$1\"; break; fi; done ;; esac; if [ -z \"$p\" ] || [ ! -f \"$p\" ] || [ ! -x \"$p\" ]; then exit 127; fi; h=\"$2\"; shift 2; "
+const RUN_IT = "${FIND}exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=\"$h\" \"$p\" \"$@\""
+const ASK_IT = "${FIND}printf '%s\\n' \"$p\"; exec env -i PATH=/usr/local/bin:/usr/bin:/bin \"$p\" \"$@\""
+
+type Piece = { stream: String, data: Bytes, end: String? }
+/// `rest`: the start of a line, for each of its two outputs.
+type Running_ = { generation: String, program_id: String, access_key: String, early: Map<Int, Piece>, next: Int, rest: Map<String, Bytes>, over: Bool }
+resource Running = memory<Running_>() aside
+fn output_id(generation: String): String = "tunnel::program-output::${generation}"
+fn not_found(): String = "cloudflared not found (${in_force().cloudflared}); install it from ${INSTALL_URL}"
+
+fn begin_cloudflared(id: String, generation: String) throws NoProvider {
+  const origin = targets_of(in_force()).get(id).or("")
+  const home = own_home(generation) ?> { Ok(h) => h, Err(e) => throw NotYet { why: "cloudflared spawn failed (${e.code}); verify prerequisite executable" } }
+  Running.set(id, { generation, program_id: "", access_key: "", early: map(), next: 0, rest: map(), over: false })
+  offer(program_output, output_id(generation), given: { tunnel: id, generation }, about: "Internal: what cloudflared writes.", metadata: { internal: true, trace_hidden: true })
+  const args = ["-c", RUN_IT, "sh", in_force().cloudflared, home, "tunnel", "--config", "${home}/config.yaml", "--no-autoupdate", "--output", "json", "--loglevel", "info", "--metrics", "127.0.0.1:0", "--retries", "0", "--grace-period", "0s", "--url", origin]
+  const made = call("shell::program::open", { program: "/bin/sh", args, cwd: home, output_function_id: output_id(generation) }) with { timeout: SHELL_WITHIN } ?> {
+    Ok(v) => v.read<Started>()
+    Err(e) => {
+      log.warn("cloudflared did not start", { tunnel_id: id, error: e.message })
+      None
+    }
+  }
+  const s = made ?> { Some(s) => s, None => { close_session(id); throw NotYet { why: "cloudflared spawn failed (the shell worker did not start it); verify prerequisite executable" } } }
+  Running.get(id) ?> { Some(r) if r.generation == generation => Running.set(id, Running_ { ..r, program_id: s.program_id, access_key: s.access_key }), _ => {} }
+}
+type Started = { program_id: String, access_key: String, .. }
+/// A folder for this run alone, with a `config.yaml` that says nothing, so that no settings of the user count.
+fn own_home(generation: String): String throws FileError {
+  const f = Data.at("cloudflared-${generation}")
+  f.make_folder()
+  f.allow(448)
+  f.at("config.yaml").write_text("{}\n", mode: 384)
+  return f.real().path
+}
+fn end_running(id: String, r: Running_) {
+  Running.delete(id)
+  if !r.over && r.program_id != "" {
+    call("shell::program::stop", { program_id: r.program_id, access_key: r.access_key }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => {}, Err(e) => log.warn("child kill failed", { tunnel_id: id, error: e.message }) }
+  }
+  const gone = withdraw(output_id(r.generation))
+  Data.at("cloudflared-${r.generation}").remove() ?> { Ok(_) => {}, Err(e) => log.warn("the folder of a cloudflared could not be removed", { error: e.message }) }
+}
+/// What cloudflared wrote, and its end. It is only kept here, as the shell worker waits for the answer.
+fn program_output(tunnel: String, generation: String, program_id: String, sequence: Int, stream: String?, data: String?, exit_code: Int??, signal: Json??) {
+  const r = Running.get(tunnel) ?> { Some(r) if r.generation == generation => r, _ => { return } }
+  const end = if stream == None { Some(end_text(exit_code.or(None), signal.or(None))) } else { None }
+  let early = r.early
+  early.set(sequence, { stream: stream.or(""), data: data.or("").from_base64().or("".bytes()), end })
+  Running.set(tunnel, Running_ { ..r, early })
+  take_output(tunnel, generation) with { wait: false }
+}
+fn end_text(code: Int?, signal: Json?): String =
+  if code == Some(127) { not_found() } else { "cloudflared exited (${code ?> { Some(c) => "exit status: ${c}", None => "signal: ${signal.map(s => s.string().or(s.text())).or("unknown")}" }})" }
+/// In the turn of the tunnels, so that a signal never comes before its tunnel counts as open.
+fn take_output(tunnel: String, generation: String) {
+  using t = turn("tunnels") then t.give()
+  while true {
+    const r = Running.get(tunnel) ?> { Some(r) if r.generation == generation => r, _ => { return } }
+    const p = r.early.get(r.next) ?> { Some(p) => p, None => { return } }
+    let early = r.early
+    early.delete(r.next)
+    const end = last_line_end(p.data)
+    const open = r.rest.get(p.stream).or("".bytes())
+    const whole = if end == 0 { "".bytes() } else { open.concat(p.data.slice(0, end)) }
+    const left = if end == 0 { open.concat(p.data) } else { p.data.slice(end, p.data.len()) }
+    let rest = r.rest
+    rest.set(p.stream, left)
+    Running.set(tunnel, Running_ { ..r, early, rest, next: r.next + 1, over: p.end != None })
+    const lines = whole.text() ?> { Some(t) => t.split("\n"), None => { take_signal(tunnel, generation, Fatal { why: BROKEN_LOG }); return } }
+    if left.len() > LINE_MOST || lines.any(l => l.len() > LINE_MOST) { take_signal(tunnel, generation, Fatal { why: BROKEN_LOG }); return }
+    for l in lines { cloudflared_signal(l) ?> { Some(s) => take_signal(tunnel, generation, s), None => {} } }
+    p.end ?> { Some(why) => { take_signal(tunnel, generation, Fatal { why }); return }, None => {} }
+  }
+}
+const BROKEN_LOG = "cloudflared log stream invalid or oversized"
+fn last_line_end(b: Bytes): Int {
+  let i = b.len()
+  while i > 0 { if b.at(i - 1) == 10 { return i }; i -= 1 }
+  return 0
+}
+fn signal_in_turn(id: String, generation: String, s: Signal) {
+  using t = turn("tunnels") then t.give()
+  take_signal(id, generation, s)
+}
+/// The shell worker can go away, and its programs with it, and then nobody says that they ended.
+fn watch_programs() {
+  for id in Running.keys() {
+    const r = Running.get(id).filter(r => !r.over && r.program_id != "") ?> { Some(r) => r, None => { continue } }
+    call("shell::program::status", { program_id: r.program_id, access_key: r.access_key }) with { timeout: SHELL_WITHIN } ?> {
+      Ok(_) => {}
+      Err(_) => signal_in_turn(id, r.generation, Fatal { why: "cloudflared wait failed" })
+    }
+  }
+}
 
 const INSTALL_URL = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
 type CloudflaredCheck = {
@@ -24,8 +128,34 @@ type CloudflaredCheck = {
   /// Where to install it from; tunnel never installs it.
   install_url: String,
 }
-/// Whether cloudflared is usable here: not before this worker can run it.
-fn check_cloudflared(): CloudflaredCheck = { found: false, path: Some(None), version: Some(None), error: Some(Some("this iii version of tunnel can not run programs yet, so it did not look for ${in_force().cloudflared}")), install_url: INSTALL_URL }
+type ShellSaid = { stdout: String, exit_code: Int?, timed_out: Bool, .. }
+type Probe = { at: Int, check: CloudflaredCheck }
+/// Without this, each status would start a program.
+resource Probed = memory<Probe>() aside
+/// Whether cloudflared is usable here. A good answer counts for a minute and a bad one for ten seconds.
+fn check_cloudflared(): CloudflaredCheck {
+  using t = turn("cloudflared check") then t.give()
+  Probed.get("") ?> { Some(p) if uptime() - p.at < if p.check.found { 60000 } else { 10000 } => { return p.check }, _ => {} }
+  const check = asked_version()
+  if check.path != Some(None) { Probed.set("", { at: uptime(), check }) }
+  return check
+}
+fn unusable(path: String?, error: String): CloudflaredCheck = { found: false, path: Some(path), version: Some(None), error: Some(Some(error)), install_url: INSTALL_URL }
+fn asked_version(): CloudflaredCheck {
+  const s = call("shell::program::run", { program: "/bin/sh", args: ["-c", ASK_IT, "sh", in_force().cloudflared, "", "--version"], timeout_ms: 5000 }) with { timeout: SHELL_WITHIN } ?> {
+    Ok(v) => v.read<ShellSaid>() ?> { Some(s) => s, None => { return unusable(None, "the shell worker gave an answer this one does not know") } }
+    Err(e) => { return unusable(None, "the shell worker, which runs cloudflared, did not answer: ${e.message}") }
+  }
+  return check_of(s)
+}
+fn check_of(s: ShellSaid): CloudflaredCheck {
+  const lines = s.stdout.lines()
+  const path = lines.first().map(l => l.trim()).filter(l => l != "")
+  if path == None { return unusable(None, if s.timed_out { "cloudflared --version timed out" } else { not_found() }) }
+  if s.timed_out { return unusable(path, "cloudflared --version timed out") }
+  if s.exit_code != Some(0) { return unusable(path, "cloudflared --version exited (${s.exit_code ?> { Some(c) => "exit status: ${c}", None => "signal" }})") }
+  return { found: true, path: Some(path), version: Some(lines.get(1).map(l => l.trim().take(200)).filter(l => l != "")), error: Some(None), install_url: INSTALL_URL }
+}
 
 /// The address of a tunnel, when it is exactly one: a label before `suffix`, and nothing more.
 fn public_url(s: String, suffix: String): String? {
@@ -34,7 +164,7 @@ fn public_url(s: String, suffix: String): String? {
 }
 /// A line of the log that cloudflared writes as JSON. The address alone is no tunnel: the edge has to have it too.
 fn cloudflared_signal(line: String): Signal? {
-  const r = json_in(line)?
+  const r = line.json()?
   const message = r.get("message")?.string()?
   const info = r.get("level") == Some("info")
   if info {
@@ -58,4 +188,24 @@ test "what cloudflared says" {
   expect cloudflared_signal(up) == Some(Connected)
   expect cloudflared_signal(up.replace("quic", "tcp")) == None && cloudflared_signal(up.replace(":0,", ":1,")) == None && cloudflared_signal("no json") == None
   expect cloudflared_signal("{\"level\":\"error\",\"message\":\"Serve tunnel error\",\"connIndex\":0}") == Some(Disconnected)
+}
+test "what cloudflared writes, in pieces" {
+  test_start({ provider: "cloudflared" })
+  acquire("a", expires_at: in_seconds(1000))
+  change("webhooks", t => Tunnel { ..t, open: true, retry_at: None, deadline: Some(uptime() + 1000), attempts: 1 })
+  const g = shown("webhooks")?.generation
+  Running.set("webhooks", { generation: g, program_id: "p", access_key: "k", early: map(), next: 0, rest: map(), over: false })
+  const line = "{\"level\":\"info\",\"message\":\"https://a-b.trycloudflare.com\"}\n".bytes()
+  program_output("webhooks", g, "p", 1, Some("stderr"), Some(line.slice(20, line.len()).base64()), None, None)
+  program_output("webhooks", g, "p", 0, Some("stderr"), Some(line.slice(0, 20).base64()), None, None)
+  settle()
+  expect Tunnels.get("webhooks").then(t => t.url) == Some("https://a-b.trycloudflare.com")
+  program_output("webhooks", g, "p", 2, None, None, Some(Some(1)), Some(None))
+  settle()
+  expect shown("webhooks")?.error == Some(Some("cloudflared exited (exit status: 1)"))
+}
+test "whether cloudflared is there" {
+  expect check_of({ stdout: "/usr/bin/cloudflared\ncloudflared version 1\nx", exit_code: 0, timed_out: false }).version == Some(Some("cloudflared version 1"))
+  expect !check_of({ stdout: "", exit_code: 127, timed_out: false }).found
+  expect check_of({ stdout: "/x\n", exit_code: 2, timed_out: false }).error == Some(Some("cloudflared --version exited (exit status: 2)"))
 }

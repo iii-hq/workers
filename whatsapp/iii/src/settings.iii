@@ -1,0 +1,313 @@
+// The settings, the variables of the environment that stand above them, and the credentials that are references.
+
+type Sessions = Int where it >= 1 && it <= 1024
+type MediaBytes = Int where it >= 1 && it <= 67108864
+type Many = Int where it >= 1 && it <= 100000
+type OperationSecs = Int where it >= 1 && it <= 600
+type ShutdownSecs = Int where it >= 1 && it <= 120
+type DeviceName = String where it.char_count() <= 64
+type Secret = String
+type DatabaseSettings = { name: String, namespace: String? }
+type CloudSettings = {
+  enabled: Bool?,
+  api_version: String?,
+  business_account_id: String?,
+  phone_number_id: String?,
+  access_token: Secret?,
+  app_secret: Secret?,
+  verify_token: Secret?,
+  /// Optional unencrypted PEM RSA-2048 private key for the Flow data exchange endpoint. Prefer WHATSAPP_FLOW_PRIVATE_KEY.
+  flow_private_key: Secret?,
+  /// iii function that receives decrypted Flow data and returns screen and data.
+  flow_handler_function: String?,
+  /// Namespace of the Flow handler. Empty uses this worker namespace.
+  flow_handler_namespace: String?,
+}
+
+/// WhatsApp linked devices, official Cloud API, storage and operating limits
+config "WhatsApp" metadata { ui_form: "whatsapp" } {
+  database: DatabaseSettings = DatabaseSettings { name: "whatsapp", namespace: Some("") },
+  /// Private local session metadata and immutable legacy database backups. Message archives and native keys are stored through the database worker.
+  data_dir: String = "data/whatsapp-go",
+  /// Name a newly paired device shows in the phone's Linked devices list. Empty keeps the generic "Other device" entry. Applies only to new pairings: an already linked device keeps its name until it is unlinked and the QR code is scanned again. Changing this requires a worker restart.
+  device_name: DeviceName = "",
+  /// Platform type a newly paired device reports with device_name; the phone picks the entry's icon from it. Ignored while device_name is empty. Applies only to new pairings and requires a worker restart.
+  device_platform: String = "desktop",
+  max_sessions: Sessions = 32,
+  max_media_bytes: MediaBytes = 16777216,
+  /// Event retention and broadcast capacity. Changing this requires a worker restart.
+  max_events: Many = 1000,
+  /// Maximum retained inbox messages per session; lowering this trims oldest rows live.
+  max_inbox_messages: Many = 10000,
+  operation_timeout_secs: OperationSecs = 30,
+  shutdown_timeout_secs: ShutdownSecs = 15,
+  /// Optional official Meta integration; independent of linked-device sessions.
+  cloud: CloudSettings = CloudSettings {},
+} changed (was) => { reload("") }
+
+fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("whatsapp")
+fn own_namespace(): String = env("III_NAMESPACE").map(n => n.trim()).filter(n => n != "").or("default")
+
+// ── what holds now
+
+/// Where a credential came from. `problem`: why it has no value, or why its last one is still used.
+type Credential = { field: String, ref: String, problem: String }
+type Cloud = {
+  enabled: Bool, api_version: String, business_account_id: String, phone_number_id: String,
+  access_token: String, app_secret: String, verify_token: String, flow_private_key: String,
+  flow_handler_function: String, flow_handler_namespace: String,
+  credentials: Credential[],
+}
+type Running = {
+  database: String, database_namespace: String, data_dir: String, device_name: String, device_platform: String, max_events: Int,
+  max_sessions: Int, max_media_bytes: Int, max_inbox_messages: Int, operation_timeout_secs: Int, shutdown_timeout_secs: Int,
+  cloud: Cloud,
+}
+resource Now = memory<Running>() aside
+fn running(): Running = Now.get("").or_else(() => settled(""))
+/// How long one call to others may take.
+fn patience(r: Running): Int = r.operation_timeout_secs * 1000
+
+const OVERRIDES = {
+  enabled: "WHATSAPP_CLOUD_ENABLED", api_version: "WHATSAPP_CLOUD_API_VERSION", business_account_id: "WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID",
+  phone_number_id: "WHATSAPP_CLOUD_PHONE_NUMBER_ID", access_token: "WHATSAPP_CLOUD_ACCESS_TOKEN", app_secret: "WHATSAPP_META_APP_SECRET",
+  verify_token: "WHATSAPP_WEBHOOK_VERIFY_TOKEN", flow_private_key: "WHATSAPP_FLOW_PRIVATE_KEY",
+  flow_handler_function: "WHATSAPP_FLOW_HANDLER_FUNCTION", flow_handler_namespace: "WHATSAPP_FLOW_HANDLER_NAMESPACE",
+}
+/// The names of the variables that stand above a setting, and never their values.
+fn overrides(): Map<String, String> {
+  let all: Map<String, String> = map()
+  if env("WHATSAPP_CLOUD_ENABLED") != None { all.set("cloud.enabled", OVERRIDES.enabled) }
+  if env("WHATSAPP_CLOUD_API_VERSION") != None { all.set("cloud.api_version", OVERRIDES.api_version) }
+  if env("WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID") != None { all.set("cloud.business_account_id", OVERRIDES.business_account_id) }
+  if env("WHATSAPP_CLOUD_PHONE_NUMBER_ID") != None { all.set("cloud.phone_number_id", OVERRIDES.phone_number_id) }
+  if env("WHATSAPP_CLOUD_ACCESS_TOKEN") != None { all.set("cloud.access_token", OVERRIDES.access_token) }
+  if env("WHATSAPP_META_APP_SECRET") != None { all.set("cloud.app_secret", OVERRIDES.app_secret) }
+  if env("WHATSAPP_WEBHOOK_VERIFY_TOKEN") != None { all.set("cloud.verify_token", OVERRIDES.verify_token) }
+  if env("WHATSAPP_FLOW_PRIVATE_KEY") != None { all.set("cloud.flow_private_key", OVERRIDES.flow_private_key) }
+  if env("WHATSAPP_FLOW_HANDLER_FUNCTION") != None { all.set("cloud.flow_handler_function", OVERRIDES.flow_handler_function) }
+  if env("WHATSAPP_FLOW_HANDLER_NAMESPACE") != None { all.set("cloud.flow_handler_namespace", OVERRIDES.flow_handler_namespace) }
+  return all
+}
+fn stored_cloud(): Cloud throws WaError {
+  const c = config.cloud
+  const enabled = env("WHATSAPP_CLOUD_ENABLED") ?> {
+    Some("true") => true
+    Some("false") => false
+    Some(_) => throw plain("WHATSAPP_CLOUD_ENABLED must be true or false")
+    None => c.enabled.or(false)
+  }
+  return {
+    enabled,
+    api_version: env("WHATSAPP_CLOUD_API_VERSION").or(c.api_version.or("v26.0")),
+    business_account_id: env("WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID").or(said(c.business_account_id)),
+    phone_number_id: env("WHATSAPP_CLOUD_PHONE_NUMBER_ID").or(said(c.phone_number_id)),
+    access_token: env("WHATSAPP_CLOUD_ACCESS_TOKEN").or(said(c.access_token)),
+    app_secret: env("WHATSAPP_META_APP_SECRET").or(said(c.app_secret)),
+    verify_token: env("WHATSAPP_WEBHOOK_VERIFY_TOKEN").or(said(c.verify_token)),
+    flow_private_key: env("WHATSAPP_FLOW_PRIVATE_KEY").or(said(c.flow_private_key)),
+    flow_handler_function: env("WHATSAPP_FLOW_HANDLER_FUNCTION").or(said(c.flow_handler_function)),
+    flow_handler_namespace: env("WHATSAPP_FLOW_HANDLER_NAMESPACE").or(said(c.flow_handler_namespace)),
+    credentials: [],
+  }
+}
+const PLATFORMS = ["unknown", "chrome", "firefox", "ie", "opera", "safari", "edge", "desktop", "ipad", "android_tablet", "ohana", "aloha", "catalina", "tcl_tv", "ios_phone", "ios_catalyst", "android_phone", "android_ambiguous", "wear_os", "ar_wrist", "ar_device", "uwp", "vr", "cloud_api", "smartglasses"]
+fn check_settings() throws WaError {
+  const namespace = said(config.database.namespace)
+  if config.database.name.trim() == "" || config.database.name.len() > 128 || namespace.len() > 256 { throw plain("database.name is required (max 128 characters); database.namespace must be at most 256 characters") }
+  if config.data_dir.trim() == "" { throw plain("data_dir must not be empty") }
+  if has_control(config.device_name) { throw plain("device_name must be at most 64 characters without control characters") }
+  if !PLATFORMS.contains(config.device_platform) { throw plain("device_platform must be a lowercase WhatsApp platform type such as desktop or chrome") }
+}
+fn check_cloud(c: Cloud) throws WaError {
+  for v in [named("access_token", c.access_token), named("app_secret", c.app_secret), named("verify_token", c.verify_token), named("flow_private_key", c.flow_private_key)] {
+    if reference_in(v.value) == Malformed { throw plain("cloud.${v.name} must be a secret://NAME or env://NAME reference whose NAME starts with a letter or underscore and has at most 128 letters, digits, '_', '.' or '-'") }
+  }
+  if c.flow_private_key != "" && reference_in(c.flow_private_key) == Literal && !is_private_key(c.flow_private_key) { throw plain("cloud.flow_private_key must be an unencrypted RSA-2048 private key in PEM format") }
+  for v in [c.flow_handler_function, c.flow_handler_namespace] {
+    if v.len() > 256 || has_space(v) || has_control(v) { throw plain("Cloud Flow handler identifiers must contain at most 256 bytes without whitespace or control characters") }
+  }
+  if c.flow_handler_function == "whatsapp::cloud::flows::endpoint" { throw plain("Flow handler cannot reference its own HTTP endpoint") }
+  if !c.api_version.matches("^v[0-9]{1,3}\\.[0-9]{1,2}$") { throw plain("cloud.api_version must use a version such as v26.0") }
+  for v in [named("business_account_id", c.business_account_id), named("phone_number_id", c.phone_number_id)] {
+    if v.value != "" && !v.value.matches("^[0-9]{1,32}$") { throw plain("cloud.${v.name} must be a numeric Meta identifier") }
+    if c.enabled && v.value == "" { throw plain("cloud.${v.name} is required when Cloud API is enabled") }
+  }
+  // A reference without a value is told by the status, and refused here by nobody.
+  if c.enabled && c.access_token.trim() == "" && problem_of(c, "access_token") == "" { throw plain("cloud.access_token is required when Cloud API is enabled") }
+  for v in [named("access_token", c.access_token), named("app_secret", c.app_secret), named("verify_token", c.verify_token)] {
+    if v.value.len() > 16384 || v.value.matches("[\\r\\n]") { throw plain("cloud.${v.name} must be a single line of at most 16384 bytes") }
+  }
+}
+type Named = { name: String, value: String }
+fn named(name: String, value: String): Named = { name, value }
+fn is_private_key(pem: String): Bool = pem.len() <= 16384 && pem.trim().matches("^-----BEGIN (RSA )?PRIVATE KEY-----[A-Za-z0-9+/=\\s]+-----END (RSA )?PRIVATE KEY-----$")
+fn problem_of(c: Cloud, field: String): String = c.credentials.find(x => x.field == field).map(x => x.problem).or("")
+
+// ── references
+
+enum Reference { Literal, Malformed, Named_ { key: String } }
+fn reference_in(value: String): Reference {
+  const m = value.trim().find_match("^(?i)(?<store>secret|env)://(?<name>[\\s\\S]*)$") ?> { Some(m) => m, None => { return Literal } }
+  return if m.name.matches("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$") { Named_ { key: "${m.store.lower()}://${m.name}" } } else { Malformed }
+}
+fn key_in(value: String): String? = reference_in(value) ?> { Named_ { key } => Some(key), _ => None }
+
+type Got = { value: String, credential: Credential? }
+/// While the secrets worker is away a reference keeps its last value, unless a change was told of it (`suspect`). A refusal
+/// always drops it, so that taking the access away has an effect.
+fn resolved(field: String, value: String, last: Cloud?, last_value: String, suspect: String): Got {
+  const ref = key_in(value) ?> { Some(k) => k, None => { return { value, credential: None } } }
+  const r = call("secrets::resolve", { ref }) with { timeout: 3000, namespace: own_namespace() } ?> {
+    Ok(a) => a.get("value").then(v => v.string()) ?> {
+      Some(v) => {
+        const wrong = wrong_with(field, v)
+        return { value: if wrong == "" { v } else { "" }, credential: Some({ field, ref, problem: if wrong == "" { "" } else { "the value of ${ref} ${wrong}" } }) }
+      }
+      None => trouble(ref, "")
+    }
+    Err(e) => trouble(ref, e.code)
+  }
+  const kept = last.then(c => c.credentials.find(x => x.field == field))
+  if r.passes && ref != suspect && kept.map(k => k.ref) == Some(ref) && last_value != "" {
+    return { value: last_value, credential: Some({ field, ref, problem: "${r.problem}; using the last value read" }) }
+  }
+  return { value: "", credential: Some({ field, ref, problem: r.problem }) }
+}
+/// What is wrong with a value, without the value.
+fn wrong_with(field: String, v: String): String {
+  if v.trim() == "" { return "is empty" }
+  if field == "flow_private_key" { return if is_private_key(v) { "" } else { "is not an RSA private key in PEM format" } }
+  return if v.len() > 16384 || v.matches("[\\r\\n]") { "is not a single line of at most 16384 bytes" } else { "" }
+}
+/// `passes`: it may be different soon.
+fn trouble(ref: String, code: String): { problem: String, passes: Bool } = code ?> {
+  "function_not_found" => { problem: "${ref}: the secrets worker is not running", passes: true }
+  "SECRET_FORBIDDEN" => { problem: "${ref} is not shared with the whatsapp worker; add whatsapp to its consumers", passes: false }
+  "SECRET_NOT_FOUND" => { problem: "${ref} is not in the secrets store", passes: false }
+  "NO_ANSWER" | "timeout" | "TIMEOUT" => { problem: "${ref}: the secrets worker did not answer", passes: true }
+  "" | "NOT_CONNECTED" => { problem: "${ref}: the secrets worker could not be reached", passes: true }
+  other => { problem: "${ref} could not be resolved (${other})", passes: false }
+}
+fn with_secrets(c: Cloud, last: Cloud?, suspect: String): Cloud {
+  const token = resolved("access_token", c.access_token, last, last.map(l => l.access_token).or(""), suspect)
+  const secret = resolved("app_secret", c.app_secret, last, last.map(l => l.app_secret).or(""), suspect)
+  const verify = resolved("verify_token", c.verify_token, last, last.map(l => l.verify_token).or(""), suspect)
+  const key = resolved("flow_private_key", c.flow_private_key, last, last.map(l => l.flow_private_key).or(""), suspect)
+  return Cloud { ..c, access_token: token.value, app_secret: secret.value, verify_token: verify.value, flow_private_key: key.value,
+    credentials: [token, secret, verify, key].map(g => g.credential).compact() }
+}
+
+// ── taking them over
+
+type Outcome_ = { outcome: String, error: String?, rejected: Int, restart: String[] }
+resource Taken = memory<Outcome_>() aside
+fn taken(): Outcome_ = Taken.get("").or({ outcome: "applied", error: None, rejected: 0, restart: [] })
+
+/// What the settings come to. The database, the folder, the device and the events stay as they were at the start.
+fn settled(suspect: String): Running throws WaError {
+  check_settings()
+  const first = stored_cloud()
+  check_cloud(first)
+  const old = Now.get("")
+  const cloud = with_secrets(first, old.map(o => o.cloud), suspect)
+  check_cloud(cloud)
+  const c = config
+  const fresh = Running {
+    database: c.database.name, database_namespace: said(c.database.namespace), data_dir: c.data_dir, device_name: c.device_name, device_platform: c.device_platform, max_events: c.max_events,
+    max_sessions: c.max_sessions, max_media_bytes: c.max_media_bytes, max_inbox_messages: c.max_inbox_messages, operation_timeout_secs: c.operation_timeout_secs, shutdown_timeout_secs: c.shutdown_timeout_secs, cloud,
+  }
+  return old ?> {
+    Some(o) => Running { ..fresh, database: o.database, database_namespace: o.database_namespace, data_dir: o.data_dir, device_name: o.device_name, device_platform: o.device_platform, max_events: o.max_events }
+    None => fresh
+  }
+}
+fn waits_for_restart(r: Running): String[] {
+  let all: String[] = []
+  if config.database.name != r.database || said(config.database.namespace) != r.database_namespace { all.push("database") }
+  if config.data_dir != r.data_dir { all.push("data_dir") }
+  if config.device_name != r.device_name { all.push("device_name") }
+  if config.device_platform != r.device_platform { all.push("device_platform") }
+  if config.max_events != r.max_events { all.push("max_events") }
+  return all
+}
+fn reload(suspect: String) {
+  using t = turn("settings") then t.give()
+  settled(suspect) ?> {
+    Ok(r) => {
+      Now.set("", r)
+      const restart = waits_for_restart(r)
+      Taken.set("", { ..taken(), outcome: if restart.len() > 0 { "restart_required" } else { "applied" }, error: None, restart })
+    }
+    Err(_) => Taken.set("", { ..taken(), outcome: "rejected", error: Some("WhatsApp configuration reload rejected; active settings retained"), rejected: taken().rejected + 1 })
+  }
+}
+/// Asks again every 10 seconds while a reference has no value, and every 5 minutes while there is one at all, in case a
+/// change was not told.
+fn refresh_secrets() {
+  let since = 0
+  while true {
+    sleep(10000)
+    since += 10000
+    const all = running().cloud.credentials
+    if all.any(c => c.problem != "") || all.len() > 0 && since >= 300000 {
+      since = 0
+      reload("")
+    }
+  }
+}
+/// Of `secrets::on-changed` only the name counts, and only of a secret that is used here.
+export fn secret_changed as "on-secret-changed"(ref: String?, ..): { ok: Bool } metadata { internal: true, trace_hidden: true } {
+  const key = key_in(said(ref)) ?> { Some(k) => k, None => { return { ok: false } } }
+  if !running().cloud.credentials.any(c => c.ref == key) { return { ok: false } }
+  reload(key)
+  return { ok: true }
+}
+secrets::on-changed ~> secret_changed
+
+fn start() {
+  Now.set("", settled(""))
+  Taken.set("", taken())
+  spawn refresh_secrets()
+  open_routes()
+}
+
+// ── what is told of them
+
+/// Returns this WhatsApp instance's configuration entry ID, without its value.
+export fn configuration_id as "configuration-id"(): { id: String } metadata { internal: true, trace_hidden: true } = { id: config_id() }
+
+type ShownCloud = { enabled: Bool, api_version: String, business_account_id: String, phone_number_id: String, access_token: String, app_secret: String, verify_token: String, flow_handler_function: String?, flow_handler_namespace: String? }
+type Shown = {
+  database: { name: String, namespace: String }, data_dir: String, device_name: String, device_platform: String, max_sessions: Int, max_media_bytes: Int,
+  max_events: Int, max_inbox_messages: Int, operation_timeout_secs: Int, shutdown_timeout_secs: Int, cloud: ShownCloud,
+}
+/// The active settings without a credential, and how the last change of them went.
+export fn config_status as "config-status"(): {
+  id: String, source: String, last_outcome: String, last_error: String?, rejected_reloads: Int, restart_required_fields: String[], environment_overrides: Map<String, String>, active: Shown,
+} metadata { internal: true, trace_hidden: true } {
+  const r = running()
+  const t = taken()
+  const c = r.cloud
+  return {
+    id: config_id(), source: "central", last_outcome: t.outcome, last_error: t.error, rejected_reloads: t.rejected, restart_required_fields: t.restart, environment_overrides: overrides(),
+    active: {
+      database: { name: r.database, namespace: r.database_namespace }, data_dir: r.data_dir, device_name: r.device_name, device_platform: r.device_platform, max_sessions: r.max_sessions, max_media_bytes: r.max_media_bytes,
+      max_events: r.max_events, max_inbox_messages: r.max_inbox_messages, operation_timeout_secs: r.operation_timeout_secs, shutdown_timeout_secs: r.shutdown_timeout_secs,
+      cloud: { enabled: c.enabled, api_version: c.api_version, business_account_id: c.business_account_id, phone_number_id: c.phone_number_id, access_token: "", app_secret: "", verify_token: "", flow_handler_function: told(Some(c.flow_handler_function)), flow_handler_namespace: told(Some(c.flow_handler_namespace)) },
+    },
+  }
+}
+
+/// A Cloud account as tests need it.
+fn sample_cloud(): Cloud = { enabled: true, api_version: "v26.0", business_account_id: "10", phone_number_id: "20", access_token: "token-123456", app_secret: "app-secret", verify_token: "short", flow_private_key: "", flow_handler_function: "", flow_handler_namespace: "", credentials: [] }
+
+test "references and the limits of settings" {
+  expect key_in(" SECRET://Name_1 ") == Some("secret://Name_1") && reference_in("env://1x") == Malformed && reference_in("plain") == Literal
+  const c = sample_cloud()
+  check_cloud(c)
+  expect check_cloud(Cloud { ..c, api_version: "26" }) throws Plain
+  expect check_cloud(Cloud { ..c, access_token: "" }) throws Plain
+  check_cloud(Cloud { ..c, access_token: "", credentials: [{ field: "access_token", ref: "secret://x", problem: "gone" }] })
+  expect check_cloud(Cloud { ..c, app_secret: "a\nb" }) throws Plain
+}

@@ -1,0 +1,154 @@
+// Ranking texts by their words: BM25 over an id, the first sentence of a description and the names of the parameters.
+
+/// What can be found: a function, a skill or an observer. `fields`: the names of its parameters, sorted.
+type Entry = {
+  name: String, description: String, fields: String[],
+  /// The engine namespaces that hold it, sorted.
+  namespaces: String[],
+}
+type Hit = { id: String, score: Float }
+type WordHit = { id: String, score: Float, matched: Int }
+
+const MOST_QUERY = 2048
+const MOST_SENTENCE = 160
+const STOP_WORDS = ["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "with"]
+const K1 = 1.2
+const B = 0.75
+/// One rare word alone is no evidence: `continue the task` would find something else.
+const LEAST_WORDS = 2
+
+/// No more than so many bytes, and no half character.
+fn at_most(s: String, most: Int): String {
+  if s.len() <= most { return s }
+  let end = most
+  while end > 0 && s.byte(end) >= 128 && s.byte(end) < 192 { end -= 1 }
+  return s.slice(0, end)
+}
+fn first_sentence(description: String): String {
+  const line = description.lines().first().or("")
+  const s = line.find_match(r"^(?<s>[^.?!]*([.?!]+[^\s.?!][^.?!]*)*[.?!]+)(\s|$)").map(m => m.s).or(line)
+  return at_most(s.trim_end(), MOST_SENTENCE)
+}
+fn text_to_find(e: Entry): String = [e.name, first_sentence(e.description)].concat(e.fields).join(" ")
+
+/// The words of a text. `presignUrl` is itself, `presign` and `url`.
+fn words_in(text: String): String[] =
+  text.split_match(r"[^A-Za-z0-9]+").filter(w => w != "").flat_map(w => parts_of_name(w).concat([w.lower()])).filter(w => !STOP_WORDS.contains(w)).map(w => singular(w))
+fn parts_of_name(word: String): String[] {
+  const parts = word.replace_match(r"[a-z0-9][A-Z]", m => "${m.text.slice(0, 1)} ${m.text.slice(1, 2)}").lower().split(" ")
+  return if parts.len() > 1 { parts } else { [] }
+}
+/// `repos` meets `repo`. What ends in `-ss`, `-us` or `-is` is no plural.
+fn singular(w: String): String {
+  if w.len() > 4 && w.ends_with("ies") { return "${w.slice(0, w.len() - 3)}y" }
+  return if w.len() > 3 && w.ends_with("s") && !["ss", "us", "is"].any(e => w.ends_with(e)) { w.slice(0, w.len() - 1) } else { w }
+}
+/// Who asks may quote a result, and its JSON keys say nothing about what is needed.
+fn without_keys(text: String): String = text.replace_match("(\"(\\\\.|[^\"\\\\])*\")(?<colon>\\s*:)?", m => if m.colon != None { "" } else { m.text })
+
+type Document = { id: String, words: Map<String, Int>, length: Int }
+type WordIndex = { documents: Document[], holders: Map<String, Int>, average: Float }
+fn index_of_words(entries: Entry[]): WordIndex {
+  let holders: Map<String, Int> = map()
+  let documents: Document[] = []
+  for e in entries {
+    // The name counts three times: who matches it is meant more than who shares a word of the description.
+    const extra = if e.name == "browser::fetch" { " default static web page webpage website RSS Atom API content scrape scraping" } else { "" }
+    const all = words_in("${e.name} ${e.name} ${text_to_find(e)}${extra}")
+    let words: Map<String, Int> = map()
+    for w in all { words.set(w, words.get(w).or(0) + 1) }
+    for w in words.keys() { holders.set(w, holders.get(w).or(0) + 1) }
+    documents.push(Document { id: e.name, words, length: all.len() })
+  }
+  const average = documents.map(d => float(d.length)).average().or(0.0)
+  return { documents, holders, average }
+}
+/// What shares at least two words with the query, the best first.
+fn hits(index: WordIndex, query: String): WordHit[] {
+  const total = float(index.documents.len())
+  const words = words_in(without_keys(query)).unique().filter(w => index.holders.has(w))
+  const worth = words.map(w => { w, idf: ((total - float(index.holders.get(w).or(0)) + 0.5) / (float(index.holders.get(w).or(0)) + 0.5) + 1.0).log() })
+  let out: WordHit[] = []
+  for d in index.documents {
+    let score = 0.0
+    let matched = 0
+    const norm = K1 * (1.0 - B + B * float(d.length) / index.average)
+    for one in worth {
+      const n = float(d.words.get(one.w) ?> { Some(n) => n, None => { continue } })
+      score += one.idf * n * (K1 + 1.0) / (n + norm)
+      matched += 1
+    }
+    if score > 0.0 && matched >= LEAST_WORDS { out.push(WordHit { id: d.id, score, matched }) }
+  }
+  return out.sorted_by(h => 0.0 - h.score)
+}
+/// Without what only shares the name of its worker and one plain word with the query: that matches fewer words than the best
+/// one, and has a middling score.
+fn covering(all: WordHit[]): Hit[] {
+  const best = all.first() ?> { Some(b) => b, None => { return [] } }
+  return all.filter(h => h.score >= 0.5 * best.score && (h.matched >= best.matched || h.score >= 0.85 * best.score)).map(h => Hit { id: h.id, score: h.score })
+}
+fn by_words(index: WordIndex, queries: String[]): Hit[][] = queries.map(q => covering(hits(index, q)))
+
+/// Two rankings as one, by the places in them: their scores can not be compared.
+fn fused(lexical: Hit[], dense: Hit[]): Hit[] {
+  const a = places_in(lexical)
+  const b = places_in(dense)
+  const far = 1000000000
+  return a.keys().concat(b.keys()).unique()
+    .map(id => { id, first: a.get(id).or(far), second: b.get(id).or(far) })
+    .map(r => { id: r.id, first: r.first, second: r.second, score: (if r.first == far { 0.0 } else { 1.0 / (60.0 + float(r.first)) }) + (if r.second == far { 0.0 } else { 1.0 / (60.0 + float(r.second)) }) })
+    .sorted_by(r => r.id).sorted_by(r => r.second).sorted_by(r => r.first).sorted_by(r => 0.0 - r.score)
+    .map(r => Hit { id: r.id, score: r.score })
+}
+fn places_in(all: Hit[]): Map<String, Int> {
+  let out: Map<String, Int> = map()
+  for h in all { if !out.has(h.id) { out.set(h.id, out.len() + 1) } }
+  return out
+}
+/// Takes from each ranking in turn, so that every need gets its best before one gets a second.
+fn in_turns(rankings: Hit[][], most: Int): String[] {
+  let out: String[] = []
+  const longest = rankings.map(r => r.len()).max().or(0)
+  for round in 0..longest {
+    for r in rankings {
+      const id = r.get(round) ?> { Some(h) => h.id, None => { continue } }
+      if out.len() < most && !out.contains(id) { out.push(id) }
+    }
+  }
+  return out
+}
+
+fn worker_of(id: String): String? = if id.contains("::") && id.before("::") != "" { Some(id.before("::")) } else { None }
+/// Without the workers whose best function is far behind the best of all. Of those that stay, all functions stay.
+fn of_near_workers(all: Hit[]): Hit[] {
+  const best = all.first() ?> { Some(b) => b, None => { return [] } }
+  let seen: Map<String, Bool> = map()
+  for h in all { worker_of(h.id) ?> { Some(w) => { if !seen.has(w) { seen.set(w, h.score >= 0.4 * best.score) } }, None => {} } }
+  return all.filter(h => worker_of(h.id).then(w => seen.get(w)) == Some(true))
+}
+fn of_few_workers(ids: String[], most: Int): String[] {
+  const workers = ids.map(i => worker_of(i)).compact().unique().take(most)
+  return ids.filter(i => worker_of(i).map(w => workers.contains(w)).or(false))
+}
+
+fn entry(name: String, description: String, fields: String[] = []): Entry = { name, description, fields, namespaces: [] }
+test "words" {
+  expect words_in("presignUrl for the repos, policies and status") == ["presign", "url", "presignurl", "repo", "policy", "status"]
+  expect without_keys("shell::exec returned: {\"stdout\": \"a \\\" b\", \"k\" :1} \"say\"") == "shell::exec returned: { \"a \\\" b\", 1} \"say\""
+  expect first_sentence("Read v1.2 of it. And more.\nx") == "Read v1.2 of it." && first_sentence("No end\nx") == "No end" && first_sentence("Wait.. now") == "Wait.."
+  expect at_most("aé", 2) == "a"
+}
+test "the function that is meant comes first" {
+  const all = [entry("state::set", "Set a value in state.", ["key", "value"]), entry("state::get", "Get a value."), entry("email::send", "Send an email to somebody.", ["to"]), entry("email::list", "List what was sent.")]
+  const found = by_words(index_of_words(all), ["store values in state", "send an email", "continue the task"])
+  expect found[0].first().map(h => h.id) == Some("state::set") && found[1].map(h => h.id) == ["email::send"] && found[2] == []
+}
+test "two rankings become one" {
+  const a = [Hit { id: "x", score: 9.0 }, Hit { id: "y", score: 1.0 }]
+  const b = [Hit { id: "y", score: 0.9 }, Hit { id: "z", score: 0.8 }]
+  expect fused(a, b).map(h => h.id) == ["y", "x", "z"]
+  expect in_turns([a, b], 3) == ["x", "y", "z"] && in_turns([a, b], 1) == ["x"] && in_turns([], 3) == []
+  expect of_near_workers([Hit { id: "a::x", score: 1.0 }, Hit { id: "b::x", score: 0.3 }, Hit { id: "a::y", score: 0.1 }]).map(h => h.id) == ["a::x", "a::y"]
+  expect of_few_workers(["a::x", "b::x", "a::y", "c::x"], 2) == ["a::x", "b::x", "a::y"]
+}

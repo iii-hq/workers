@@ -1,0 +1,465 @@
+// Hard budgets. A root session and its sub-agents share one ledger, and the sessions of a workflow run share another, which only the
+// workflow worker may join. Each generation sets its worst case aside before it asks the router, and pays what it really used after.
+
+const BUDGET_SCOPE = "harness_budget"
+/// Run ledgers that live on across runs: only they charge what a restart left behind.
+const OBJECTIVE_PREFIX = "wfo:"
+/// Apart from `harness_budget`: a session whose id equals a ledger's must never join it.
+const LEDGER_SCOPE = "harness_budget_ledger"
+const LEDGER_WORKER = "workflow"
+const MAX_LEDGER_ID_CHARS = 128
+const MICRO_USD = 1_000_000.0
+const MOST_MICRO_USD = 9_200_000_000_000_000_000.0
+/// How often a generation that waits for a run ledger reads it again.
+const RESERVE_POLL = 250
+const BUDGET_FROZEN = "execution budgets are frozen when a root session starts and cannot be changed"
+
+/// What this process has set aside and can still settle.
+resource LiveReservations = memory<Bool>() aside
+/// This process, on each reservation that it makes.
+resource BudgetBoot = memory<String>() aside
+fn boot_id(): String = BudgetBoot.get("") ?> {
+  Some(id) => id
+  None => {
+    const id = uuid()
+    BudgetBoot.set("", id)
+    id
+  }
+}
+
+type OpenReservation = { tokens: Int, cost_microusd: Int, boot: String }
+/// `root_session_id` is the root's id, or that of a run ledger. `open`: what is not settled yet, by id. `stranded_*`: charged in full
+/// from what an earlier process left, already part of `used_*`. `limits_rev`: how often the limits were raised.
+type BudgetState = {
+  root_session_id: String, max_total_tokens: Int?, used_tokens: Int, reserved_tokens: Int, max_cost_microusd: Int?, used_cost_microusd: Int, reserved_cost_microusd: Int,
+  open: Map<String, OpenReservation>?, stranded_tokens: Int?, stranded_cost_microusd: Int?, limits_rev: Int?, max_parallel: Int?,
+}
+/// A ledger that a turn charges, and the limits that it was frozen with.
+type BudgetTarget = { scope: String, key: String, max_total_tokens: Int?, max_cost_microusd: Int?, max_parallel: Int? }
+fn new_budget(t: BudgetTarget): BudgetState = {
+  root_session_id: t.key, max_total_tokens: t.max_total_tokens, used_tokens: 0, reserved_tokens: 0, max_cost_microusd: t.max_cost_microusd, used_cost_microusd: 0,
+  reserved_cost_microusd: 0, open: Some(map()), stranded_tokens: Some(0), stranded_cost_microusd: Some(0), limits_rev: Some(0), max_parallel: t.max_parallel,
+}
+fn opened(s: BudgetState): Map<String, OpenReservation> = s.open.or(map())
+fn is_raised(s: BudgetState): Bool = s.limits_rev.or(0) > 0
+/// A session frozen with older limits goes on once they were raised.
+fn fits_limit(frozen: Int?, stored: Int?, raised: Bool): Bool = frozen == stored || raised && frozen.map(f => stored.map(s => f <= s).or(false)).or(false)
+fn check_limits(s: BudgetState, t: BudgetTarget) throws HarnessError {
+  const raised = is_raised(s)
+  if fits_limit(t.max_total_tokens, s.max_total_tokens, raised) && fits_limit(t.max_cost_microusd, s.max_cost_microusd, raised) && (raised || t.max_parallel == s.max_parallel) { return }
+  if t.scope == LEDGER_SCOPE { throw InvalidRequest { why: "budget ledger ${t.key} already exists with other limits; a ledger's limits are frozen when it is created" } }
+  throw InvalidRequest { why: BUDGET_FROZEN }
+}
+
+// ── one reservation
+
+/// What one generation holds, the same on each ledger that it charges. Whoever has one says `budget_done` when it is over, settled or not.
+type BudgetReservation = { id: String, held: BudgetTarget[], tokens: Int, cost_microusd: Int }
+fn budget_done(r: BudgetReservation) { LiveReservations.delete(r.id) }
+enum BudgetOutcome {
+  NoBudget
+  SetAside { r: BudgetReservation }
+  /// `exceeded`: there is no room. Otherwise it can't be held to.
+  NoRoomLeft { why: String, exceeded: Bool }
+  /// The turn was stopped while it waited for a run ledger.
+  BudgetCancelled
+}
+fn usd_text(micro: Int): String = "$${(float(micro) / MICRO_USD).text(6)}"
+/// Why it does not fit, if so.
+fn no_room(s: BudgetState, r: BudgetReservation): String? {
+  const tokens = s.used_tokens + s.reserved_tokens
+  s.max_total_tokens.filter(most => tokens + r.tokens > most) ?> {
+    Some(most) => { return Some("generation requires up to ${r.tokens} tokens, but only ${max(most - tokens, 0)} remain in the shared ${most}-token budget") }
+    None => {}
+  }
+  const cost = s.used_cost_microusd + s.reserved_cost_microusd
+  return s.max_cost_microusd.filter(most => cost + r.cost_microusd > most).map(most => "generation requires up to ${usd_text(r.cost_microusd)}, but only ${usd_text(max(most - cost, 0))} remain in the shared ${usd_text(most)} budget")
+}
+fn with_reservation(s: BudgetState, r: BudgetReservation): BudgetState {
+  let open = opened(s)
+  open.set(r.id, { tokens: r.tokens, cost_microusd: r.cost_microusd, boot: boot_id() })
+  return { ..s, reserved_tokens: s.reserved_tokens + r.tokens, reserved_cost_microusd: s.reserved_cost_microusd + r.cost_microusd, open: Some(open) }
+}
+/// It fits beside what is used already: only what others set aside is in its way.
+fn fits_once_settled(s: BudgetState, r: BudgetReservation): Bool =
+  s.max_total_tokens.map(most => s.used_tokens + r.tokens <= most).or(true) && s.max_cost_microusd.map(most => s.used_cost_microusd + r.cost_microusd <= most).or(true)
+/// None when it is not open here: then it was settled before.
+fn without_reservation(s: BudgetState, id: String): BudgetState? {
+  const o = opened(s).get(id)?
+  let open = opened(s)
+  open.delete(id)
+  return Some({ ..s, reserved_tokens: max(s.reserved_tokens - o.tokens, 0), reserved_cost_microusd: max(s.reserved_cost_microusd - o.cost_microusd, 0), open: Some(open) })
+}
+/// On an objective's ledger: charges in full what another process left open, or this one no longer holds. Nothing will settle it, and the
+/// provider may have billed it. None when there is nothing.
+fn with_stranded_charged(s: BudgetState, scope: String): BudgetState? {
+  if scope != LEDGER_SCOPE || !s.root_session_id.starts_with(OBJECTIVE_PREFIX) { return None }
+  const boot = boot_id()
+  const lost = opened(s).entries().filter(e => e.value.boot != boot || LiveReservations.get(e.key) == None)
+  if lost.is_empty() { return None }
+  const tokens = lost.map(e => e.value.tokens).sum()
+  const cost = lost.map(e => e.value.cost_microusd).sum()
+  let open = opened(s)
+  for e in lost { open.delete(e.key) }
+  return Some({
+    ..s, open: Some(open), reserved_tokens: max(s.reserved_tokens - tokens, 0), reserved_cost_microusd: max(s.reserved_cost_microusd - cost, 0),
+    used_tokens: s.used_tokens + tokens, used_cost_microusd: s.used_cost_microusd + cost,
+    stranded_tokens: Some(s.stranded_tokens.or(0) + tokens), stranded_cost_microusd: Some(s.stranded_cost_microusd.or(0) + cost),
+  })
+}
+
+// ── the state
+
+fn budget_lock(scope: String, key: String): String = "${scope}:${key}"
+fn load_budget(scope: String, key: String): BudgetState? throws HarnessError {
+  const v = state_get(scope, key)
+  if v == null { return None }
+  return v.read<BudgetState>() ?> { Some(s) => Some(s), None => throw State { why: "budget ledger parse: ${v.misread<BudgetState>().or("unreadable")}" } }
+}
+fn save_budget(scope: String, s: BudgetState) throws HarnessError {
+  const kept: Json = s
+  state_set(scope, s.root_session_id, kept.over({ max_total_tokens: s.max_total_tokens.map(n => Json::from(n)).or(null), max_cost_microusd: s.max_cost_microusd.map(n => Json::from(n)).or(null) }))
+}
+fn missing_budget(key: String): HarnessError = State { why: "shared budget ledger ${key} is missing" }
+/// Makes the ledger, or checks that the one there has the same limits.
+fn open_budget(t: BudgetTarget) throws HarnessError {
+  using lock = turn(budget_lock(t.scope, t.key)) then lock.give()
+  load_budget(t.scope, t.key)? ?> { Some(s) => check_limits(s, t), None => save_budget(t.scope, new_budget(t)) }
+}
+
+// ── what a turn charges
+
+fn cost_limit(cost: Float): Int throws HarnessError {
+  if !cost.is_finite() || cost < 0.0 { throw InvalidRequest { why: "max_cost_usd must be a finite non-negative number" } }
+  if cost * MICRO_USD > MOST_MICRO_USD { throw InvalidRequest { why: "max_cost_usd is too large" } }
+  return int((cost * MICRO_USD).floor())
+}
+fn cost_limit_of(cost: Float?): Int? throws HarnessError = cost ?> { Some(c) => Some(cost_limit(c)), None => None }
+fn session_target(o: TurnOptions): BudgetTarget? throws HarnessError {
+  const root = o.budget_root_session_id ?> { Some(r) => r, None => return None }
+  return Some({ scope: BUDGET_SCOPE, key: root, max_total_tokens: o.max_total_tokens, max_cost_microusd: cost_limit_of(o.max_cost_usd) })
+}
+fn parallel_misfit(id: String, most: Int?): String? = most.then(n =>
+  if n < 1 { Some("max_parallel must be at least 1") } else if !id.starts_with(OBJECTIVE_PREFIX) { Some("max_parallel is accepted only on an objective ledger (an id starting with ${OBJECTIVE_PREFIX}), not on ${id}") } else { None })
+fn run_target(l: BudgetLedger): BudgetTarget throws HarnessError {
+  const chars = l.id.char_count()
+  if chars == 0 || chars > MAX_LEDGER_ID_CHARS { throw InvalidRequest { why: "options.budget_ledger.id must be 1 to ${MAX_LEDGER_ID_CHARS} characters" } }
+  parallel_misfit(l.id, l.max_parallel) ?> { Some(why) => throw InvalidRequest { why: "options.budget_ledger.${why}" }, None => {} }
+  const tokens = l.max_total_tokens.map(n => int(n))
+  if tokens == None && l.max_cost_usd == None && l.max_parallel == None { throw InvalidRequest { why: "options.budget_ledger needs max_total_tokens or max_cost_usd, or max_parallel on an objective ledger" } }
+  if tokens == Some(0) { throw InvalidRequest { why: "max_total_tokens must be greater than zero" } }
+  return { scope: LEDGER_SCOPE, key: l.id, max_total_tokens: tokens, max_cost_microusd: cost_limit_of(l.max_cost_usd), max_parallel: l.max_parallel }
+}
+fn no_pricing(model: String): String = "cannot enforce max_cost_usd for model ${model} because no pricing is configured in the model catalog; configure input/output pricing or remove max_cost_usd"
+/// Refuses the send here, and does not let the turn fail at its first step.
+fn require_pricing(o: TurnOptions) throws HarnessError { if model_info(o.provider, o.model).then(m => m.pricing) == None { throw InvalidRequest { why: no_pricing(o.model) } } }
+
+/// Checks and freezes the budget of a root session and its run ledger. A session that is there keeps its first turn's: it can't get one
+/// after work that nobody measured, nor change it. One whose finished turn charged no run ledger joins one with its next turn.
+fn prepare_root(session_id: String, o: TurnOptions, previous: TurnRecord?, ledger: BudgetLedger?): TurnOptions throws HarnessError {
+  if o.max_total_tokens == Some(0) { throw InvalidRequest { why: "max_total_tokens must be greater than zero" } }
+  cost_limit_of(o.max_cost_usd)
+  const aimed_at = ledger ?> { Some(l) => Some(run_target(l)), None => None }
+  const was = previous ?> { Some(p) => p, None => return with_new_budget(session_id, o, ledger, aimed_at) }
+  const joined_ = with_run_ledger(o, was, ledger, aimed_at)
+  if was.options.budget_root_session_id == None {
+    if o.max_total_tokens != None || o.max_cost_usd != None { throw InvalidRequest { why: "cannot add an execution budget to an existing unmetered session; start a new session" } }
+    return joined_
+  }
+  const other_tokens = o.max_total_tokens != None && o.max_total_tokens != was.options.max_total_tokens
+  const other_cost = o.max_cost_usd != None && cost_limit_of(o.max_cost_usd) != cost_limit_of(was.options.max_cost_usd)
+  if other_tokens || other_cost { throw InvalidRequest { why: BUDGET_FROZEN } }
+  const kept = TurnOptions { ..joined_, max_total_tokens: was.options.max_total_tokens, max_cost_usd: was.options.max_cost_usd, budget_root_session_id: was.options.budget_root_session_id }
+  const t = session_target(kept)? ?> { Some(t) => t, None => throw State { why: "budgeted turn is missing its root session id" } }
+  check_budget(t)
+  return kept
+}
+fn check_budget(t: BudgetTarget) throws HarnessError {
+  using lock = turn(budget_lock(t.scope, t.key)) then lock.give()
+  load_budget(t.scope, t.key)? ?> { Some(s) => check_limits(s, t), None => throw missing_budget(t.key) }
+}
+fn with_run_ledger(o: TurnOptions, was: TurnRecord, ledger: BudgetLedger?, aimed_at: BudgetTarget?): TurnOptions throws HarnessError {
+  // In stored units: $0.2500001 and $0.25 are the same.
+  const stored = was.options.budget_ledger ?> { Some(l) => Some(run_target(l)), None => None }
+  const t = aimed_at ?> { Some(t) => t, None => return TurnOptions { ..o, budget_ledger: was.options.budget_ledger } }
+  // The finished turn was never part of the run: to refuse would let any plain send fail a workflow.
+  if stored == None && is_over(was.status) {
+    if ledger.then(l => l.max_cost_usd) != None { require_pricing(o) }
+    open_budget(t)
+    return TurnOptions { ..o, budget_ledger: ledger }
+  }
+  if aimed_at != stored { throw InvalidRequest { why: "a session's budget ledger is fixed by the first send that names one: it cannot be changed, or added while the session's turn runs" } }
+  return TurnOptions { ..o, budget_ledger: was.options.budget_ledger }
+}
+fn with_new_budget(session_id: String, o: TurnOptions, ledger: BudgetLedger?, aimed_at: BudgetTarget?): TurnOptions throws HarnessError {
+  if o.max_cost_usd != None || ledger.then(l => l.max_cost_usd) != None { require_pricing(o) }
+  aimed_at ?> { Some(t) => open_budget(t), None => {} }
+  const joined_ = if aimed_at == None { o } else { TurnOptions { ..o, budget_ledger: ledger } }
+  if o.max_total_tokens == None && o.max_cost_usd == None { return joined_ }
+  const own = TurnOptions { ..joined_, budget_root_session_id: Some(session_id) }
+  session_target(own)? ?> { Some(t) => open_budget(t), None => {} }
+  return own
+}
+
+/// The most that it can cost. The catalog's rates are dollars for a million tokens, so tokens times the rate are millionths of a dollar.
+fn most_cost(input: Int, output: Int, p: Pricing): { cost: Int?, why: String } {
+  const base = p.input.filter(r => r.is_finite() && r >= 0.0) ?> { Some(r) => r, None => return { cost: None, why: "model catalog has no valid input pricing" } }
+  const cached = [p.cache_read, p.cache_write].compact()
+  if cached.any(r => !r.is_finite() || r < 0.0) { return { cost: None, why: "model catalog contains invalid input pricing" } }
+  const out = p.output.filter(r => r.is_finite() && r >= 0.0) ?> { Some(r) => r, None => return { cost: None, why: "model catalog has no valid output pricing" } }
+  const cost = float(input) * cached.fold(base, (a, b) => max(a, b)) + float(output) * out
+  return if !cost.is_finite() || cost > MOST_MICRO_USD { { cost: None, why: "model pricing produces an unrepresentable cost" } } else { { cost: Some(int(cost.ceil())), why: "" } }
+}
+
+/// Sets the most that a generation can cost aside on the run ledger, then on the session's own. While only others' reservations are in
+/// its way on the run ledger, it waits and holds nothing.
+fn reserve_budget(r: TurnRecord, input: Int, output: Int): BudgetOutcome throws HarnessError execution { in_order } {
+  // The run ledger first: who waits for it must not hold room on the session's own.
+  const run = r.options.budget_ledger ?> { Some(l) => Some(run_target(l)), None => None }
+  const targets = [run, session_target(r.options)].compact()
+  if targets.is_empty() { return NoBudget }
+  let cost = 0
+  if targets.any(t => t.max_cost_microusd != None) {
+    const pricing = model_info(r.options.provider, r.options.model).then(m => m.pricing) ?> { Some(p) => p, None => return NoRoomLeft { why: no_pricing(r.options.model), exceeded: false } }
+    const most = most_cost(input, output, pricing)
+    cost = most.cost ?> { Some(c) => c, None => return NoRoomLeft { why: most.why, exceeded: false } }
+  }
+  const one = BudgetReservation { id: uuid(), held: [], tokens: input + output, cost_microusd: cost }
+  LiveReservations.set(one.id, true)
+  return reserve_on_all(r, one, targets) ?> {
+    Ok(SetAside { r: held }) => SetAside { r: held }
+    Ok(other) => {
+      budget_done(one)
+      other
+    }
+    Err(e) => {
+      budget_done(one)
+      throw e
+    }
+  }
+}
+enum BudgetRefusal { Busy, NoChance { why: String, exceeded: Bool } }
+fn reserve_on_all(r: TurnRecord, one: BudgetReservation, targets: BudgetTarget[]): BudgetOutcome throws HarnessError execution { in_order } {
+  while true {
+    let held: BudgetTarget[] = []
+    let refused: BudgetRefusal? = None
+    for t in targets {
+      // An error can come after the write: that one is let go too.
+      const outcome = reserve_on(t, one) ?> {
+        Ok(o) => o
+        Err(e) => {
+          held.push(t)
+          release_budget({ ..one, held }) ?> { Ok(_) => {}, Err(_) => {} }
+          throw e
+        }
+      }
+      if outcome != None {
+        refused = outcome
+        break
+      }
+      held.push(t)
+    }
+    if refused == None { return SetAside { r: { ..one, held } } }
+    // The other ledger must not keep what this one refused, nor hold it while this one waits.
+    release_budget({ ..one, held })
+    refused ?> {
+      // A stop that came during this try is a stop, and no lack of budget.
+      Some(NoChance { why, exceeded }) => { return if is_fired(r.turn_id) { BudgetCancelled } else { NoRoomLeft { why, exceeded } } }
+      _ => {}
+    }
+    sleep(RESERVE_POLL)
+    if is_fired(r.turn_id) { return BudgetCancelled }
+  }
+}
+/// None: it is set aside there.
+fn reserve_on(t: BudgetTarget, r: BudgetReservation): BudgetRefusal? throws HarnessError {
+  using lock = turn(budget_lock(t.scope, t.key)) then lock.give()
+  const stored = load_budget(t.scope, t.key)? ?> {
+    Some(s) => s
+    None => {
+      if t.scope != LEDGER_SCOPE { throw missing_budget(t.key) }
+      return Some(NoChance { why: "budget ledger ${t.key} no longer exists: the run it belonged to has ended", exceeded: false })
+    }
+  }
+  check_limits(stored, t)
+  const recovered = with_stranded_charged(stored, t.scope)
+  const s = recovered.or(stored)
+  const fits = fits_once_settled(s, r)
+  const full = s.max_parallel.map(most => opened(s).len() >= most).or(false)
+  // What can never fit is refused before it waits for a place.
+  const why = no_room(s, r)
+  const refusal = if full && fits { Some(Busy) } else if why == None { None } else if t.scope == LEDGER_SCOPE && fits { Some(Busy) } else { Some(NoChance { why: why.or(""), exceeded: true }) }
+  if refusal == None { save_budget(t.scope, with_reservation(s, r)) } else if recovered != None { save_budget(t.scope, s) }
+  return refusal
+}
+
+// ── settling
+
+/// The generation never reached the provider.
+fn release_budget(r: BudgetReservation) throws HarnessError { settle_budget(r, None) }
+type Charge = { tokens: Int, cost_microusd: Int }
+/// Without the usage, or with half of it, all that was set aside is used, so that no provider passes the limit in silence. `retried`:
+/// what the tries reported that the router repeated.
+fn charge_of(r: BudgetReservation, usage: Usage?, retried: Usage?): Charge {
+  const used = usage.then(u => u.input.then(i => u.output.map(o => i + o))).or(r.tokens)
+  const again = retried.map(u => u.input.or(0) + u.output.or(0)).or(0)
+  return { tokens: used + again, cost_microusd: observed_cost(usage).or(r.cost_microusd) + observed_cost(retried).or(0) }
+}
+fn observed_cost(u: Usage?): Int? = u.then(x => x.cost_usd).filter(c => c.is_finite() && c >= 0.0 && c * MICRO_USD <= MOST_MICRO_USD).map(c => int((c * MICRO_USD).ceil()))
+/// A refusal that spent nothing gives all back; anything else is charged.
+fn settle_send(r: BudgetReservation, o: ChatOutcome) throws HarnessError {
+  settle_budget(r, if refused_before_generation(o) || refused_as_invalid(o) { None } else { Some(charge_of(r, o.message.usage, o.retried_usage)) })
+}
+/// Once on every ledger that it holds: one that fails must not keep the others. One whose time ran out is tried once more.
+fn settle_budget(r: BudgetReservation, c: Charge?) throws HarnessError {
+  let failed: String[] = []
+  for t in r.held {
+    settle_or_repeat(t, r, c) ?> { Ok(_) => {}, Err(e) => failed.push("${t.scope}/${t.key}: ${e.message}") }
+  }
+  if !failed.is_empty() { throw State { why: "budget ledgers left unsettled: ${failed.join("; ")}" } }
+}
+fn settle_or_repeat(t: BudgetTarget, r: BudgetReservation, c: Charge?) throws HarnessError {
+  settle_on(t, r, c) ?> {
+    Ok(_) => { return }
+    Err(e) => { if !is_timeout(e.message) { throw e } }
+  }
+  sleep(500)
+  settle_on(t, r, c)
+}
+fn settle_on(t: BudgetTarget, r: BudgetReservation, c: Charge?) throws HarnessError {
+  using lock = turn(budget_lock(t.scope, t.key)) then lock.give()
+  // The workflow worker deletes the ledger of a run that ended: nothing is left to settle there.
+  const s = load_budget(t.scope, t.key)? ?> { Some(s) => s, None => { if t.scope == LEDGER_SCOPE { return } else { throw missing_budget(t.key) } } }
+  const open = without_reservation(s, r.id) ?> { Some(o) => o, None => return }
+  save_budget(t.scope, c ?> { Some(x) => BudgetState { ..open, used_tokens: open.used_tokens + x.tokens, used_cost_microusd: open.used_cost_microusd + x.cost_microusd }, None => open })
+}
+fn purge_budget(root_session_id: String) throws HarnessError {
+  using lock = turn(budget_lock(BUDGET_SCOPE, root_session_id)) then lock.give()
+  state_delete(BUDGET_SCOPE, root_session_id)
+}
+
+// ── the functions
+
+/// `remaining = max(0, total - used - reserved)`; `total` and `remaining` are null without a token cap.
+type TokenAmounts = { total: Json, used: Whole, reserved: Whole, remaining: Json }
+/// USD amounts, as [`TokenAmounts`]; null without a cost cap.
+type CostAmounts = { total: Json, used: Float, reserved: Float, remaining: Json }
+/// The worst case charged for generations a harness restart cut off, or whose settle failed, already inside `used`: an upper bound, not observed usage. Objective (`wfo:`) ledgers only; zero on the others.
+type StrandedAmounts = { tokens: Whole, cost_usd: Float }
+type BudgetReport = {
+  id: String,
+  tokens: TokenAmounts,
+  cost_usd: CostAmounts,
+  stranded: StrandedAmounts,
+  /// The limit of generations in flight at once; absent without one.
+  max_parallel: Int?,
+  /// Generations in flight now (open reservations); objective (`wfo:`) ledgers only.
+  open: Int?,
+}
+fn usd(micro: Int): Float = float(micro) / MICRO_USD
+fn usd_or_null(micro: Int?): Json = micro ?> { Some(m) => usd(m), None => null }
+fn whole_or_null(n: Int?): Json = n ?> { Some(x) => x, None => null }
+fn budget_report(s: BudgetState): BudgetReport = {
+  id: s.root_session_id,
+  tokens: { total: whole_or_null(s.max_total_tokens), used: Whole(s.used_tokens), reserved: Whole(s.reserved_tokens), remaining: whole_or_null(s.max_total_tokens.map(t => max(t - s.used_tokens - s.reserved_tokens, 0))) },
+  cost_usd: { total: usd_or_null(s.max_cost_microusd), used: usd(s.used_cost_microusd), reserved: usd(s.reserved_cost_microusd), remaining: usd_or_null(s.max_cost_microusd.map(t => max(t - s.used_cost_microusd - s.reserved_cost_microusd, 0))) },
+  stranded: { tokens: Whole(s.stranded_tokens.or(0)), cost_usd: usd(s.stranded_cost_microusd.or(0)) }, max_parallel: s.max_parallel,
+  open: if s.root_session_id.starts_with(OBJECTIVE_PREFIX) { Some(opened(s).len()) } else { None },
+}
+/// Only the workflow worker's own call passes, as the engine knows its caller, and never the activation of an observer. `direct`: this
+/// call came from outside, and not from within the harness.
+fn require_ledger_caller(what: String, direct: Bool) throws HarnessError {
+  const name = caller().then(c => c.worker_name)
+  if direct && observer() == None && name == Some(LEDGER_WORKER) { return }
+  throw InvalidRequest { why: "${what} is reserved for the workflow worker (caller: ${name.or("unknown")})" }
+}
+
+/// Read a shared budget ledger by id: its total, used, reserved and remaining tokens and USD (total and remaining are null for a dimension without a cap), what reservations stranded by a harness restart or a failed settle were charged in full, its max_parallel limit (absent without one) and, on an objective ledger, how many generations are open. Null when the ledger does not exist.
+export fn budget_get as "budget::get"(
+  /// The ledger id `options.budget_ledger.id` named.
+  id: String,
+  ..
+): BudgetReport? throws HarnessError metadata { internal: true } {
+  using lock = turn(budget_lock(LEDGER_SCOPE, id)) then lock.give()
+  const s = load_budget(LEDGER_SCOPE, id)? ?> { Some(s) => s, None => return None }
+  const charged = with_stranded_charged(s, LEDGER_SCOPE) ?> { Some(c) => c, None => return Some(budget_report(s)) }
+  save_budget(LEDGER_SCOPE, charged)
+  return Some(budget_report(charged))
+}
+
+/// Internal control-plane: raise a shared budget ledger's max_total_tokens and/or max_cost_usd, or set an objective ledger's max_parallel. A token or USD value must be at least the stored one and its dimension already capped; max_parallel may be any value of at least 1. Reserved for the workflow worker. Returns the ledger, or null when it does not exist.
+export fn budget_raise as "budget::raise"(
+  /// The ledger id `options.budget_ledger.id` named.
+  id: String,
+  /// The new token cap: at least the stored one.
+  max_total_tokens: Whole?,
+  /// The new USD cap: at least the stored one, compared in whole micro-dollars rounded down.
+  max_cost_usd: Float?,
+  /// The new limit of generations in flight at once, up or down; objective (`wfo:`) ledgers only, also one created without it.
+  max_parallel: Whole?,
+  ..
+): BudgetReport? throws HarnessError metadata { internal: true } {
+  require_ledger_caller("harness::budget::raise", true)
+  const tokens = max_total_tokens.map(n => int(n))
+  const parallel = max_parallel.map(n => int(n))
+  if tokens == None && max_cost_usd == None && parallel == None { throw InvalidRequest { why: "a raise needs max_total_tokens, max_cost_usd or max_parallel" } }
+  parallel_misfit(id, parallel) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const cost = cost_limit_of(max_cost_usd)
+  using lock = turn(budget_lock(LEDGER_SCOPE, id)) then lock.give()
+  const s = load_budget(LEDGER_SCOPE, id)? ?> { Some(s) => s, None => return None }
+  const next = raised(s, tokens, cost, parallel)
+  const charged = with_stranded_charged(next, LEDGER_SCOPE).or(next)
+  save_budget(LEDGER_SCOPE, charged)
+  return Some(budget_report(charged))
+}
+fn raised(s: BudgetState, tokens: Int?, cost: Int?, parallel: Int?): BudgetState throws HarnessError {
+  raise_misfit("max_total_tokens", s.max_total_tokens, tokens) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  raise_misfit("max_cost_usd", s.max_cost_microusd, cost) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  return {
+    ..s, max_total_tokens: if tokens == None { s.max_total_tokens } else { tokens }, max_cost_microusd: if cost == None { s.max_cost_microusd } else { cost },
+    max_parallel: if parallel == None { s.max_parallel } else { parallel }, limits_rev: Some(s.limits_rev.or(0) + 1),
+  }
+}
+fn raise_misfit(name: String, stored: Int?, value: Int?): String? {
+  const v = value?
+  return stored ?> {
+    None => Some("${name} cannot be raised: the ledger has no ${name} cap")
+    Some(s) => if v < s { Some("${name} cannot be lowered: a raise must be at least the stored limit") } else { None }
+  }
+}
+
+/// Internal control-plane: delete a shared budget ledger by id. Reserved for the workflow worker, which deletes a run's ledger when it collects the run.
+export fn budget_delete as "budget::delete"(
+  /// The ledger id `options.budget_ledger.id` named.
+  id: String,
+  ..
+): {
+  /// False when there was no such ledger.
+  deleted: Bool,
+} throws HarnessError metadata { internal: true } {
+  require_ledger_caller("harness::budget::delete", true)
+  using lock = turn(budget_lock(LEDGER_SCOPE, id)) then lock.give()
+  if load_budget(LEDGER_SCOPE, id)? == None { return { deleted: false } }
+  state_delete(LEDGER_SCOPE, id)
+  return { deleted: true }
+}
+
+test "a ledger sets aside, settles once and charges what a restart left" {
+  const t = BudgetTarget { scope: LEDGER_SCOPE, key: "wfo:a", max_total_tokens: Some(100), max_parallel: Some(2) }
+  const r = BudgetReservation { id: "r1", held: [t], tokens: 60, cost_microusd: 0 }
+  const s = with_reservation(new_budget(t), r)
+  expect s.reserved_tokens == 60 && no_room(s, { ..r, id: "r2" }) == Some("generation requires up to 60 tokens, but only 40 remain in the shared 100-token budget")
+  expect fits_once_settled(s, r) && without_reservation(s, "r1").map(x => x.reserved_tokens) == Some(0) && without_reservation(s, "r9") == None
+  // Nobody holds it any more, so it is charged in full.
+  const lost = with_stranded_charged(s, LEDGER_SCOPE)
+  expect lost.map(x => x.used_tokens) == Some(60) && lost.then(x => x.stranded_tokens) == Some(60) && lost.map(x => x.reserved_tokens) == Some(0)
+  LiveReservations.set("r1", true)
+  expect with_stranded_charged(s, LEDGER_SCOPE) == None
+  expect usd_text(250000) == "$0.250000"
+}
+test "a limit goes up and never down" {
+  const s = new_budget({ scope: LEDGER_SCOPE, key: "wf:1", max_total_tokens: Some(100) })
+  expect raise_misfit("max_total_tokens", s.max_total_tokens, Some(50)) == Some("max_total_tokens cannot be lowered: a raise must be at least the stored limit")
+  expect raise_misfit("max_cost_usd", s.max_cost_microusd, Some(1)) == Some("max_cost_usd cannot be raised: the ledger has no max_cost_usd cap")
+  expect fits_limit(Some(100), Some(200), true) && !fits_limit(Some(100), Some(200), false) && parallel_misfit("wf:1", Some(2)) != None
+}

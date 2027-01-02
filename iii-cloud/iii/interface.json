@@ -1,0 +1,4682 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "iii-cloud",
+  "source": {
+    "iii.worker.yaml": "sha256:c194c1dcc10989d57dee19cbb3abb712231bcdd29e6ba430356fb1667b07bae6",
+    "src/api.iii": "sha256:a2841aaf6533efc1c79177fc00f5862eb2740a5c92ab32c75dcdb22f5773cc76",
+    "src/callers.iii": "sha256:4dc22013a31d37a6369f39304e6e3cb065be84bde11bdea7bbbad803b09f4290",
+    "src/cloud.iii": "sha256:ae6549a683b17e61f412aa1324d91631aae2332b2536025d6b0f909347fe9f46",
+    "src/connect.iii": "sha256:96f62c2211f87be26d610a4860112a49a65d96efec4e3307daaf8817a03ff4fa",
+    "src/records.iii": "sha256:eb7a4888317827e197666493bf4df32a6713350aaaeb015f1b4daa7284781e70",
+    "src/settings.iii": "sha256:5ba39ff32ca1d8637d0b1d292d63a35e04081f6b6d7fd19e07695d7a6ba26c5a"
+  },
+  "functions": [
+    {
+      "id": "iii-cloud::api",
+      "description": "Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. /variables, /config and the log routes (/logs, a deployment's /events and /diagnoses) are PERSON_ONLY too in this version. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /plan, /resources, /domains, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme."
+          },
+          "query": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "if_match": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "api input",
+        "x-iii-args": [
+          "method",
+          "path",
+          "query",
+          "body",
+          "if_match",
+          "idempotency_key"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "body": {},
+          "hidden": {
+            "type": "integer",
+            "description": "Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are hidden."
+          }
+        },
+        "required": [
+          "status",
+          "body"
+        ],
+        "title": "ApiAnswer"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-cloud::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cloud",
+          "place": {
+            "protocol": "tls",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:PlainCloud",
+          "place": {
+            "protocol": "tcp",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_REQUEST",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NOT_CONNECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_ERROR",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "IDEMPOTENCY_KEY_REUSED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_UNREACHABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_REJECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NEEDS_BROWSER_SIGN_IN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SESSION_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_WRONG_ENVIRONMENT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "VAULT_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSON_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSONS_DATA",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "SECRET_VIA_API",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "iii-cloud::api::write",
+      "description": "The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme."
+          },
+          "query": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "if_match": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "path"
+        ],
+        "title": "api_write input",
+        "x-iii-args": [
+          "method",
+          "path",
+          "query",
+          "body",
+          "if_match",
+          "idempotency_key"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "body": {},
+          "hidden": {
+            "type": "integer",
+            "description": "Of an environment's variables, configuration or log, read by an agent: how many of the values or the lines are hidden."
+          }
+        },
+        "required": [
+          "status",
+          "body"
+        ],
+        "title": "ApiAnswer"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-cloud::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cloud",
+          "place": {
+            "protocol": "tls",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:PlainCloud",
+          "place": {
+            "protocol": "tcp",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_REQUEST",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NOT_CONNECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_ERROR",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "IDEMPOTENCY_KEY_REUSED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_UNREACHABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_REJECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NEEDS_BROWSER_SIGN_IN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SESSION_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_WRONG_ENVIRONMENT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "VAULT_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSON_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSONS_DATA",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "SECRET_VIA_API",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "iii-cloud::connect",
+      "description": "Sign in. Call it with {method: \"browser\"} and give the person device.user_code to type at the cloud's device page; then wait for iii-cloud::on-change kind connection. Or {method: \"api_key\", secret} with an API key already saved in the vault: the secret's name alone is enough.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "title": "SignInWith",
+            "type": "string",
+            "enum": [
+              "browser",
+              "api_key"
+            ]
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`api_key`: the vault secret that holds the key. Never the key itself."
+          },
+          "team_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for an older cloud without `GET /keys/self`: the key's team."
+          },
+          "environment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for an older cloud without `GET /keys/self`: the key's environment."
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "connect input",
+        "x-iii-args": [
+          "method",
+          "secret",
+          "team_id",
+          "environment_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "title": "ConnStatus",
+            "type": "string",
+            "enum": [
+              "signed_out",
+              "waiting",
+              "connected",
+              "expired",
+              "error"
+            ]
+          },
+          "method": {
+            "title": "SignInWith",
+            "type": "string",
+            "enum": [
+              "browser",
+              "api_key"
+            ]
+          },
+          "cloud_url": {
+            "type": "string"
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "email"
+            ],
+            "title": "User"
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "slug",
+                "role"
+              ],
+              "title": "TeamRole"
+            }
+          },
+          "api_key": {
+            "type": "object",
+            "properties": {
+              "secret": {
+                "type": "string"
+              },
+              "team_id": {
+                "type": "string"
+              },
+              "environment_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "secret",
+              "team_id",
+              "environment_id"
+            ],
+            "title": "ApiKeyRef"
+          },
+          "device": {
+            "type": "object",
+            "properties": {
+              "user_code": {
+                "type": "string"
+              },
+              "verification_uri": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "user_code",
+              "verification_uri",
+              "expires_at"
+            ],
+            "title": "Device"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              },
+              "fix": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "title": "WorkerError"
+          }
+        },
+        "required": [
+          "status",
+          "cloud_url",
+          "teams"
+        ],
+        "title": "CloudConnection"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `secrets::compare-and-set` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:env.HOSTNAME",
+          "place": {
+            "variable": "HOSTNAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-cloud::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cloud",
+          "place": {
+            "protocol": "tls",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:PlainCloud",
+          "place": {
+            "protocol": "tcp",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::compare-and-set",
+          "from": {
+            "function": "secrets::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_REQUEST",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NOT_CONNECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_ERROR",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "IDEMPOTENCY_KEY_REUSED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_UNREACHABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_REJECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NEEDS_BROWSER_SIGN_IN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SESSION_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_WRONG_ENVIRONMENT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "VAULT_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSON_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSONS_DATA",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "SECRET_VIA_API",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "iii-cloud::disconnect",
+      "description": "The page's own: sign out of iii cloud. Stops a sign-in that is waiting for approval and forgets the stored credential; the vault's secret stays. Answers the connection with status signed_out. Agents never call it.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "disconnect input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "title": "ConnStatus",
+            "type": "string",
+            "enum": [
+              "signed_out",
+              "waiting",
+              "connected",
+              "expired",
+              "error"
+            ]
+          },
+          "method": {
+            "title": "SignInWith",
+            "type": "string",
+            "enum": [
+              "browser",
+              "api_key"
+            ]
+          },
+          "cloud_url": {
+            "type": "string"
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "email"
+            ],
+            "title": "User"
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "slug",
+                "role"
+              ],
+              "title": "TeamRole"
+            }
+          },
+          "api_key": {
+            "type": "object",
+            "properties": {
+              "secret": {
+                "type": "string"
+              },
+              "team_id": {
+                "type": "string"
+              },
+              "environment_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "secret",
+              "team_id",
+              "environment_id"
+            ],
+            "title": "ApiKeyRef"
+          },
+          "device": {
+            "type": "object",
+            "properties": {
+              "user_code": {
+                "type": "string"
+              },
+              "verification_uri": {
+                "type": "string"
+              },
+              "expires_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "user_code",
+              "verification_uri",
+              "expires_at"
+            ],
+            "title": "Device"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              },
+              "fix": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "title": "WorkerError"
+          }
+        },
+        "required": [
+          "status",
+          "cloud_url",
+          "teams"
+        ],
+        "title": "CloudConnection"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-cloud::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_REQUEST",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NOT_CONNECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_ERROR",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "IDEMPOTENCY_KEY_REUSED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_UNREACHABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_REJECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NEEDS_BROWSER_SIGN_IN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SESSION_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_WRONG_ENVIRONMENT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "VAULT_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSON_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSONS_DATA",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "SECRET_VIA_API",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "iii-cloud::environments::options",
+      "description": "The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer. An agent gets the environment of its own hand-off, and no other.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "environment_options input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "title": "EnvironmentOption"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "iii-cloud:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-cloud::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cloud",
+          "place": {
+            "protocol": "tls",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:PlainCloud",
+          "place": {
+            "protocol": "tcp",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "iii-cloud::on-change",
+      "description": "Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, agent, alerts, handoff), and when an agent may act on production or no longer may (production); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "title": "EventKind",
+            "type": "string",
+            "enum": [
+              "agent",
+              "connection",
+              "project",
+              "check",
+              "run",
+              "secret",
+              "deploy",
+              "alerts",
+              "handoff",
+              "production"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "The record's id (`current` for `connection` and `project`)."
+          },
+          "terminal": {
+            "type": "boolean",
+            "description": "A run or deploy finished, a secret resolved, the connection settled."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One line, e.g. \"deploy 7a1f3b2 failed at workers: OOMKilled\"."
+          },
+          "record": {
+            "description": "Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, HandoffRow or Production."
+          },
+          "rev": {
+            "type": "integer",
+            "description": "Grows with every event, across restarts (µs since the epoch, one more when two share it).\nEvents can arrive out of order: a page keeps a record's newest."
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "terminal",
+          "summary",
+          "record",
+          "rev"
+        ],
+        "title": "on_change input",
+        "x-iii-args": [
+          "kind",
+          "id",
+          "terminal",
+          "summary",
+          "record",
+          "rev"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "title": "EventKind",
+            "type": "string",
+            "enum": [
+              "agent",
+              "connection",
+              "project",
+              "check",
+              "run",
+              "secret",
+              "deploy",
+              "alerts",
+              "handoff",
+              "production"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "The record's id (`current` for `connection` and `project`)."
+          },
+          "terminal": {
+            "type": "boolean",
+            "description": "A run or deploy finished, a secret resolved, the connection settled."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One line, e.g. \"deploy 7a1f3b2 failed at workers: OOMKilled\"."
+          },
+          "record": {
+            "description": "Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, HandoffRow or Production."
+          },
+          "rev": {
+            "type": "integer",
+            "description": "Grows with every event, across restarts (µs since the epoch, one more when two share it).\nEvents can arrive out of order: a page keeps a record's newest."
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "terminal",
+          "summary",
+          "record",
+          "rev"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "observer_args": false
+    },
+    {
+      "id": "iii-cloud::on-config-change",
+      "description": "Internal: reload iii-cloud configuration when it changes.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [],
+        "title": "on_config_change input",
+        "x-iii-args": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "iii-cloud::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "iii-cloud::state::reset::dismiss",
+      "description": "The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "dismiss_reset input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "dismissed": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dismissed"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "INVALID_REQUEST",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NOT_CONNECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_ERROR",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "IDEMPOTENCY_KEY_REUSED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "CLOUD_UNREACHABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_REJECTED",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "NEEDS_BROWSER_SIGN_IN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SESSION_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "BROWSER_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_SIGN_IN_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "KEY_WRONG_ENVIRONMENT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "VAULT_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSON_ONLY",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "PERSONS_DATA",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        },
+        {
+          "code": "SECRET_VIA_API",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "integer"
+                  },
+                  "fix": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "message"
+                ],
+                "title": "WorkerError"
+              },
+              "said": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "said"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "iii-cloud:Cloud",
+      "place": {
+        "protocol": "tls",
+        "config": "cloud_url",
+        "default": "https://cloud.iii.dev:443"
+      },
+      "access": "all"
+    },
+    {
+      "name": "iii-cloud:PlainCloud",
+      "place": {
+        "protocol": "tcp",
+        "config": "cloud_url",
+        "default": "https://cloud.iii.dev:443"
+      },
+      "access": "all"
+    },
+    {
+      "name": "iii-cloud:Data",
+      "place": {
+        "folder": null,
+        "config": "data_dir",
+        "default": "data/iii-cloud"
+      },
+      "access": "all"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "write",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Left",
+          "place": {
+            "memory": "Left"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-cloud::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Revs",
+          "place": {
+            "memory": "Revs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Waits",
+          "place": {
+            "memory": "Waits"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cred",
+          "place": {
+            "memory": "Cred"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/iii-cloud"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:Cloud",
+          "place": {
+            "protocol": "tls",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-cloud:PlainCloud",
+          "place": {
+            "protocol": "tcp",
+            "config": "cloud_url",
+            "default": "https://cloud.iii.dev:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::compare-and-set",
+          "from": {
+            "function": "secrets::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `secrets::compare-and-set` does",
+          "nobody says what `secrets::resolve` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated"
+  ]
+}

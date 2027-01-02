@@ -64,7 +64,7 @@ fn keep_relay(session_id: String, question_id: String, namespace: String, relay:
   using t = turn(relay_watch(session_id, question_id)) then t.give()
   while true {
     const before = get_ask(session_id, question_id)
-    const answered = before.state == Answered || before.state == Answering && before.outcome == Some(EndAnswered)
+    const answered = before.state == WasAnswered || before.state == Answering && before.outcome == Some(EndAnswered)
     if !answered || before.deliver_to != Some(namespace) {
       const state = ask_json(before).text_at("state").or("")
       throw rejected("ask.relay_not_owner", "The card is ${state}: only an answered card takes a relay state.", { session_id, question_id })

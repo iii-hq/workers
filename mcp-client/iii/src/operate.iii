@@ -39,6 +39,7 @@ fn start() {
 fn stop() {
   Closed_.set("", true)
   for s in Servers.list() { stop_server(s.name) }
+  for c in Pipes.keys() { end_pipe(c) }
   cut_link()
 }
 fn say_when_no_route(route: String) {
@@ -144,7 +145,8 @@ fn own_function(id: String, frame: Json): Json throws MeshError | Unable {
     "mcp-client::process::logs" => {
       const name = as_of(data)?.server
       if Servers.get(name) == None { throw Unable { why: "no server named `${name}`" } }
-      { lines: [], dropped: 0 }
+      const r = ring_of(name)
+      { lines: r.lines, dropped: r.dropped }
     }
     "mcp-client::on-secret-change" => present(data, "output") ?> {
       Some(o) => { secret_changed(as_secretchange(o)?); { ok: true } }

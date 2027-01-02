@@ -2,12 +2,11 @@
   "schema": "iii.fx/1",
   "worker": "tunnel",
   "source": {
-    "iii.worker.yaml": "sha256:3519cb0ad20e0d8ae5ece7220190677b6e2b21eabd9a6454e2281a39bfe1b0c3",
-    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
-    "src/leases.iii": "sha256:b6735a91735d67503b2b1897dd405313cd8910452f497de1586590b6e22973d2",
-    "src/providers.iii": "sha256:b8c29f611a050850aa17a3748de8a48da9d675fa15c4933015517ad5400e32c8",
+    "iii.worker.yaml": "sha256:82264af5503e7e70370d30dc1f379c1de804d3311239b51e7b96244c7a2a1279",
+    "src/leases.iii": "sha256:6ec8c0b495e7d661f4ac28953fa32d274cd4bd8dccdc728404351e25aac46911",
+    "src/providers.iii": "sha256:10a3bab81d79e3ce11e064829e07dcbea45934c7ba7c833f879177e59d50f6c6",
     "src/settings.iii": "sha256:79f7ac2ccbe9c1d1aa01814e922fed092fdff6854af5881106025dd366f8ebc2",
-    "src/tunnel.iii": "sha256:4c3aab566a755c5061b01a568182d56f590ad5623817794641d3b301f088a07e",
+    "src/tunnel.iii": "sha256:e6906a626f6626836f2dfec94aa206c22b8264f21cddb01d02bc4fee31d26f11",
     "src/tunnels.iii": "sha256:9b3d2d0508677eb271fff1c685819333ddbe4d9a5ffda2079d26f6ddcc98401a"
   },
   "functions": [
@@ -91,10 +90,13 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::stop` does"
+        ],
         "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -162,8 +164,70 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "tunnel::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
           "evidence": "in code"
         },
         {
@@ -175,6 +239,22 @@
             "default": "data/tunnel"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -378,10 +458,13 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::stop` does"
+        ],
         "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -441,6 +524,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "tunnel::on-changed",
           "evidence": "in code"
@@ -454,6 +545,60 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "tunnel:Data",
           "place": {
@@ -462,6 +607,22 @@
             "default": "data/tunnel"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -630,10 +791,14 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::stop` does"
+        ],
         "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -693,6 +858,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "tunnel:Probed",
+          "place": {
+            "memory": "Probed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "tunnel:Probed",
+          "place": {
+            "memory": "Probed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "tunnel::on-changed",
           "evidence": "in code"
@@ -706,6 +895,65 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "tunnel:Data",
           "place": {
@@ -714,6 +962,30 @@
             "default": "data/tunnel"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -787,6 +1059,14 @@
         },
         {
           "kind": "write",
+          "name": "tunnel:Owned",
+          "place": {
+            "memory": "Owned"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
           "name": "tunnel:Tunnels",
           "place": {
             "memory": "Tunnels"
@@ -843,6 +1123,19 @@
         },
         {
           "kind": "read",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
           "name": "tunnel:env.TUNNEL_STATE_DIR",
           "place": {
             "variable": "TUNNEL_STATE_DIR"
@@ -867,6 +1160,50 @@
           "name": "tunnel:Broken",
           "place": {
             "memory": "Broken"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
           },
           "evidence": "in code"
         },
@@ -905,6 +1242,30 @@
             "function": "configuration::get",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
         }
       ],
       "grade": "declared",
@@ -913,7 +1274,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `configuration::get` does"
+          "nobody says what `configuration::get` does",
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does"
         ],
         "varies": true
       }
@@ -937,6 +1301,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "tunnel:Tunnels",
           "place": {
@@ -948,15 +1320,56 @@
           "kind": "call",
           "function": "tunnel::on-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "tunnel:Data",
+          "place": {
+            "folder": null,
+            "env": "TUNNEL_STATE_DIR",
+            "default": "data/tunnel"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
         }
       ],
-      "grade": "confirmed",
+      "grade": "declared",
       "earned_by": {
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::stop` does"
+        ],
+        "varies": true
       }
     }
   },

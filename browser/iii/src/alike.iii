@@ -1,0 +1,72 @@
+// Which elements are like another one: at the same depth, with the same names above, and with attributes that read alike.
+
+fn alike(d: Doc, id: Int, threshold: Float, with_text: Bool): Int[] {
+  const depth = lineage(d, id).len()
+  const names = names_above(d, id)
+  return elements_in(d, d.root).filter(i => i != id && d.nodes[i].name == d.nodes[id].name && lineage(d, i).len() == depth && names_above(d, i) == names && is_alike(d, id, i, threshold, with_text))
+}
+fn names_above(d: Doc, id: Int): String[] = lineage(d, id).slice(1, min(3, lineage(d, id).len())).map(i => d.nodes[i].name)
+fn compared_attrs(d: Doc, id: Int): Attr[] = d.nodes[id].attrs.filter(a => a.name != "href" && a.name != "src")
+fn is_alike(d: Doc, a: Int, b: Int, threshold: Float, with_text: Bool): Bool {
+  const own = compared_attrs(d, a)
+  const other = compared_attrs(d, b)
+  let score = own.map(x => ratio(x.value, other.find(y => y.name == x.name).map(y => y.value).or(""))).sum()
+  // Attributes that only the other one has count against it.
+  let checks = if own.len() > 0 { max(own.len(), other.len()) } else { 0 }
+  if own.len() == 0 && other.len() == 0 { score = 1.0; checks = 1 }
+  if with_text {
+    score = score + ratio(run_together(leading_text(d, a)), run_together(leading_text(d, b)))
+    checks = checks + 1
+  }
+  return checks > 0 && (score / float(checks)).round(2) >= threshold
+}
+fn run_together(text: String): String = text.replace("\n", "").replace("\r", "").replace("\t", " ").replace_match(r" +", " ")
+
+// ── how alike two texts are, as Python's `difflib` counts it
+
+type Stretch = { a: Int, b: Int, size: Int }
+type Window = { a: Int, a_end: Int, b: Int, b_end: Int }
+fn ratio(first: String, second: String): Float {
+  const a = first.chars()
+  const b = second.chars()
+  if a.len() + b.len() == 0 { return 1.0 }
+  let places: Map<String, Int[]> = map()
+  for x in b.indexed() { places.set(x.value, places.get(x.value).or([]).concat([x.index])) }
+  // Characters that are all over a long text are no place to start from.
+  if b.len() >= 200 { for k in places.keys() { if places.get(k).or([]).len() > b.len() / 100 + 1 { places.delete(k) } } }
+  let same_chars = 0
+  let todo = [Window { a: 0, a_end: a.len(), b: 0, b_end: b.len() }]
+  while todo.len() > 0 {
+    const w = todo.pop() ?> { Some(w) => w, None => break }
+    const m = longest(a, b, places, w)
+    if m.size == 0 { continue }
+    same_chars = same_chars + m.size
+    if w.a < m.a && w.b < m.b { todo.push({ a: w.a, a_end: m.a, b: w.b, b_end: m.b }) }
+    if m.a + m.size < w.a_end && m.b + m.size < w.b_end { todo.push({ a: m.a + m.size, a_end: w.a_end, b: m.b + m.size, b_end: w.b_end }) }
+  }
+  return 2.0 * float(same_chars) / float(a.len() + b.len())
+}
+fn longest(a: String[], b: String[], places: Map<String, Int[]>, w: Window): Stretch {
+  let best = Stretch { a: w.a, b: w.b, size: 0 }
+  let before: Map<Int, Int> = map()
+  for i in w.a..w.a_end {
+    let now_at: Map<Int, Int> = map()
+    for j in places.get(a[i]).or([]) {
+      if j < w.b { continue }
+      if j >= w.b_end { break }
+      const size = before.get(j - 1).or(0) + 1
+      now_at.set(j, size)
+      if size > best.size { best = { a: i + 1 - size, b: j + 1 - size, size } }
+    }
+    before = now_at
+  }
+  while best.a > w.a && best.b > w.b && a[best.a - 1] == b[best.b - 1] { best = { a: best.a - 1, b: best.b - 1, size: best.size + 1 } }
+  while best.a + best.size < w.a_end && best.b + best.size < w.b_end && a[best.a + best.size] == b[best.b + best.size] { best = { ..best, size: best.size + 1 } }
+  return best
+}
+test "texts are as alike as in Python" {
+  expect ratio("", "") == 1.0
+  expect ratio("abc", "") == 0.0
+  expect ratio("abcd", "bcde") == 0.75
+  expect ratio("card big", "card small").round(4) == 0.5556
+}

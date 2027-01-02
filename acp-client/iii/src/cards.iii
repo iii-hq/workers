@@ -1,0 +1,118 @@
+// An agent's `session/request_permission` as the question card of the chat, and the person's answer to it.
+
+const MIN_OPTIONS = 2
+const MAX_OPTIONS = 4
+const MAX_LABEL = 80
+const REPEATED_LABEL = 74
+const MAX_DESCRIPTION = 200
+const MAX_WHY = 300
+type Label = { label: String, id: String }
+type Here = { label: String, keep: Json }
+type Card = {
+  /// What `harness::ask::open` is asked.
+  request: Json,
+  labels: Label[],
+  /// The choice that the harness keeps for this conversation.
+  here: Here?,
+}
+type AnswerItem = {
+  header: String??,
+  choice: String??,
+  choices: (String[])??,
+  other: String??,
+  skipped: Bool??,
+}
+type Answer = { question_id: String, answers: AnswerItem[], dismissed: Bool }
+
+fn options_in(params: Json): Json[] = list_at(params, "options")
+fn title_in(params: Json): String? = filled(params.get("toolCall").or(null), "title")
+fn option_of(params: Json, kind: String): String? = options_in(params).find(o => is(o, "kind", kind)).then(o => words(o, "optionId"))
+fn allow_option(params: Json): String? = option_of(params, "allow_once") ?> { Some(o) => Some(o), None => option_of(params, "allow_always") }
+fn selected(id: String): Json {
+  const j: Json = { outcome: { outcome: "selected", optionId: id } }
+  return j
+}
+fn cancelled(): Json = unshown(PERMISSION)
+
+fn card_of(params: Json, name: String): Card? {
+  let all = options_in(params)
+  // More than four do not fit: the first of each kind.
+  if all.len() > MAX_OPTIONS {
+    let kinds: Json[] = []
+    let kept: Json[] = []
+    for o in all { const k = o.get("kind").or(null); if !kinds.contains(k) { kinds.push(k); kept.push(o) } }
+    all = kept.take(MAX_OPTIONS)
+  }
+  if all.len() < MIN_OPTIONS { return None }
+  const names = all.map(o => filled(o, "name").or(words(o, "optionId").or("")))
+  const labels = unique_labels(names).indexed().map(l => Label { label: l.value, id: words(all[l.index], "optionId").or("") })
+  const options: Json[] = labels.indexed().map(l => labelled(l.value.label, names[l.index], ""))
+  // Only v2 has a title of the request itself, under a key that only this worker sets.
+  const question = [filled(params, V2_TITLE) ?> { Some(t) => t, None => "" }, title_in(params).or("")].filter(t => t != "").join(" ")
+  const own = filled(params, V2_TITLE) != None
+  let about: Json = { class: "security" }
+  words(params, V2_DESCRIPTION).map(d => single_line(d, MAX_WHY)).filter(d => d != "") ?> { Some(d) => { about = about.and("why", d) }, None => {} }
+  // The agent knows only its options: a text beside them would reject.
+  const q: Json = { header: "Permission", question: if question == "" { "${name} asks for permission" } else if own { single_line(question, 300) } else { question }, options, free_text: false }
+  return Some({ request: { questions: [q], about }, labels, here: None })
+}
+/// An option of a card. What the label had to drop shows under it.
+fn labelled(label: String, name: String, description: String): Json {
+  const o: Json = { label }
+  return if description != "" { o.and("description", description) } else { o.and_some("description", dropped(label, name).map(d => text_json(d))) }
+}
+/// The harness's own "always here", as the second option.
+fn offer_here(c: Card, label: String, plain: String?, once: String, keep: Json): Card {
+  const q = list_at(c.request, "questions")[0]
+  const options = list_at(q, "options")
+  if options.len() >= MAX_OPTIONS { return c }
+  const one: Json = { label }
+  const more: Json[] = options.take(1).concat([one.and_some("description", plain.map(p => text_json(single_line(p, MAX_DESCRIPTION))))]).concat(options.skip(1))
+  const all: Json = more
+  return { request: c.request.and("questions", [q.and("options", all)]), labels: c.labels.take(1).concat([{ label, id: once }]).concat(c.labels.skip(1)), here: Some({ label, keep }) }
+}
+fn chosen(a: Answer): String? {
+  if a.dismissed { return None }
+  const first = a.answers.first()?
+  return first.choice.or(None) ?> { Some(c) => Some(c), None => first.choices.or(None).then(c => c.first()) }
+}
+/// Anything that is no choice of the card rejects.
+fn outcome_for(c: Card, reject: String?, a: Answer): Json = chosen(a).then(x => c.labels.find(l => l.label == x)) ?> {
+  Some(l) => selected(l.id)
+  None => reject ?> { Some(r) => selected(r), None => cancelled() }
+}
+fn cut_line(t: String, most: Int): String {
+  const line = single_line(t, MAX_LINE)
+  return if line.chars().len() > most { "${single_line(line, most - 1)}…" } else { line }
+}
+fn unique_labels(names: String[]): String[] {
+  const natural = names.map(n => cut_line(n, MAX_LABEL))
+  let out: String[] = []
+  for l in natural {
+    let label = l
+    let n = 2
+    while out.contains(label) || (n > 2 && natural.contains(label)) { label = "${cut_line(l, REPEATED_LABEL)} (${n})"; n += 1 }
+    out.push(label)
+  }
+  return out
+}
+/// The part of a name that its label does not show.
+fn dropped(label: String, name: String): String? {
+  const full = single_line(name, MAX_LINE).chars()
+  const short = label.chars()
+  let kept = 0
+  while kept < full.len() && kept < short.len() && full[kept] == short[kept] { kept += 1 }
+  return if kept == full.len() { None } else { Some(cut_line("…${full.skip(kept).join("").trim_start()}", MAX_DESCRIPTION)) }
+}
+
+test "the card of a request" {
+  const p: Json = { toolCall: { title: "ls" }, options: [{ optionId: "y", name: "Yes", kind: "allow_once" }, { optionId: "a", name: "Yes", kind: "allow_always" }, { optionId: "n", name: "No", kind: "reject_once" }] }
+  const c = card_of(p, "X")?
+  expect c.labels.map(l => l.label) == ["Yes", "Yes (2)", "No"] && deep(c.request, "about/class") == "security"
+  const no: AnswerItem = { choice: Some(Some("nothing")) }
+  expect outcome_for(c, Some("n"), { question_id: "q", answers: [no], dismissed: false }) == selected("n")
+  expect outcome_for(c, Some("n"), { question_id: "q", answers: [{ ..no, choice: Some(Some("Yes (2)")) }], dismissed: false }) == selected("a")
+  expect outcome_for(c, None, { question_id: "q", answers: [], dismissed: true }) == cancelled()
+  expect chosen({ question_id: "q", answers: [{ ..no, choice: Some(Some("Yes")) }], dismissed: true }) == None
+  expect allow_option(p) == Some("y") && card_of({ options: [] }, "X") == None
+}

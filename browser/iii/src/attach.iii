@@ -1,0 +1,143 @@
+// Tabs in a browser that runs already, with the profile of the user. Each tab here has a connection of its own to it.
+
+/// Tabs of the user that a session has, by the browser's name for them. No second session gets one.
+resource Claims = memory<String>() aside
+
+const NO_ATTACH = "attach mode is disabled; set `allow_attach: true` in the browser worker config to"
+
+/// Attach a session to an already-running browser over CDP. Opens a fresh tab the session owns, or adopts a user tab by URL substring and releases it untouched on stop. Reaches the real profile and its logins; needs Chrome started with --remote-debugging-port and allow_attach in config.
+export fn attach as "sessions::attach"(
+  /// CDP endpoint of the running browser: `http://127.0.0.1:9222` (resolved via `/json/version`) or a `ws://` debugger URL.
+  cdp_url: String,
+  /// Adopt the one open tab whose URL contains this substring (released untouched on stop); omit to open a fresh tab the session owns.
+  adopt_url_substring: String?,
+  /// URL to open in the fresh tab (ignored when adopting). Omit for about:blank.
+  url: String?,
+  /// Inspection-only session; see browser::sessions::start.
+  read_only: Bool?,
+): {
+  session_id: String,
+  url: String,
+  read_only: Bool,
+  /// True when the session adopted an existing user tab (released, not closed, on stop); false when it opened a fresh tab it owns.
+  adopted: Bool,
+} throws BrowserError {
+  if !config.allow_attach { throw failed("${NO_ATTACH} connect to a running browser. It reaches the real profile with its logins, so it is opt-in.") }
+  url ?> { Some(u) => allow_scheme(u), None => {} }
+  if Pages.len() >= int(config.max_sessions) { throw failed("tab limit reached (${config.max_sessions}); stop one with browser::sessions::stop") }
+  const line = reach(cdp_url)
+  const id = new_tab_id()
+  const p = tab_there(id, line, adopt_url_substring, url, read_only.or(false)) ?> {
+    Ok(p) => p
+    Err(e) => {
+      Tabs.delete(id)
+      Pages.get(id) ?> { Some(p) => shut_page(p), None => drop_line(line) }
+      throw failed(e.message)
+    }
+  }
+  idle_watch(p) with { wait: false }
+  const at = Some(url_of(p)).filter(u => u != "").or("about:blank")
+  on_session_started(id, at, false, true, now())
+  return { session_id: id, url: at, read_only: read_only.or(false), adopted: p.owner == Adopted }
+}
+fn tab_there(id: String, line: String, needle: String?, url: String?, read_only: Bool): Page throws BrowserError {
+  const browser = Target { line, session: "" }
+  const target = needle ?> { Some(n) => adopt(browser, n, id), None => new_tab_there(browser) }
+  const owner = if needle == None { Opened } else { Adopted }
+  Tabs.set(id, { ..new_tab(id), attached: true, read_only, url: url.or("about:blank") })
+  const there = Running { line, program: { program_id: "", access_key: "", pid: None }, engine: Chromium, headless: false, density: 1.0, user_agent: "" }
+  const p = enter(id, browser, target, owner, there) ?> {
+    Ok(p) => p
+    Err(e) => {
+      Claims.delete(target)
+      if owner == Opened { const _gone = cdp_try(browser, "Target.closeTarget", { targetId: target }) }
+      throw failed("failed to open tab: ${e.message}")
+    }
+  }
+  arm_gate(p)
+  watch_title(p)
+  if owner == Opened { url ?> { Some(u) => open_there(p, u), None => {} } }
+  return Pages.get(id).or(p)
+}
+fn open_there(p: Page, url: String) throws BrowserError {
+  forgive(p.id)
+  const why = go(p, url, false, int(config.default_timeout_ms)) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  refusal_of(p.id) ?> { Some(why) => throw failed(why), None => {} }
+  why ?> { Some(w) => throw failed("failed to open tab: ${w}"), None => {} }
+}
+fn new_tab_there(browser: Target): String throws BrowserError = cdp(browser, "Target.createTarget", { url: "about:blank" }) ?> {
+  Ok(a) => words(a, "targetId")
+  Err(e) => throw failed("failed to open tab: ${e.message}")
+}
+/// The one tab whose address has these words in it. Nothing waits between the look and the claim.
+fn adopt(browser: Target, needle: String, id: String): String throws BrowserError {
+  const all = tabs_there(browser)
+  const fit = all.filter(t => t.url.contains(needle) && Claims.get(t.target) == None)
+  const open = "(open tabs: ${all.map(t => t.url).join(", ")})"
+  if fit.len() > 1 { throw failed("'${needle}' matches ${fit.len()} tabs; use a longer substring ${open}") }
+  const one = fit.first() ?> { Some(t) => t, None => throw failed("no adoptable tab matches '${needle}' ${open}") }
+  Claims.set(one.target, id)
+  return one.target
+}
+
+/// List the open tabs of a running browser reachable at a CDP endpoint (url, title, and whether a session already adopted each). Read-only; adopt one with browser::sessions::attach.
+export fn list_tabs as "tabs::list"(
+  /// CDP endpoint of the running browser, as in browser::sessions::attach.
+  cdp_url: String,
+): { tabs: TabInfo[] } throws BrowserError {
+  if !config.allow_attach { throw failed("${NO_ATTACH} inspect a running browser's tabs.") }
+  const line = reach(cdp_url)
+  using _l = line then drop_line(line)
+  const browser = Target { line, session: "" }
+  return { tabs: tabs_there(browser).map(t => TabInfo { url: t.url, title: title_there(browser, t.target), adopted: Claims.get(t.target) != None }) }
+}
+/// One open tab reported by `browser::tabs::list`.
+type TabInfo = {
+  url: String,
+  title: String?,
+  /// True when a session already adopted this tab; it cannot be adopted again until that session stops.
+  adopted: Bool,
+}
+fn tabs_there(browser: Target): { target: String, url: String }[] throws BrowserError {
+  for attempt in 1..21 {
+    const a = cdp(browser, "Target.getTargets") ?> { Ok(a) => a, Err(e) => throw failed("failed to list tabs: ${e.message}") }
+    const all = list_in(a, "targetInfos").filter(t => words(t, "type") == "page").map(t => { target: words(t, "targetId"), url: words(t, "url") })
+    if all.len() > 0 || attempt == 20 { return all }
+    sleep(50)
+  }
+  return []
+}
+fn title_there(browser: Target, target: String): String? {
+  const session = cdp_try(browser, "Target.attachToTarget", { targetId: target, flatten: true }).map(a => words(a, "sessionId"))?
+  const title = ask_page({ line: browser.line, session }, "document.title", 2000) ?> { Ok(v) => v.then(t => t.string()), Err(_) => None }
+  const _off = cdp_try(browser, "Target.detachFromTarget", { sessionId: session }, 5000)
+  return title.filter(t => t != "")
+}
+
+// ── the way there
+
+/// Connects, and gives the connection a name of its own.
+fn reach(cdp_url: String): String throws BrowserError {
+  const url = if ["http", "https"].contains(scheme_of(cdp_url).or("")) { debugger_url(cdp_url) } else { cdp_url.trim() }
+  const line = "attached ${new_launch()}"
+  open_line(line, url, own: false) ?> { Ok(_) => {}, Err(e) => throw failed("failed to connect to '${cdp_url}': ${e.message}") }
+  return line
+}
+/// What the browser says under `/json/version`.
+fn debugger_url(cdp_url: String): String throws BrowserError {
+  const a = address_of(cdp_url) ?> { Some(a) if a.scheme == "http" => a, _ => throw failed("failed to connect to '${cdp_url}': a browser is at http://host:port or ws://host:port/path") }
+  const body = read_page("${a.host}:${a.port.or(80)}", "/json/version") ?> { Ok(b) => b, Err(e) => throw failed("failed to connect to '${cdp_url}': ${e.message}") }
+  return body.json().map(j => words(j, "webSocketDebuggerUrl")).filter(u => u != "") ?> {
+    Some(u) => u
+    None => throw failed("failed to connect to '${cdp_url}': it names no webSocketDebuggerUrl")
+  }
+}
+/// A short answer over plain HTTP.
+fn read_page(there: String, path: String): String throws SocketError {
+  const c = connect_to(there, 10000)
+  using _c = c then c.close()
+  const head = asked_once(c, "GET ${path} HTTP/1.1\r\nhost: ${there}\r\naccept: application/json\r\nconnection: close\r\n\r\n", 10000).text().or("")
+  if !head.matches(r"^HTTP/1\.[01] 200\b") { throw Broken { why: "it answers ${head.split("\r\n")[0].take(100)}" } }
+  const size = head.find_match(r"(?i)\r\ncontent-length:\s*(?<n>\d{1,7})\s*\r\n").then(m => m.n.int()) ?> { Some(n) if n <= 1048576 => n, _ => throw Broken { why: "it does not say how long its answer is" } }
+  return c.read_exact(size, 10000) ?> { Ok(b) => b.text().or(""), Err(e) => throw Broken { why: e.message } }
+}

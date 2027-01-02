@@ -130,9 +130,11 @@ fn parts_of(f: File): Parts throws DirectoryError {
 /// Puts it on the disk at once, with the folders that it needs.
 fn put(f: File, text: String) throws DirectoryError {
   f.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${f.folder().path}: ${e.message}") }
+  OwnWrites.set(f.path, true)
   f.write_text(text) ?> { Ok(_) => {}, Err(e) => throw refused("write ${f.path}: ${e.message}") }
 }
 fn take_away(f: File) throws DirectoryError {
+  OwnWrites.set(f.path, true)
   const gone = f.remove() ?> { Ok(g) => g, Err(e) => throw refused("delete ${f.path}: ${e.message}") }
   if !gone { throw refused("delete ${f.path}: No such file or directory (os error 2)") }
 }

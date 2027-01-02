@@ -1,0 +1,131 @@
+// The status of a session (`working`, `done`, `error`, `idle`) follows from its stored turn and is never kept apart from it. The turn
+// itself writes what it is doing. What is final is derived here, by whoever sees a finished or a missing record.
+
+const AWAITING_ANSWER = "awaiting answer"
+/// The marks of sub-agents go by the word "waiting".
+const PARKED_PHASE = "waiting for pending calls"
+const LOST_TURN = "This conversation's turn was lost: the harness has no record of it."
+const SWEEP_TRIES = 6
+
+type ShownStatus = { status: String, reason: String? }
+/// None while the turn goes on. `on_ask`: its last step showed a card.
+fn status_for(s: TurnStatus, error: String?, on_ask: Bool): ShownStatus? {
+  if s == Completed { return Some({ status: "done", reason: if on_ask { Some(AWAITING_ANSWER) } else { None } }) }
+  if s == Cancelled { return Some({ status: "done", reason: Some("stopped") }) }
+  return if s == Failed { Some({ status: "error", reason: error }) } else { None }
+}
+fn shown_status(r: TurnRecord): ShownStatus? = status_for(r.status, r.result_error, r.ask_step == Some(r.step))
+
+/// What the turn is doing now, from a record read under the session's lock. A turn that is being stopped keeps saying so.
+fn write_phase(r: TurnRecord, reason: String) { if !r.abort { set_session_status(r.session_id, "working", Some(reason)) ?> { Ok(_) => {}, Err(_) => {} } } }
+fn project_status(r: TurnRecord) { shown_status(r) ?> { Some(s) => write_status(r.session_id, s), None => {} } }
+/// The same status twice changes nothing, so it may be tried again. What is lost after that is mended by the next `repair_status`.
+fn write_status(session_id: String, s: ShownStatus) {
+  set_session_status(session_id, s.status, s.reason) ?> {
+    Ok(_) => { return }
+    Err(e) => log.warn("session status projection failed; retrying", { session_id, error: e.message, attempt: 1 })
+  }
+  sleep(500)
+  set_session_status(session_id, s.status, s.reason) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("session status projection lost; the next stop/status/boot reconcile repairs it", { session_id, error: e.message })
+  }
+}
+
+/// Derives the status again. Whether something was written: a turn that goes on is left alone, and so is a session whose status another
+/// agent's worker owns.
+fn repair_status(session_id: String): Bool throws HarnessError {
+  using t = turn(session_id) then t.give()
+  return repair_status_locked(session_id)
+}
+fn repair_status_locked(session_id: String): Bool throws HarnessError {
+  get_turn_unhydrated(session_id)? ?> {
+    Some(r) => {
+      if is_over(r.status) { project_status(r) }
+      return is_over(r.status)
+    }
+    None => {}
+  }
+  const s = session_summary(session_id)
+  // First this: a sub-agent of Claude Code names its agent's harness too, and would be ended as a lost turn while it writes.
+  if s.map(x => run_by_another_agent(x)).or(false) { return false }
+  if s.then(x => x.harness).filter(h => h != "iii") != None { return repair_foreign_status(session_id) }
+  write_status(session_id, { status: "idle" })
+  return true
+}
+/// A turn that runs there is the business of the check on its worker.
+fn repair_foreign_status(session_id: String): Bool throws HarnessError {
+  const r = get_external(session_id)? ?> {
+    Some(r) => r
+    None => {
+      write_status(session_id, { status: "error", reason: Some(LOST_TURN) })
+      return true
+    }
+  }
+  if r.status == Running { return false }
+  status_for(r.status, r.reason, false) ?> { Some(s) => write_status(session_id, s), None => {} }
+  return true
+}
+/// Workers that run their own turns stamp `metadata.agent` on the sessions that they make.
+fn run_by_another_agent(s: SessionSummary): Bool = s.metadata.then(m => m.get("agent")).then(a => a.string()).map(a => a.trim() != "").or(false)
+/// Only a session that is still marked `working`. Status and record are read under one lock, so a turn that begins meanwhile is seen.
+fn reconcile_status(session_id: String): Bool throws HarnessError {
+  // A compaction marks it too, and restores the status itself.
+  if is_compacting(session_id) { return false }
+  using t = turn(session_id) then t.give()
+  if session_summary(session_id).then(s => s.status) != Some("working") { return false }
+  return repair_status_locked(session_id)
+}
+fn reconcile_status_aside(session_id: String) { reconcile_or_warn(session_id) with { wait: false } }
+fn reconcile_or_warn(session_id: String) {
+  reconcile_status(session_id) ?> { Ok(_) => {}, Err(e) => log.warn("session status reconcile failed", { session_id, error: e.message }) }
+}
+/// For who saw a finished record and must not wait for the session-manager.
+fn project_aside(r: TurnRecord) { project_if_current(r.session_id, r.turn_id) with { wait: false } }
+fn project_if_current(session_id: String, turn_id: String) {
+  using t = turn(session_id) then t.give()
+  const found = get_turn_unhydrated(session_id) ?> {
+    Ok(r) => r
+    Err(e) => {
+      log.warn("session status projection skipped: turn record unreadable", { session_id, error: e.message })
+      return
+    }
+  }
+  if is_compacting(session_id) { return }
+  found.filter(r => r.turn_id == turn_id && is_over(r.status)) ?> { Some(r) => project_status(r), None => {} }
+}
+/// For the start: checks each session that is still `working`. The session-manager may come up later.
+fn sweep_statuses() {
+  let all: SessionSummary[]? = None
+  for tried in 1..SWEEP_TRIES + 1 {
+    working_sessions() ?> {
+      Ok(found) => {
+        all = Some(found)
+        break
+      }
+      Err(e) => log.debug("session status sweep: session-manager not ready", { attempt: tried, error: e.message })
+    }
+    if tried < SWEEP_TRIES { sleep(5000) }
+  }
+  const sessions = all ?> {
+    Some(a) => a
+    None => {
+      log.warn("session status sweep skipped: session-manager unreachable")
+      return
+    }
+  }
+  let repaired = 0
+  for s in sessions {
+    repair_status(s.session_id) ?> {
+      Ok(done) => { if done { repaired += 1 } }
+      Err(e) => log.warn("session status sweep: repair failed", { session_id: s.session_id, error: e.message })
+    }
+  }
+  if !sessions.is_empty() { log.info("session status sweep", { working: sessions.len(), repaired }) }
+}
+
+test "the status follows from the turn" {
+  expect status_for(Completed, None, true) == Some({ status: "done", reason: Some("awaiting answer") })
+  expect status_for(Cancelled, None, false) == Some({ status: "done", reason: Some("stopped") }) && status_for(Running, None, false) == None
+  expect status_for(Failed, Some("why"), false) == Some({ status: "error", reason: Some("why") })
+}

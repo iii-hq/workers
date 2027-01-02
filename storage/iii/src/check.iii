@@ -30,7 +30,7 @@ export fn test_bucket as "testBucket"(
   credentials: Json?,
   /// Overall budget. Default 10000, capped at 30000.
   timeout_ms: Natural?,
-): Checked throws StorageError {
+): Checked throws StorageError execution { unobservable } {
   const started = uptime()
   const within = timeout_ms.or(10000).clamp(1, 30000)
   const id = uuid()

@@ -1,0 +1,99 @@
+// The last turn of a conversation that runs in another harness: one row for each session, which stays after the turn ends. Everything
+// that turns of other harnesses do (start, report, steer, stop, retry, liveness) is NOT here yet, only the record and reading it.
+
+const EXT_TURN_SCOPE = "harness_ext_turn"
+
+/// What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.
+type ExternalOpts = {
+  model: String?,
+  provider: String?,
+  thinking_level: ThinkingLevel?,
+  /// The session's working folder (`options.metadata.fs_scope.root`).
+  cwd: String?,
+  /// The iii session an agent started this conversation from: the turn's end reports to it, and the worker runs the turn as a delegated one. Set only by the harness; a send never carries it.
+  parent_session_id: String?,
+  /// `options.system_prompt`, for a harness that declares `instructions`.
+  instructions: String?,
+  /// `options.functions` when it asks the person: the conversation's limits, which stay with it.
+  limits: FunctionPolicy?,
+  /// The turn's message is a person's own.
+  person: Bool?,
+}
+/// The context window as the owning worker last reported it, in tokens.
+type ReportedContext = { used: Whole, size: Whole }
+/// `name` and `worker` are the described ones, for messages a person reads. The `Bool?` are what the harness declared when the turn began.
+type ExternalRecord = {
+  session_id: String,
+  turn_id: String,
+  harness: String,
+  namespace: String,
+  name: String,
+  worker: String,
+  status: TurnStatus,
+  stopping: Bool?,
+  started_at: Int,
+  last_report_at: Int?,
+  context: ReportedContext?,
+  model: String?,
+  provider: String?,
+  thinking_level: ThinkingLevel?,
+  cwd: String?,
+  reason: String?,
+  result_error: String?,
+  accounts: Bool?,
+  /// When it isn't Claude Code's.
+  account_family: String?,
+  retry: Bool?,
+  steer: Bool?,
+  said: Bool?,
+  /// The account the turn runs on, or the pinned one that is gone.
+  account: TurnAccount?,
+  skip_permissions: Json?,
+  /// Why a failed turn failed, when the harness decided it or the worker reported it.
+  failure: TurnFailure?,
+  /// The entry of the person's message that a failed turn never handed over: a retry hands it to the worker.
+  undelivered_entry_id: String?,
+  /// The iii session this conversation's turns report to. Every later turn keeps it.
+  parent_session_id: String?,
+  /// The entry of the message the turn started with: a sub-agent's final reply is the last assistant text after it.
+  user_entry_id: String?,
+  ended_at: Int?,
+  instructions: String?,
+  limits: FunctionPolicy?,
+  person: Bool?,
+  ..
+}
+fn get_external(session_id: String): ExternalRecord? throws HarnessError {
+  const v = state_get(EXT_TURN_SCOPE, session_id)
+  if v == null { return None }
+  return v.read<ExternalRecord>() ?> {
+    Some(r) => Some(r)
+    None => throw State { why: "malformed ${EXT_TURN_SCOPE} row ${session_id}: ${v.misread<ExternalRecord>().or("unreadable")}" }
+  }
+}
+/// A failed turn whose message waits for a retry: new work waits behind it.
+fn holds_queue(r: ExternalRecord): Bool = r.status == Failed && r.failure != None && is_set(r.retry) && r.undelivered_entry_id != None
+
+// ── the rest, which is not here
+
+/// What asks for a turn of another harness gets this error, and nothing was written for it.
+fn not_run_here(name: String): HarnessError = Internal { why: "${name} can't be reached from here: turns of other harnesses are not converted yet" }
+fn ext_send(r: SendRequest, t: ForeignTarget, stored: SessionSummary?, by_person: Bool): SendResponse throws HarnessError {
+  log.warn("a message for a conversation of another harness was refused", { session_id: r.session_id, harness: t.harness, known: stored != None, by_person })
+  throw not_run_here(t.name)
+}
+fn ext_inject(session_id: String, m: Message, entry_id: String, origin: Json): StartOutcome throws HarnessError {
+  log.warn("a notification for a conversation of another harness was refused", { session_id, entry_id, role: m.role, origin })
+  throw not_run_here("the harness of session ${session_id}")
+}
+/// For the deletion of a session: what runs in another harness must not be left behind without a word.
+fn stop_external(session_id: String) throws HarnessError {
+  const r = get_external(session_id)
+  if r.map(x => !is_over(x.status)).or(false) { throw not_run_here(r.map(x => x.name).or("its harness")) }
+}
+fn forget_external(session_id: String) throws HarnessError { state_delete(EXT_TURN_SCOPE, session_id) }
+fn kick_foreign_turns() { log.debug("turns of other harnesses are not looked after here yet") }
+/// The same for a turn that another account should run again.
+fn retry_foreign(session_id: String): Json? throws HarnessError = get_external(session_id) ?> { Ok(Some(r)) => throw not_run_here(r.name), Ok(None) => None, Err(e) => throw e }
+/// A session that takes no messages refuses each of them, whoever brings it.
+fn ensure_writable(metadata: Map<String, Json>, session_id: String) throws HarnessError { refuse_read_only(Some(metadata), session_id) }

@@ -1,0 +1,139 @@
+// How full the context of a session was at its last generation. One row for each session.
+
+const CONTEXT_SCOPE = "harness_context"
+fn put_snapshot(s: ContextSnapshot) throws HarnessError { state_set(CONTEXT_SCOPE, s.session_id, s) }
+/// One that can't be read, from a newer harness, counts as none.
+fn session_snapshot(session_id: String): ContextSnapshot? throws HarnessError = state_get(CONTEXT_SCOPE, session_id).read<ContextSnapshot>()
+fn drop_context_snapshot(session_id: String) throws HarnessError { state_delete(CONTEXT_SCOPE, session_id) }
+/// The turn has the one of its last step, and the store also the one that a compaction wrote.
+fn newest_snapshot(a: ContextSnapshot?, b: ContextSnapshot?): ContextSnapshot? = a ?> { Some(x) => Some(b.filter(y => y.timestamp > x.timestamp).or(x)), None => b }
+
+fn message_tokens(m: SnapshotMessages): Int = m.user + m.assistant + m.function_result + m.custom
+/// For a side chat: what its conversation had when it was forked.
+fn inherited_snapshot(from: ContextSnapshot, session_id: String, turn_id: String, entry_id: String, at: Int): ContextSnapshot = {
+  ..from, session_id, turn_id, step: 0, session_cost_usd: Some(0.0), usage: None, prefix_divergences: None, timestamp: at,
+  inherited: Some({ tokens: from.total, session_id: from.session_id, entry_id }),
+}
+fn carried_forward(next: ContextSnapshot, before: ContextSnapshot?): ContextSnapshot = { ..next, prefix_divergences: before.then(b => b.prefix_divergences), inherited: before.then(b => b.inherited) }
+/// The window that a `/compact` left: the new summary in the place of the old one, and the messages that stayed. Nothing was billed for it.
+fn snapshot_after_compaction(last: ContextSnapshot, messages: SnapshotMessages, previous_summary: Int, summary: Int, summarized_head: Int, at: Int): ContextSnapshot {
+  const was = last.categories
+  // An older context-manager has the summary in the prompt.
+  const apart = was.summary != None
+  const prompt = if apart { was.system_prompt } else { max(was.system_prompt - if last.compacted { previous_summary } else { 0 }, 0) + summary }
+  const categories = { ..was, system_prompt: prompt, summary: if apart { Some(summary) } else { None }, messages, hook_guidance: Some(0) }
+  const total = prompt + categories.summary.or(0) + was.skills.or(0) + was.tools + message_tokens(messages) + was.overhead
+  return { ..last, categories, total, free: max(last.usable - total, 0), compacted: true, summarized_head_tokens: Some(summarized_head), usage: None, inherited: None, timestamp: at }
+}
+
+// ── what was sent before and is now sent otherwise
+
+const MAX_PREFIX_DIVERGENCES = 32
+/// How the warning of a provider begins that saw a changed row itself.
+const PROVIDER_PREFIX_NOTE = "context prefix changed"
+const MAX_TRACKED_SESSIONS = 256
+type SentRow = { print: String, preview: String }
+/// The first row that differs from the session's last request. Rows that came after its end don't count.
+type RowChange = { index: Int, prev_len: Int, role: String, call_id: String?, before: String, after_: String }
+resource SentRows = memory<SentRow[]>() aside
+
+fn two_ends(text: String): String {
+  if text.char_count() <= 200 { return text }
+  const all = text.chars()
+  return "${all.take(100).join("")} … ${all.skip(all.len() - 100).join("")}"
+}
+fn sent_row(row: Json): SentRow = { print: (if is_object(row) { row.without("timestamp").without("usage") } else { row }).text().sha256().hex(), preview: two_ends(row.get("content").or(row).text()) }
+fn prefix_change(session_id: String, system_prompt: String?, messages: Json[]): RowChange? {
+  const rows = [given(system_prompt.or(""))].concat(messages)
+  const sent = rows.map(r => sent_row(r))
+  const prev = SentRows.get(session_id)
+  if prev == None && SentRows.keys().len() >= MAX_TRACKED_SESSIONS { for k in SentRows.keys() { SentRows.delete(k) } }
+  SentRows.set(session_id, sent)
+  const old = prev?
+  const index = old.take(sent.len()).indexed().find(r => r.value.print != sent[r.index].print)?.index
+  return Some({ index, prev_len: old.len(), role: rows[index].text_at("role").or("system"), call_id: rows[index].text_at("function_call_id"), before: old[index].preview, after_: sent[index].preview })
+}
+
+// ── the exact numbers
+
+type PartCount = { tokens: Int, estimator: String? }
+type CountPart = { kind: String, prompt: String?, tools: AgentFunction[]? }
+/// Each part of a request is counted by the provider once.
+resource TokenCounts = memory<PartCount>() aside
+/// Providers refuse an empty list, so a part costs what it adds to this.
+fn token_probe(): Message = { role: User, content: [said("x")], timestamp: 0 }
+
+fn part_key(s: ContextSnapshot, p: CountPart): String = [s.model, s.provider.or(""), p.kind, p.prompt.or(""), p.tools.map(t => given(t).text()).or("")].map(t => quoted(t)).join(",").sha256().hex()
+fn base_part(): CountPart = { kind: "base" }
+fn parts_of(system_prompt: String?, skills_prompt: String?, tools: AgentFunction[]): { system: CountPart?, skills: CountPart?, tools: CountPart? } = {
+  system: system_prompt.filter(p => p != "").map(p => CountPart { kind: "system_prompt", prompt: Some(p) }),
+  skills: skills_prompt.filter(p => p != "").map(p => CountPart { kind: "skills", prompt: Some(p) }),
+  tools: if tools.is_empty() { None } else { Some({ kind: "tools", tools: Some(tools) }) },
+}
+fn counted_part(s: ContextSnapshot, p: CountPart?): PartCount? = p ?> { Some(x) => TokenCounts.get(part_key(s, x)), None => Some({ tokens: 0 }) }
+/// What was billed is the whole. Prompt and tools are counted once by the provider, and the messages are the rest. A count takes a
+/// round trip: when one is missing it is made aside, this step keeps its estimates, and the next one is exact.
+fn exact_snapshot(s: ContextSnapshot, system_prompt: String?, skills_prompt: String?, tools: AgentFunction[]): ContextSnapshot {
+  const billed = s.usage.map(u => int(u.input.or(0)) + int(u.cache_read.or(0)) + int(u.cache_write.or(0))).or(0)
+  if billed == 0 { return s }
+  const parts = parts_of(system_prompt, skills_prompt, tools)
+  const system = counted_part(s, parts.system)
+  const skills = counted_part(s, parts.skills)
+  const schemas = counted_part(s, parts.tools)
+  if TokenCounts.get(part_key(s, base_part())) != None && system != None && skills != None && schemas != None {
+    return with_exact_counts(s, billed, system.or({ tokens: 0 }), skills.or({ tokens: 0 }), schemas.or({ tokens: 0 }))
+  }
+  count_parts(s, [parts.system, parts.skills, parts.tools].compact()) with { wait: false }
+  return s
+}
+fn count_parts(s: ContextSnapshot, parts: CountPart[]) {
+  const key = part_key(s, base_part())
+  const base = TokenCounts.get(key) ?> {
+    Some(c) => c.tokens
+    None => {
+      const c = count_tokens(s.model, s.provider, None, None, [token_probe()]) ?> { Some(c) => c, None => return }
+      TokenCounts.set(key, { tokens: int(c.tokens) })
+      int(c.tokens)
+    }
+  }
+  for p in parts {
+    if TokenCounts.get(part_key(s, p)) == None {
+      count_tokens(s.model, s.provider, p.prompt, p.tools, [token_probe()]) ?> { Some(c) => TokenCounts.set(part_key(s, p), { tokens: max(int(c.tokens) - base, 0), estimator: Some(c.estimator) }), None => {} }
+    }
+  }
+}
+fn with_exact_counts(s: ContextSnapshot, billed: Int, system: PartCount, skills: PartCount, tools: PartCount): ContextSnapshot {
+  const was = s.categories
+  const rest = max(billed - system.tokens - tools.tokens, 0)
+  const estimated = message_tokens(was.messages)
+  const own_skills = min(skills.tokens, system.tokens)
+  const prompt = system.tokens - own_skills
+  // The provider counts the prompt whole: the summary keeps its share of it.
+  const summary = was.summary.map(e => if was.system_prompt + e == 0 { 0 } else { int((float(prompt) * float(e) / float(was.system_prompt + e)).floor()) })
+  const named_ = [system.estimator, skills.estimator, tools.estimator].compact().first().or("provider")
+  const categories = {
+    ..was, system_prompt: prompt - summary.or(0), summary, skills: Some(own_skills), tools: tools.tokens, overhead: 0, hook_guidance: Some(0),
+    messages: if estimated > 0 { scaled_messages(was.messages, rest, estimated) } else { { user: rest, assistant: 0, function_result: 0, custom: 0 } },
+  }
+  return { ..s, categories, total: billed, free: max(s.usable - billed, 0), estimator: Some(named_) }
+}
+/// What rounding loses goes to the largest.
+fn scaled_messages(m: SnapshotMessages, to: Int, from: Int): SnapshotMessages {
+  const part = [m.user, m.assistant, m.function_result, m.custom].map(n => int((float(n) * float(to) / float(from)).floor()))
+  const lost = max(to - part.sum(), 0)
+  const most = max(max(m.user, m.assistant), max(m.function_result, m.custom))
+  const last = [m.user, m.assistant, m.function_result, m.custom].indexed().filter(x => x.value == most).last().map(x => x.index).or(0)
+  const all = part.indexed().map(x => if x.index == last { x.value + lost } else { x.value })
+  return { ..m, user: all[0], assistant: all[1], function_result: all[2], custom: all[3] }
+}
+
+test "scaled tokens lose nothing" {
+  const m = scaled_messages({ user: 1, assistant: 1, function_result: 1, custom: 0 }, 10, 3)
+  expect message_tokens(m) == 10 && m.function_result == 4
+}
+test "a rewritten row is found, and an appended one is none" {
+  const a: Json = { role: "user", content: "a", timestamp: 1 }
+  const b: Json = { role: "user", content: "b", timestamp: 1 }
+  expect prefix_change("prefix-test", Some("p"), [a]) == None && prefix_change("prefix-test", Some("p"), [a.and("timestamp", 2), b]) == None
+  expect prefix_change("prefix-test", Some("p"), [b, b]).map(c => c.index) == Some(1)
+}

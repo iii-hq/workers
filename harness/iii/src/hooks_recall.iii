@@ -1,0 +1,263 @@
+// What the memory may learn from a conversation. Each message that is delivered leaves a receipt with how it came and its digest. The
+// memory's hook gets the message with that, and what it answers is kept beside the receipt until the turn ends.
+
+const RECALL_SCOPE = "harness_recall_delivery"
+const MEMORY_PRE_GENERATE = "memory::hook::pre-generate"
+/// What the memory asks with: the first bytes of a message.
+const QUERY_BYTES = 3200
+/// How far back a message may be that another continues.
+const REFERENCE_WINDOW = 64
+const MAX_RECEIPTS = 128
+const MAX_EXTRACTION_TURNS = 8
+const MOST_ID = 256
+
+type QueryStamp = { entry_id: String, digest: String, .. }
+type ExtractionEnd = { status: String, exchange_finished: Bool, .. }
+/// `policy`: `on`, `off` or `unknown`.
+type Extraction = {
+  version: Int, session_id: String, turn_id: String, entry_id: String, text_sha256: String, policy: String, bank: String?, layer: String?, agent: String?,
+  derived: Bool?, terminal: ExtractionEnd?, ..
+}
+type Receipt = {
+  session_id: String, entry_id: String, channel: DeliveryChannel, full_text_sha256: String?, query: QueryStamp??, continuation: QueryStamp??,
+  extraction: Extraction[]?, ..
+}
+
+/// The words of a person's message, as they are stored.
+fn stored_words(m: Message): String? = if m.role == User { Some(joined(m.content)).filter(t => t.trim() != "") } else { None }
+fn words_digest(m: Message): String? = stored_words(m).map(t => t.sha256().hex())
+fn query_digest(entry_id: String, m: Message): QueryStamp? = stored_words(m).map(t => { entry_id, digest: first_bytes(t, QUERY_BYTES).sha256().hex() })
+fn first_bytes(s: String, most: Int): String {
+  let end = min(s.len(), most)
+  while end > 0 && end < s.len() && s.byte(end) >= 128 && s.byte(end) < 192 { end -= 1 }
+  return s.slice(0, end)
+}
+type RecallQuery = { entry_id: String, text: String }
+fn recall_query(entry_id: String, m: Message): RecallQuery? =
+  if m.role == User { Some(words_of(m.content)).filter(t => t.trim() != "").map(t => RecallQuery { entry_id, text: first_bytes(t, QUERY_BYTES) }) } else { None }
+
+// ── the receipts of a session
+
+fn receipts_in(stored: Json): Receipt[] throws HarnessError {
+  if stored == null { return [] }
+  return stored.read<Receipt[]>() ?> { Some(all) => all, None => throw State { why: "invalid recall receipt ledger: ${stored.misread<Receipt[]>().or("it does not fit")}" } }
+}
+fn receipts(session_id: String): Receipt[] throws HarnessError = receipts_in(state_get(RECALL_SCOPE, session_id)).filter(r => r.session_id == session_id)
+/// Writes `next`, if nobody was there since `was`. Gives what is there when somebody was.
+fn write_receipts(session_id: String, was: Json, next: Json): Json? throws HarnessError = cas_value(RECALL_SCOPE, session_id, there(Some(was)), next)
+/// What an edit makes of the receipts; None when there is nothing to change.
+enum ReceiptEdit {
+  Delivered { receipt: Receipt }
+  Edited { entry_id: String, old: Message, new: Message }
+  Acknowledged { proof: Extraction, kind: String, query: QueryStamp? }
+  Ended { turn_id: String, end: ExtractionEnd }
+}
+fn edit_receipts(session_id: String, edit: ReceiptEdit) throws HarnessError execution { in_order } {
+  let was = state_get(RECALL_SCOPE, session_id)
+  let stalls = 0
+  for attempt in 1..65 {
+    const edited_ = edited_receipts(session_id, receipts_in(was), edit)
+    const next = edited_ ?> { Some(n) => n, None => { return } }
+    const current = write_receipts(session_id, was, next)
+    const now_ = current ?> { Some(c) => c, None => { return } }
+    if now_ == was { stalls += 1 }
+    if stalls == 8 { break }
+    was = now_
+    sleep(min(attempt, 8))
+  }
+  throw State { why: "concurrent recall ledger update" }
+}
+fn edited_receipts(session_id: String, all: Receipt[], edit: ReceiptEdit): Receipt[]? throws HarnessError = edit ?> {
+  Delivered { receipt } => all.find(r => r.entry_id == receipt.entry_id) ?> {
+    None => Some(all.concat([receipt]).skip(max(0, all.len() + 1 - MAX_RECEIPTS)))
+    Some(old) => {
+      if !is_same_delivery(old, receipt) { throw InvalidRequest { why: "delivery entry id already has different provenance" } }
+      None
+    }
+  }
+  Edited { entry_id, old, new } => {
+    const r = all.find(x => x.session_id == session_id && x.entry_id == entry_id && x.channel == Direct) ?> { Some(r) => r, None => { return None } }
+    if r.query.or(None) == query_digest(entry_id, new) && r.full_text_sha256 == words_digest(new) { return None }
+    if r.query.or(None) != query_digest(entry_id, old) || r.full_text_sha256 != None && r.full_text_sha256 != words_digest(old) {
+      throw InvalidRequest { why: "queued edit does not match its direct delivery receipt" }
+    }
+    Some(all.map(x => if x == r { { ..r, query: Some(query_digest(entry_id, new)), full_text_sha256: words_digest(new), continuation: Some(None) } } else { x }))
+  }
+  Acknowledged { proof, kind, query } => {
+    if all.any(r => r.session_id == session_id && r.extraction.or([]).any(p => p.turn_id == proof.turn_id)) { return None }
+    const r = all.find(x => x.session_id == session_id && x.entry_id == proof.entry_id && "${x.channel}" == kind && x.full_text_sha256 == Some(proof.text_sha256) && x.query.or(None) == query)
+    r ?> {
+      Some(own) => Some(all.map(x => if x == own { { ..own, extraction: Some(newest(own.extraction.or([]).concat([proof]))) } } else { x }))
+      None => None
+    }
+  }
+  Ended { turn_id, end } => {
+    const next = all.map(r => { ..r, extraction: r.extraction.map(ps => ps.map(p => if p.session_id == session_id && p.turn_id == turn_id && p.terminal.map(t => end.exchange_finished && !t.exchange_finished).or(true) { { ..p, terminal: Some(end) } } else { p })) })
+    if next == all { None } else { Some(next) }
+  }
+}
+fn newest(all: Extraction[]): Extraction[] = all.skip(max(0, all.len() - MAX_EXTRACTION_TURNS))
+fn is_same_delivery(old: Receipt, new: Receipt): Bool =
+  old.session_id == new.session_id && old.channel == new.channel && old.query.or(None) == new.query.or(None) && old.continuation.or(None) == new.continuation.or(None) && (old.full_text_sha256 == None || old.full_text_sha256 == new.full_text_sha256)
+
+// ── deliveries
+
+/// Before a message goes to a turn. `continues`: the earlier message that it goes on with, which must have come the same way.
+fn record_delivery(session_id: String, channel: DeliveryChannel, entry_id: String, m: Message, continues: String?) throws HarnessError {
+  if session_id.len() > MOST_ID || entry_id == "" || entry_id.len() > MOST_ID {
+    if continues != None { throw InvalidRequest { why: "invalid recall delivery identifiers" } }
+    log.warn("recall delivery ids over the ledger bound; delivering without recall authority", { session_id, entry_id })
+    return
+  }
+  const continuation = continues ?> { Some(prior) => Some(continued(session_id, channel, entry_id, prior)), None => None }
+  edit_receipts(session_id, Delivered { receipt: { session_id, entry_id, channel, full_text_sha256: words_digest(m), query: Some(query_digest(entry_id, m)), continuation: Some(continuation) } })
+}
+fn continued(session_id: String, channel: DeliveryChannel, entry_id: String, prior_id: String): QueryStamp throws HarnessError {
+  if channel == Notification || prior_id == entry_id || prior_id.len() > MOST_ID { throw InvalidRequest { why: "invalid recall continuation reference" } }
+  const entries = messages_strict(session_id)
+  const prior = entries.skip(max(0, entries.len() - REFERENCE_WINDOW)).find(e => e.entry_id == prior_id)
+  const stamp = prior.then(e => e.message).then(m => query_digest(prior_id, m)) ?> { Some(s) => s, None => throw InvalidRequest { why: "continuation is not a recent user entry on this active path" } }
+  const all = receipts(session_id)
+  const fits = all.find(r => r.entry_id == prior_id).filter(r => r.channel == channel && r.query.or(None) == Some(stamp) && prior.map(e => is_receipt_of(r, e)).or(false))
+  if fits == None { throw InvalidRequest { why: "continuation has no matching delivery receipt" } }
+  return stamp
+}
+fn is_receipt_of(r: Receipt, e: LoadedEntry): Bool = r.entry_id == e.entry_id && (r.full_text_sha256 == None || e.message.then(m => words_digest(m)) == r.full_text_sha256)
+/// A message that waits was changed. Without its receipt it is delivered all the same, and the memory does not learn from it.
+fn edit_delivery(session_id: String, entry_id: String, old: Message, new: Message) {
+  edit_receipts(session_id, Edited { entry_id, old, new }) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("recall receipt not refreshed; queued edit lands without recall authority", { session_id, entry_id, error: e.message })
+  }
+}
+fn purge_recall(session_id: String) {
+  drop_receipts(session_id) ?> { Ok(_) => {}, Err(e) => log.warn("recall receipts not purged; deletion continues", { session_id, error: e.message }) }
+}
+fn drop_receipts(session_id: String) throws HarnessError {
+  for _ in 0..64 {
+    const was = state_get(RECALL_SCOPE, session_id)
+    if was == null || write_receipts(session_id, was, null) == None { return }
+  }
+  throw State { why: "concurrent recall ledger update" }
+}
+
+// ── what the memory's hook is told
+
+/// The last message that the turn answers, how it came, and what it continues. `own`: the turn's own entries don't count.
+fn recall_context(r: TurnRecord, entries: LoadedEntry[]): Json? {
+  const own = "e_${r.turn_id}_"
+  const entry = entries.filter(e => !e.entry_id.starts_with(own) && e.message.map(m => m.role == User || m.role == Role::Custom).or(false)).last()?
+  const all = receipts(r.session_id) ?> { Ok(a) => a, Err(_) => [] }
+  const m = entry.message?
+  const valid = all.find(x => x.entry_id == entry.entry_id).filter(x => x.query.or(None) == query_digest(entry.entry_id, m) && is_receipt_of(x, entry))
+  const prior = valid.then(v => v.continuation.or(None))
+  const continuation = prior.then(p => continued_query(p, entries, entry.entry_id, all.find(x => x.entry_id == p.entry_id)))
+  const kind = if prior != None && continuation == None { "unknown" } else { valid.map(v => "${v.channel}").or("unknown") }
+  const query = recall_query(entry.entry_id, m)
+  return Some({ version: 1, session_id: r.session_id, turn_id: r.turn_id, source: { kind, entry_id: entry.entry_id }, query: or_null(query), continuation: or_null(continuation) })
+}
+fn or_null<T>(v: T?): Json = v ?> { Some(x) => x, None => null }
+fn continued_query(p: QueryStamp, entries: LoadedEntry[], before_id: String, receipt: Receipt?): RecallQuery? {
+  const upto = entries.find_index(e => e.entry_id == before_id).or(entries.len())
+  const e = entries.take(upto).find(x => x.entry_id == p.entry_id)?
+  const m = e.message?
+  if receipt.map(x => !is_receipt_of(x, e)).or(false) || query_digest(e.entry_id, m) != Some(p) { return None }
+  return recall_query(e.entry_id, m)
+}
+/// The input of the memory's hook with what it may have learnt from before, as far as the messages are still the same.
+fn with_extraction_history(input: Json, entries: LoadedEntry[]): Json {
+  const c = input.get("recall_context").or(null)
+  const session_id = input.text_at("session_id").or("")
+  if c.get("version") != Some(1) || c.text_at("session_id") != Some(session_id) || c.get("turn_id") != input.get("turn_id") { return input }
+  return receipts(session_id) ?> {
+    Ok(all) => {
+      const rows = all.flat_map(r => entries.find(e => e.entry_id == r.entry_id).then(e => proofs_of(session_id, r, e)).or([]))
+      const history: Json = { version: 1, retention: { delivery_entries: MAX_RECEIPTS, turns_per_entry: MAX_EXTRACTION_TURNS }, missing: "unknown", rows }
+      input.and("recall_context", c.and("extraction_history", history))
+    }
+    Err(_) => input
+  }
+}
+fn proofs_of(session_id: String, r: Receipt, e: LoadedEntry): Json[]? {
+  const digest = e.message.then(m => words_digest(m))
+  if r.full_text_sha256 != digest || r.query.or(None) != e.message.then(m => query_digest(e.entry_id, m)) { return None }
+  return Some(r.extraction.or([]).filter(p => is_proof(p, session_id, e.entry_id) && digest == Some(p.text_sha256)).map(p => {
+    const row: Json = { attestation: p, source_kind: r.channel }
+    row
+  }))
+}
+fn is_proof(p: Extraction, session_id: String, entry_id: String): Bool =
+  p.version == 1 && p.session_id == session_id && p.entry_id == entry_id && p.turn_id != "" && p.turn_id.len() <= MOST_ID && ["on", "off", "unknown"].contains(p.policy) &&
+    (p.policy != "on" || p.bank.map(b => b != "" && b.len() <= MOST_ID).or(false)) && p.terminal.map(t => ["completed", "failed", "cancelled"].contains(t.status)).or(false)
+
+/// The memory's answer says whether it may learn from this message. It counts once for each turn.
+fn acknowledge_extraction(input: Json, answer: Json, entries: LoadedEntry[]) {
+  keep_acknowledgement(input, answer, entries) ?> { Ok(_) => {}, Err(e) => log.warn("Memory acknowledgement provenance unavailable", { error: e.message }) }
+}
+fn keep_acknowledgement(input: Json, answer: Json, entries: LoadedEntry[]) throws HarnessError {
+  const session_id = bounded_id(input, "session_id").or("")
+  const turn_id = bounded_id(input, "turn_id").or("")
+  const c = input.get("recall_context").or(null)
+  if session_id == "" || turn_id == "" || input.text_at("point") != Some("pre_generate") || answer.text_at("decision") != Some("continue") { return }
+  if c.get("version") != Some(1) || c.text_at("session_id") != Some(session_id) || c.text_at("turn_id") != Some(turn_id) { return }
+  const entry_id = c.text_at("source.entry_id").or("")
+  const m = entries.find(e => e.entry_id == entry_id).then(e => e.message) ?> { Some(m) => m, None => { return } }
+  const text_sha256 = words_digest(m) ?> { Some(d) => d, None => { return } }
+  if c.get("query").or(null) != or_null(recall_query(entry_id, m)) { return }
+  const a = answer.get("annotations").or(null)
+  const bank = bounded_id(a, "memory_bank")
+  const policy = a.bool_at("memory_extraction") ?> { Some(false) => "off", Some(true) if bank != None => "on", _ => "unknown" }
+  edit_receipts(session_id, Acknowledged {
+    proof: { version: 1, session_id, turn_id, entry_id, text_sha256, policy, bank, layer: bounded_id(a, "memory_layer"), agent: bounded_id(a, "memory_agent"), derived: flag(a.bool_at("memory_derived") == Some(true)) },
+    kind: c.text_at("source.kind").or(""), query: query_digest(entry_id, m),
+  })
+}
+fn bounded_id(j: Json, field: String): String? = j.text_at(field).filter(s => s != "" && s.len() <= MOST_ID)
+/// At the end of a turn. A proof without it counts for nothing.
+fn finish_extraction(r: TurnRecord, exchange_finished: Bool) {
+  if !r.recall_sent || !is_over(r.status) { return }
+  edit_receipts(r.session_id, Ended { turn_id: r.turn_id, end: { status: "${r.status}", exchange_finished } }) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("extraction boundary unavailable; proof remains ineligible", { error: e.message })
+  }
+}
+
+// ── whose hook it is
+
+const OWNER_KEPT = 30000
+type MemoryOwner = { observer_id: String, at: Int }
+/// That the memory worker itself has the function, by turn: another could take its name and get what was sent before.
+resource MemoryOwners = memory<MemoryOwner>() aside
+fn owner_key(input: Json): String = "${input.text_at("session_id").or("")} ${input.text_at("turn_id").or("")}"
+fn is_memory_hook(b: HookBinding, input: Json): Bool {
+  if b.target != MEMORY_PRE_GENERATE { return false }
+  const at = uptime()
+  for k in MemoryOwners.keys() { if MemoryOwners.get(k).map(o => at - o.at >= OWNER_KEPT).or(false) { MemoryOwners.delete(k) } }
+  if MemoryOwners.get(owner_key(input)).map(o => o.observer_id) == Some(b.observer_id) { return true }
+  const own = call("engine::functions::list", { worker: "memory", prefix: MEMORY_PRE_GENERATE, include_internal: true }) with { timeout: b.args.timeout_ms.map(t => int(t)).or(HOOK_TIMEOUT) } ?> {
+    Ok(v) => v.items_at("functions").any(f => row_id(f) == Some(MEMORY_PRE_GENERATE))
+    Err(_) => false
+  }
+  if own { MemoryOwners.set(owner_key(input), { observer_id: b.observer_id, at }) }
+  return own
+}
+fn forget_memory_owner(input: Json) { MemoryOwners.delete(owner_key(input)) }
+
+test "a delivery counts once, and its words are its proof" {
+  const m = Message { role: User, content: [said("hello")], timestamp: 1 }
+  const r = Receipt { session_id: "s", entry_id: "e", channel: Direct, full_text_sha256: words_digest(m), query: Some(query_digest("e", m)) }
+  const first = edited_receipts("s", [], Delivered { receipt: r })
+  const again = edited_receipts("s", [r], Delivered { receipt: r })
+  expect first == Some([r]) && again == None
+  const other = Message { ..m, content: [said("bye")] }
+  const changed = edited_receipts("s", [r], Edited { entry_id: "e", old: m, new: other }).or([])
+  const twice = edited_receipts("s", changed, Edited { entry_id: "e", old: m, new: other })
+  expect changed.map(c => c.full_text_sha256) == [words_digest(other)] && twice == None
+  const proof = Extraction { version: 1, session_id: "s", turn_id: "t", entry_id: "e", text_sha256: words_digest(m).or(""), policy: "off" }
+  const proven = edited_receipts("s", [r], Acknowledged { proof, kind: "direct", query: query_digest("e", m) }).or([])
+  expect proven.map(p => p.extraction) == [Some([proof])] && !is_proof(proof, "s", "e")
+  const ended = edited_receipts("s", proven, Ended { turn_id: "t", end: { status: "completed", exchange_finished: true } }).or([])
+  const proofs = ended.flat_map(e => e.extraction.or([]))
+  const kept = ended.flat_map(e => proofs_of("s", e, { entry_id: "e", message: Some(m) }).or([]))
+  expect proofs.len() == 1 && proofs.all(p => is_proof(p, "s", "e")) && kept.len() == 1
+}

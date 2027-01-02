@@ -47,7 +47,7 @@ const SHELLS = ["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"]
 /// `Unnamed`: something whose name only the shell knows. `Fed`: what it reads: here-documents, here-strings, a pipe.
 /// `Commands` and `Line` say in `own` the words that are in none of them.
 enum Runs {
-  Nothing
+  NoProgram
   Unnamed
   Fed
   Commands { own: ShellWord[], commands: ShellWord[][] }
@@ -61,8 +61,8 @@ fn what_it_runs(name: String, args: ShellWord[]): Runs {
   if !lines.is_empty() { return Runs::Line { own: args, line: lines.join("\n") } }
   if name == "su" { return what_su_runs(args) }
   // The words after the script are its own.
-  if name == "." || name == "source" { return args.first().map(w => a_script(w)).or(Runs::Nothing) }
-  if name == "command" && args.first().map(w => w.text == "-v" || w.text == "-V").or(false) { return Runs::Nothing }
+  if name == "." || name == "source" { return args.first().map(w => a_script(w)).or(NoProgram) }
+  if name == "command" && args.first().map(w => w.text == "-v" || w.text == "-V").or(false) { return NoProgram }
   if name == "alias" {
     return Runs::Line { own: args, line: args.map(w => w.text.split_once("=")).compact().map(p => p.after).join("\n") }
   }
@@ -72,7 +72,7 @@ fn what_it_runs(name: String, args: ShellWord[]): Runs {
   }
   return RUNNERS.find(r => r.name == name) ?> {
     Some(runner) => what_a_runner_runs(runner, args)
-    None => Runs::Nothing
+    None => NoProgram
   }
 }
 fn what_su_runs(args: ShellWord[]): Runs {
@@ -171,13 +171,13 @@ fn what_find_runs(args: ShellWord[]): Runs {
     }
   }
   if command != None { commands.push(command.or([])) }
-  return if commands.is_empty() { Runs::Nothing } else { Runs::Commands { own, commands } }
+  return if commands.is_empty() { NoProgram } else { Runs::Commands { own, commands } }
 }
 
 /// A file a shell takes its commands from. What a script does is not on this line.
 fn a_script(word: ShellWord): Runs {
   if word.splits || may_be_an_option(word) { return Runs::Unnamed }
-  return if word.text.matches("^/(dev|proc)/") { Runs::Fed } else { Runs::Nothing }
+  return if word.text.matches("^/(dev|proc)/") { Runs::Fed } else { NoProgram }
 }
 
 /// What `xargs -I` puts what it reads in the place of.

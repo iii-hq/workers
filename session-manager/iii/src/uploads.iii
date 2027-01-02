@@ -91,7 +91,7 @@ fn know_uploads() throws SessionError {
 }
 fn upload_in(f: File): StagedUpload throws SessionError {
   const raw = read_all(f)
-  const u = raw.then(b => b.text()).then(t => json_in(t)).then(j => j.read<StagedUpload>()) ?> {
+  const u = raw.then(b => b.text()).then(t => t.json()).then(j => j.read<StagedUpload>()) ?> {
     Some(u) => u
     None => throw Storage { why: "malformed upload ${f.path}" }
   }
@@ -178,7 +178,7 @@ fn finish(session: String, id: String, sha256: String?, at: Int): FinishedUpload
   if have.size != u.size { return Incomplete { upload: { ..u, received: have.size } } }
   // No chunk ever made the part of an empty file.
   if u.size == 0 { put_file(have.file, "".bytes()) }
-  const actual = read_some(have.file, 0, u.size).sha256().hex()
+  const actual = hash_of_file(have.file, u.size)
   if !agrees(sha256, actual) {
     remove_upload_files(u)
     Uploads.delete(id)

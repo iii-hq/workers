@@ -1,0 +1,320 @@
+// What a probe or a turn learned about an agent. It takes in ACP answers and updates as they come, and says from them which
+// models, efforts, modes and other options there are. It is kept in the state scope `acp_client_agent`, under the agent's key.
+
+const AGENT_SCOPE = "acp_client_agent"
+/// The efforts that `harness::send` can read.
+const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh"]
+const PERMISSION_OPTIONS = ["mode", "collaboration_mode"]
+
+enum ProbeStatus { Ready "ready", SignedOut "sign_in", Missing "install", Broken "failed" }
+type Caps = {
+  load_session: Bool,
+  resume: Bool,
+  close: Bool,
+  list: Bool,
+  prompt_image: Bool,
+  // What is stored can be from before these.
+  auth_status: Bool?,
+  additional_directories: Bool?,
+  system_prompt: Bool?,
+  logout: Bool?,
+  delete: Bool?,
+}
+type AgentInfo = { name: String, title: String?, version: String? }
+type Known = {
+  fingerprint: String,
+  status: ProbeStatus,
+  detail: String?,
+  agent_info: AgentInfo?,
+  protocol_version: Int?,
+  caps: Caps,
+  /// As the agent gave them: `configOptions`, `models` and `modes`.
+  config_options: Json[],
+  legacy_models: Json?,
+  legacy_modes: Json?,
+  context_size: Int?,
+  auth_methods: Json[],
+  probed_at_ms: Int,
+  available_commands: Json[]?,
+  /// An offer of ACP v2 was answered with v1 or an error.
+  v2_refused: Bool?,
+  modes_were_thinking_levels: Bool?,
+}
+fn no_caps(): Caps = { load_session: false, resume: false, close: false, list: false, prompt_image: false, auth_status: false, additional_directories: false, system_prompt: false, logout: false, delete: false }
+fn unknown(print_: String): Known = { fingerprint: print_, status: Ready, detail: None, agent_info: None, protocol_version: None, caps: no_caps(), config_options: [], legacy_models: None, legacy_modes: None, context_size: None, auth_methods: [], probed_at_ms: 0, available_commands: None, v2_refused: false, modes_were_thinking_levels: false }
+/// As it is stored: what is not known is null.
+fn in_store(k: Known): Json {
+  const all: Json = k
+  const nulls: Json = { detail: null, agent_info: null, protocol_version: null, legacy_models: null, legacy_modes: null, context_size: null, available_commands: null }
+  const info: Json = { title: null, version: null }
+  return if k.agent_info == None { all.over(nulls) } else { all.over(nulls).and("agent_info", all.get("agent_info").or(null).over(info)) }
+}
+fn no_nulls(v: Json): Json {
+  const j: Json = fields(v).filter((_, x) => x != null)
+  return j
+}
+fn from_store(v: Json): Known? {
+  const all = no_nulls(v)
+  return (present(all, "agent_info") ?> { Some(i) => all.and("agent_info", no_nulls(i)), None => all }).read<Known>()
+}
+
+/// A capability is there when its object is.
+fn advertised(v: Json?): Bool = v.map(x => x != null && x != false).or(false)
+fn took_initialize(k: Known, result: Json): Known {
+  const version = field(result, "protocolVersion", "protocol_version").then(v => v.int())
+  const agent = field(result, "agentCapabilities", "agent_capabilities")
+  // A v1 answer may carry stray keys of v2: only a 2 without the capabilities of v1 is v2.
+  const v2 = version == Some(2) && agent == None
+  const info = field(result, "agentInfo", "agent_info") ?> { Some(i) => Some(i), None => if v2 { present(result, "info") } else { None } }
+  const agent_info = info.then(i => words(i, "name").map(name => AgentInfo { name, title: words(i, "title"), version: words(i, "version") }))
+  const caps = if v2 { v2_caps(result.get("capabilities").or(null)) } else { v1_caps(agent.or(null)) }
+  return { ..k, protocol_version: version, agent_info, auth_methods: field(result, "authMethods", "auth_methods").or(null).items(), caps }
+}
+fn v1_caps(agent: Json): Caps {
+  const session = field(agent, "sessionCapabilities", "session_capabilities").or(null)
+  const prompt = field(agent, "promptCapabilities", "prompt_capabilities").or(null)
+  return {
+    load_session: field(agent, "loadSession", "load_session") == Some(true),
+    // These three count a null as there, as the original does.
+    resume: session.get("resume").map(v => v != false).or(false),
+    close: session.get("close").map(v => v != false).or(false),
+    list: session.get("list").map(v => v != false).or(false),
+    prompt_image: prompt.get("image") == Some(true),
+    auth_status: advertised(deep(agent, "auth/status")),
+    additional_directories: advertised(session.get("additionalDirectories") ?> { Some(v) => Some(v), None => session.get("additional_directories") }),
+    system_prompt: advertised(field(session, "systemPrompt", "system_prompt")),
+    logout: advertised(deep(agent, "auth/logout")),
+    delete: advertised(session.get("delete")),
+  }
+}
+/// The marker `session` brings resume, list and close.
+fn v2_caps(caps: Json): Caps {
+  const session = advertised(caps.get("session"))
+  return { load_session: session, resume: session, close: session, list: session, prompt_image: advertised(deep(caps, "session/prompt/image")), auth_status: advertised(deep(caps, "auth/status")), additional_directories: advertised(deep(caps, "session/additionalDirectories")), system_prompt: advertised(deep(caps, "session/systemPrompt")), logout: false, delete: advertised(deep(caps, "session/delete")) }
+}
+/// The answer that opened a session. What it leaves out stays as it is known.
+fn took_session(k: Known, result: Json): Known {
+  let out = took_options(k, result)
+  present(result, "models") ?> { Some(m) => { out.legacy_models = Some(m) }, None => {} }
+  present(result, "modes") ?> {
+    Some(m) => {
+      const levels = are_levels(out, m)
+      out.modes_were_thinking_levels = Some(levels)
+      out.legacy_modes = if levels { None } else { Some(m) }
+    }
+    None => {}
+  }
+  return out
+}
+fn took_options(k: Known, v: Json): Known = field(v, "configOptions", "config_options").filter(o => is_list(o)) ?> { Some(o) => { ..k, config_options: o.items() }, None => k }
+/// The answer to a changed option. Only a list with something in it is the full set.
+fn took_answer(k: Known, answer: Json): Known? = field(answer, "configOptions", "config_options").map(o => o.items()).filter(o => !o.is_empty()).map(o => Known { ..k, config_options: o })
+fn took_update(k: Known, update: Json): Known = words_of(update, "sessionUpdate", "session_update").or("") ?> {
+  "config_option_update" => took_options(k, update)
+  "current_mode_update" => words_of(update, "currentModeId", "current_mode_id") ?> { Some(m) => with_current(k, ModeOption, m), None => k }
+  "usage_update" => update.get("size").then(s => s.int()) ?> { Some(s) => { ..k, context_size: s }, None => k }
+  "available_commands_update" => field(update, "availableCommands", "available_commands").filter(c => is_list(c)) ?> {
+    Some(c) => { ..k, available_commands: c.items().map(x => command_row(x)).compact().take(200) }
+    None => k
+  }
+  _ => k
+}
+/// A slash command as the menu can show and send it: a name that is one token, and the rest on one line.
+fn command_row(c: Json): Json? {
+  const name = words(c, "name")?.replace_match("^/+", m => "")
+  if name == "" || name.char_count() > 64 || name.matches("[\\s\\x00-\\x1f\\x7f]") { return None }
+  const hint = single_line(words(c.get("input").or(null), "hint").or(""), 200)
+  const input: Json = if hint == "" { null } else { { hint } }
+  return Some({ name, description: single_line(words(c, "description").or(""), 200), input })
+}
+
+// ── options
+
+enum OptionKind { ModelOption, EffortOption, ModeOption }
+type Choice = { value: String, name: String, description: String? }
+type Select = { id: String, current: String?, values: Choice[] }
+
+/// The values of an option, with those of its groups in between.
+fn choices(options: Json[]): Choice[] throws Never = options.flat_map(o => o.get("options") ?> {
+  Some(inner) => if is_list(inner) { choices(inner.items()) } else { choice_of(o) }
+  None => choice_of(o)
+})
+fn choice_of(o: Json): Choice[] = words(o, "value") ?> { Some(value) => [named_choice(o, value)], None => [] }
+fn named_choice(o: Json, value: String): Choice = { value, name: words(o, "name").or(value), description: words(o, "description") }
+fn option_choices(o: Json): Choice[] = choices(list_at(o, "options"))
+fn legacy_choices(raw: Json, camel: String, snake: String, id_camel: String, id_snake: String): Choice[] =
+  field(raw, camel, snake).or(null).items().map(i => words_of(i, id_camel, id_snake).map(id => named_choice(i, id))).compact()
+fn mode_choices(raw: Json): Choice[] = legacy_choices(raw, "availableModes", "available_modes", "id", "id")
+/// The option of this category, else the one with this id.
+fn option_at(k: Known, category: String): Int? = k.config_options.find_index(o => is(o, "category", category)) ?> {
+  Some(i) => Some(i)
+  None => k.config_options.find_index(o => is(o, "id", category))
+}
+/// The `thought_level`, else a select of the category `thinking` that has a level. A switch is no effort.
+fn effort_at(k: Known): Int? = option_at(k, "thought_level") ?> {
+  Some(i) => Some(i)
+  None => k.config_options.find_index(o => is(o, "category", "thinking") && is(o, "type", "select") && option_choices(o).any(c => c.value != "off" && EFFORTS.contains(c.value)))
+}
+fn select_at(k: Known, at: Int?, usual: String): Select? {
+  const o = k.config_options.get(at?)?
+  return Some({ id: words(o, "id").or(usual), current: words_of(o, "currentValue", "current_value"), values: option_choices(o) })
+}
+fn model_of(k: Known): Select? = select_at(k, option_at(k, "model"), "model") ?> {
+  Some(s) => Some(s)
+  None => k.legacy_models.map(m => Select { id: "models", current: words_of(m, "currentModelId", "current_model_id"), values: legacy_choices(m, "availableModels", "available_models", "modelId", "model_id") })
+}
+fn effort_of(k: Known): Select? = select_at(k, effort_at(k), "thought_level")
+fn mode_of(k: Known): Select? = select_at(k, option_at(k, "mode"), "mode") ?> {
+  Some(s) => Some(s)
+  None => k.legacy_modes.map(m => Select { id: "modes", current: words_of(m, "currentModeId", "current_mode_id"), values: mode_choices(m) })
+}
+fn select_of(k: Known, kind: OptionKind): Select? = kind ?> { ModelOption => model_of(k), EffortOption => effort_of(k), ModeOption => mode_of(k) }
+fn with_value(o: Json, value: Json): Json = without(o, ["current_value"]).and("currentValue", value)
+/// With another value, in the option and in the old field alike.
+fn with_current(k: Known, kind: OptionKind, value: String): Known {
+  let out = k
+  const at = kind ?> { ModelOption => option_at(k, "model"), EffortOption => effort_at(k), ModeOption => option_at(k, "mode") }
+  at ?> { Some(i) => { out.config_options[i] = with_value(k.config_options[i], value) }, None => {} }
+  kind ?> {
+    ModelOption => { out.legacy_models = k.legacy_models.map(m => without(m, ["current_model_id"]).and("currentModelId", value)) }
+    ModeOption => { out.legacy_modes = k.legacy_modes.map(m => without(m, ["current_mode_id"]).and("currentModeId", value)) }
+    EffortOption => {}
+  }
+  return out
+}
+
+/// An option that a person can pick for one chat. `choices` is None for a switch.
+type ChatOption = { id: String, name: String, description: String?, choices: Choice[]?, permission: Bool, current: Json? }
+/// A text or true or false, and nothing else.
+fn option_value(v: Json?): Json? = v.filter(x => x.string() != None || x.bool() != None)
+fn chat_option(o: Json): ChatOption? {
+  const id = words(o, "id")?
+  const kind = words(o, "type")?
+  const values = option_choices(o)
+  if kind != "boolean" && (kind != "select" || values.len() < 2) { return None }
+  const permission = PERMISSION_OPTIONS.contains(id) || words(o, "category").map(c => PERMISSION_OPTIONS.contains(c)).or(false)
+  return Some({ id, name: words(o, "name").or(id), description: words(o, "description"), choices: if kind == "select" { Some(values) } else { None }, permission, current: option_value(field(o, "currentValue", "current_value")) })
+}
+fn offers(o: ChatOption, v: Json): Bool = o.choices ?> { Some(all) => all.any(c => Some(c.value) == v.string()), None => v.bool() != None }
+fn offered(o: ChatOption): String[] = o.choices.map(all => all.map(c => c.value)).or(["true", "false"])
+/// All but the model and the effort: the mode first, then what decides about permissions. An agent on v1 that has only the
+/// old `modes` has them as the option `mode`.
+fn chat_options(k: Known): ChatOption[] {
+  const skip = [option_at(k, "model"), effort_at(k)].compact()
+  const mode = option_at(k, "mode")
+  let all: Ranked[] = []
+  for o in k.config_options.indexed() {
+    if skip.contains(o.index) { continue }
+    chat_option(o.value) ?> { Some(c) => all.push({ rank: rank(Some(o.index) == mode, c.permission), option: c }), None => {} }
+  }
+  k.legacy_modes.filter(_ => mode == None && k.protocol_version != Some(2)) ?> {
+    Some(m) => {
+      const values = mode_choices(m)
+      if values.len() >= 2 { all.push({ rank: 0, option: { id: "mode", name: "Mode", description: None, choices: Some(values), permission: true, current: words_of(m, "currentModeId", "current_mode_id").map(t => text_json(t)) } }) }
+    }
+    None => {}
+  }
+  // An id names one option: the first of several that have it.
+  let once: Ranked[] = []
+  for r in all { if !once.any(o => o.option.id == r.option.id) { once.push(r) } }
+  return once.sorted_by(r => r.rank).map(r => r.option)
+}
+type Ranked = { rank: Int, option: ChatOption }
+fn rank(mode: Bool, permission: Bool): Int = (if mode { 0 } else { 2 }) + (if permission { 0 } else { 1 })
+fn find_option(k: Known, id: String): Int? = k.config_options.find_index(o => is(o, "id", id))
+fn is_config_option(k: Known, id: String): Bool = find_option(k, id) != None
+fn with_option(k: Known, id: String, value: Json): Known {
+  let out = k
+  find_option(k, id) ?> {
+    Some(i) => { out.config_options[i] = with_value(k.config_options[i], value) }
+    None => { if id == "mode" && value.string() != None { out.legacy_modes = k.legacy_modes.map(m => without(m, ["current_mode_id"]).and("currentModeId", value)) } }
+  }
+  return out
+}
+fn forgot_option(k: Known, id: String): Known {
+  let out = k
+  find_option(k, id) ?> {
+    Some(i) => { out.config_options[i] = without(k.config_options[i], ["currentValue", "current_value"]) }
+    None => { if id == "mode" { out.legacy_modes = k.legacy_modes.map(m => without(m, ["currentModeId", "current_mode_id"])) } }
+  }
+  return out
+}
+/// The option `id` of another one, with no current value.
+fn with_option_of(k: Known, from: Known, id: String): Known {
+  let out = k
+  find_option(from, id) ?> { Some(i) => out.config_options.push(from.config_options[i]), None => { if id == "mode" { out.legacy_modes = from.legacy_modes } } }
+  return forgot_option(out, id)
+}
+/// The id of the option that the `mode` of an entry sets.
+fn mode_id(k: Known): String? = option_at(k, "mode") ?> { Some(i) => words(k.config_options[i], "id"), None => k.legacy_modes.map(_ => "mode") }
+/// The name of an option and the value that the agent reports for it.
+type Reported = { name: String, now: Json? }
+fn listed(k: Known, id: String): Reported? = find_option(k, id).map(i => Reported { name: words(k.config_options[i], "name").or(id), now: option_value(field(k.config_options[i], "currentValue", "current_value")) })
+fn reported(k: Known, id: String): Reported? = listed(k, id) ?> {
+  Some(r) => Some(r)
+  None => k.legacy_modes.filter(_ => id == "mode").map(m => Reported { name: "Mode", now: words_of(m, "currentModeId", "current_mode_id").map(t => text_json(t)) })
+}
+/// Whether each of the old `modes` is a value of the effort: then they are thinking levels, and no modes.
+fn are_levels(k: Known, modes: Json): Bool {
+  const efforts = effort_of(k).map(e => e.values.map(v => v.value)).or([])
+  return !efforts.is_empty() && mode_choices(modes).all(c => efforts.contains(c.value))
+}
+/// For what an earlier version stored: there the names of the levels decide too.
+fn dropped_levels(k: Known): Known {
+  const modes = k.legacy_modes ?> { Some(m) => m, None => { return k } }
+  const ids = mode_choices(modes)
+  const by_name = effort_of(k) != None && !ids.is_empty() && ids.all(c => c.value == "max" || EFFORTS.contains(c.value))
+  return if by_name || are_levels(k, modes) { { ..k, modes_were_thinking_levels: true, legacy_modes: None } } else { k }
+}
+/// What `now` says, but with the values that the options had before where they are still offered.
+fn keeping_values(before: Known, now: Known): Known {
+  const was = chat_options(before)
+  return chat_options(now).fold(now, (k, o) => was.find(w => w.id == o.id).then(w => w.current).filter(v => offers(o, v)) ?> { Some(v) => with_option(k, o.id, v), None => k })
+}
+
+// ── signing in
+
+/// The methods that this worker's sign-in could run. Here only the agent's own command in a terminal is known.
+fn runs_in_terminal(m: Json): Bool = is(m, "type", "terminal") && words(m, "id").map(i => i != "").or(false)
+fn terminal_sign_in(m: Json, command: String, args: String[]): String? {
+  if !is(m, "type", "terminal") { return None }
+  const extra = m.get("args") ?> { None => [], Some(a) => all_texts(a)? }
+  const all = [command].concat(args).concat(extra)
+  if all.any(w => w.matches("[\\x00-\\x1f\\x7f]")) { return None }
+  const line = all.map(w => shell_word(w)).join(" ")
+  if line.char_count() > 300 { return None }
+  const note = single_line(words(m, "description").or(""), 200)
+  return Some("Run `${line}` in a terminal${if note == "" { "" } else { " (${note})" }}")
+}
+/// What to tell a person who must sign in.
+fn sign_in_detail(k: Known, e: Entry): String {
+  k.auth_methods.map(m => terminal_sign_in(m, e.command, e.args)).compact().first() ?> { Some(t) => { return t }, None => {} }
+  const m = k.auth_methods.first().or(null)
+  return filled(m, "description").or(filled(m, "name").map(n => "Sign in: ${n}").or("Sign in to the agent in a terminal"))
+}
+
+test "options of an agent" {
+  const mode: Json = { id: "mode", category: "mode", type: "select", name: "Mode", currentValue: "ask", options: [{ value: "ask", name: "Ask" }, { value: "code", name: "Code" }] }
+  const model: Json = { id: "m", category: "model", type: "select", currentValue: "a", options: [{ group: "g", name: "G", options: [{ value: "a", name: "A" }] }, { value: "b" }] }
+  const fast: Json = { id: "fast", type: "boolean", current_value: true }
+  let k = took_session(unknown("f"), { configOptions: [fast, model, mode] })
+  expect model_of(k).map(m => m.values.map(v => v.name)) == Some(["A", "b"]) && mode_id(k) == Some("mode")
+  expect chat_options(k).map(o => o.id) == ["mode", "fast"] && chat_options(k).map(o => o.permission) == [true, false]
+  k = with_option(with_current(k, ModelOption, "b"), "fast", false)
+  expect model_of(k).then(m => m.current) == Some("b") && reported(k, "fast").then(r => r.now) == Some(false)
+  expect from_store(in_store(k)) == Some(k)
+}
+test "old modes, and levels that are none" {
+  const levels: Json = { id: "t", category: "thinking", type: "select", options: [{ value: "off" }, { value: "high" }] }
+  const k = took_session(unknown("f"), { configOptions: [levels], modes: { availableModes: [{ id: "off", name: "Off" }, { id: "high", name: "High" }] } })
+  expect k.legacy_modes == None && effort_of(k).map(e => e.id) == Some("t") && chat_options(k) == []
+  const old = took_session(unknown("f"), { modes: { currentModeId: "a", availableModes: [{ id: "a", name: "A" }, { id: "b", name: "B" }] } })
+  expect chat_options(old).map(o => o.current) == [Some("a")]
+}
+test "capabilities" {
+  const v1 = took_initialize(unknown("f"), { protocolVersion: 1, agentInfo: { name: "x", version: "1" }, agentCapabilities: { loadSession: true, auth: { status: {}, logout: null }, sessionCapabilities: { resume: {} } } })
+  expect v1.caps.load_session && v1.caps.resume && !v1.caps.close && v1.caps.auth_status == Some(true) && v1.caps.logout == Some(false)
+  const v2 = took_initialize(unknown("f"), { protocolVersion: 2, info: { name: "c" }, capabilities: { session: { delete: {} } } })
+  expect v2.caps.list && v2.caps.delete == Some(true) && v2.agent_info.map(i => i.name) == Some("c")
+  expect command_row({ name: "/a b" }) == None && command_row({ name: "/go", input: { hint: "x\ny" } }) == Some({ name: "go", description: "", input: { hint: "x y" } })
+}

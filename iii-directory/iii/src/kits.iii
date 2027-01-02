@@ -1,0 +1,204 @@
+// Kits: agent profiles, skills and workers that are published together as `<author>/<kit>`. Each change is planned first, and
+// somebody looks at the plan before it is applied.
+
+enum PlanStatus { Planned "planned", Applied "applied", UpToDate "up_to_date", Replanned "replanned" }
+type KitPlan = { status: PlanStatus, kit: String, message: String, plan: Plan?, report: ApplyReport? }
+
+fn not_installed(kit: String): DirectoryError = refused("D510 not_found: kit ${quoted(kit)} is not installed in this project. Next: call directory::kits::list to see installed kits.")
+fn no_plan(id: String): DirectoryError = refused("D512 not_found: plan ${quoted(id)} does not exist (applied, discarded or expired). Next: call directory::kits::list to see pending plans.")
+fn bad_input(why: String): DirectoryError = refused("D511 invalid_input: ${why}")
+fn installed_kit(lock: KitsLock, kit: String): LockedKit throws DirectoryError {
+  kit_id_problem(kit) ?> { Some(p) => throw bad_input(p), None => {} }
+  return kits_of(lock).get(kit) ?> { Some(k) => k, None => throw not_installed(kit) }
+}
+/// An exact version also takes the later ones that fit it.
+fn requested_for(r: VersionRef): String = r ?> { Exact { text } => "^${text}", _ => ref_text(r) }
+fn ref_of(text: String): VersionRef throws DirectoryError = version_ref(text) ?> { Ok(r) => r, Err(Refused { why }) => throw bad_input(why) }
+fn kind_word(k: PlanKind): String = k ?> { Install => "install", Update => "update", Remove => "remove" }
+
+fn planned_message(p: Plan): String {
+  const what = p.kind ?> { Install => "Install ${p.kit} ${p.to.or("")}", Update => "Update ${p.kit} ${p.from.or("?")} → ${p.to.or("?")}", Remove => "Remove ${p.kit} ${p.from.or("")}" }
+  const extra = [
+    p.blocking.first().map(b => "blocked: ${b.message}"),
+    if p.warnings.is_empty() { None } else { Some("${p.warnings.len()} warning${if p.warnings.len() == 1 { "" } else { "s" }}") },
+    if p.counts.decisions_required == 0 { None } else { Some("${p.counts.decisions_required} decision(s) required") },
+  ].compact()
+  return "${what} is planned${if extra.is_empty() { "" } else { " (${extra.join("; ")})" }}. Review it in the ADE: Agents & Skills → Kits, or apply it with `iii call directory::kits::apply plan_id=${p.plan_id}`."
+}
+fn applied_message(p: Plan, r: ApplyReport): String {
+  const what = p.kind ?> { Install => "Installed ${p.kit} ${p.to.or("")}", Update => "Updated ${p.kit} ${p.from.or("?")} → ${p.to.or("?")}", Remove => "Removed ${p.kit}" }
+  const workers = r.workers_added.len() + r.workers_updated.len()
+  const parts = [
+    Some("${r.files_written.len() + r.files_merged.len()} file(s) written"),
+    if r.files_removed.is_empty() { None } else { Some("${r.files_removed.len()} removed") },
+    if r.files_kept.is_empty() { None } else { Some("${r.files_kept.len()} kept") },
+    if workers == 0 { None } else { Some("${workers} worker(s) added or updated") },
+  ].compact()
+  return "${what}: ${parts.join(", ")}.${r.warnings.or([]).map(w => " ${w.message}").join("")}"
+}
+/// Keeps the plan until somebody applies it. An older one of the same kind for this kit goes.
+fn kept_plan(p: Planned): KitPlan throws DirectoryError {
+  save_plan({ plan: p.plan, contents: p.contents, progress: None, auto: None })
+  for r in waiting_plans() { if r.plan.kit == p.plan.kit && r.plan.kind == p.plan.kind && r.plan.plan_id != p.plan.plan_id { drop_plan(r.plan.plan_id) ?> { Ok(_) => {}, Err(_) => {} } } }
+  return { status: Planned, kit: p.plan.kit, message: planned_message(p.plan), plan: Some(p.plan), report: None }
+}
+fn plan_for(lock: KitsLock, d: KitDetail, requested: String): Planned? throws DirectoryError {
+  const h = project_now(lock)
+  const was = kits_of(lock).get(d.id) ?> { Some(k) => k, None => { return Some(install_plan(h, d, requested)) } }
+  return if was.version == d.version { None } else { Some(update_plan(h, was, d, requested)) }
+}
+fn current(kit: String, message: String): KitPlan = { status: UpToDate, kit, message, plan: None, report: None }
+fn run_plan(plan_id: String, decisions: Map<String, Json>, remove_workers: String[]): KitPlan throws DirectoryError {
+  const r = plan_saved(plan_id) ?> { Ok(Some(r)) => r, Ok(None) => throw no_plan(plan_id), Err(e) => throw e }
+  return apply_plan(r, decisions, remove_workers) ?> {
+    Ok(report) => { status: Applied, kit: r.plan.kit, message: applied_message(r.plan, report), plan: None, report: Some(report) }
+    Err(Stale { why }) => {
+      const again = planned_again(r.plan)
+      if again.status == Planned { KitPlan { ..again, status: Replanned, message: "Not applied: ${why}. ${again.message}" } } else { again }
+    }
+    Err(Refused { why }) => throw refused(why)
+  }
+}
+fn planned_again(old: Plan): KitPlan throws DirectoryError {
+  drop_plan(old.plan_id) ?> { Ok(_) => {}, Err(_) => {} }
+  const lock = lock_to_change()
+  if old.kind == PlanKind::Remove { return kept_plan(remove_plan(project_now(lock), old.kit, installed_kit(lock, old.kit))) }
+  const d = resolved(old.kit, version_ref(old.to.or(old.requested)), engine_version())
+  const p = plan_for(lock, d, old.requested)
+  return p ?> { Some(p) => kept_plan(p), None => current(old.kit, "${old.kit} ${d.version} is already installed.") }
+}
+
+// ── what follows
+
+fn tell_plan(p: KitPlan) { p.plan ?> { Some(x) => kits_changed(op: "plan", kit: x.kit, plan_id: x.plan_id, kind: kind_word(x.kind)), None => {} } }
+fn after_plan(p: KitPlan) {
+  tell_plan(p)
+  const r = p.report ?> { Some(r) => r, None => { return } }
+  const moved = r.workers_added.concat(r.workers_updated)
+  if !moved.is_empty() || !r.workers_removed.is_empty() { if ask_compose() == Busy { ask_until_free() with { wait: false } } }
+  if r.agents_changed { agents_changed(op: "kit", kit: r.kit, plan_id: r.plan_id) }
+  if r.skills_changed { skills_changed(op: "kit", kit: r.kit, plan_id: r.plan_id) }
+  kits_changed(op: "apply", kit: r.kit, plan_id: r.plan_id, kind: r.kind.map(k => kind_word(k)))
+  if !moved.is_empty() { bring_bundles(moved) with { wait: false } }
+  if r.kind != Some(PlanKind::Remove) { look_for_updates(Some(r.kit)) with { wait: false } }
+}
+/// The skills of the workers that came with a kit.
+fn bring_bundles(workers: String[]) {
+  let any = false
+  for name in workers {
+    const w = Wanted { name, by: "tag", value: "latest" }
+    bundle_of(w) ?> {
+      Ok(Got { bundle }) => {
+        write_marked(w, bundle) ?> { Ok(_) => { any = true }, Err(e) => log.warn("worker bundle download after kit apply failed", { worker: name, error: e.message }) }
+      }
+      Ok(NoBundle) => {}
+      Ok(Unavailable { why }) => log.warn("worker bundle download after kit apply failed", { worker: name, error: why })
+      Err(e) => log.warn("worker bundle download after kit apply failed", { worker: name, error: e.message })
+    }
+  }
+  if any {
+    skills_changed(op: "download", source: "registry")
+    agents_changed(op: "download", source: "registry")
+  }
+}
+
+// ── the functions that change something
+
+/// Plan the install of a kit — agent profiles, skills and registry workers published as <author>/<kit>[@version|tag|range] — without writing anything; an installed kit gets an update plan. The plan lists every file, collisions with existing profiles (kit profiles win, with a warning), worker changes and the functions the profiles preload. A kit's skills/claude-code/<name>/ folders are also copied to the skills folders of the coding agents on this machine: Claude Code's (claude_skills_folder, ~/.claude/skills) and the one the others read (kit_agents_skills_folder, ~/.agents/skills). Review it in the ADE (Agents & Skills → Kits) or apply it with directory::kits::apply plan_id=…. apply=true applies at once only when the plan has no warnings, blocks or pending decisions.
+export fn download_kit as "download-kit"(
+  /// `<author>/<kit>`, optionally `@<version|tag|range>` (default: the installed kit's `requested`, else `latest`).
+  kit: String,
+  /// Apply right away when the plan has no warnings, no blocking issue and no file that needs a decision (for scripts). Otherwise the plan waits for review.
+  apply: Bool? = None,
+  ..
+): KitPlan throws DirectoryError metadata { tool: { label: "Download kit" } } {
+  if !apply.or(false) {
+    const p = kit_planned(kit)
+    after_plan(p)
+    return p
+  }
+  using t = turn("kit-apply") then t.give()
+  let p = kit_planned(kit)
+  p.plan ?> {
+    Some(x) => { p = if needs_nobody(x) { run_plan(x.plan_id, map(), []) } else { KitPlan { ..p, message: "Not applied automatically: the plan needs review. ${p.message}" } } }
+    None => {}
+  }
+  after_plan(p)
+  return p
+}
+fn kit_planned(raw: String): KitPlan throws DirectoryError {
+  const hint = ". Use kit=<author>/<kit>[@<version|tag|range>]."
+  const asked = raw.trim()
+  const id = asked.before("@")
+  kit_id_problem(id) ?> { Some(p) => throw bad_input("${p}${hint}"), None => {} }
+  const given = if asked.contains("@") { Some(version_ref(asked.after("@")) ?> { Ok(r) => r, Err(Refused { why }) => throw bad_input("${why}${hint}") }) } else { None }
+  const lock = lock_to_change()
+  const before = kits_of(lock).get(id).map(k => k.requested).or("latest")
+  const wanted_ = given ?> { Some(r) => r, None => ref_of(before) }
+  const requested = given.map(r => requested_for(r)).or(before)
+  const d = resolved(id, wanted_, engine_version())
+  const p = plan_for(lock, d, requested)
+  return p ?> { Some(p) => kept_plan(p), None => current(id, "${id} ${d.version} is already installed.") }
+}
+/// Apply a kit plan from directory::download-kit / plan-update / remove: re-checks the project, downloads the kit (counted), adds or moves its workers through Compose, writes the files atomically and records kits.lock last. decisions maps install paths to overwrite|keep|kit|mine|merged|remove (or {choice: merged, content}); claude-skills/<name>/ or agents-skills/<name>/ decides a whole skill folder of the coding agents; files left out take the plan's default. If the project changed since the plan, nothing is applied and a fresh plan comes back (status replanned).
+export fn kits_apply as "kits::apply"(
+  plan_id: String,
+  /// Per-file choices by install path: `"overwrite" | "keep" | "kit" | "mine" | "merged" | "remove"`, or `{ "choice": "merged", "content": "…" }`. `claude-skills/<name>/` decides every file of that Claude Code skill folder at once (they must all take the same overwrite/keep choice). Files left out take the plan's `default`.
+  decisions: Map<String, Json>? = None,
+  /// Workers the kit no longer declares (update) or declares (removal) to remove from the compose file. Never removed otherwise.
+  remove_workers: String[]? = None,
+  ..
+): KitPlan throws DirectoryError metadata { tool: { label: "Apply kit plan" } } {
+  using t = turn("kit-apply") then t.give()
+  const p = run_plan(plan_id, decisions.or(map()), remove_workers.or([]))
+  after_plan(p)
+  return p
+}
+/// Plan the update of an installed kit to `version` (default: the newest release matching what it was installed with). Files you edited are merged three-way; conflicts need a decision before directory::kits::apply.
+export fn kits_plan_update as "kits::plan-update"(
+  /// Installed kit, `<author>/<kit>`.
+  kit: String,
+  /// Target version, tag or range (default: what the kit was installed with).
+  version: String? = None,
+  ..
+): KitPlan throws DirectoryError metadata { tool: { label: "Plan kit update" } } {
+  const lock = lock_to_change()
+  const was = installed_kit(lock, kit)
+  const wanted_ = ref_of(version.or(was.requested))
+  const requested = if version == None { was.requested } else { requested_for(wanted_) }
+  const d = resolved(kit, wanted_, engine_version())
+  const made = plan_for(lock, d, requested)
+  const p = made ?> { Some(p) => kept_plan(p), None => current(kit, "${kit} ${was.version} is up to date for ${quoted(requested)}.") }
+  tell_plan(p)
+  return p
+}
+/// Plan the removal of an installed kit: its files (edited ones are kept unless chosen) and, only if ticked in apply's remove_workers, its workers. Apply with directory::kits::apply.
+export fn kits_remove as "kits::remove"(
+  /// Installed kit, `<author>/<kit>`.
+  kit: String,
+  ..
+): KitPlan throws DirectoryError metadata { tool: { label: "Plan kit removal" } } {
+  const lock = lock_to_change()
+  const was = installed_kit(lock, kit)
+  const p = kept_plan(remove_plan(project_now(lock), kit, was))
+  tell_plan(p)
+  return p
+}
+/// Discard a pending kit plan.
+export fn kits_discard as "kits::discard"(plan_id: String, ..): { plan_id: String, discarded: Bool } throws DirectoryError {
+  const kit = plan_saved(plan_id) ?> { Ok(r) => r.map(r => r.plan.kit), Err(_) => None }
+  const discarded = drop_plan(plan_id)
+  if discarded { kits_changed(op: "discard", plan_id, kit) }
+  return { plan_id, discarded }
+}
+/// Read a pending kit plan, with contents=true the file bodies it refers to (kit blobs by sha256, local files and merge results by install path).
+export fn kits_plan as "kits::plan"(
+  plan_id: String,
+  /// Include file bodies (`blobs` by sha256, `ours` and `merged` by path).
+  contents: Bool? = None,
+  ..
+): { plan: Plan, progress: ApplyProgress?, contents: PlanContents? } throws DirectoryError {
+  const r = plan_saved(plan_id) ?> { Ok(Some(r)) => r, Ok(None) => throw no_plan(plan_id), Err(e) => throw e }
+  return { plan: r.plan, progress: r.progress, contents: if contents.or(false) { Some(r.contents) } else { None } }
+}
+fn write_marked(w: Wanted, b: Bundle) throws DirectoryError { write_mark(w, write_bundle(w.name, b)) }

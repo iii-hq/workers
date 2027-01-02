@@ -59,7 +59,7 @@ fn purge_asks(session_id: String) throws HarnessError {
 fn ended_by_purge(e: AskEntry): AskEntry = if e.outcome == None {
   { ..e, state: Withdrawn, outcome: Some(EndWithdrawn), settled_at: Some(now()), answers: None, answer_text: None, by: None }
 } else {
-  { ..e, state: if e.outcome == Some(EndDismissed) { Dismissed } else { Answered }, outcome: Some(NotDelivered), settled_at: Some(now()) }
+  { ..e, state: if e.outcome == Some(EndDismissed) { Dismissed } else { WasAnswered }, outcome: Some(NotDelivered), settled_at: Some(now()) }
 }
 
 /// Settles the open cards of the iii model that were answered while nothing settled them: one that the console's record

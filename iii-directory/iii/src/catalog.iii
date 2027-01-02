@@ -1,0 +1,171 @@
+// The functions of the engine that an agent may find, kept here and read again when they change.
+
+/// One row for each copy of an id that differs, next to each other. Two namespaces can hold different functions of one id.
+type Catalog = { entries: Entry[], mark: String }
+resource Functions = memory<Catalog>() aside
+/// `failed`: the last round did, and the rows are older. `partial`: no round has read them all yet.
+resource CatalogState = memory<Bool>() aside
+/// How many rounds were asked for, and the one that the last finished round had seen.
+resource Rounds = memory<Int>() aside
+
+const CATALOG_WITHIN = 5000
+const INFO_BATCH = 32
+const INFO_AT_ONCE = 4
+
+fn catalog_now(): Entry[] = Functions.get("").map(c => c.entries).or([])
+
+type Listed = { namespace: String, id: String }
+fn listed_in(answer: Json): Listed[] throws DirectoryError {
+  const rows = (answer ?> { List(_) => Some(answer), _ => answer.get("functions") ?> { Some(f) => Some(f), None => answer.get("items") } }) ?> { Some(List(all)) => all, _ => throw refused("catalog list response was malformed") }
+  const out = rows.map(r => {
+    const id = [r.string(), words(r, "function_id"), words(r, "id"), words(r, "name")].compact().first()
+    return id.map(id => Listed { namespace: words(r, "namespace").or("default"), id })
+  })
+  if out.any(l => l == None) { throw refused("catalog list response was malformed") }
+  return out.compact().filter(l => !is_hidden_from_search(l.id))
+}
+fn flag(v: Json, key: String): Bool = v.get(key).then(b => b.bool()).or(false)
+/// What an agent could call: no plumbing, and no source that answers only its own worker.
+fn is_public(info: Json): Bool = info.get("error") == None && !info.get("metadata").map(m => flag(m, "internal")).or(false) && !flag(info, "private")
+fn entry_in(l: Listed, info: Json): Entry {
+  const schema = [info.get("parameters"), info.get("request_format"), info.get("request_schema")].compact().first()
+  return { name: l.id, description: words(info, "description").or(""), fields: field_names(schema), namespaces: [l.namespace] }
+}
+fn field_names(schema: Json?): String[] = schema.then(s => s.get("properties")) ?> { Some(Object(p)) => p.keys().sorted(), _ => [] }
+/// Copies that a search can not tell apart share a row.
+fn rows_of(listed: Listed[], infos: Map<String, Json>): Entry[] {
+  let by_id: Map<String, Entry[]> = map()
+  for l in listed { if !by_id.has(l.id) { by_id.set(l.id, []) } }
+  for l in listed.key_by(l => "${l.namespace} ${l.id}").values().sorted_by(l => l.namespace) {
+    const info = infos.get("${l.namespace} ${l.id}") ?> { Some(i) if is_public(i) => i, _ => continue }
+    const one = entry_in(l, info)
+    let rows = by_id.get(l.id).or([])
+    rows.find_index(r => first_sentence(r.description) == first_sentence(one.description) && r.fields == one.fields) ?> {
+      Some(i) => { rows[i].namespaces.push(l.namespace) }
+      None => { rows.push(one) }
+    }
+    by_id.set(l.id, rows)
+  }
+  return by_id.values().flat()
+}
+
+type Batch = { namespace: String, ids: String[] }
+type Round = { entries: Entry[], complete: Bool }
+fn read_catalog(): Round throws DirectoryError {
+  const answer = call("engine::functions::list", {}) with { timeout: CATALOG_WITHIN } ?> { Ok(v) => v, Err(_) => throw refused("catalog list failed") }
+  const listed = listed_in(answer)
+  const batches = listed.group_by(l => l.namespace).entries().sorted_by(g => g.key).flat_map(g => g.value.chunks(INFO_BATCH).map(c => Batch { namespace: g.key, ids: c.map(l => l.id) }))
+  let infos: Map<String, Json> = map()
+  let last_answer = uptime()
+  let complete = true
+  for some in batches.chunks(INFO_AT_ONCE) {
+    // An engine that says nothing for so long is asked no more: later changes wait for this round.
+    if uptime() - last_answer >= CATALOG_WITHIN { complete = false; break }
+    for got in some.at_once(b => infos_of(b)) {
+      if got.answered { last_answer = uptime() }
+      for i in got.infos { infos.set(i.key, i.info) }
+    }
+  }
+  const entries = rows_of(listed, infos)
+  if entries.is_empty() && !listed.is_empty() { throw refused("catalog info failed for every function") }
+  return { entries, complete }
+}
+fn infos_of(b: Batch): { answered: Bool, infos: { key: String, info: Json }[] } {
+  const v = call("engine::functions::info", { function_ids: b.ids, namespace: b.namespace }) with { timeout: CATALOG_WITHIN } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.warn("catalog info batch failed; skipping its functions", { error: e.message })
+      // A refusal is an answer too.
+      return { answered: !["TIMEOUT", "timeout", "DISCONNECTED"].contains(e.code), infos: [] }
+    }
+  }
+  const rows = v.get("functions").map(f => f.items()).or([])
+  return { answered: true, infos: rows.map(r => [words(r, "function_id"), words(r, "id"), words(r, "name")].compact().first().map(id => { key: "${b.namespace} ${id}", info: r })).compact() }
+}
+fn mark_of(entries: Entry[]): String {
+  const all: Json = entries.sorted_by(e => e.name).map(e => Entry { ..e, description: first_sentence(e.description) })
+  return all.text().sha256().hex()
+}
+/// Whether the rows are others now.
+fn take_rows(entries: Entry[], partial: Bool): Bool {
+  CatalogState.set("partial", partial)
+  const mark = mark_of(entries)
+  if Functions.get("").map(c => c.mark) == Some(mark) { return false }
+  Functions.set("", Catalog { entries, mark })
+  warm_up() with { wait: false }
+  return true
+}
+/// A round that broke off does not take functions out of a good catalog. Where there is none, its part is better than nothing.
+fn settle_round(round: Round): Bool throws DirectoryError {
+  CatalogState.set("failed", !round.complete)
+  if round.complete { return take_rows(round.entries, false) }
+  const have = catalog_now().len()
+  if have == 0 || CatalogState.get("partial") == Some(true) && round.entries.len() > have { take_rows(round.entries, true) }
+  throw refused("catalog_fetch_failed")
+}
+/// Reads it again. Who asks while a round runs shares the one after it, which sees all their changes.
+fn refresh_catalog(): Bool throws DirectoryError {
+  const mine = Rounds.get("asked").or(0) + 1
+  Rounds.set("asked", mine)
+  using t = turn("catalog") then t.give()
+  if Rounds.get("seen").or(0) >= mine {
+    if CatalogState.get("failed") == Some(true) { throw refused("catalog_fetch_failed") }
+    return false
+  }
+  const seen = Rounds.get("asked").or(0)
+  const round = read_catalog() ?> { Ok(r) => r, Err(_) => { Rounds.set("seen", seen); CatalogState.set("failed", true); throw refused("catalog_fetch_failed") } }
+  Rounds.set("seen", seen)
+  return settle_round(round)
+}
+fn load_catalog() { refresh_catalog() ?> { Ok(_) => {}, Err(_) => log.warn("first search catalog refresh failed; the next change of functions tries again") } }
+
+/// Internal: refresh the search catalog after the engine function set changes.
+export fn on_functions_change as "on-functions-change"(event: String? = None, ..): { ok: Bool } throws DirectoryError metadata { internal: true, trace_hidden: true } {
+  if refresh_catalog()? { log.info("discovery catalog refreshed", { functions: catalog_now().len() }) }
+  return { ok: true }
+}
+engine::on-functions-changed ~> on_functions_change
+
+fn own_namespace(): String = of_env(env("III_NAMESPACE")).or("default")
+/// One row for each id: the copy in `namespace` when only that one counts, or the own one, then the operator's, then the first.
+/// Another namespace can be another machine, so its words never stand in for what is here.
+fn one_copy_each(all: Entry[], namespace: String?, own: String): Entry[] = all.group_by(e => e.name).values().map(rows => {
+  const held_in = [namespace.or(own)].concat(if namespace == None { ["default"] } else { [] })
+  const best = held_in.map(ns => rows.find(r => r.namespaces.contains(ns))).compact().first()
+  const chosen = if namespace == None { Some(best.or(rows[0])) } else { best }
+  return chosen.map(c => Entry { ..c, namespaces: rows.flat_map(r => r.namespaces).unique().sorted() })
+}).compact()
+enum Reach { Here, InDefault, Nowhere }
+/// Where a call of this worker to a function goes. Only its own namespace and the operator's count: whoever registers the id in
+/// another one would get the calls.
+fn reach_of(id: String): Reach {
+  const rows = catalog_now().filter(e => e.name == id)
+  if rows.is_empty() { return Nowhere }
+  if rows.any(r => r.namespaces.contains(own_namespace())) { return Here }
+  return if rows.any(r => r.namespaces.contains("default")) { InDefault } else { Nowhere }
+}
+
+test "what an agent can find" {
+  const listed = listed_in({ functions: [{ function_id: "a::x" }, { id: "a::x", namespace: "far" }, "b::y", { name: "engine::workers::list" }, { id: "b::hook" }] })
+  expect listed.len() == 4
+  expect listed_in({ rows: [] }) throws Refused
+  let infos: Map<String, Json> = map()
+  infos.set("default a::x", { description: "Do x. More.", request_format: { properties: { b: {}, a: {} } } })
+  infos.set("far a::x", { description: "Do x. Other.", request_format: { properties: { a: {}, b: {} } } })
+  infos.set("default b::y", { error: "forbidden" })
+  infos.set("default b::hook", { metadata: { internal: true } })
+  const rows = rows_of(listed, infos)
+  expect rows.len() == 1 && rows[0].namespaces == ["default", "far"] && rows[0].fields == ["a", "b"]
+}
+test "the copy that counts" {
+  const all = [Entry { ..entry("a::x", "far"), namespaces: ["far"] }, Entry { ..entry("a::x", "ours"), namespaces: ["default"] }, Entry { ..entry("a::z", "z"), namespaces: ["far"] }]
+  expect one_copy_each(all, None, "mine").map(e => e.description) == ["ours", "z"]
+  expect one_copy_each(all, Some("far"), "mine").map(e => e.description) == ["far", "z"] && one_copy_each(all, Some("no"), "mine") == []
+  expect one_copy_each(all, None, "mine")[0].namespaces == ["default", "far"]
+}
+test "a round that broke off does not shrink the catalog" {
+  take_rows([entry("a::x", ""), entry("a::y", "")], false)
+  expect settle_round({ entries: [entry("a::x", "")], complete: false }) throws Refused
+  expect catalog_now().len() == 2 && CatalogState.get("failed") == Some(true)
+  expect settle_round({ entries: [entry("a::x", "")], complete: true }) && catalog_now().len() == 1
+}

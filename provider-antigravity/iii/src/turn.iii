@@ -272,6 +272,7 @@ fn count(u: Json, name: String): Int? = u.get(name) ?> { Some(Int(n)) => Some(n)
 
 /// Blocks each tool of agy before it runs, and those of the `iii` server too: the caller runs them.
 const HOOKS = embed("hooks.json")
+const MCP_STUB = embed("src/mcp-stub.sh")
 const TOOLS_FILE = "iii-tools.json"
 const ONLY_THIS_USER = 448
 /// A new and empty folder, so that agy finds nothing to read, and the hook is in it.
@@ -283,12 +284,15 @@ fn make_workspace(): File throws FileError {
   f.at(".agents/hooks.json").write_text(HOOKS)
   return f
 }
-/// The MCP server that names the functions, which is this program itself. None without functions.
-fn servers_for(tools: Callable[], folder: File): Json[] throws FileError | ProgramError {
+/// The MCP server that names the functions and runs none, as a small shell script. This program can not be it: a second one
+/// would join the mesh under the name of this worker. None without functions.
+fn servers_for(tools: Callable[], folder: File): Json[] throws FileError {
   if tools.is_empty() { return [] }
   const file = folder.at(TOOLS_FILE)
   file.write_text(declared(tools).text())
-  return [{ name: "iii", command: own_program(), args: ["mcp-stub", file.path], env: [] }]
+  const server = folder.at("iii-mcp.sh")
+  server.write_text(MCP_STUB)
+  return [{ name: "iii", command: "/bin/sh", args: [server.path, file.path], env: [] }]
 }
 fn declared(tools: Callable[]): Json {
   const names = mcp_names(tools)

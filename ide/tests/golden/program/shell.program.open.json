@@ -1,0 +1,76 @@
+{
+  "description": "Worker-to-worker: start a program to talk to over its standard input and output. Its output comes as calls of `output_function_id`. Ended when the worker that opened it is gone. Errors return { code, message }; common: S210 bad request or env key, S211 no such cwd, S215 cwd outside the jail, S216 spawn failed, PROGRAM_LIMIT too many programs.",
+  "function_id": "shell::program::open",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "args": {
+        "default": [],
+        "description": "Arguments, in order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "cwd": {
+        "default": null,
+        "description": "Working directory; jail-confined like shell::fs::* paths (S215 on escape), must be an existing directory.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "env": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": null,
+        "description": "Environment values on top of what this worker forwards; exec-hijacking keys (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "output_function_id": {
+        "description": "Function called with what the program writes, one call after the other: `{ program_id, sequence, stream: \"stdout\" | \"stderr\", data }`, `data` being base64 of at most 64 KiB, and after all output `{ program_id, sequence, exit_code, signal }`. `sequence` starts at 0. The next call waits for the answer. A failed call is repeated with the same `sequence`. The first call can come before this one answers.",
+        "type": "string"
+      },
+      "program": {
+        "description": "Program name (PATH-resolved) or path to an executable.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "output_function_id",
+      "program"
+    ],
+    "title": "OpenRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "access_key": {
+        "description": "Needed for every other call about this program.",
+        "type": "string"
+      },
+      "pid": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "program_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "access_key",
+      "program_id"
+    ],
+    "title": "OpenResponse",
+    "type": "object"
+  }
+}

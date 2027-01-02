@@ -1,0 +1,163 @@
+// Calls of the Cloud API. This worker passes the session descriptions on; the sound goes between Meta and somebody else.
+
+const UNFIT_CALL = "Invalid Cloud Calling API request; check the function's field constraints"
+type CallId = String where it.len() <= 1024 && it.matches("^wacid\\.[A-Za-z0-9_+/=-]+$")
+type Sdp = String where it.char_count() >= 5 && it.char_count() <= 65536
+type CallbackData = String where it.char_count() <= 512
+enum OfferKind { Offer "offer" }
+enum AnswerKind { Answer "answer" }
+type CallOffer = { sdp_type: OfferKind, sdp: Sdp }
+type CallAnswer = { sdp_type: AnswerKind, sdp: Sdp }
+type CallResult = { call_id: String, action: String, status: String }
+
+fn check_sdp(sdp: String) throws WaError { if sdp.len() > 65536 || !sdp.matches("^v=0\\r?\\n") || sdp.matches("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]") { throw bad(UNFIT_CALL) } }
+fn check_callback(c: String?) throws WaError { if !words(said(c), 0, 512) { throw bad(UNFIT_CALL) } }
+/// `known`: the id of the call, when there is one already.
+fn signal(action: String, known: String?, body: Json): CallResult throws WaError {
+  const r = running()
+  const all: Json = { messaging_product: "whatsapp", action, call_id: known }
+  const v = ask(r, sent_to("${r.cloud.phone_number_id}/calls", without_nulls(body.over(all))))
+  if known != None && v.get("success") != Some(true) { throw OutcomeUnknown { why: "Cloud API did not confirm the call operation; no automatic retry was made" } }
+  const calls = v.get("calls").or([]).items()
+  const id = known.or(if calls.len() == 1 { text_at(calls[0], "id") } else { "" })
+  if CallId.of(id) == None || echoes(r.cloud, id) { throw OutcomeUnknown { why: "Cloud API returned no valid call ID; the call may have started. No automatic retry was made" } }
+  return { call_id: id, action, status: "accepted" }
+}
+/// Initiate an official Cloud call with an externally generated SDP offer. User calling permission and Meta eligibility are required. No automatic retry.
+export fn connect_call as "cloud::calls::connect"(chat_id: String, session: CallOffer, biz_opaque_callback_data: CallbackData?): CallResult throws WaError misread (why) => Bad { why: MISFIT } {
+  const id = recipient(chat_id) ?> { Ok(id) => id, Err(_) => throw bad(UNFIT_CALL) }
+  check_sdp(session.sdp)
+  check_callback(biz_opaque_callback_data)
+  const who: Json = if id.starts_with("+") { { to: id } } else { { recipient: id } }
+  const body: Json = { session, biz_opaque_callback_data: told(biz_opaque_callback_data) }
+  return signal("connect", None, who.over(body))
+}
+fn answer_call(action: String, call_id: CallId, session: CallAnswer?, callback: String?): CallResult throws WaError {
+  session ?> { Some(s) => check_sdp(s.sdp), None => {} }
+  check_callback(callback)
+  return signal(action, Some(call_id), { session, biz_opaque_callback_data: told(callback) })
+}
+/// Pre Accept an incoming Cloud call; supply the externally generated SDP answer. Accept may omit session after pre-accept.
+export fn pre_accept_call as "cloud::calls::pre_accept"(call_id: CallId, session: CallAnswer, biz_opaque_callback_data: CallbackData?): CallResult throws WaError misread (why) => Bad { why: MISFIT } = answer_call("pre_accept", call_id, Some(session), biz_opaque_callback_data)
+/// Accept an incoming Cloud call; supply the externally generated SDP answer. Accept may omit session after pre-accept.
+export fn accept_call as "cloud::calls::accept"(call_id: CallId, session: CallAnswer?, biz_opaque_callback_data: CallbackData?): CallResult throws WaError misread (why) => Bad { why: MISFIT } = answer_call("accept", call_id, session, biz_opaque_callback_data)
+/// Reject an official Cloud call. API acceptance does not confirm remote completion; observe call webhooks.
+export fn reject_call as "cloud::calls::reject"(call_id: CallId): CallResult throws WaError misread (why) => Bad { why: MISFIT } = signal("reject", Some(call_id), {})
+/// Terminate an official Cloud call. API acceptance does not confirm remote completion; observe call webhooks.
+export fn terminate_call as "cloud::calls::terminate"(call_id: CallId): CallResult throws WaError misread (why) => Bad { why: MISFIT } = signal("terminate", Some(call_id), {})
+
+// ── settings
+
+enum Switch { Enabled "ENABLED", DisabledOne "DISABLED" }
+enum IconMode { UsualIcon "DEFAULT", NoIcon "DISABLE_ALL" }
+enum Weekday { Monday "MONDAY", Tuesday "TUESDAY", Wednesday "WEDNESDAY", Thursday "THURSDAY", Friday "FRIDAY", Saturday "SATURDAY", Sunday "SUNDAY" }
+enum Codec { Pcma "PCMA", Pcmu "PCMU" }
+enum VoicemailTrigger { OnReject "REJECT", OnTimeout "TIMEOUT" }
+type Clock = String where it.matches("^([01][0-9]|2[0-3])[0-5][0-9]$")
+type IsoDay = String where it.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+type Country = String where it.matches("^[A-Z]{2}$")
+type SipPort = Int where it >= 1 && it <= 65535
+type RingSeconds = Int where it >= 0 && it <= 30
+type OpenHours = { day_of_week: Weekday, open_time: Clock, close_time: Clock }
+type Holiday = { date: IsoDay, start_time: Clock, end_time: Clock }
+type CallHours = { status: Switch, timezone_id: String?, weekly_operating_hours: OpenHours[]?, holiday_schedule: Holiday[]? }
+type SipServer = { hostname: String, port: SipPort?, request_uri_user_params: Map<String, String>? }
+type SipSettings = { status: Switch?, servers: SipServer[]? }
+type VoicemailSound = {
+  /// Numeric Meta media ID as a string to preserve precision; encoded as an integer in the Meta request.
+  announcement_media_id: MediaId,
+  timeout_seconds: RingSeconds?,
+}
+type Voicemail = { status: Switch, triggers: VoicemailTrigger[]?, audio: { default: VoicemailSound }? }
+type Calling = {
+  status: Switch?, call_icon_visibility: IconMode?, callback_permission_status: Switch?, call_icons: { restrict_to_user_countries: Country[] }?,
+  call_hours: CallHours?, sip: SipSettings?, audio: { additional_codecs: Codec[] }?, voicemail: Voicemail?,
+}
+type Span = { day: String, from: String, to: String }
+/// Two spans a day at most, and none into another.
+fn spans_fit(all: Span[]): Bool = all.all(s => s.from < s.to) && all.group_by(s => s.day).values().all(day => day.len() == 1 || day.len() == 2 && (day[0].to <= day[1].from || day[1].to <= day[0].from))
+fn is_sip_host(h: String): Bool = h.len() <= 253 && h.matches("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$") && is_public_url("https://${h}", true)
+fn check_calling(c: Calling) throws WaError {
+  c.call_hours ?> {
+    Some(h) => {
+      const week = h.weekly_operating_hours.or([])
+      const days = h.holiday_schedule.or([])
+      fit(week.len() <= 14 && days.len() <= 20)
+      const zone = said(h.timezone_id)
+      const missing = h.status == Enabled && (zone == "" || week.len() == 0)
+      const spans = week.map(w => Span { day: "${w.day_of_week}", from: w.open_time, to: w.close_time }).concat(days.map(d => Span { day: d.date, from: d.start_time, to: d.end_time }))
+      if missing || zone != "" && today(zone) == None || days.any(d => d.date.date() == None) || !spans_fit(spans) { throw bad(UNFIT_CALL) }
+    }
+    None => {}
+  }
+  const servers = c.sip.then(s => s.servers).or([])
+  fit(servers.len() <= 1 && c.call_icons.map(i => i.restrict_to_user_countries.len() <= 250).or(true) && c.audio.map(a => a.additional_codecs.len() <= 2).or(true))
+  const params = servers.flat_map(s => s.request_uri_user_params.or(map()).entries())
+  if servers.any(s => !is_sip_host(s.hostname)) || params.any(p => !words(p.key, 1, 128) || !words(p.value, 0, 128) || "${p.key}${p.value}".matches("[\\r\\n;@]")) { throw bad(UNFIT_CALL) }
+  c.voicemail ?> {
+    Some(v) => {
+      const on = v.triggers.or([])
+      fit(on.len() <= 2)
+      if v.status == Enabled && (on.len() == 0 || v.audio == None) || on.contains(OnTimeout) && v.audio.map(a => a.default.timeout_seconds == None).or(false) { throw bad(UNFIT_CALL) }
+      if v.status == Enabled && c.call_hours.map(h => h.status == Enabled).or(false) { throw bad("Disable call hours before enabling voicemail") }
+    }
+    None => {}
+  }
+}
+/// Meta makes the passwords of SIP. They are left out even when nobody asked for them.
+fn without_sip_secrets(v: Json): Json throws Never = v ?> {
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { if !e.key.lower().matches("password|credential") { out.set(e.key, without_sip_secrets(e.value)) } }
+    return out
+  }
+  List(all) => all.map(x => without_sip_secrets(x))
+  other => other
+}
+fn call_data(r: Running, a: Ask): Json throws WaError {
+  const v = ask(r, a)
+  if a.verb == Post && v.get("success") != Some(true) { throw OutcomeUnknown { why: "Cloud API did not confirm the settings update; no automatic retry was made" } }
+  return without_sip_secrets(clean(r.cloud, v))
+}
+/// Read Calling API settings for the configured Cloud phone without retrieving SIP passwords.
+export fn get_call_settings as "cloud::calls::settings::get"(): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  return call_data(r, read_at("${r.cloud.phone_number_id}/settings", []))
+}
+/// Update Calling API settings for the configured phone, including hours, SIP routing, codecs and voicemail. Does not create a SIP/WebRTC media server.
+export fn update_call_settings as "cloud::calls::settings::update"(calling: Calling): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const plain_: Json = calling
+  const said_ = without_nulls(plain_)
+  fit(said_ != no_fields())
+  check_calling(calling)
+  // Meta wants the id of the announcement as a number, and callers give it as a text that keeps all its digits.
+  const text = "${said_}".replace_match("\"announcement_media_id\":\"([0-9]+)\"", m => m.text.replace(":\"", ":").slice(0, m.text.len() - 2))
+  const body = text.json() ?> { Some(b) if text.len() <= 65536 => b, _ => throw bad(UNFIT_CALL) }
+  const r = running()
+  return call_data(r, sent_to("${r.cloud.phone_number_id}/settings", { calling: body }))
+}
+/// Read current calling permission and applicable limits for a phone recipient or BSUID.
+export fn get_call_permission as "cloud::calls::permissions::get"(chat_id: String): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const id = recipient(chat_id) ?> { Ok(id) => id, Err(_) => throw bad(UNFIT_CALL) }
+  const r = running()
+  return call_data(r, read_at("${r.cloud.phone_number_id}/call_permissions", [if id.starts_with("+") { pair("user_wa_id", id.slice(1, id.len())) } else { pair("recipient", id) }]))
+}
+/// Send an interactive calling-permission request during an open customer-service window. The user chooses whether to grant permission.
+export fn request_call_permission as "cloud::calls::permissions::request"(chat_id: String, text: Words1024?, reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  const words_ = said(text)
+  const inner: Json = without_nulls({ type: "call_permission_request", action: { name: "call_permission_request" }, body: told(text).map(t => { text: t }) })
+  field_text("text", words_, 1024, false) ?> { Ok(_) => {}, Err(_) => throw bad(UNFIT_CALL) }
+  const body = addressed({ chat_id, reply_to_message_id, recipient_identity_key_hash }, { type: "interactive", interactive: inner }) ?> { Ok(b) => b, Err(_) => throw bad(UNFIT_CALL) }
+  return send_kept(message(chat_id, body, "interactive", words_))
+}
+
+test "opening hours and voicemail" {
+  const week = [OpenHours { day_of_week: Monday, open_time: "0900", close_time: "1200" }, OpenHours { day_of_week: Monday, open_time: "1300", close_time: "1700" }]
+  const hours = CallHours { status: Enabled, timezone_id: Some("Europe/Berlin"), weekly_operating_hours: Some(week), holiday_schedule: None }
+  const c = Calling { call_hours: Some(hours) }
+  check_calling(c)
+  expect check_calling(Calling { call_hours: Some(CallHours { ..hours, timezone_id: Some("Nowhere/X") }) }) throws Bad
+  expect !spans_fit([{ day: "x", from: "0900", to: "1300" }, { day: "x", from: "1200", to: "1400" }])
+  expect check_calling(Calling { ..c, voicemail: Some({ status: Enabled, triggers: Some([OnReject]), audio: Some({ default: { announcement_media_id: "1", timeout_seconds: None } }) }) }) throws Bad
+  expect without_sip_secrets({ sip: { sip_user_password: "x", status: "ENABLED" } }) == { sip: { status: "ENABLED" } }
+}

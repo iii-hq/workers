@@ -1,0 +1,127 @@
+// The sessions that an agent lists, for the import of the ADE. Each call starts the agent in the folder that was asked for, or in
+// an empty one, and ends it. It opens no session.
+
+const LIST_MS = 60000
+const MOST_ROWS = 500
+const MOST_PAGES = 20
+const MOST_TITLE = 300
+fn told(status: String, message: String): Json {
+  const j: Json = { status, message }
+  return j
+}
+fn cannot_resume(name: String): String = "${name} cannot continue a session it started elsewhere."
+/// The agent's adapter joins it into a file path unchecked.
+fn is_session_id(id: String): Bool = id.len() <= 128 && id.matches("^[A-Za-z0-9_-]+$")
+
+fn list_sessions(
+  key: String,
+  /// An absolute folder that exists: only the sessions started in it. It is resolved to its real path first; the agent starts there and is asked for it, and rows from other folders are dropped too.
+  cwd: String??,
+  ..
+): Json throws NoAgent {
+  const e = entry_for(key)
+  let wanted: String? = None
+  cwd.or(None) ?> {
+    Some(c) => {
+      const f = if c.starts_with("/") { real_folder(c) ?> { Ok(f) => f, Err(_) => None } } else { None }
+      if f == None { return told("failed", "${c} is not the absolute path of a folder on this machine.") }
+      wanted = f.map(f => f.path)
+    }
+    None => {}
+  }
+  missing_adapter(e) ?> { Some(m) => { return told("failed", m) }, None => {} }
+  const tmp = if wanted == None { temp_folder() ?> { Ok(t) => t, Err(why) => { return told("failed", "could not make a temporary folder: ${why.message}") } } } else { "" }
+  const answer = listed_in(e, wanted.or(tmp), wanted)
+  if tmp != "" { drop_temp(tmp) }
+  return answer
+}
+fn listed_in(e: Entry, folder: String, wanted: String?): Json {
+  const path = path_for(e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(why) => { return told("failed", why.message) } }
+  let v = if e.protocol == 2 && Knowns.get(e.key).then(k => k.v2_refused) != Some(true) { 2 } else { 1 }
+  let k = Knowns.get(e.key).or(unknown(""))
+  const until = uptime() + LIST_MS
+  while true {
+    const line = open_line(launch_of(e, path, folder, agents_url(), None, map())) ?> { Ok(l) => l, Err(why) => { return told("failed", why.message) } }
+    let sign_in = false
+    let failed = ""
+    const found = talk_sessions(line, e.name, wanted, folder, until, mut k, v) ?> {
+      Ok(a) => Some(a)
+      Err(AsksSignIn) => { sign_in = true; None }
+      Err(Failed_ { why }) => { failed = why; None }
+    }
+    if found == None && refused_second(line) { note_refusal(e.key, fingerprint(e), true); stop_line(line); v = 1; continue }
+    const answer = found ?> {
+      Some(a) => a
+      None => if sign_in { told("sign_in", sign_in_detail(k, e)) } else if no_command(line) { told("failed", "`${e.command}` was not found on the worker's PATH.") } else { told("failed", cut_chars(with_errors(line, failed), MAX_DETAIL)) }
+    }
+    if speaks(line) == 2 { note_refusal(e.key, fingerprint(e), false) }
+    stop_line(line)
+    return answer
+  }
+}
+/// Refuses what the agent asks meanwhile.
+fn ask_list(line: String, method: String, params: Json, until: Int): Json throws Failed {
+  const id = send_request(line, method, params, false)
+  while true {
+    answer_now(line, id) ?> {
+      Some(Good { result }) => { return result }
+      Some(Bad { fault }) => { if fault.code == AUTH_REQUIRED { throw AsksSignIn }; throw Failed_ { why: "${method} failed: ${fault_text(fault)}" } }
+      Some(_) => { throw Failed_ { why: "${method} failed: ${CLOSED}" } }
+      None => {}
+    }
+    next_inbound(line) ?> { Some(m) => { refuse(line, m); continue }, None => {} }
+    if uptime() >= until { throw Failed_ { why: no_answer(line, "${method} got no answer within the ${LIST_MS / 1000} s the list may take") } }
+    look_after(line)
+    sleep(LOOK_MS)
+  }
+}
+fn talk_sessions(line: String, name: String, wanted: String?, folder: String, until: Int, mut k: Known, v: Int): Json throws Failed {
+  k = took_initialize(k, ask_list(line, "initialize", initialize_params(v), until))
+  if !k.caps.list { return told("unsupported", "${name} cannot list its sessions.") }
+  if !k.caps.resume && !k.caps.load_session { return told("unsupported", cannot_resume(name)) }
+  let rows: Json[] = []
+  let ids: String[] = []
+  let sent: String[] = []
+  let real: Map<String, String> = map()
+  let cursor: String? = None
+  let pages = 0
+  let truncated: Bool? = None
+  while truncated == None {
+    let params: Json = no_fields()
+    wanted ?> { Some(w) => { params = params.and("cwd", w) }, None => {} }
+    cursor ?> { Some(c) => { params = params.and("cursor", c) }, None => {} }
+    pages += 1
+    const result = ask_list(line, "session/list", params, until) ?> {
+      Ok(r) => r
+      Err(AsksSignIn) => throw AsksSignIn
+      Err(Failed_ { why }) => {
+        if pages > 1 && uptime() >= until { truncated = Some(true); continue }
+        throw Failed_ { why }
+      }
+    }
+    const given = result.get("sessions").filter(s => is_list(s)) ?> { Some(s) => s.items(), None => throw Failed_ { why: "session/list answered without a sessions list" } }
+    for r in given {
+      if rows.len() > MOST_ROWS { break }
+      const id = words_of(r, "sessionId", "session_id").filter(i => is_session_id(i)) ?> { Some(i) => i, None => continue }
+      const at = words(r, "cwd").filter(c => c.starts_with("/")) ?> { Some(c) => c, None => continue }
+      if !real.has(at) { real.set(at, real_folder(at) ?> { Ok(f) => f.map(f => f.path).or(""), Err(_) => "" }) }
+      const where = real.get(at).or("")
+      // Not one of this worker's own probes, which ran in a temporary folder.
+      if where == "" || base_name(where).starts_with(TEMP_PREFIX) || (wanted != None && wanted != Some(where)) || ids.contains(id) { continue }
+      ids.push(id)
+      const title = words(r, "title").map(t => cut_chars(t, MOST_TITLE))
+      const row: Json = { agent_session_id: id, cwd: at, title, updated_at: words_of(r, "updatedAt", "updated_at") }
+      rows.push(row)
+    }
+    if rows.len() > MOST_ROWS { rows = rows.take(MOST_ROWS); truncated = Some(true); continue }
+    const next = field(result, "nextCursor", "next_cursor") ?> { Some(n) => n, None => { truncated = Some(false); continue } }
+    if next == "" { truncated = Some(false); continue }
+    // A cursor that it cannot follow: there may be more pages.
+    const text = next.string().or("")
+    if text == "" || rows.len() == MOST_ROWS || pages == MOST_PAGES || sent.contains(text) { truncated = Some(true); continue }
+    sent.push(text)
+    cursor = Some(text)
+  }
+  const all: Json = rows
+  return { status: "ok", sessions: all, truncated: truncated.or(false) }
+}

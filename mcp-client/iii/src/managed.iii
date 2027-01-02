@@ -26,7 +26,7 @@ fn managers(): Rules = Managers.get("").or(no_rules())
 fn is_managing(): Bool = managers().rules.len() > 0
 
 fn rules_in(raw: String, readers: String?): Rules throws CanNotStart {
-  const all = json_in(raw).then(v => fields(v)) ?> { Some(a) => a, None => throw CanNotStart { why: "invalid MCP manager map" } }
+  const all = raw.json().then(v => fields(v)) ?> { Some(a) => a, None => throw CanNotStart { why: "invalid MCP manager map" } }
   if all.values().any(v => fields(v) == None) { throw CanNotStart { why: "invalid MCP manager map" } }
   let rules: Map<String, Map<String, Json>> = map()
   let prefixes: String[] = []
@@ -48,7 +48,7 @@ fn rules_in(raw: String, readers: String?): Rules throws CanNotStart {
   return { rules, readers: readers.map(r => readers_in(r)?).or([]) }
 }
 fn readers_in(raw: String): String[] throws CanNotStart {
-  const all = json_in(raw).then(v => strings(v)) ?> { Some(a) => a, None => throw CanNotStart { why: "invalid MCP binding readers" } }
+  const all = raw.json().then(v => strings(v)) ?> { Some(a) => a, None => throw CanNotStart { why: "invalid MCP binding readers" } }
   if all.any(s => s.trim() == "" || s.trim() != s || s.contains("*")) { throw CanNotStart { why: "expected exact MCP reader names" } }
   return all
 }
@@ -108,7 +108,7 @@ type Record = { owner: String, url: String, fingerprint: String }
 /// `expected`: the secret as it was read, as it is saved only over that.
 type Snapshot = { manual: Map<String, Json>, servers: Map<String, Record>, expected: String? }
 fn records_in(text: String): Map<String, Record>? {
-  const v = json_in(text)?
+  const v = text.json()?
   const all = fields(v)?
   if all.keys().any(k => !["version", "servers"].contains(k)) || v.get("version") != Some(1) { return None }
   let out: Map<String, Record> = map()

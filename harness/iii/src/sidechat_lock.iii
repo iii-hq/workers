@@ -1,0 +1,161 @@
+// What holds a side chat to its conversation's model, effort, functions, skills and folder: otherwise it would reuse no prompt cache.
+
+const SIDE_CHAT_LOCK_SCOPE = "harness_side_chat"
+type SideChatLock = {
+  session_id: String,
+  parent_session_id: String,
+  parent_entry_id: String?,
+  model: String,
+  provider: String?,
+  thinking_level: ThinkingLevel?,
+  provider_options: Map<String, Json>?,
+  /// The account that the conversation's last turn ran on.
+  account: TurnAccount?,
+  functions: FunctionPolicy?,
+  skills: String[]?,
+  fs_scope: Json?,
+  created_at_ms: Int,
+  /// `open`, or `lazy` for one that was forked before there were locks.
+  source: String,
+  ..
+}
+fn lock_from(session_id: String, parent: String, entry_id: String?, o: TurnOptions, source: String): SideChatLock = {
+  session_id, parent_session_id: parent, parent_entry_id: entry_id, model: o.model, provider: o.provider, thinking_level: o.thinking_level, provider_options: o.provider_options.filter(all => !all.is_empty()),
+  functions: o.functions, skills: o.skill_context.then(c => c.filter).filter(f => !f.is_empty()), fs_scope: o.filesystem_root().map(r => given({ root: r })), created_at_ms: now(), source,
+}
+fn lock_root(l: SideChatLock): String? = l.fs_scope.then(s => s.text_at("root"))
+fn lock_account(l: SideChatLock): String? = l.account ?> {
+  Some(a) => Some(a.id)
+  None => {
+    const options = l.provider_options.or(map())
+    const own = l.provider.then(p => options.get(p)).then(o => o.get("account"))
+    const any_ = if own == None { options.values().map(o => o.get("account")).compact().first() } else { own }
+    any_.then(a => a.string())
+  }
+}
+/// What the metadata shows of it.
+fn lock_summary(l: SideChatLock): Json {
+  const one: Json = { model: l.model }
+  return one.also("provider", l.provider).also("thinking_level", l.thinking_level).also("account", lock_account(l))
+}
+fn side_chat_lock(session_id: String): SideChatLock? throws HarnessError {
+  const kept = state_get(SIDE_CHAT_LOCK_SCOPE, session_id)
+  if kept == null { return None }
+  return kept.read<SideChatLock>() ?> { Some(l) => Some(l), None => throw State { why: "side chat lock ${session_id}: ${kept.misread<SideChatLock>().or("unreadable")}" } }
+}
+fn save_side_chat_lock(l: SideChatLock) throws HarnessError { state_set(SIDE_CHAT_LOCK_SCOPE, l.session_id, l) }
+fn drop_side_chat_lock(session_id: String) throws HarnessError { state_delete(SIDE_CHAT_LOCK_SCOPE, session_id) }
+/// When the account of a side chat changes.
+fn keep_lock(l: SideChatLock) throws HarnessError {
+  save_side_chat_lock(l)
+  show_lock(l.session_id, { ..setting_meta(SIDE_CHAT_LOCK, lock_summary(l)), quiet: true })
+}
+fn show_lock(session_id: String, p: MetaPatch) { patch_meta(session_id, p) ?> { Ok(_) => {}, Err(e) => log.warn("could not show the side chat's lock", { session_id, error: e.message }) } }
+
+// ── a send into a side chat
+
+/// What is left to do after the message went in: the title that the first one gives.
+type PreparedSideChat = { retitle: String? }
+type SideChatSend = { request: SendRequest, prepared: PreparedSideChat }
+/// None for a session that is no side chat. What the send names must be the lock's, and what it leaves out is filled from it.
+fn prepare_side_chat(session_id: String, about: Map<String, Json>, r: SendRequest, holds_lock: Bool): SideChatSend? throws HarnessError execution { in_order } {
+  const consults = consultation(session_id) != None
+  // One that says it consults, or is known to, is never an ordinary side chat, which nothing would judge.
+  if about.has(SIDE_CHAT_CONSULTS) && !consults { throw no_consult_record(session_id) }
+  const parent = side_chat_parent(about) ?> { Some(p) => p, None => { return None } }
+  if consults { throw consult_not_here("another harness", "") }
+  const kept = side_chat_lock(session_id)
+  const lock = kept ?> { Some(l) => Some(l), None => if holds_lock { lazy_lock(session_id, parent) } else { lazy_lock_in_turn(session_id, parent) } }
+  const own = lock ?> {
+    Some(l) => {
+      check_lock(l, r)
+      filled_from_lock(l, get_turn_unhydrated(session_id), r)
+    }
+    None => r
+  }
+  const for_summary = opts(own).metadata.then(m => m.bool_at(SUMMARY_TURN_KEY)) == Some(true)
+  if for_summary || about.get("title_manual") == Some(true) { return Some({ request: own, prepared: {} }) }
+  const unnamed = session_summary(session_id).then(s => s.title) == Some(SIDE_CHAT_TITLE)
+  return Some({ request: own, prepared: { retitle: if unnamed { side_chat_title(own.message) } else { None } } })
+}
+fn side_chat_title(message: Json): String? {
+  const line = one_line(message.string() ?> { Some(t) => t, None => message_in(message).filter(m => m.role == User).map(m => words_of(m.content)).or("") })
+  if line == "" { return None }
+  return Some(if line.char_count() <= 60 { line } else { "${line.chars().take(60).join("").trim_end()}…" })
+}
+fn side_chat_sent(session_id: String, p: PreparedSideChat) {
+  const title = p.retitle ?> { Some(t) => t, None => return }
+  patch_meta(session_id, { ..no_change(), title: Some(title) }) ?> { Ok(_) => {}, Err(e) => log.warn("could not name the side chat after its first message", { session_id, error: e.message }) }
+}
+fn lazy_lock_in_turn(session_id: String, parent: String): SideChatLock? throws HarnessError {
+  using t = turn(session_id) then t.give()
+  return lazy_lock(session_id, parent)
+}
+/// One that was forked before there were locks is locked now. None when its conversation has no turn: then it runs without.
+fn lazy_lock(session_id: String, parent: String): SideChatLock? throws HarnessError execution { in_order } {
+  const kept = side_chat_lock(session_id)
+  if kept != None { return kept }
+  const r = get_turn(parent)? ?> {
+    Some(r) => r
+    None => {
+      log.warn("side chat's conversation has no turn record; not locked", { session_id, parent })
+      return None
+    }
+  }
+  const lock = { ..lock_from(session_id, parent, None, r.options, "lazy"), account: r.account }
+  if get_turn_unhydrated(session_id) == None { put_turn(seeded_record(r, session_id)) }
+  save_side_chat_lock(lock)
+  const shown = { ..setting_meta(SIDE_CHAT_LOCK, lock_summary(lock)), quiet: true }
+  // It is held as its conversation is from now on, so it says so too.
+  const reads_only = r.options.keeps_to_folder() && (session_metadata(parent) ?> { Ok(m) => m.then(x => x.get("held_to_reads")) == Some(parent), Err(_) => false })
+  show_lock(session_id, if reads_only { { ..shown, set: shown.set.merge(one_field("held_to_reads", session_id)) } } else { shown })
+  return Some(lock)
+}
+
+fn locked_field(field: String, sent: Json, kept: Json): HarnessError = rejected("side_chat_locked", "A side chat keeps its conversation's model and effort, to reuse its cache.", { field, sent, locked: kept })
+fn same_options(a: Map<String, Json>?, b: Map<String, Json>?): Bool = without_account(a) == without_account(b)
+/// To name the lock's own value is fine. An account is not compared: the harness drops a client's.
+fn check_lock(l: SideChatLock, r: SendRequest) throws HarnessError {
+  const o = opts(r)
+  if r.model != None && r.model != Some(l.model) { throw locked_field("model", or_null(r.model), l.model) }
+  if r.provider != None && r.provider != l.provider { throw locked_field("provider", or_null(r.provider), or_null(l.provider)) }
+  if o.thinking_level != None && o.thinking_level != l.thinking_level { throw locked_field("thinking_level", or_null(o.thinking_level), or_null(l.thinking_level)) }
+  if o.provider_options != None && !same_options(o.provider_options, l.provider_options) { throw locked_field("provider_options", or_null(o.provider_options), or_null(l.provider_options)) }
+  if o.reasoning != None { throw locked_field("reasoning", or_null(o.reasoning), or_null(l.thinking_level)) }
+  if o.functions != None && o.functions.map(f => f.plain()) != l.functions.map(f => f.plain()) { throw locked_field("functions", or_null(o.functions), or_null(l.functions)) }
+  if o.skills != None && o.skills.filter(s => !s.is_empty()) != l.skills { throw locked_field("skills", or_null(o.skills), or_null(l.skills)) }
+  const scope = o.metadata.then(m => m.get(FS_SCOPE))
+  if scope != None && scope.then(s => s.text_at("root")) != lock_root(l) { throw locked_field("fs_scope", or_null(scope.then(s => s.text_at("root"))), or_null(lock_root(l))) }
+  if o.agent != None { throw locked_field("agent", true, null) }
+  if o.system_prompt != None { throw locked_field("system_prompt", true, null) }
+  if o.system_prompt_strategy != None { throw locked_field("system_prompt_strategy", true, null) }
+}
+/// Only where the last turn ran on something else. One that `open` made starts from the conversation's own turn, so nothing is written.
+fn filled_from_lock(l: SideChatLock, prev: TurnRecord?, r: SendRequest): SendRequest {
+  const was = prev.map(p => p.options)
+  let o = opts(r)
+  const other_model = was.map(w => w.model != l.model || w.provider != l.provider).or(true)
+  const named_ = if r.model == None && other_model { { ..r, model: Some(l.model), provider: if r.provider == None { l.provider } else { r.provider } } } else { r }
+  if o.thinking_level == None && o.provider_options == None && o.reasoning == None && was.map(w => w.thinking_level != l.thinking_level || !same_options(w.provider_options, l.provider_options)).or(true) {
+    // An empty map says "no options", and never the provider's default.
+    o = { ..o, thinking_level: l.thinking_level, provider_options: Some(l.provider_options.or(map())) }
+  }
+  if o.functions == None && was.map(w => w.functions.map(f => f.plain()) != l.functions.map(f => f.plain())).or(true) { o = { ..o, functions: Some(l.functions.or(FunctionPolicy {})) } }
+  const root = lock_root(l)
+  if root != None && o.metadata.then(m => m.get(FS_SCOPE)) == None && was.map(w => w.filesystem_root() != root).or(true) && o.metadata.map(m => is_object(m)).or(true) {
+    o = { ..o, metadata: Some(o.metadata.or({}).and(FS_SCOPE, { root: root.or("") })) }
+  }
+  const skills = prev.filter(p => is_over(p.status)).then(p => p.options.skill_context)
+  if o.skills == None && skills.map(c => c.filter.filter(f => !f.is_empty()) != l.skills).or(false) { o = { ..o, skills: Some(l.skills.or([])) } }
+  return { ..named_, options: Some(o) }
+}
+
+test "a side chat keeps what its conversation runs on" {
+  const l = SideChatLock { session_id: "s", parent_session_id: "p", model: "m", provider: Some("x"), created_at_ms: 1, source: "open" }
+  const same = check_lock(l, { message: "a", model: Some("m") }) ?> { Ok(_) => "", Err(e) => e.message }
+  const other = check_lock(l, { message: "a", model: Some("n") }) ?> { Ok(_) => "", Err(e) => e.message }
+  const agent = check_lock(l, { message: "a", options: Some(SendOptions { agent: Some("a") }) }) ?> { Ok(_) => "", Err(e) => e.message }
+  expect same == "" && other.contains("side_chat_locked") && agent.contains("side_chat_locked")
+  const r = filled_from_lock(l, None, { message: "a" })
+  expect r.model == Some("m") && r.provider == Some("x") && opts(r).provider_options == Some(map()) && opts(r).functions == Some(FunctionPolicy {})
+}

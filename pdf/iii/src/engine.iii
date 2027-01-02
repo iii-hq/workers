@@ -1,0 +1,41 @@
+// What reads a PDF: the worker `pdf-read`, in Rust, around the library `pdf-inspector`. Nothing else here knows it.
+// Its pages count from 1, like all pages here, and it gets the bytes: it never opens a file.
+
+/// How many pages to look at, 0 for all, and what makes one a page of text.
+type Detection = { sample_pages: Int, min_text_ops_per_page: Int, text_page_ratio_threshold: Float }
+
+fn detection(sample: U64?): Detection = {
+  sample_pages: min(int(sample.or(config.classify_sample_pages)), 4294967295),
+  min_text_ops_per_page: int(config.min_text_ops_per_page),
+  text_page_ratio_threshold: config.text_page_ratio_threshold,
+}
+
+/// What a step is called when it fails, and whether a password could have helped.
+type Step = { name: String, supplied: Bool, takes_password: Bool }
+
+/// Asks the one who can. What it says about a document that it can not read goes to the caller, with advice.
+fn reader<T>(what: String, pdf: Bytes, options: Json, step: Step): T throws PdfError {
+  return call("pdf-read::${what}", { pdf: pdf.base64(), options }) with { timeout: LONGEST } ?> {
+    Ok(v) => v.read<T>() ?> { Some(t) => t, None => throw refused("${step.name} failed: an answer of pdf-read is not one that this worker knows") }
+    Err(e) => throw refused(if e.code == "pdf-read::unreadable" { unreadable(step, e.message) } else { "${step.name} failed: the worker pdf-read did not answer: ${e.message}" })
+  }
+}
+/// A big document takes a while. The call of who asked ends sooner when its own time is over.
+const LONGEST = 600000
+
+/// "PDF is encrypted" is one message for three situations, and the next step is another one in each.
+fn unreadable(s: Step, why: String): String {
+  if !why.lower().contains("encrypt") { return "${s.name} failed: ${why}" }
+  const advice = if s.supplied { "the supplied password did not open it" } else if s.takes_password { "pass the document's password" } else {
+    "this function cannot decrypt; use pdf::classify or pdf::to-markdown, which take a password"
+  }
+  return "${s.name} failed: the document is encrypted and ${advice}"
+}
+
+test "what to do about an encrypted document" {
+  const closed = "PDF is encrypted"
+  expect unreadable({ name: "classify", supplied: false, takes_password: true }, closed) == "classify failed: the document is encrypted and pass the document's password"
+  expect unreadable({ name: "classify", supplied: true, takes_password: true }, closed).contains("did not open it")
+  expect unreadable({ name: "item extraction", supplied: false, takes_password: false }, closed).contains("pdf::to-markdown")
+  expect unreadable({ name: "text extraction", supplied: false, takes_password: false }, "Not a PDF") == "text extraction failed: Not a PDF"
+}

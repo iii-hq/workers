@@ -5,9 +5,9 @@ The session monitor of `../`, with the same functions, records, state keys, text
 
 ## Not there yet
 
-- **`eval::start-validation`** ends with `git_unavailable: ..`: iii can not run `git`, and can not read or write the YAML of a
+- **`eval::start-validation`** ends with `e2e_unavailable: ..` once the commits are known: iii can not read or write the YAML of a
   stack. All else of it is written: the checks before, the row, the start of both executions, and the sweep that attaches them.
-  `git` and `stack_yaml` in `src/commits.iii` stand for the two.
+  `stack_yaml` in `src/commits.iii` stands for it.
 - **`eval::reproduce`** ends with `reproduce_unavailable: ..` once the request would be rebuilt, also with `dry_run`. Only the
   Harness knows how it makes its window from a session, and it has no function for that. `harness_window` in `src/rebuild.iii`
   stands for it. The edits, the samples, the signals, the cost and the count of tokens are written, but never ran as a whole.
@@ -15,6 +15,7 @@ The session monitor of `../`, with the same functions, records, state keys, text
 
 ## What differs
 
+- `git` runs in the `shell` worker, for a minute at most, and with the limits of that worker.
 - The observers of finished turns and of the clock begin with the worker, not after the recovery at the start.
 - `eval::config` asks the engine (`engine::observers::list`) whether the observer of finished turns is active. The engine does not
   say which of several `eval` workers of the same engine a row belongs to, so with two of them the first row counts.

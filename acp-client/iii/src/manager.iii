@@ -1,0 +1,275 @@
+// The agents of this worker: the settings as they were read, what is known of each agent, the probes, and the functions that
+// each enabled agent has.
+
+const RECHECK_MS = 300000
+type Now = {
+  settings: Settings,
+  /// The last settings that were read. None before the first time.
+  raw: Json?,
+  /// The stamp of the file of each row that was found last.
+  found: Map<String, String>,
+  /// The stamp that the file of a built-in had when its probe failed. It is probed again once that is another one.
+  failed: Map<String, String>,
+  /// How many whole results each agent had. A probe that started before the latest one is older than it.
+  outcomes: Map<String, Int>,
+  ending: Bool,
+}
+resource Now_ = memory<Now>() aside
+resource Knowns = memory<Known>() aside
+fn now_is(): Now = Now_.get("").or({ settings: { ..parse(no_fields()), auto_allow: Off }, raw: None, found: map(), failed: map(), outcomes: map(), ending: false })
+fn settings_now(): Settings = now_is().settings
+
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("acp-client")
+/// As it was written: with `${NAME}` replaced, the fingerprints would be others.
+fn read_raw(): Json throws Trouble = call("configuration::get", { id: entry_id(), raw: true }) with { timeout: 5000, namespace: "default" } ?> {
+  Ok(v) => v.get("value").filter(x => is_object(x)).or(no_fields())
+  Err(e) => if e.code == "NOT_FOUND" { no_fields() } else { throw Trouble { why: in_words(e.code, e.message) } }
+}
+fn read_settings_again() {
+  read_raw() ?> {
+    Ok(raw) => { const _probed = apply(Some(raw)) }
+    Err(e) => {
+      // The change that was missed may have been the person who turned that off.
+      turn_allow_off()
+      log.error("acp-client: the settings could not be read, so the agents stay and auto_allow is off until they can: ${e.message}")
+    }
+  }
+}
+fn turn_allow_off() {
+  using t = turn("acp apply") then t.give()
+  const n = now_is()
+  Now_.set("", { ..n, settings: { ..n.settings, auto_allow: Off } })
+}
+
+/// The engine that agents are told. None for an address that may hold a secret, or that `iii` would not take.
+fn engine_url(): String? {
+  const url = env("III_URL").or("ws://127.0.0.1:49134")
+  return if url.matches("^[^:/?#@]+://[^/@?#]+/?$") { Some(url) } else { None }
+}
+fn agents_url(): String? = if settings_now().iii_cli { engine_url() } else { None }
+
+fn enabled(s: Settings, key: String): Entry? = s.agents.get(key).filter(e => !e.disabled)
+enum NoAgent { Unknown { agent: String } says "No agent `${agent}` is configured, or it is disabled.", NoSuch { agent: String } says "acp-client has no agent ${agent}" }
+fn entry_of(key: String): Entry throws NoAgent = enabled(settings_now(), key) ?> { Some(e) => e, None => throw Unknown { agent: key } }
+fn entry_for(key: String): Entry throws NoAgent = enabled(settings_now(), key) ?> { Some(e) => e, None => throw NoSuch { agent: key } }
+
+/// Takes over settings, or with None those of before once more, so that the built-in agents follow what is installed. Answers
+/// the keys of the agents whose probe it started.
+fn apply(given: Json?): String[] {
+  using t = turn("acp apply") then t.give()
+  const before = now_is()
+  const raw = given ?> { Some(r) => r, None => before.raw ?> { Some(r) => r, None => { return [] } } }
+  if before.ending { return [] }
+  let s = parse(raw)
+  const old = before.settings
+  const places = if s.auto_detect { look_for(raw, s.login_shell_path) } else { Some(map()) }
+  // With no answer no built-in comes, and none goes.
+  const keep = old.agents.keys().filter(k => places == None || live_sessions(k) > 0)
+  s = with_builtins(s, raw, places.or(map()), old, keep)
+  if !s.protocol_v2 { s.agents = s.agents.map_values(e => Entry { ..e, protocol: 1 }) }
+  // A failed reading turned it off, and the stored entry does not know of that.
+  if given == None { s.auto_allow = stricter(s.auto_allow, old.auto_allow) }
+  if given != None || s.issues != old.issues { for i in s.issues { log.warn("acp-client: ${i.path}: ${i.message}") } }
+  const gone = old.agents.values().filter(e => !e.disabled && enabled(s, e.key) == None)
+  const fresh = s.agents.values().filter(e => !e.disabled && !enabled(old, e.key).map(o => fingerprint(o) == fingerprint(e) && o.builtin == e.builtin).or(false))
+  for e in gone.concat(fresh) { Knowns.delete(e.key) }
+  let n = now_is()
+  if n.ending { return [] }
+  n.settings = s
+  n.raw = Some(raw)
+  places ?> { Some(p) => { n.found = stamps(p) }, None => {} }
+  n.failed = n.failed.filter((k, _) => enabled(s, k).map(e => e.builtin).or(false))
+  Now_.set("", n)
+  read_shell_soon(s.login_shell_path)
+  for e in fresh { load_known(e) }
+  for e in s.agents.values().filter(e => !e.disabled) { offer_agent(e) }
+  for e in gone { take_back(e.key); stop_agent(e.key, gone_reason(e, s)) }
+  for e in fresh { run_probe(e.key, false) with { wait: false } }
+  return fresh.map(e => e.key)
+}
+fn look_for(raw: Json, login_shell: Bool): Map<String, Place>? {
+  return installed(raw, login_shell) ?> { Ok(f) => Some(f), Err(e) => { log.warn("acp-client: no search for installed agent CLIs this time; the built-in agents stay as they were: ${e.message}"); None } }
+}
+fn installed(raw: Json, login_shell: Bool): Map<String, Place> throws Trouble = find_programs(names_to_find(raw), agents_path(login_shell))
+fn stamps(places: Map<String, Place>): Map<String, String> {
+  let out: Map<String, String> = map()
+  for f in found_rows(places) { out.set(f.key, "${f.canonical} ${f.stamp}") }
+  return out
+}
+/// What the running turns of an agent that is gone end with.
+fn gone_reason(e: Entry, s: Settings): String = if s.agents.has(e.key) { "${e.name} was disabled in the acp-client settings." } else if e.builtin && !s.auto_detect { "${e.name} was turned off in the acp-client settings (`auto_detect`)." } else if e.builtin { "${e.name} was removed: the acp-client settings run its command under another agent id, or it is no longer installed." } else { "${e.name} was removed from the acp-client settings." }
+
+/// Once since the start, or since the setting was last off: startup files that start a program do so once.
+fn read_shell_soon(on: Bool) {
+  const p = path_read()
+  if !on { Paths.set("", { ..p, started: false }); return }
+  if p.started { return }
+  Paths.set("", { ..p, started: true })
+  read_shell() with { wait: false }
+}
+fn path_of_shell(): String throws Trouble = shell_path(host())
+fn read_shell() {
+  path_of_shell() ?> {
+    Ok(path) => {
+      const p = path_read()
+      Paths.set("", { ..p, from_shell: path })
+      if p.from_shell != path { const _probed = apply(None) }
+    }
+    Err(e) => log.warn("acp-client: PATH could not be read from the login shell (${e.message}); agents get the worker's PATH and the usual install folders")
+  }
+}
+
+// ── what is known
+
+fn load_known(e: Entry) {
+  const stored = ask("state::get", { scope: AGENT_SCOPE, key: e.key }, 10000) ?> { Ok(v) => v, Err(why) => { log.warn("acp-client: the cached probe of ${e.key} could not be read: ${why.message}"); return } }
+  if stored == null { return }
+  from_store(stored) ?> {
+    Some(k) => { if k.fingerprint == fingerprint(e) && Knowns.get(e.key) == None { Knowns.set(e.key, dropped_levels(k)) } }
+    None => log.warn("acp-client: ignoring an unreadable cached probe of ${e.key}")
+  }
+}
+/// Called while the turn `acp write` is held, so that state ends with the last one.
+fn store_known(key: String, k: Known) {
+  ask("state::set", { scope: AGENT_SCOPE, key, value: in_store(k) }, 10000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: the probe of ${key} could not be stored: ${e.message}") }
+}
+/// Changes what is known. `outcome`: what a turn found when it opened a session, which is newer than a probe that runs now.
+fn change_known(key: String, outcome: Bool, change: (Known) => Known) {
+  using t = turn("acp write") then t.give()
+  const e = enabled(settings_now(), key) ?> { Some(e) => e, None => { return } }
+  const k = change(Knowns.get(key).or(unknown(fingerprint(e))))
+  Knowns.set(key, k)
+  if outcome { count_outcome(key) }
+  store_known(key, k)
+}
+fn count_outcome(key: String) {
+  let n = now_is()
+  let counts = n.outcomes
+  counts.update(key, 0, c => c + 1)
+  n.outcomes = counts
+  Now_.set("", n)
+}
+/// What an offer of ACP v2 found, for the entry that was started and only when it is something new.
+fn note_refusal(key: String, print_: String, refused: Bool) {
+  const news = Knowns.get(key).filter(k => k.fingerprint == print_ && k.v2_refused.or(false) != refused) != None
+  if news { change_known(key, false, k => Known { ..k, v2_refused: refused }) }
+}
+
+// ── probes
+
+/// `by_person`: its result counts even when a turn found something newer meanwhile. True when the agent is ready.
+fn run_probe(key: String, by_person: Bool): Bool {
+  using t = turn("acp probe ${key}") then t.give()
+  return probe_now(key, by_person)
+}
+fn probe_now(key: String, by_person: Bool): Bool {
+  const n = now_is()
+  const e = enabled(n.settings, key).filter(_ => !n.ending) ?> { Some(e) => e, None => { return false } }
+  const stamp = n.found.get(key)
+  const before = n.outcomes.get(key)
+  const k = missing_adapter(e) ?> {
+    Some(m) => Known { ..unknown(fingerprint(e)), status: Broken, detail: m }
+    None => path_for(e, n.settings.login_shell_path) ?> { Ok(p) => probed(e, p, agents_url()), Err(why) => Known { ..unknown(fingerprint(e)), status: Broken, detail: cut_chars(why.message, MAX_DETAIL) } }
+  }
+  take_probe(key, k, by_person, stamp, before)
+  return k.status == Ready
+}
+fn take_probe(key: String, found: Known, by_person: Bool, stamp: String?, before: Int?) {
+  using t = turn("acp write") then t.give()
+  let n = now_is()
+  // The entry changed while it ran, and has a probe of its own.
+  const e = enabled(n.settings, key).filter(e => fingerprint(e) == found.fingerprint) ?> { Some(e) => e, None => { return } }
+  if !by_person && n.outcomes.get(key) != before { return }
+  const old = Knowns.get(key).filter(k => k.fingerprint == found.fingerprint)
+  let k = found
+  // Only an answer to an offer of 2 says something about v2.
+  if k.v2_refused != Some(true) && !(e.protocol == 2 && k.protocol_version == Some(2)) { k.v2_refused = Some(old.then(o => o.v2_refused).or(false)) }
+  // The commands may come after the probe stopped waiting.
+  if k.available_commands == None { k.available_commands = old.then(o => o.available_commands) }
+  Knowns.set(key, k)
+  let counts = n.outcomes
+  counts.update(key, 0, c => c + 1)
+  n.outcomes = counts
+  let failed = n.failed.filter((k, _) => k != key)
+  stamp.filter(_ => e.builtin && k.status == Broken) ?> { Some(s) => failed.set(key, s), None => {} }
+  n.failed = failed
+  Now_.set("", n)
+  store_known(key, k)
+}
+/// The built-in agents follow what is installed, and each agent that is not ready is probed again.
+fn recheck() {
+  const probed_ = apply(None)
+  for key in settings_now().agents.keys() { if !probed_.contains(key) { probe_again(key) } }
+}
+fn probe_again(key: String) {
+  // A probe that runs now tells what this one would.
+  using t = free_turn("acp probe ${key}") then t.map(x => x.give())
+  if t == None { return }
+  const n = now_is()
+  const e = enabled(n.settings, key) ?> { Some(e) => e, None => { return } }
+  const k = Knowns.get(key) ?> { Some(k) => k, None => { return } }
+  const same_file = n.failed.get(key) != None && n.failed.get(key) == n.found.get(key)
+  if k.status == Ready || live_sessions(key) > 0 || e.builtin && k.status == Broken && same_file { return }
+  const _ready = probe_now(key, false)
+}
+fn recheck_until_done() {
+  while true { sleep(RECHECK_MS); recheck() }
+}
+
+// ── the list
+
+type AgentRow = {
+  /// The key of the agent's entry.
+  agent: String,
+  /// `acp-<agent>`.
+  harness: String,
+  name: String,
+  /// The command the agent starts with; for a built-in, with its arguments.
+  command: String,
+  /// `ready`, `sign_in`, `install`, `soon` or `disabled`.
+  state: String,
+  detail: String??,
+  /// The agent's own name and version, from its last probe.
+  agent_name: String??,
+  agent_version: String??,
+  live_sessions: Int,
+  /// Made from a row of the table of known agent CLIs, not written by the person.
+  builtin: Bool,
+  /// Signed out, and its last `initialize` listed a method the app can run.
+  can_sign_in: Bool,
+  /// Ready, and the agent can sign out over ACP.
+  can_sign_out: Bool,
+}
+fn row_for(e: Entry): AgentRow {
+  const k = Knowns.get(e.key)
+  const s = if e.disabled { StateOfAgent { state: "disabled", detail: None } } else { state_of(e, k) }
+  const info = k.then(k => k.agent_info)
+  return {
+    agent: e.key, harness: harness_id(e), name: e.name, command: command_line(e), state: s.state, detail: Some(s.detail),
+    agent_name: Some(info.map(i => i.title.or(i.name))), agent_version: Some(info.then(i => i.version)), live_sessions: live_sessions(e.key), builtin: e.builtin,
+    // The sign-in of this worker is not there yet, and neither is its sign-out, so nobody is offered them.
+    can_sign_in: false,
+    can_sign_out: false,
+  }
+}
+/// Every configured ACP agent: its state, why it is not ready, the agent's own name and version, and its live sessions. Also the entries that were skipped and why.
+export fn agents_list as "agents::list"(): {
+  agents: AgentRow[],
+  /// The entries that were skipped, and settings that fell back to a default.
+  issues: Issue[],
+} metadata { internal: true } {
+  const s = settings_now()
+  return { agents: s.agents.values().map(e => row_for(e)), issues: s.issues }
+}
+enum Stops { Stopping says "acp-client is stopping." }
+/// Start an ACP agent once to learn its models, options and sign-in state, then answer its row as acp-client::agents::list does. Waits for the probe.
+export fn agents_probe as "agents::probe"(
+  /// The key of the agent's entry.
+  agent: String,
+  ..
+): AgentRow throws NoAgent | Stops metadata { internal: true } {
+  entry_of(agent)
+  const _ready = run_probe(agent, true)
+  if now_is().ending { throw Stopping }
+  return row_for(entry_of(agent))
+}

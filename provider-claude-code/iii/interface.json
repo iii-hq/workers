@@ -1,0 +1,71 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "provider-claude-code",
+  "source": {
+    "iii.worker.yaml": "sha256:e5466adba62ffe8263d3b1390f71221e70ba50fa374f120ec8753085348ec7b2",
+    "src/background.iii": "sha256:238ec027caa76d2b4cd9caaa82bab007bd67c6229202bf1ddc918bf333e46b0f",
+    "src/credentials.iii": "sha256:71e60e7669358cd772f677b3dc4d7f0cdbe8d4638066ec1c48a312ceb83a299f",
+    "src/errors.iii": "sha256:e4d0ab066d714377b278e2070895aec41e1d1cb4bf87e9e885731c6451564e90",
+    "src/host.iii": "sha256:a5f56e42e3c8913cccdd2eb2a011cba88efe60df93544acb6e2ea57e18b52fa1",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/launch.iii": "sha256:491a803ee6457fee23c8918f9000bb830184a010f502443281711e2e76140c01",
+    "src/mesh.iii": "sha256:c90070f47a4d6d3ded266811a557513b1f75523f6add057f44702f7c878b33b1",
+    "src/settings.iii": "sha256:2f01794c143a4bf366f8301ec4f146fd3bbee8672d57f9dbfdbf3ec26bbb2f78",
+    "src/tests.iii": "sha256:906369f0e9a8ef0c1101c4b89bd4b9dce6ba97b1b4f41ba2a0c0e07b257cf007"
+  },
+  "functions": [
+    {
+      "id": "claude-code::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-claude-code:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-claude-code:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    }
+  ],
+  "observes": [
+    "configuration::on-updated"
+  ]
+}

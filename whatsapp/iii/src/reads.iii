@@ -1,0 +1,68 @@
+// What the Cloud half says of itself and of its archive.
+
+fn webhook_path(): String = "/webhooks/whatsapp-cloud/${config_id().replace_match("[^A-Za-z0-9._~-]", m => m.text.bytes().list().map(b => "%${int(b).text(16).upper().pad_start(2, "0")}").join(""))}"
+/// Read local Cloud API readiness without contacting Meta or returning credentials
+export fn cloud_status as "cloud::status"(): {
+  enabled: Bool, configured: Bool, missing_fields: String[], api_version: String, business_account_id: String, phone_number_id: String,
+  access_token_set: Bool, app_secret_set: Bool, verify_token_set: Bool, webhook_path: String, webhook_ready: Bool, credential_errors: Map<String, String>,
+} throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = running().cloud
+  const missing = [named("business_account_id", c.business_account_id), named("phone_number_id", c.phone_number_id), named("access_token", c.access_token), named("app_secret", c.app_secret), named("verify_token", c.verify_token)].filter(f => f.value.trim() == "").map(f => f.name)
+  let errors: Map<String, String> = map()
+  for x in c.credentials { if x.problem != "" { errors.set(x.field, x.problem) } }
+  return {
+    enabled: c.enabled, configured: c.enabled && missing.len() == 0, missing_fields: missing, api_version: c.api_version, business_account_id: c.business_account_id, phone_number_id: c.phone_number_id,
+    access_token_set: c.access_token.trim() != "", app_secret_set: c.app_secret.trim() != "", verify_token_set: c.verify_token.trim() != "", webhook_path: webhook_path(),
+    webhook_ready: c.enabled && c.app_secret.trim() != "" && c.verify_token.trim() != "", credential_errors: errors,
+  }
+}
+/// Check configured phone, business account membership and webhook subscriptions using read-only Meta requests
+export fn check_connection as "cloud::check_connection"(): { phone: Json, phone_in_business_account: Bool, subscribed_apps: { id: String, name: String }[] } throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  const c = r.cloud
+  const fields = PHONE_USUAL
+  const phone = ask(r, read_at(c.phone_number_id, [pair("fields", fields.join(","))]))
+  if text_at(phone, "id") != c.phone_number_id { throw plain("Cloud API returned an unexpected phone number") }
+  if ["display_phone_number", "verified_name"].any(k => phone.get(k).then(v => v.string()) == None) { throw plain("Cloud API returned invalid phone details") }
+  const own = collection(r, "${c.business_account_id}/phone_numbers", "id").any(p => text_at(p, "id") == c.phone_number_id)
+  let apps: { id: String, name: String }[] = []
+  for a in collection(r, "${c.business_account_id}/subscribed_apps", "") {
+    const d = a.get("whatsapp_business_api_data").or({})
+    const id = d.get("id").then(x => x.string())
+    const name = d.get("name").then(x => x.string())
+    if id == None || name == None { throw plain("Cloud API returned invalid subscribed app details") }
+    apps.push({ id: said(id), name: said(name) })
+  }
+  let shown: Map<String, Json> = map()
+  for k in fields { shown.set(k, phone.get(k).or(null)) }
+  return { phone: shown, phone_in_business_account: own, subscribed_apps: apps }
+}
+type Template = { id: String, name: String, language: String, status: String, category: String, components: Json, parameter_format: Json }
+/// List existing Meta templates without creating or changing them
+export fn list_templates as "cloud::templates::list"(limit: PageLimit = 50, after: String?): { templates: Template[], next_cursor: String? } throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  const query = page_query(limit, after).concat([pair("fields", "id,name,language,status,category,components,parameter_format")])
+  const page = ask(r, read_at("${r.cloud.business_account_id}/message_templates", query))
+  const templates = list_in(page.get("data")).map(t => {
+    if ["id", "name", "language", "status", "category"].any(k => t.get(k).then(v => v.string()) == None) { throw plain("Cloud API returned invalid templates") }
+    return Template { id: text_at(t, "id"), name: text_at(t, "name"), language: text_at(t, "language"), status: text_at(t, "status"), category: text_at(t, "category"), components: t.get("components").filter(c => c != null).or([]), parameter_format: t.get("parameter_format").or(null) }
+  })
+  return { templates, next_cursor: next_cursor(page) }
+}
+
+fn bare_id(id: String): String = if id.starts_with("cloud:") { id.after("cloud:") } else { id }
+fn outward(m: Message): Message = { ..m, chat_id: bare_id(m.chat_id), sender_id: bare_id(m.sender_id) }
+type ListLimit = Int where it >= 1 && it <= 200
+/// List retained Cloud API conversations without reading native sessions or sending read receipts
+export fn list_cloud_chats as "cloud::chats::list"(query: String?, cursor: String?, limit: ListLimit = 100): ChatPage throws WaError misread (why) => Bad { why: MISFIT } {
+  const r = running()
+  const page = chats_page(cloud_box(r), r.max_inbox_messages, said(query), cursor, limit)
+  return ChatPage { ..page, chats: page.chats.map(c => ChatView { ..c, chat_id: bare_id(c.chat_id), title: if c.title == c.chat_id { bare_id(c.title) } else { c.title }, last_message: c.last_message.map(m => outward(m)) }) }
+}
+/// Read retained Cloud API messages; no historical Meta webhook fetch or automatic read receipt
+export fn list_cloud_messages as "cloud::messages::list"(chat_id: String, cursor: String?, limit: ListLimit = 50): MessagePage throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = "cloud:${conversation(chat_id)}"
+  const r = running()
+  const page = messages_page(cloud_box(r), r.max_inbox_messages, chat, cursor, limit)
+  return MessagePage { ..page, messages: page.messages.map(m => outward(m)) }
+}

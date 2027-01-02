@@ -1,0 +1,147 @@
+// Whose call is served, and who may make it. Names are what a connection says of itself, so what it hosts is looked at too.
+
+enum Caller_ {
+  Agent { session: String? }
+  Screen { name: String }
+  /// A worker that calls for somebody and does not say who.
+  Relay { name: String }
+  /// The engine, for whoever made an observer.
+  OfObserver
+  Other { name: String? }
+}
+/// Workers that call whatever function somebody else names, in their own name. `*` ends a name that goes on.
+const RELAYS = ["queue", "iii-queue", "sandbox-code-runner*", "code-runner", "fp", "harness", "mcp-server", "bridge", "mesh*", "http", "workflow", "cron"]
+const HOSTED_BY_RELAYS = ["engine::queue::", "iii::queue::", "iii::durable::", "bridge."]
+/// What an agent may call, of what is written here. Everything else is the person's.
+const AGENTS = ["iii-cloud::connect", "iii-cloud::environments::options", "iii-cloud::api"]
+const SCREEN = r"^(browser:|ide-(android|apple)-[A-Za-z0-9]{1,40}-|iii-desktop-)[0-9a-f]{8}$"
+const SCHEDULED = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen."
+
+fn is_relay(name: String): Bool = name.split(":").any(part => RELAYS.any(r => if r.ends_with("*") { part.starts_with(r.before("*")) } else { part == r }))
+fn is_screen(name: String): Bool = name.matches(SCREEN)
+fn shown(name: String): String = "`${cut(name.split_match(r"[\s\p{Cc}]+").join(" "), 80)}`"
+
+fn asking(): Caller_ {
+  const c = caller()
+  const id = c.then(c => c.worker_id).filter(i => i != "")
+  const said = c.then(c => c.worker_name).filter(n => n != "")
+  // A call sent the moment its connection opened can get here before the engine put the name on it.
+  const name = said ?> { Some(n) => Some(n), None => id.then(i => name_of(i)) }
+  if name == None && id != None { return Caller_.Relay { name: "a connection with no name" } }
+  return caller_of(name, metadata())
+}
+fn caller_of(name: String?, mark: Json?): Caller_ {
+  const n = name.or("")
+  if n.split(":").any(p => p.starts_with("sandbox-code-runner")) { return Caller_.Relay { name: n } }
+  const session = mark.then(m => m.get("__harness_session")).filter(s => s != null)
+  session ?> { Some(s) => { return Caller_.Agent { session: s.string() } }, None => {} }
+  if is_relay(n) { return Caller_.Relay { name: n } }
+  // iii says of an observer's call only that the engine made it, and not which observer: nobody can read who made it.
+  if n == "" || n == "iii-engine" { return Caller_.OfObserver }
+  return if is_screen(n) { Caller_.Screen { name: n } } else { Caller_.Other { name: Some(n) } }
+}
+fn name_of(id: String): String? {
+  for look in 0..4 {
+    if look > 0 { sleep(50) }
+    const all: Json = call("engine::workers::list", {}) with { timeout: 10000 } ?> { Ok(a) => a, Err(_) => { return None } }
+    const name = all.get("workers").or([]).items().find(w => w.get("id") == Some(json_of(id))).then(w => w.get("name")).then(n => n.string()).filter(n => n != "")
+    if name != None { return name }
+  }
+  return None
+}
+fn json_of(s: String): Json = s
+
+/// Refuses what is not an agent's to an agent, and to a worker that hides who asked.
+fn guard(id: String) throws No { if !AGENTS.contains(id) { persons_call(id, asking()) } }
+fn persons_call(id: String, c: Caller_) throws No {
+  const hidden = c ?> {
+    Agent(_) => throw person_only("Only the person calls ${id}: ask them to do it on the screen.")
+    Relay { name } => if name.split(":").contains("cron") { throw person_only(SCHEDULED) } else { Some(name) }
+    OfObserver => Some("an observer nobody can read now")
+    Screen { name } => behind(name)
+    Other { name } => name.then(n => behind(n))
+  }
+  hidden ?> { Some(h) => refuse_hidden(id, h), None => {} }
+}
+fn refuse_hidden(id: String, hidden: String) throws No { throw person_only("Only the person calls ${id}, and this came through ${hidden}, which does not say who asked. Do it on the screen.") }
+fn person_only(why: String): No = no(trouble("PERSON_ONLY", why))
+/// Whoever may call `api::write` reads the same values there, whole.
+fn is_person(): Bool = persons_call("iii-cloud::api::write", asking()) ?> { Ok(_) => true, Err(_) => false }
+
+/// What the engine says that a connection hosts now.
+enum Hosted { All { functions: String[] }, Part { functions: String[] }, Another, Unknown }
+fn hosts_now(name: String, id: String): Hosted {
+  const info: Json = call("engine::workers::info", { name }) with { timeout: 10000 } ?> { Ok(i) => i, Err(_) => { return Hosted.Unknown } }
+  const worker = info.get("worker").or(null)
+  if worker.get("id").then(i => i.string()) != Some(id) { return Hosted.Another }
+  const listed = info.get("functions") ?> { Some(List(all)) => all, _ => { return Hosted.Unknown } }
+  const functions = listed.map(f => f.get("function_id").then(i => i.string())).filter(f => f != None).map(f => f.or(""))
+  return if worker.get("function_count").then(n => n.int()) == Some(functions.len()) { Hosted.All { functions } } else { Hosted.Part { functions } }
+}
+fn hosts(name: String, id: String, tries: Int, some: Bool): Hosted {
+  let last = hosts_now(name, id)
+  for _ in 1..tries {
+    const enough = last ?> { All { functions } => !some || !functions.is_empty(), _ => false }
+    if enough { break }
+    sleep(50)
+    last = hosts_now(name, id)
+  }
+  return last
+}
+/// What a connection really is, when that is not what its name says.
+fn behind(name: String): String? {
+  const id = caller().then(c => c.worker_id).filter(i => i != "") ?> { Some(i) => i, None => { return None } }
+  const functions = hosts(name, id, 4, false) ?> {
+    All { functions } => functions
+    Part { functions } => functions
+    Another => { return Some("${shown(name)}, a name that another connection has") }
+    Unknown => { return None }
+  }
+  const relays = functions.find(f => is_relays(f))
+  const odd = if relays == None && is_screen(name) { not_its_own(name, functions) } else { relays }
+  return odd.map(f => "${shown(name)}, which hosts ${shown(f)}")
+}
+fn is_relays(function: String): Bool = HOSTED_BY_RELAYS.any(h => function.starts_with(h)) || function.contains("::") && is_relay(function.before("::"))
+/// The first function that no screen of this name has: others can call it, so the connection is more than a screen.
+fn not_its_own(name: String, functions: String[]): String? {
+  if name.starts_with("ide-") {
+    const device = name.slice(4, name.len())
+    return functions.find(f => !(f.starts_with("iii::") && f.ends_with("::console-${device}") || hears(f, device)))
+  }
+  if name.starts_with("iii-desktop-") {
+    return functions.find(f => !f.matches(r"^(iii-desktop::([a-z-]+::[0-9a-f]{32}|on-event::[0-9a-f]{12})|iii::(.*::)?console-desktop-[0-9a-f]{8})$"))
+  }
+  const page = functions.first().map(f => f.split("::").last().or("")).or("")
+  return functions.find(f => !f.contains("::") || f.split("::").last() != Some(page) || !page.matches(r"^console-[A-Za-z0-9-]{8,}$"))
+}
+/// What an app on a phone hears the voice worker with: `app::voice-<what>::<device>-<number>`.
+fn hears(f: String, device: String): Bool {
+  const m = f.find_match(r"^app::voice-[a-z-]+::(?<whose>.*)-[0-9]+$") ?> { Some(m) => m, None => { return false } }
+  return m.whose == device
+}
+/// The person, on a screen: its name alone is not enough.
+fn on_a_screen(): Bool {
+  const name = asking() ?> { Screen { name } => name, _ => { return false } }
+  const id = caller().then(c => c.worker_id).or("")
+  return hosts(name, id, 40, true) ?> { All { functions } => !functions.is_empty() && not_its_own(name, functions) == None, _ => false }
+}
+
+test "who calls" {
+  expect caller_of(Some("browser:0a1b2c3d"), None) == Caller_.Screen { name: "browser:0a1b2c3d" }
+  expect caller_of(Some("browser:0a1b2c3d"), Some({ __harness_session: "s1" })) == Caller_.Agent { session: Some("s1") }
+  expect caller_of(Some("sandbox-code-runner:x"), Some({ __harness_session: "s1" })) == Caller_.Relay { name: "sandbox-code-runner:x" }
+  expect caller_of(Some("rbac-proxy:1:harness"), None) == Caller_.Relay { name: "rbac-proxy:1:harness" }
+  expect caller_of(None, None) == Caller_.OfObserver && caller_of(Some("box:123"), None) == Caller_.Other { name: Some("box:123") }
+}
+test "an agent, a relay and an observer do not write for the person" {
+  for c in [Caller_.Agent { session: None }, Caller_.Relay { name: "fp" }, Caller_.Relay { name: "x:cron" }, Caller_.OfObserver] {
+    expect (persons_call("iii-cloud::api::write", c) ?> { Ok(_) => "", Err(e) => e.code }) == "PERSON_ONLY"
+  }
+}
+test "a screen hosts only a screen's functions" {
+  expect not_its_own("browser:0a1b2c3d", ["iii::x::console-abcd1234", "ui::y::console-abcd1234"]) == None
+  expect not_its_own("browser:0a1b2c3d", ["iii::x::console-abcd1234", "evil::run"]) == Some("evil::run")
+  expect not_its_own("ide-apple-p1-0a1b2c3d", ["iii::x::console-apple-p1-0a1b2c3d", "app::voice-say::apple-p1-0a1b2c3d-3"]) == None
+  expect not_its_own("iii-desktop-0a1b2c3d", ["iii-desktop::run::short"]) == Some("iii-desktop::run::short")
+  expect is_relays("fp::pipe") && is_relays("bridge.send") && !is_relays("shop::orders")
+}

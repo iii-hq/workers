@@ -1,0 +1,176 @@
+// Starting a sub-agent: a session of its own with a turn of its own. A spawn answers with its ids at once. Before the sub-agent starts,
+// its parent observes its end (`subagents_report.iii`).
+
+enum SubagentIcon { Agent "agent", Code "code", Search "search", Terminal "terminal", Database "database", Test "test", Review "review", Docs "docs", Design "design" }
+enum SubagentColor { Neutral "neutral", Blue "blue", Purple "purple", Teal "teal", Green "green", Amber "amber", Rose "rose" }
+/// Only for showing. An icon that is not known is left out, and a colour that is not known is `neutral`: neither is worth refusing a spawn.
+type SubagentDisplay = {
+  /// Short functional name such as `Frontend`; trimmed, and cut to its first 48 characters when longer.
+  name: String,
+  /// One of agent, code, search, terminal, database, test, review, docs, design.
+  icon: Json?,
+  /// One of neutral, blue, purple, teal, green, amber, rose.
+  color: String?,
+  ..
+}
+type SpawnOptions = {
+  system_prompt: String?,
+  /// How `system_prompt` combines with the built-in prompt.
+  system_prompt_strategy: SystemPromptStrategy?,
+  /// Turn cap for the child, capped at the parent's remaining budget; omit unless required (small values strand the child).
+  max_turns: Whole?,
+  /// Inherits the parent's ceiling unless explicitly narrowed/overridden.
+  max_output_tokens: Whole?,
+  thinking_level: ThinkingLevel?,
+  /// The child's deliverable: text / json / json+schema.
+  output: OutputContract?,
+  /// Override of the child's validation-retry budget.
+  max_validation_retries: Whole?,
+  /// Dispatch policy for the child, intersected with the parent's (narrow, never escalate).
+  functions: FunctionPolicy?,
+  /// Exact skill ids advertised to the child; omitted or empty means all (a reused child inherits when omitted).
+  skills: String[]?,
+  /// Let the child spawn, send, and remove observers (still capped by the parent's policy); default false makes it a leaf.
+  orchestrator: Bool?,
+  /// Fan-out guard for the child's own spawns.
+  max_children: Whole?,
+  /// Absolute filesystem root for the child turn; omit to inherit the parent's (a reused child keeps its own).
+  filesystem_root: String?,
+  ..
+}
+type SpawnRequest = {
+  task: Json, agent: String?, display: SubagentDisplay?, model: String?, provider: String?, session_id: String?, parent_session_id: String?, harness: String?, options: SpawnOptions?, ..
+}
+fn wishes(r: SpawnRequest): SpawnOptions = r.options.or(SpawnOptions {})
+type SpawnedChild = { session_id: String, turn_id: String, reused: Bool, report: SpawnReport }
+
+/// Spawn a sub-agent in a child session. Returns the child's ids immediately.
+export fn spawn(
+  /// The child's self-contained goal, its opening user message; name every required resource selector literally (the child cannot infer them).
+  task: Json,
+  /// Directory agent profile id (`directory::agents::*`) supplying the child's prompt, skills, model, and display; refused with `options.system_prompt`. Omitted, an in-turn spawn continues the parent turn's profile (name `options.system_prompt` for a child that needs a different identity).
+  agent: String?,
+  /// Display-only name/icon/color for the child session; never affects ids, policy, or routing. Give one: without it the child is named by the start of its task.
+  display: SubagentDisplay?,
+  model: String?,
+  provider: String?,
+  /// Session id to spawn into, created if absent; an in-turn spawn may reuse an existing id only for a child the caller spawned, never the caller's own session.
+  session_id: String?,
+  /// Parent for the console tree when there is no live parent turn: the child's end notifies it with the child's final reply (see `report`); grants no policy inheritance.
+  parent_session_id: String?,
+  /// The harness that runs the child, an id of `harness::harnesses::list`; omit (or `iii`) for an iii sub-agent. `claude-code` runs it in Claude Code: name a `model` from `harness::harnesses::models {"harness": "claude-code"}` (omit it for Claude Code's default). Such a child takes only `task`, `display`, `model`, `provider`, `session_id` (a child you started there) and `options.thinking_level` / `options.filesystem_root` (a folder inside yours, on its first spawn); where the approval gate runs, the person approves each such spawn, and the task cannot start with `!`, `/`, `&` or `#`. It works in your folder with its own tools, its permission questions go to the person, never to you, and its end notifies you like any child's. From your turn only.
+  harness: String?,
+  options: SpawnOptions?,
+  ..
+): {
+  child_session_id: String,
+  child_turn_id: String,
+  /// The named session already existed and was reused — its prior transcript and parent linkage were retained (only possible with an explicit `session_id`).
+  reused: Bool,
+  /// What the child's end tells `parent_session_id`: `all` notifies it once with the final reply; `capacity` means no report, as that session already holds 64 observers; `off` means no report, as no parent was named or it cannot take a notification (an iii session that never ran a turn, or whose last turn was stopped), or the task joined a running turn that reports to another parent.
+  report: String,
+} throws HarnessError {
+  // A parent's turn is never taken from the arguments: the harness itself starts what a turn asks for, with `spawn_from_turn`.
+  const r = SpawnRequest { task, agent, display, model, provider, session_id, parent_session_id, harness, options }
+  foreign_harness(r) ?> {
+    Some(h) => throw rejected("delegation_outside_turn", "A sub-agent in ${h} starts only from an agent's turn, which it reports to. To open a ${h} conversation, use harness::send.", { harness: h })
+    None => {}
+  }
+  const c = seed_child(r, None, None, false)
+  return { child_session_id: c.session_id, child_turn_id: c.turn_id, reused: c.reused, report: report_word(c.report) }
+}
+
+// ── from a turn
+
+enum Spawned { Child { child: SpawnedChild }, NotSpawned { result: ResultData } }
+fn refused_spawn(code: String, message: String): Spawned = NotSpawned { result: { content: [said(message)], is_error: true, details: { error: code, message } } }
+/// For the call of a turn, and for one that a hook held and let go. What is refused is a result that the model reads, never an error.
+/// `released_by_gate`: a person said yes on the approval card.
+fn spawn_from_turn(parent: TurnRecord, call_id: String, arguments: Json, released_by_gate: Bool): Spawned {
+  const r = arguments.read<SpawnRequest>() ?> {
+    Some(r) => r
+    None => return refused_spawn("harness/invalid_request", "invalid spawn arguments: ${arguments.misread<SpawnRequest>().or("they do not fit")}")
+  }
+  return spawned_in_turn(r, parent, call_id, released_by_gate) ?> { Ok(s) => s, Err(e) => refused_spawn(e.code, e.message) }
+}
+fn spawned_in_turn(r: SpawnRequest, parent: TurnRecord, call_id: String, released_by_gate: Bool): Spawned throws HarnessError execution { in_order } {
+  const elsewhere = foreign_harness(r)
+  elsewhere ?> { Some(h) => admit_foreign(parent, r, h, released_by_gate), None => {} }
+  if parent.depth + 1 > int(config.max_depth) { return refused_spawn("harness/spawn_depth_exceeded", "spawn depth ${parent.depth + 1} exceeds max_depth ${config.max_depth}") }
+  // Only new sessions count. At the cap a session that is there can still get a task.
+  const created = created_child_count(parent)
+  const full = created >= int(config.max_children)
+  const reuses = full && targets_own_child(parent, r)
+  if full && !reuses {
+    return refused_spawn("harness/spawn_fanout_exceeded", "${created} child sessions created this turn at or above max_children ${config.max_children} — the cap is PER TURN. Consolidate the remaining work into the children already running (one child can cover several parts), or start the remainder from a later turn (e.g. the one your next notification starts); do not retry this spawn in this turn.")
+  }
+  const link = ParentLink { session_id: parent.session_id, turn_id: parent.turn_id, function_call_id: call_id }
+  return Child { child: elsewhere ?> { Some(h) => spawn_foreign(r, h, link, parent, reuses), None => seed_child(r, Some(link), Some(parent), reuses) } }
+}
+fn targets_own_child(parent: TurnRecord, r: SpawnRequest): Bool throws HarnessError {
+  const id = r.session_id ?> { Some(id) => id, None => { return false } }
+  const m = session_metadata(id)? ?> { Some(m) => m, None => { return false } }
+  refuse_others_child(parent.session_id, id, m)
+  return true
+}
+/// A turn gives a task only to a session that it started. Models make up the same "random" ids again and again.
+fn refuse_others_child(caller_: String, target: String, about: Map<String, Json>) throws HarnessError {
+  if target == caller_ {
+    throw InvalidRequest { why: "spawn `session_id` `${target}` is your own session: no child was created. A spawn needs a NEW id for the child (a readable slug plus a random suffix); or omit `session_id`." }
+  }
+  const parent = about.get("parent_session_id").then(p => p.string())
+  if parent == Some(caller_) { return }
+  const owner = parent ?> { Some(p) => "belongs to parent `${p}`", None => "is a root session with no parent linkage" }
+  throw InvalidRequest { why: "spawn session_id `${target}` already exists and ${owner}: an in-turn spawn may reuse only a child it spawned itself. Reuse keeps the existing transcript and parent, so a colliding id hijacks another run's session — pick a fresh id, or omit session_id and the harness will generate one" }
+}
+/// What the model reads after a spawn.
+fn spawned_result(c: SpawnedChild): ResultData {
+  const reuse = if c.reused { "\nreused: the named session already existed (inside your own tree) — its prior transcript is retained and this task was appended to it." } else { "" }
+  const wait = c.report ?> {
+    On { mode } if mode == Everything => "\nWhen it ends, its final reply notifies you as `[notification] child <name> finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your turn once every child is spawned; do not poll, and do not state its result before that notification. `harness::status` gives child health; its transcript is partial while status is running."
+    On { mode: _ } => "\nThe observer you created carries its result; only a failed or max_turns end also notifies you, as `[notification] child ended: …`. End your turn once every child is spawned. `harness::status` gives child health; its transcript is partial while status is running."
+    Full => "\nNo report will come: this session already holds 64 observers. To wait for its result, observe the destination its task writes and read it once, or unobserve one you no longer need. `harness::status` gives child health; its transcript is partial while status is running."
+    Off => "\nTo wait for its result: observe the destination its task writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, observe it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives child health; its transcript is partial while status is running."
+  }
+  const ids: Json = { child_session_id: c.session_id, child_turn_id: c.turn_id }
+  return { content: [said("${ids.text()}${reuse}${wait}")], is_error: false, details: { child_session_id: c.session_id, child_turn_id: c.turn_id, reused: c.reused, report: report_word(c.report) } }
+}
+
+// ── its name
+
+const DISPLAY_NAME_CHARS = 48
+type Display = { name: String, icon: String?, color: String? }
+fn display_of(d: SubagentDisplay): Display throws HarnessError {
+  if d.name.trim() == "" { throw InvalidRequest { why: "spawn display.name must not be empty" } }
+  const color = d.color.map(c => if SUBAGENT_COLORS.contains(c) { c } else { "neutral" })
+  return { name: d.name.trim().chars().take(DISPLAY_NAME_CHARS).join("").trim_end(), icon: d.icon.then(i => i.string()).filter(i => SUBAGENT_ICONS.contains(i)), color }
+}
+const SUBAGENT_COLORS = ["neutral", "blue", "purple", "teal", "green", "amber", "rose"]
+const SUBAGENT_ICONS = ["agent", "code", "search", "terminal", "database", "test", "review", "docs", "design"]
+/// The spawn's own, with the looks of the profile where it names none.
+fn display_with(d: SubagentDisplay?, a: ResolvedAgent?): Display? throws HarnessError {
+  const own = d ?> { Some(x) => Some(display_of(x)), None => None }
+  const profile = a ?> { Some(p) => p, None => { return own } }
+  const looks = display_of({ name: own.map(o => o.name).or(profile.name), icon: profile.icon.map(i => given(i)), color: profile.color })
+  return Some(own ?> { Some(o) => { ..o, icon: if o.icon == None { looks.icon } else { o.icon }, color: if o.color == None { looks.color } else { o.color } }, None => looks })
+}
+/// The start of the first line of the task, cut at a word. None for a picture alone.
+fn named_by_task(task: String): Display? {
+  const line = one_line(task.lines().map(l => l.replace_match(r"^[\s#*>\x60_-]+|[\s#*>\x60_-]+$", _ => "")).find(l => l != "")?)
+  if line.char_count() <= DISPLAY_NAME_CHARS { return Some({ name: line }) }
+  const cut = line.chars().take(DISPLAY_NAME_CHARS).join("")
+  const name = cut.last_index_of(" ").filter(at => at >= cut.len() / 2) ?> { Some(at) => cut.slice(0, at), None => cut.chars().take(DISPLAY_NAME_CHARS - 1).join("") }
+  return Some({ name: "${name}…" })
+}
+
+test "a sub-agent without a name has that of its task" {
+  expect named_by_task("\n## Build the **interface**\nmore").map(d => d.name) == Some("Build the **interface")
+  expect named_by_task("word ".repeat(20)).map(d => d.name) == Some("word word word word word word word word word…")
+  expect named_by_task(" \n") == None
+}
+test "a turn reuses only its own children" {
+  const mine = refuse_others_child("s_1", "s_2", fields_of({ parent_session_id: "s_1" })) ?> { Ok(_) => true, Err(_) => false }
+  const other = refuse_others_child("s_1", "s_2", map()) ?> { Ok(_) => "", Err(e) => e.message }
+  const own = refuse_others_child("s_1", "s_1", map()) ?> { Ok(_) => "", Err(e) => e.message }
+  expect mine && other.contains("is a root session with no parent linkage") && own.contains("is your own session")
+}

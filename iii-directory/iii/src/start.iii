@@ -24,8 +24,13 @@ fn start() {
   Asking.set("first_by", uptime() + FIRST_ANSWER_WITHIN)
   offer(ui_content, "iii-directory::ui-content", about: "Serve the iii-directory worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).", metadata: { internal: true })
   offer(configuration_id, "directory::configuration-id", about: "Returns this directory instance's configuration entry ID, without its value.", metadata: { internal: true })
+  offer(hint_preview, "directory::hint-preview", about: "Internal: the exact search-hint text per exposure mode, for the configuration UI.", metadata: { internal: true, trace_hidden: true })
+  spawn load_catalog()
   spawn keep_current()
+  spawn keep_looking()
   if config.auto_download { spawn bring_at_start() }
+  if config.auto_download && is_file(compose_file()) { spawn keep_base() }
+  spawn keep_checking()
   log.info("iii-directory ready")
 }
 

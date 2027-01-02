@@ -1,0 +1,162 @@
+// What an agent asks the person in a turn: whether it may run a tool, or a question of its own with a form.
+
+/// The agent asks before a tool call. What the chat's level allows is answered at once, with no card. Otherwise the person
+/// answers on a card. A request that cannot be one, or that comes while a card is open, is declined, and never allowed on the
+/// person's behalf.
+fn permission(mut t: Turn, mut l: Live, id: Json, given: Json) {
+  // On v1 the keys that this worker sets for v2 are the agent's own: they never count.
+  const params = if speaks(l.line) == 2 { given } else { without(given, [V2_TITLE, V2_DESCRIPTION]) }
+  // Counted also when it is allowed, so that the ids of the cards stay unique.
+  t.requests += 1
+  const n = t.requests
+  if t.cancelling { const _told = respond(l.line, id, cancelled()); return }
+  const held = is_held(t)
+  const level = if held { Off } else { allows_alone(t.req.session_id, t.e.key) }
+  const said_ = if held { limits_say(t.req.session_id, params) } else { NothingOfIii }
+  const option = allowed(level, params, l.folder, l.named)
+  let named = l.named
+  note_paths(mut named, words(params, "sessionId"), params.get("toolCall").or(null))
+  l.named = named
+  option ?> { Some(o) => { const _told = respond(l.line, id, selected(o)); return }, None => {} }
+  const reject = option_of(params, "reject_once")
+  const refusal = reject ?> { Some(r) => selected(r), None => cancelled() }
+  const once = option_of(params, "allow_once")
+  if said_ == MayRun && once != None { const _told = respond(l.line, id, selected(once.or(""))); return }
+  said_ ?> {
+    MayNot { why } => {
+      const _told = respond(l.line, id, refusal)
+      notice(mut t, "refused_${n}", warning("not_allowed_here", "${t.e.name} may not run “${title_in(params).or("a command")}” here. ${why}"))
+      return
+    }
+    _ => {}
+  }
+  const card = if held { limits_card(params, t.e.name, said_ ?> { AskPerson { said } => said, _ => null }) } else { card_of(params, t.e.name) }
+  if t.question == None && card != None {
+    card ?> { Some(c) => { if show(mut t, id, n, ForPermission { card: c, reject }) { return } }, None => {} }
+  }
+  const _told = respond(l.line, id, refusal)
+  const what = title_in(params).map(x => " to “${x}”").or("")
+  notice(mut t, "declined_${n}", warning("permission_declined", "${t.e.name} asked for permission${what} and it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking."))
+}
+/// A question of the agent. `auto_allow` never answers it. What the person does not see is answered `cancel`, and never
+/// `decline`, which would say that the person refused.
+fn question(mut t: Turn, l: Live, id: Json, params: Json) {
+  t.requests += 1
+  const n = t.requests
+  if t.cancelling { const _told = respond(l.line, id, unshown(ELICITATION)); return }
+  if t.question == None { form_of(params) ?> { Some(f) => { if show(mut t, id, n, ForForm { form: f }) { return } }, None => {} } }
+  not_seen(mut t, l, id, n, words(params, "message").or(""))
+}
+fn not_seen(mut t: Turn, l: Live, id: Json, n: Int, message: String) {
+  const _told = respond(l.line, id, unshown(ELICITATION))
+  if t.unshown >= MOST_UNSHOWN { return }
+  t.unshown += 1
+  const m = single_line(message, 120)
+  const text = if m == "" { "${t.e.name} asked a question that could not be shown as a question card, so the agent was told it went unanswered." } else { "${t.e.name} asked “${m}” and it could not be shown as a question card, so the agent was told it went unanswered." }
+  notice(mut t, "unshown_${n}", warning("question_not_shown", text))
+}
+/// Opens the card, writes it, and names it in the row. False when the harness did not open it.
+fn show(mut t: Turn, id: Json, n: Int, asked_: Asked): Bool {
+  const request = asked_ ?> { ForPermission { card } => card.request, ForForm { form } => form.request }
+  const question_id = "q_${t.req.turn_id}_${n}"
+  const details = ask("harness::ask::open", { session_id: t.req.session_id, turn_id: t.req.turn_id, question_id, request }, WRITE_LIMIT_MS) ?> {
+    Ok(d) => d
+    Err(e) => {
+      log.warn("acp-client: could not open the question card ${question_id}: ${e.message}")
+      // The harness may have opened it after the wait was over.
+      withdraw_card(t.req.session_id, question_id)
+      return false
+    }
+  }
+  write_all(mut t, card_writes(mut t.m, question_id, request, details))
+  t.row.question_id = Some(question_id)
+  save(t)
+  t.question = Some({ id, question_id, asked: asked_ })
+  return true
+}
+fn withdraw_card(session: String, question_id: String) {
+  ask("harness::ask::withdraw", { session_id: session, question_id }, WRITE_LIMIT_MS) ?> { Ok(_) => {}, Err(e) => log.debug("acp-client: could not withdraw the card ${question_id}: ${e.message}") }
+}
+/// True when the answer is for the open card. What the person chose then goes to the agent.
+fn answer_card(mut t: Turn, l: Live, a: Answer): Bool {
+  const q = t.question.filter(q => q.question_id == a.question_id) ?> { Some(q) => q, None => { return false } }
+  t.question = None
+  const outcome_ = q.asked ?> {
+    ForPermission { card, reject } => {
+      // Before the agent has its answer, so that its next command finds it.
+      card.here.filter(h => chosen(a) == Some(h.label)) ?> { Some(h) => keep_here(t.req.session_id, h.keep), None => {} }
+      outcome_for(card, reject, a)
+    }
+    ForForm { form } => {
+      mistyped(form, a) ?> { Some(slip) => { ask_again(mut t, l, q.id, form, slip); return true }, None => {} }
+      form_outcome(form, a)
+    }
+  }
+  const told = respond(l.line, q.id, outcome_)
+  t.row.question_id = None
+  save(t)
+  return told
+}
+/// The person typed what a field does not take: the form opens again and says so, and the agent's request waits on.
+fn ask_again(mut t: Turn, l: Live, id: Json, form: Form, slip: String) {
+  const why = words(form.request.get("about").or(null), "why").or("")
+  const about: Json = { why: single_line("${slip} ${why}", MAX_WHY) }
+  t.requests += 1
+  t.row.question_id = None
+  if !show(mut t, id, t.requests, ForForm { form: { ..form, request: form.request.and("about", about) } }) { save(t); not_seen(mut t, l, id, t.requests, "") }
+}
+/// The turn ends, or the agent takes its request back, with the card open.
+fn take_back_card(mut t: Turn) {
+  const q = t.question ?> { Some(q) => q, None => { return } }
+  t.question = None
+  Lives.get(t.req.session_id) ?> { Some(l) => { const _told = respond(l.line, q.id, unshown(q.asked ?> { ForForm => ELICITATION, _ => PERMISSION })) }, None => {} }
+  t.row.question_id = None
+  withdraw_card(t.req.session_id, q.question_id)
+}
+
+// ── a conversation with limits
+//
+// Its iii functions are the harness's to allow, to ask about or to refuse. It runs in a mode in which the agent asks before a
+// command, `auto_allow` allows nothing there, and no card has the agent's own "always".
+
+enum LimitsSay { NothingOfIii, MayRun, MayNot { why: String }, AskPerson { said: Json } }
+/// The command as a shell reads it. The shell in which the agent runs its line is the agent's: the line is what it wrote.
+fn command_line_of(all: String[]): String? {
+  if all.len() == 3 && ["bash", "sh", "zsh"].contains(all[0].split("/").last().or("")) && ["-c", "-lc"].contains(all[1]) { return Some(all[2]) }
+  return if all.is_empty() { None } else { Some(all.map(w => "\"${w.replace_match("[\"\\\\$`]", c => "\\${c.text}")}\"").join(" ")) }
+}
+fn limits_say(session: String, params: Json): LimitsSay {
+  const c = present(params.get("toolCall").or(null).get("rawInput").or(null), "command") ?> { Some(c) => c, None => { return NothingOfIii } }
+  const list = c.items().map(x => x.string())
+  const command = c.string() ?> { Some(t) => Some(t), None => if is_list(c) && !list.contains(None) { command_line_of(list.compact()) } else { None } }
+  const text = command ?> { Some(t) => t, None => { return AskPerson { said: null } } }
+  const said_ = ask("harness::limits::check", { session_id: session, command: text }, 5000) ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("acp-client: the harness did not say what the limits of ${session} allow; the person is asked: ${e.message}"); return AskPerson { said: null } }
+  }
+  if said_.get("calls_iii") == Some(false) { return NothingOfIii }
+  return words(said_, "decision").or("") ?> {
+    "allow" => MayRun
+    "deny" => MayNot { why: words(said_, "reason").or("This conversation may not run it.") }
+    _ => AskPerson { said: said_ }
+  }
+}
+fn limits_card(params: Json, name: String, said_: Json): Card? {
+  const options: Json = options_in(params).filter(o => !is(o, "kind", "allow_always"))
+  const p = params.and("options", options)
+  const c = card_of(p, name)?
+  const choice = said_.get("choice").or(null)
+  const label = words(choice, "label") ?> { Some(x) => x, None => { return Some(c) } }
+  const once = option_of(p, "allow_once") ?> { Some(x) => x, None => { return Some(c) } }
+  return Some(offer_here(c, label, words(choice.get("rule").or(null), "plain"), once, { function_id: said_.get("function_id").or(null), namespace: said_.get("namespace").or(null) }))
+}
+fn keep_here(session: String, keep: Json) {
+  ask("harness::limits::always", keep.and("session_id", session), 5000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: the harness did not keep what the person always allows in ${session}; it asks again next time: ${e.message}") }
+}
+test "a command with limits" {
+  expect command_line_of(["/bin/bash", "-lc", "iii call a::b"]) == Some("iii call a::b") && command_line_of(["a", "b\"c"]) == Some("\"a\" \"b\\\"c\"")
+  const p: Json = { options: [{ optionId: "y", kind: "allow_once" }, { optionId: "a", kind: "allow_always" }, { optionId: "n", kind: "reject_once" }] }
+  const c = limits_card(p, "X", { function_id: "a::b", choice: { label: "Always allow this here" } })?
+  expect c.labels == [{ label: "y", id: "y" }, { label: "Always allow this here", id: "y" }, { label: "n", id: "n" }] && c.here != None
+  expect limits_say("s", p) == NothingOfIii && limits_say("s", { toolCall: { rawInput: { command: 4 } } }) == AskPerson { said: null }
+}

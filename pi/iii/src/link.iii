@@ -1,0 +1,26 @@
+// The session of a run that another session asked for, and what the one who gave a task hears of its end. Nothing of it is needed
+// to run pi, so what fails here is only logged.
+
+const LINK_WITHIN = 15000
+/// Who gave a task observes `state::on-changed` in this scope, with the session as the key.
+const TASKS = "agent_tasks"
+
+/// The parent counts only when the session is new. It is what puts the run below it in the console.
+fn link_child(session: String, parent: String, task: String): Bool {
+  const title = one_line(task, 60)
+  return tried("session::ensure failed for ${session}", "session::ensure", { session_id: session, title: if title == "" { "pi task" } else { title }, metadata: { agent: AGENT, parent_session_id: parent, spawned_by: "agent" } }, LINK_WITHIN)
+}
+fn set_session_state(session: String, state: String, reason: String?) {
+  const _told = tried("session::set-status ${state} failed for ${session}", "session::set-status", { session_id: session, status: state, reason }, LINK_WITHIN)
+}
+/// What was asked and every message of the turn, for a window that is opened later: the feeds keep nothing.
+fn append_transcript(session: String, task: String, messages: Json[]) {
+  const asked: Json = { role: "user", content: [{ type: "text", text: task }], timestamp: now() }
+  for message in [asked].concat(messages) {
+    if !tried("session::append failed for ${session}", "session::append", { session_id: session, message }, LINK_WITHIN) { return }
+  }
+}
+type TaskOutcome = { session_id: String, parent_session_id: String?, agent: String, task: String, status: String, result: String?, error: String?, updated_at_ms: Int }
+fn record_outcome(o: TaskOutcome) {
+  const _told = tried("task outcome for ${o.session_id} was not published", "state::set", { scope: TASKS, key: o.session_id, value: o }, LINK_WITHIN)
+}

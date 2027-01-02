@@ -134,7 +134,7 @@ fn observe_stored(b: Binding, at_start: Bool): { binding: Binding, attached: Boo
   if is_exhausted(b, now()) || !observe_binding(b) { return None }
   if at_start { take_over_observer_id(b) with { wait: false } }
   attach_observer_id(b, again: true) ?> {
-    Ok(Attached { binding }) => {
+    Ok(NowAttached { binding }) => {
       recover_compose(binding)
       return Some({ binding, attached: true })
     }

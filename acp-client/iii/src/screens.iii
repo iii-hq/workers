@@ -1,0 +1,17 @@
+// What this worker shows in the console: the cards of the agents' tool calls. Built from `ui/`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError { UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "unknown ui asset: ${path}" }
+
+/// Console UI asset content (console plumbing).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String? } metadata { internal: true, trace_hidden: true } {
+  return path ?> {
+    "acp-client/page.js" => { content: PAGE, content_type: "text/javascript" }
+    "acp-client/styles.css" => { content: STYLES, content_type: "text/css" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "script", path: "acp-client/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "acp-client/styles.css" } ~> ui_content

@@ -229,15 +229,10 @@ export fn refresh_models as "provider::antigravity::refresh_models"(): {
 }
 
 fn start() {
-  if args().first() == Some("mcp-stub") {
-    serve_stub(args().get(1).or(""))
-    throw StubIsDone
-  }
   UsedPath.set("", config.agy_bin.trim())
   redeclare()
   spawn watch_account()
 }
-enum OnlyAStub { StubIsDone says "the MCP server is done" }
 
 test "who is signed in shows in what agy did last" {
   const l = Outcome { ..good_outcome("a"), at: 5 }

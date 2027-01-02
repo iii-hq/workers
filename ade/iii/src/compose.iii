@@ -1,0 +1,308 @@
+// The project of `iii compose`, for the page of the workers: what its file says, one entry to edit, versions in the registry.
+// Starting and stopping is the daemon's, and the page asks it itself. Secrets in the file never leave this worker.
+
+const REGISTRY = "api.workers.iii.dev"
+const REGISTRY_WITHIN = 10000
+const MOST_REGISTRY = 33554432
+/// With a code in front, which the page reads.
+enum ComposeError { ComposeFailed "invocation_failed" { code_: String, why: String } says "${code_}: ${why}" }
+fn compose_error(code_: String, why: String): ComposeError = ComposeFailed { code_, why }
+
+fn asked_compose(id: String, payload: Json, within: Int): Json = daemon_space() ?> { Some(space) => call(id, payload) with { timeout: within, namespace: space }, None => call(id, payload) with { timeout: within } }
+/// The file that a request means: the one it names, else the project of this worker, else the daemon's own.
+fn compose_status(file: String?): Json {
+  const named = if file == None { project_file() } else { file }
+  return asked_compose("compose::status", named ?> { Some(f) => { file: f }, None => no_fields() }, 10000)
+}
+fn compose_file(file: String?): String = text_field(compose_status(file), "file") ?> { Some(f) => f, None => throw compose_error("COMPOSE_UNAVAILABLE", "compose::status answered without a compose file") }
+/// A file anywhere on this machine. It may hold secrets, so it is read in a way that nobody can observe.
+fn text_of(path: String): String? = ran_well("cat", ["--", path], 10000)
+fn compose_text(file: String): String throws ComposeError = text_of(file) ?> { Some(t) => t, None => throw compose_error("PROJECT_READ_ERROR", "cannot read ${file}") }
+fn compose_yaml(text: String): Json throws ComposeError = yaml_in(text) ?> { Ok(v) => v, Err(e) => throw compose_error("PROJECT_READ_ERROR", e.message) }
+
+export enum ContainerSource { Path "path", Package "package", Unknown "unknown" }
+type Container = {
+  name: String,
+  source: ContainerSource,
+  ref: String,
+  version: String?,
+  /// The version the compose lock resolved `version` to, while the lock entry still matches this declaration.
+  resolved: String?,
+  start_after: String[],
+  environment: String[],
+  run: String?,
+}
+type ComposeProject = { file: String, namespace: String?, engine_url: String?, engine_host: String?, engine_port: Int?, startup_timeout: String?, stop_timeout: String?, containers: Container[] }
+
+/// A text or a number of a field, when it says something.
+fn said_by_file(v: Json?): String? = v ?> { None => None, Some(j) => j.string() ?> { Some("") => None, Some(t) => Some(t), None => if j.bool() == None && j.float() != None { Some(j.text()) } else { None } } }
+fn scalar_in(v: Json?): String? = v.then(j => j.string() ?> { Some(t) => Some(t), None => if j.bool() != None || j.float() != None { Some(j.text()) } else { None } })
+fn keys_in(v: Json?): String[] = v ?> { Some(Object(all)) => all.keys(), _ => [] }
+/// The names below a place, in the order of the file: an object of JSON here has its own order.
+fn names_below(text: String, path: String[], v: Json?): String[] {
+  let lines = text.lines().filter(l => !is_blank(l))
+  for name in path {
+    const depth = lines.map(l => depth_of(l)).min().or(0)
+    const at = lines.find_index(l => depth_of(l) == depth && key_of(l) == Some(name)) ?> { Some(i) => i, None => { return keys_in(v) } }
+    const below = lines.skip(at + 1)
+    lines = below.take(below.find_index(l => depth_of(l) <= depth).or(below.len()))
+  }
+  const level = lines.map(l => depth_of(l)).min().or(0)
+  const order = lines.filter(l => depth_of(l) == level).map(l => key_of(l)).compact()
+  return keys_in(v).sorted_by(k => order.index_of(k).or(order.len()))
+}
+fn key_of(line: String): String? = pair_in(line.trim()).then(p => bare_key(p.key, 0) ?> { Ok(k) => Some(k), Err(_) => None })
+fn worker_ref(ref: String): { source: ContainerSource, ref: String } = if ref.starts_with("path://") { { source: Path, ref: ref.slice(7, ref.len()) } } else if ref.starts_with("package://") { { source: Package, ref: ref.slice(10, ref.len()) } } else { { source: Unknown, ref } }
+fn project_in(file: String, text: String, v: Json, lock: Json): ComposeProject {
+  const engine = v.get("engine").then(e => said_by_file(e.get("url")))
+  const at = engine.then(u => web_of(u))
+  const own_port = engine.map(u => u.matches(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*:\d+([/?#]|$)")).or(false)
+  const all = v.get("containers").or({})
+  return {
+    file, namespace: said_by_file(v.get("namespace")), engine_url: engine, engine_host: at.map(a => a.host), engine_port: if own_port { at.map(a => a.port) } else { None },
+    startup_timeout: said_by_file(v.get("startup_timeout")), stop_timeout: said_by_file(v.get("stop_timeout")),
+    containers: names_below(text, ["containers"], all).map(name => container_in(name, text, all.get(name).or(null), lock.get("containers").then(c => c.get(name)).or(null))),
+  }
+}
+fn container_in(name: String, text: String, v: Json, locked: Json): Container {
+  const w = worker_ref(said_by_file(v.get("worker")).or(""))
+  const version = said_by_file(v.get("version"))
+  // As the daemon does: an entry of the lock counts while it is for the same worker and the same selector.
+  const fits = w.source == ContainerSource::Package && said_by_file(locked.get("worker")) == Some("package://${w.ref}") && said_by_file(locked.get("requested")) == Some(version.or("*"))
+  return {
+    name, source: w.source, ref: w.ref, version, resolved: if fits { locked.get("resolved").then(r => said_by_file(r.get("version"))) } else { None },
+    start_after: v.get("start_after").or([]).items().map(s => s.string()).compact(), environment: names_below(text, ["containers", name, "environment"], v.get("environment")), run: v.get("scripts").then(s => said_by_file(s.get("run"))),
+  }
+}
+fn read_project(file: String): ComposeProject throws ComposeError {
+  const text = compose_text(file)?
+  const v = compose_yaml(text)?
+  const lock = text_of("${file.replace_match(r"\.[^./]+$", m => "")}.lock").map(t => yaml_in(t) ?> { Ok(v) => v, Err(_) => null }).or(null)
+  return project_in(file, text, v, lock)
+}
+/// Read the compose file as declared: namespace, engine endpoint, timeouts, and each container's source, version (with the version the compose lock resolved it to), start_after, environment keys and run script.
+export fn compose_project as "compose::project"(
+  /// Compose file on the daemon host; defaults to the daemon project.
+  file: String?,
+): ComposeProject = read_project(compose_file(file))
+
+// ── one entry, to edit
+
+type EnvVar = {
+  key: String,
+  /// `None` when the value is a secret or empty.
+  value: String?,
+  secret: Bool,
+}
+type Entry = {
+  name: String,
+  worker: String,
+  version: String?,
+  start_after: String[],
+  env_file: String[],
+  environment: EnvVar[],
+  run: String?,
+  /// The override as YAML text, as the page edits it.
+  config_override: String?,
+}
+/// Its name says that it is a credential, and it is one and not only the name of a variable: `\${OPENAI_API_KEY}` is shown.
+fn is_secret(key: String, value: String): Bool = key.upper().matches("KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL") && value != "" && !value.trim().matches(r"(?s)^\$\{.*\}$")
+fn declared(text: String, container: String): Json throws ComposeError {
+  const v = compose_yaml(text)?
+  return v.get("containers").then(c => c.get(container)) ?> { Some(Object(all)) => all, _ => throw compose_error("UNKNOWN_CONTAINER", "${container} is not declared") }
+}
+fn strings_in(v: Json?): String[] = v.or([]).items().map(s => scalar_in(s)).compact()
+fn entry_in(name: String, text: String, v: Json): Entry {
+  const vars = v.get("environment").or({})
+  return {
+    name, worker: scalar_in(v.get("worker")).or(""), version: scalar_in(v.get("version")), start_after: strings_in(v.get("start_after")), env_file: strings_in(v.get("env_file")),
+    environment: names_below(text, ["containers", name, "environment"], vars).map(key => env_var(key, scalar_in(vars.get(key)).or(""))), run: v.get("scripts").then(s => scalar_in(s.get("run"))),
+    config_override: v.get("config_override").filter(o => o != null).map(o => yaml_text(o)),
+  }
+}
+fn env_var(key: String, value: String): EnvVar {
+  const secret = is_secret(key, value)
+  return { key, value: if secret || value == "" { None } else { Some(value) }, secret }
+}
+/// Read one container's declaration for editing: worker, version, start_after, env_file, environment (credential-like literals masked), run script, and config_override as YAML.
+export fn compose_container as "compose::container"(
+  container: String,
+  /// Compose file on the daemon host; defaults to the daemon project.
+  file: String?,
+): Entry {
+  const text = compose_text(compose_file(file))
+  return entry_in(container, text, declared(text, container))
+}
+
+/// JSON as YAML in blocks. A text is bare only when nobody can read it as something else.
+fn yaml_text(v: Json, in: String = ""): String throws Never = v ?> {
+  Object(all) => if all.is_empty() { "${in}{}\n" } else { all.entries().map(e => "${in}${list_word(e.key)}:${under(e.value, in)}").join("") }
+  List(all) => if all.is_empty() { "${in}[]\n" } else { all.map(x => "${in}-${under(x, in)}").join("") }
+  _ => "${in}${yaml_word(v)}\n"
+}
+fn under(v: Json, in: String): String throws Never = v ?> {
+  Object(all) if !all.is_empty() => "\n${yaml_text(v, "${in}  ")}"
+  List(all) if !all.is_empty() => "\n${yaml_text(v, "${in}  ")}"
+  _ => " ${yaml_text(v)}"
+}
+fn yaml_word(v: Json): String = v.string() ?> { Some(t) => if word(t).string() == None { quoted(t) } else { list_word(t) }, None => v.text() }
+
+type EnvPatch = { set: Map<String, String>?, unset: String[]? }
+type Edit = { container: String, worker: String?, run: String?, start_after: String[]?, environment: EnvPatch?, config_override: String? }
+/// The name that the daemon gives to a worker: the last folder of a path, or the name of a package.
+fn derived_key(worker: String): String? {
+  const w = worker.trim()
+  const spec = w.replace_match("^(path://)+", m => "").replace_match("^(package://)+", m => "")
+  const last = spec.replace_match("/+$", m => "").split("/").last().or("")
+  const key = if w.starts_with("path://") || spec.matches("^[/.~]") { last } else { last.before("@") }
+  return if key == "" || key == "." || key == ".." { None } else { Some(key) }
+}
+fn map_in(v: Json?): Map<String, Json> = v ?> { Some(Object(all)) => all, _ => map() }
+/// What `compose::add` gets: the worker, and each field that changes, with what the file says already. So a secret that the page
+/// never saw stays what it is.
+fn changed_entry(text: String, e: Edit): Json throws ComposeError {
+  const v = declared(text, e.container)?
+  const current = scalar_in(v.get("worker")) ?> { Some(w) => w, None => throw compose_error("INVALID_EDIT", "${e.container} declares no worker") }
+  const worker = e.worker.or(current)
+  if derived_key(worker) != Some(e.container) { throw compose_error("KEY_MISMATCH", "Compose names a worker after its directory or package, so ${worker} would be a new container instead of ${e.container}") }
+  let out: Map<String, Json> = map()
+  out.set("worker", worker)
+  e.run ?> {
+    Some(run) => {
+      let scripts = map_in(v.get("scripts"))
+      if run.trim() == "" { scripts.delete("run") } else { scripts.set("run", run.trim()) }
+      out.set("scripts", scripts)
+    }
+    None => {}
+  }
+  e.start_after ?> { Some(s) => { out.set("start_after", s) }, None => {} }
+  e.environment ?> {
+    Some(p) => {
+      let vars = map_in(v.get("environment"))
+      for k in p.unset.or([]) { vars.delete(k) }
+      for s in p.set.or(map()).entries() { vars.set(s.key, s.value) }
+      out.set("environment", vars)
+    }
+    None => {}
+  }
+  e.config_override ?> { Some(t) => { out.set("config_override", yaml_in(t) ?> { Ok(v) => v, Err(x) => throw compose_error("INVALID_CONFIG_OVERRIDE", x.message) }) }, None => {} }
+  if out.len() == 1 && worker == current { throw compose_error("NOTHING_TO_CHANGE", "the edit names no field") }
+  return out
+}
+/// Change one container's worker path, run script, start_after, environment, or config_override. Merges with the declared entry (masked secrets keep their file values) and hands it to compose::add; returns the accepted compose operation.
+export fn compose_edit as "compose::edit"(
+  container: String,
+  /// Compose file on the daemon host; defaults to the daemon project.
+  file: String?,
+  /// New worker source, e.g. `path:///home/me/other-checkout/web`. The container keeps its name, so the directory name must match it.
+  worker: String?,
+  /// New `scripts.run`; an empty string removes it.
+  run: String?,
+  start_after: String[]?,
+  environment: EnvPatch?,
+  /// YAML text; empty removes the override.
+  config_override: String?,
+  /// Caller-selected id for following the compose operation.
+  operation_id: String?,
+): { operation_id: String, requested: Int, status: String } {
+  const there = compose_file(file)
+  const entry = changed_entry(compose_text(there), { container, worker, run, start_after, environment, config_override })
+  const base: Json = { file: there, workers: [entry] }
+  const named: Json = operation_id ?> { Some(o) => { operation_id: o }, None => no_fields() }
+  const v = asked_compose("compose::add", named.over(base), 60000)
+  const requested = v.get("requested").then(n => n.int()) ?> { Some(n) => n, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `requested`") }
+  const op = text_field(v, "operation_id") ?> { Some(o) => o, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `operation_id`") }
+  const status = text_field(v, "status") ?> { Some(s) => s, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `status`") }
+  return { operation_id: op, requested, status }
+}
+
+// ── the registry of workers
+
+type PackageVersion = {
+  version: String,
+  /// Release channels pointing at this version, such as `latest` or `next`.
+  tags: String[],
+  created_at: String?,
+}
+type RegistryWorker = { name: String, version: String, description: String, dependencies: String[] }
+type Package = { host: String, name: String }
+/// `host/name@version`, or a bare name of the usual registry.
+fn package_in(ref: String): Package throws BadExample {
+  const spec = ref.trim().replace_match("^(package://)+", m => "").before("@")
+  const whole = spec.replace_match("/+$", m => "")
+  const at = whole.last_index_of("/")
+  const host = at.map(i => whole.slice(0, i)).or(REGISTRY)
+  const name = at.map(i => whole.slice(i + 1, whole.len())).or(spec)
+  if !host.matches("^[A-Za-z0-9._:-]+$") || !name.matches("^[A-Za-z0-9._-]+$") { throw Bad { why: "not a registry reference: ${spec}" } }
+  return { host, name }
+}
+fn registry_json(address: String): Json throws ComposeError {
+  const url = web_of(address) ?> { Some(u) => u, None => throw compose_error("REGISTRY_ERROR", "${address}: no address") }
+  const r = fetch({ method: "GET", url, headers: [head("accept", "*/*")], body: None }, REGISTRY_WITHIN, MOST_REGISTRY) ?> { Ok(r) => r, Err(e) => throw compose_error("REGISTRY_ERROR", "${address}: ${e.message}") }
+  if r.status < 200 || r.status > 299 { throw compose_error("REGISTRY_ERROR", "${address}: HTTP ${r.status}") }
+  return json_in(text_in(r.body)) ?> { Some(v) if !r.cut => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
+}
+fn package_versions(p: Package): PackageVersion[] throws ComposeError {
+  const v = registry_json("https://${p.host}/w/${p.name}/versions")?
+  return v.get("versions").or([]).items().map(x => text_field(x, "version").map(version => PackageVersion { version, tags: x.get("tags").or([]).items().map(t => t.string()).compact(), created_at: text_field(x, "created_at") })).compact()
+}
+/// List registry versions, newest first, with their release channels: of a declared package container, or of a worker name on the default registry.
+export fn compose_versions as "compose::versions"(
+  /// A declared package container.
+  container: String?,
+  /// Or a worker name on the default registry, for one not declared yet.
+  name: String?,
+  /// Compose file on the daemon host; defaults to the daemon project.
+  file: String?,
+): {
+  container: String,
+  reference: String,
+  /// The selector the compose file declares: an exact version or a channel.
+  declared: String?,
+  /// Newest first, as the registry lists them.
+  versions: PackageVersion[],
+} {
+  const wanted = container ?> {
+    Some(c) => c
+    None => {
+      const named = name ?> { Some(n) => n, None => throw compose_error("INVALID_INPUT", "pass container or name") }
+      const p = package_in(named) ?> { Ok(p) => p, Err(e) => throw compose_error("INVALID_INPUT", e.message) }
+      return { container: p.name, reference: "${p.host}/${p.name}", declared: None, versions: package_versions(p) }
+    }
+  }
+  const c = read_project(compose_file(file)).containers.find(c => c.name == wanted) ?> { Some(c) => c, None => throw compose_error("UNKNOWN_CONTAINER", "${wanted} is not declared") }
+  if c.source != ContainerSource::Package { throw compose_error("NOT_A_PACKAGE", "${wanted} runs from a local path") }
+  const p = package_in(c.ref) ?> { Ok(p) => p, Err(e) => throw compose_error("REGISTRY_ERROR", e.message) }
+  return { container: c.name, reference: c.ref, declared: c.version, versions: package_versions(p) }
+}
+/// Search the worker registry by name for workers Compose can declare (engine workers are left out).
+export fn compose_search as "compose::search"(query: String): { workers: RegistryWorker[] } {
+  const v = registry_json("https://${REGISTRY}/w?search=${query.trim().url_encode()}")
+  const all = v.get("workers").or([]).items().filter(w => text_field(w, "type") != Some("engine"))
+  return { workers: all.map(w => text_field(w, "name").then(name => text_field(w, "version").map(version => RegistryWorker { name, version, description: text_field(w, "description").or(""), dependencies: w.get("dependencies").or([]).items().map(d => text_field(d, "name")).compact() }))).compact() }
+}
+
+test "a compose file as it says" {
+  const text = "namespace: shop\nengine:\n  url: ws://127.0.0.1:49134\ncontainers:\n  web:\n    worker: path:///src/web\n    scripts:\n      run: ./web\n  state:\n    worker: package://api.workers.iii.dev/state\n    start_after: [web]\n    environment:\n      API_KEY: abc\n      OTHER_KEY: \${X}\n      N: 3\n    config_override:\n      a: \"1\"\n      list:\n        - x\n"
+  const lock = yaml_in("containers:\n  state:\n    worker: package://api.workers.iii.dev/state\n    requested: '*'\n    resolved:\n      version: 1.2.3\n")
+  const p = project_in("/c.yaml", text, compose_yaml(text), lock)
+  expect p.engine_port == Some(49134)
+  expect p.containers.map(c => c.name) == ["web", "state"]
+  expect p.containers[0].run == Some("./web")
+  expect p.containers[1].resolved == Some("1.2.3")
+  expect p.containers[1].environment == ["API_KEY", "OTHER_KEY", "N"]
+  const e = entry_in("state", text, declared(text, "state"))
+  expect e.environment == [{ key: "API_KEY", value: None, secret: true }, { key: "OTHER_KEY", value: Some("\${X}"), secret: false }, { key: "N", value: Some("3"), secret: false }]
+  expect e.config_override == Some("a: \"1\"\nlist:\n  - x\n")
+  let set: Map<String, String> = map()
+  set.set("B", "2")
+  const none = Edit { container: "state", worker: None, run: None, start_after: None, environment: None, config_override: None }
+  expect changed_entry(text, Edit { ..none, environment: Some({ set: Some(set), unset: Some(["N"]) }) }).get("environment") == Some({ API_KEY: "abc", OTHER_KEY: "\${X}", B: "2" })
+  expect changed_entry(text, none) throws ComposeFailed
+  expect changed_entry(text, Edit { ..none, worker: Some("path:///src/other") }) throws ComposeFailed
+}
+test "the name of a worker" {
+  expect [derived_key("path:///a/web/"), derived_key("package://h/state@1"), derived_key("state@next"), derived_key("path://..")] == [Some("web"), Some("state"), Some("state"), None]
+  expect package_in("state@1") == Package { host: REGISTRY, name: "state" } && package_in("h.dev:1/x") == Package { host: "h.dev:1", name: "x" }
+  expect package_in("a/b/c") throws Bad
+}

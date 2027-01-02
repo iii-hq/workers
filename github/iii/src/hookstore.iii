@@ -18,9 +18,16 @@ fn change(f: (Data) => Data) {
   const old = data()
   const o = Open_.get("") ?> { Some(o) => o, None => throw Disabled }
   const at = now() / 1000
-  const new = committed(o.db, old, f(old), at, at >= o.next_prune)
+  const new = without_lost_claims(old, f(old))
+  commit(o.db, old, new, at) ?> {
+    Ok(_) => {}
+    // The answer can be lost after the commit: what is on the disk counts.
+    Err(e) => { loaded(o.db) ?> { Ok(d) => { Stored_.set("", d) }, Err(_) => {} }; throw e }
+  }
   Stored_.set("", new)
-  if at >= o.next_prune { Open_.set("", { ..o, next_prune: at + 60 }) }
+  if at < o.next_prune { return }
+  Open_.set("", { ..o, next_prune: at + 60 })
+  pruned(o.db, new, at) ?> { Ok(d) => { Stored_.set("", d) }, Err(e) => { log.warn("old webhook rows could not be removed", { error: e.message }) } }
 }
 fn change_watch(id: String, f: (Watch) => Watch) {
   change(d => { let e = d; e.watches.set(id, f(e.watches.get(id) ?> { Some(w) => w, None => throw NoWatch })); return e })
@@ -30,22 +37,82 @@ fn change_hook(repo: String, f: (RepoHook) => RepoHook) {
 }
 fn random_id(): String = "${uuid()}${uuid()}${uuid()}".sha256().hex()
 
-// ── SQLite, which iii does not have yet
+// ── SQLite, which the database worker has
 
-type Db = { path: String }
-/// Opens the file for this process alone. Its folder is this user's and without links, with the mode 0700, the file with 0600;
-/// a lock beside it (`.lock`) stays taken as long as the process lives, and is tried for half a second. `journal_mode=DELETE`,
-/// `synchronous=FULL`, and two seconds of patience with others who read.
-fn open_db(path: String): Db throws HookFailure {
-  throw SqlFailed { why: "${path} can not be opened: the iii language has no SQLite yet" }
+const STORE_NAME = "github-webhooks"
+/// The file itself, and the folder for the lock and the keys.
+resource StoreFile = folder(setting "webhooks.storage_path", "./data/github-webhooks/store.sqlite3")
+resource HookFolder = folder("./data/github-webhooks")
+resource Owned = memory<FileLock>() aside
+type Db = { name: String }
+/// Opens the file for this process alone. Its folder has the mode 0700 and the file 0600, without links; a lock beside it stays
+/// taken as long as the process lives, and is tried for half a second.
+fn open_db(): Db throws HookFailure {
+  own_store()
+  const path = StoreFile.real() ?> { Ok(f) => f.path, Err(e) => throw SqlFailed { why: e.message } }
+  const old = ask_worker("database::getConnection", { name: STORE_NAME }) ?> { Said { answer: _ } => true, NotSaid { code: _, message: _ } => false }
+  const said = from_worker("database::saveConnection", { name: STORE_NAME, connection: { url: "sqlite:${path}" }, previous_name: if old { Some(STORE_NAME) } else { None } })
+  text_at(said, "error") ?> { Some(why) => throw SqlFailed { why }, None => {} }
+  return { name: STORE_NAME }
 }
-/// One statement with its values, and the rows it gives.
-fn sql(_db: Db, _statement: String, _values: Json = []): Json[][] throws HookFailure { throw SqlFailed { why: "the iii language has no SQLite yet" } }
+fn own_store() throws HookFailure {
+  private_store() ?> { Ok(_) => {}, Err(e) => throw SqlFailed { why: e.message } }
+  if Owned.get("") != None { return }
+  const l = HookFolder.at("store.lock").lock(500) ?> { Ok(l) => l, Err(e) => throw SqlFailed { why: e.message } }
+  l ?> { Some(l) => { Owned.set("", l) }, None => throw Invalid { why: "another process owns this webhook installation" } }
+}
+fn private_store() throws FileError {
+  HookFolder.make_folder()
+  HookFolder.allow(448)
+  if !StoreFile.exists() { StoreFile.create("".bytes(), 384) }
+  StoreFile.allow(384)
+}
+/// One statement with its values.
+type Stmt = { sql: String, params: Json }
+fn stmt(sql: String, params: Json = []): Stmt = { sql, params }
+/// The rows that a statement reads, each as the list of its cells.
+fn sql(db: Db, statement: String, values: Json = []): Json[][] throws HookFailure {
+  const said = from_worker("database::query", { db: db.name, sql: statement, params: values }).read<Rows>() ?> { Some(r) => r, None => throw SqlFailed { why: "the database worker gave an answer this one does not know" } }
+  return said.rows.map(r => said.columns.map(c => r.get(c.name).or(null)))
+}
+type Rows = { rows: Map<String, Json>[], columns: Column[], .. }
+type Column = { name: String, .. }
+/// All of these or none.
+fn write_all(db: Db, all: Stmt[]) throws HookFailure {
+  if all.is_empty() { return }
+  const said = from_worker("database::transaction", { db: db.name, statements: all, isolation: null })
+  if said.get("committed").then(c => c.bool()) != Some(true) { throw SqlFailed { why: said.get("error").map(e => e.text()).or("the transaction was not committed") } }
+}
+
+// ── the keys of the webhooks: whoever may observe the database worker sees each row, so they are in files of their own
+
+fn key_file(endpoint: String): File = HookFolder.at("keys/${endpoint.sha256().hex()}")
+fn keep_keys(old: Data, new: Data) throws HookFailure {
+  for h in new.repos.values() {
+    if old.repos.values().any(o => o.endpoint_id == h.endpoint_id && o.secret == h.secret) { continue }
+    write_key(h) ?> { Ok(_) => {}, Err(e) => throw SqlFailed { why: e.message } }
+  }
+}
+fn write_key(h: RepoHook) throws FileError {
+  HookFolder.at("keys").make_folder()
+  HookFolder.at("keys").allow(448)
+  key_file(h.endpoint_id).write_text(h.secret, 384)
+}
+/// Once no row names them.
+fn drop_keys(old: Data, new: Data) {
+  for h in old.repos.values() {
+    if new.repos.values().any(n => n.endpoint_id == h.endpoint_id) { continue }
+    key_file(h.endpoint_id).remove() ?> { Ok(_) => {}, Err(e) => { log.warn("the key of a webhook that is gone could not be removed", { error: e.message }) } }
+  }
+}
+/// A row that the Rust worker wrote has its key in it.
+fn with_key(h: RepoHook): RepoHook throws HookFailure =
+  if h.secret != "" { h } else { RepoHook { ..h, secret: key_file(h.endpoint_id).read_text() ?> { Ok(t) => t, Err(e) => throw SqlFailed { why: "the key of a webhook: ${e.message}" } } } }
 
 fn open_store(h: Hooks) throws HookFailure {
   const why = bad_hooks(h)
   why ?> { Some(w) => throw Invalid { why: w }, None => {} }
-  const db = open_db(h.storage_path)
+  const db = open_db()
   const d = first_data(db)
   Stored_.set("", d)
   Open_.set("", { db, hooks: h, next_prune: 0 })
@@ -63,31 +130,24 @@ const TABLES = ["jobs", "watches", "repos", "subscribers", "publications", "even
 const PAUSED_VERSION = 2
 fn version_for(d: Data): Int = if d.repos.values().any(h => h.cleanup_blocked_http_status != None) { PAUSED_VERSION } else { 1 }
 
-/// All or nothing. Takes the right to write at once, so that nobody else does between a look and a write.
-fn in_transaction<T>(db: Db, work: () => T): T {
-  const begun = sql(db, "BEGIN IMMEDIATE")
-  using end = TransactionEnd { db } then finish(end)
-  const out = work()
-  const done = sql(db, "COMMIT")
-  return out
-}
-type TransactionEnd = { db: Db }
-/// Takes back what was not committed; after a commit there is nothing to take back, and SQLite says so.
-fn finish(e: TransactionEnd) { sql(e.db, "ROLLBACK") ?> { Ok(_) => {}, Err(_) => {} } }
-
 fn first_data(db: Db): Data throws HookFailure {
   const version = number_of(sql(db, "PRAGMA user_version"))
   if version > PAUSED_VERSION { throw Invalid { why: "unsupported webhook storage version" } }
-  return in_transaction(db, () => {
-    make_tables(db)
-    if number_of(sql(db, "SELECT EXISTS(SELECT 1 FROM metadata)")) == 0 { fill_tables(db) }
-    const d = loaded(db)
-    if version != version_for(d) { const set_ = sql(db, "PRAGMA user_version=${version_for(d)}") }
-    return d
-  })
+  write_all(db, tables())
+  if number_of(sql(db, "SELECT EXISTS(SELECT 1 FROM metadata) AS n")) == 0 { fill_tables(db) }
+  const d = loaded(db)
+  // Keys that the Rust worker kept in the rows.
+  const open_keys = d.repos.entries().filter(e => key_file(e.value.endpoint_id).exists() == false)
+  if !open_keys.is_empty() {
+    keep_keys(no_data(""), d)
+    write_all(db, open_keys.flat_map(e => save_row("repos", e.key, Some(bare_hook(e.value)))))
+  }
+  if version != version_for(d) { write_all(db, [stmt("PRAGMA user_version=${version_for(d)}")]) }
+  return d
 }
+fn bare_hook(h: RepoHook): Json { const j: Json = RepoHook { ..h, secret: "" }; return j }
 fn number_of(rows: Json[][]): Int = rows.first().then(r => r.first()).then(c => c.int()).or(0)
-fn make_tables(db: Db) throws HookFailure {
+fn tables(): Stmt[] {
   const made = ["metadata (id INTEGER PRIMARY KEY CHECK(id=1), installation TEXT NOT NULL, tunnel_status TEXT NOT NULL, last_error TEXT)"]
     .concat(TABLES.map(t => "${t} (id TEXT PRIMARY KEY, value TEXT NOT NULL)"))
     .concat([
@@ -95,22 +155,21 @@ fn make_tables(db: Db) throws HookFailure {
       "watch_seen (watch_id TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(watch_id, fingerprint))",
       "terminal_watches (id TEXT PRIMARY KEY, cleaned_at INTEGER NOT NULL)",
     ])
-  for t in made { const done = sql(db, "CREATE TABLE IF NOT EXISTS ${t}") }
-  for i in ["deliveries_age ON deliveries(created_at, id)", "watch_seen_age ON watch_seen(watch_id, created_at, fingerprint)", "terminal_age ON terminal_watches(cleaned_at, id)"] { const done = sql(db, "CREATE INDEX IF NOT EXISTS ${i}") }
+  return made.map(t => stmt("CREATE TABLE IF NOT EXISTS ${t}")).concat(["deliveries_age ON deliveries(created_at, id)", "watch_seen_age ON watch_seen(watch_id, created_at, fingerprint)", "terminal_age ON terminal_watches(cleaned_at, id)"].map(i => stmt("CREATE INDEX IF NOT EXISTS ${i}")))
 }
 /// A new installation, or what an old version kept in one row of `state`.
 fn fill_tables(db: Db) throws HookFailure {
-  const before = if number_of(sql(db, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='state')")) == 1 { sql(db, "SELECT value FROM state WHERE id=1").first().then(r => r.first()).then(c => c.string()) } else { None }
+  const before = if number_of(sql(db, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='state') AS n")) == 1 { sql(db, "SELECT value FROM state WHERE id=1").first().then(r => r.first()).then(c => c.string()) } else { None }
   const d = before ?> { Some(text) => old_data(text), None => no_data(random_id()) }
-  const made = sql(db, "INSERT INTO metadata VALUES(1, ?1, ?2, ?3)", head_row(d))
-  save_rows(db, no_data(""), d, now() / 1000)
+  keep_keys(no_data(""), d)
   // An empty table that takes nothing: a program from before makes it and writes to it, and so it stops instead of starting a
   // second installation over this one.
-  for s in [
+  const shut = [
     "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)", "DELETE FROM state",
     "CREATE TRIGGER state_migrated_insert BEFORE INSERT ON state BEGIN SELECT RAISE(ABORT, 'webhook storage migrated; old binary unsupported'); END",
     "CREATE TRIGGER state_migrated_update BEFORE UPDATE ON state BEGIN SELECT RAISE(ABORT, 'webhook storage migrated; old binary unsupported'); END",
-  ] { const done = sql(db, s) }
+  ]
+  write_all(db, [stmt("INSERT INTO metadata VALUES(1, ?1, ?2, ?3)", head_row(d))].concat(save_rows(no_data(""), d, now() / 1000)).concat(shut.map(s => stmt(s))))
 }
 fn head_row(d: Data): Json {
   const error: Json = d.last_error ?> { Some(e) => e, None => null }
@@ -119,7 +178,7 @@ fn head_row(d: Data): Json {
 }
 fn old_data(text: String): Data throws HookFailure {
   const empty: Json = { event_history: {}, notification_state: {}, publications: {} }
-  return json_of(text).then(j => j.over(empty).read<Data>()) ?> { Some(d) => d, None => throw BadJson { why: "the webhook storage of an older version can not be read" } }
+  return text.json().then(j => j.over(empty).read<Data>()) ?> { Some(d) => d, None => throw BadJson { why: "the webhook storage of an older version can not be read" } }
 }
 fn loaded(db: Db): Data throws HookFailure {
   const m = sql(db, "SELECT installation, tunnel_status, last_error FROM metadata WHERE id=1").first().or([])
@@ -127,7 +186,7 @@ fn loaded(db: Db): Data throws HookFailure {
   d.tunnel_status = m.get(1).then(c => c.string()).or("")
   d.last_error = m.get(2).then(c => c.string())
   for r in rows_in(db, "jobs") { d.jobs.set(r.id, r.value.read<Job>() ?> { Some(v) => v, None => throw unreadable("jobs", r.id) }) }
-  for r in rows_in(db, "repos") { d.repos.set(r.id, r.value.read<RepoHook>() ?> { Some(v) => v, None => throw unreadable("repos", r.id) }) }
+  for r in rows_in(db, "repos") { d.repos.set(r.id, r.value.read<RepoHook>() ?> { Some(v) => with_key(v), None => throw unreadable("repos", r.id) }) }
   for r in rows_in(db, "subscribers") { d.subscribers.set(r.id, r.value.read<Subscriber>() ?> { Some(v) => v, None => throw unreadable("subscribers", r.id) }) }
   for r in rows_in(db, "publications") { d.publications.set(r.id, r.value.read<Int[]>() ?> { Some(v) => v, None => throw unreadable("publications", r.id) }) }
   for r in rows_in(db, "event_history") { d.event_history.set(r.id, r.value.read<StoredEvent>() ?> { Some(v) => v, None => throw unreadable("event_history", r.id) }) }
@@ -146,23 +205,20 @@ fn unreadable(table: String, id: String): HookFailure = BadJson { why: "the row 
 type StoredRow = { id: String, value: Json }
 fn rows_in(db: Db, table: String): StoredRow[] throws HookFailure {
   let out: StoredRow[] = []
-  for r in sql(db, "SELECT id, value FROM ${table}") { out.push({ id: text_cell(r, 0), value: json_of(text_cell(r, 1)) ?> { Some(j) => j, None => throw unreadable(table, text_cell(r, 0)) } }) }
+  for r in sql(db, "SELECT id, value FROM ${table}") { out.push({ id: text_cell(r, 0), value: text_cell(r, 1).json() ?> { Some(j) => j, None => throw unreadable(table, text_cell(r, 0)) } }) }
   return out
 }
 
 // ── a change
 
-/// Puts the rows that differ on the disk, and gives what is kept then.
-fn committed(db: Db, old: Data, new: Data, at: Int, prune: Bool): Data throws HookFailure {
-  const next = without_lost_claims(old, new)
-  return in_transaction(db, () => {
-    if old.installation != next.installation || old.tunnel_status != next.tunnel_status || old.last_error != next.last_error {
-      const done = sql(db, "UPDATE metadata SET installation=?1,tunnel_status=?2,last_error=?3 WHERE id=1", head_row(next))
-    }
-    save_rows(db, old, next, at)
-    if version_for(old) != version_for(next) { const done = sql(db, "PRAGMA user_version=${version_for(next)}") }
-    return if prune { pruned(db, next, at) } else { next }
-  })
+/// Puts the rows that differ on the disk.
+fn commit(db: Db, old: Data, next: Data, at: Int) throws HookFailure {
+  keep_keys(old, next)
+  const same_head = old.installation == next.installation && old.tunnel_status == next.tunnel_status && old.last_error == next.last_error
+  const head = if same_head { [] } else { [stmt("UPDATE metadata SET installation=?1,tunnel_status=?2,last_error=?3 WHERE id=1", head_row(next))] }
+  const version = if version_for(old) == version_for(next) { [] } else { [stmt("PRAGMA user_version=${version_for(next)}")] }
+  write_all(db, head.concat(save_rows(old, next, at)).concat(version))
+  drop_keys(old, next)
 }
 /// A job that is gone takes its claim with it.
 fn without_lost_claims(old: Data, new: Data): Data {
@@ -171,34 +227,30 @@ fn without_lost_claims(old: Data, new: Data): Data {
   return d
 }
 fn changed_ids<V>(old: Map<String, V>, new: Map<String, V>): String[] = new.keys().filter(k => old.get(k) != new.get(k)).concat(old.keys().filter(k => !new.has(k)))
-fn save_row(db: Db, table: String, id: String, value: Json?) throws HookFailure {
-  const done = value ?> {
-    Some(v) => sql(db, "INSERT INTO ${table}(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value!=excluded.value", [id, v.text()])
-    None => sql(db, "DELETE FROM ${table} WHERE id=?1", [id])
-  }
+fn save_row(table: String, id: String, value: Json?): Stmt[] = value ?> {
+  Some(v) => [stmt("INSERT INTO ${table}(id,value) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value!=excluded.value", [id, v.text()])]
+  None => [stmt("DELETE FROM ${table} WHERE id=?1", [id])]
 }
-fn save_rows(db: Db, old: Data, new: Data, at: Int) throws HookFailure {
-  for id in changed_ids(old.jobs, new.jobs) { save_row(db, "jobs", id, new.jobs.get(id).map(v => { const j: Json = v; return j })) }
-  for id in changed_ids(old.event_history, new.event_history) { save_row(db, "event_history", id, new.event_history.get(id).map(v => { const j: Json = v; return j })) }
-  for id in changed_ids(old.notification_state, new.notification_state) { save_row(db, "notification_state", id, new.notification_state.get(id).map(v => { const j: Json = v; return j })) }
-  for id in changed_ids(old.repos, new.repos) { save_row(db, "repos", id, new.repos.get(id).map(v => { const j: Json = v; return j })) }
-  for id in changed_ids(old.subscribers, new.subscribers) { save_row(db, "subscribers", id, new.subscribers.get(id).map(v => { const j: Json = v; return j })) }
-  for id in changed_ids(old.publications, new.publications) { save_row(db, "publications", id, new.publications.get(id).map(v => { const j: Json = v; return j })) }
-  for id in new.deliveries.list().filter(k => !old.deliveries.has(k)) { const done = sql(db, "INSERT OR IGNORE INTO deliveries VALUES(?1,?2)", [id, at]) }
-  for id in old.deliveries.list().filter(k => !new.deliveries.has(k)) { const done = sql(db, "DELETE FROM deliveries WHERE id=?1", [id]) }
-  for id in changed_ids(old.watches, new.watches) { save_watch(db, id, old.watches.get(id), new.watches.get(id), at) }
-}
-fn save_watch(db: Db, id: String, old: Watch?, new: Watch?, at: Int) throws HookFailure {
-  const w = new ?> { Some(w) => w, None => { forget_watch(db, id); return } }
+fn save_rows(old: Data, new: Data, at: Int): Stmt[] = [
+    changed_ids(old.jobs, new.jobs).flat_map(id => save_row("jobs", id, new.jobs.get(id).map(v => { const j: Json = v; return j }))),
+    changed_ids(old.event_history, new.event_history).flat_map(id => save_row("event_history", id, new.event_history.get(id).map(v => { const j: Json = v; return j }))),
+    changed_ids(old.notification_state, new.notification_state).flat_map(id => save_row("notification_state", id, new.notification_state.get(id).map(v => { const j: Json = v; return j }))),
+    changed_ids(old.repos, new.repos).flat_map(id => save_row("repos", id, new.repos.get(id).map(h => bare_hook(h)))),
+    changed_ids(old.subscribers, new.subscribers).flat_map(id => save_row("subscribers", id, new.subscribers.get(id).map(v => { const j: Json = v; return j }))),
+    changed_ids(old.publications, new.publications).flat_map(id => save_row("publications", id, new.publications.get(id).map(v => { const j: Json = v; return j }))),
+    new.deliveries.list().filter(k => !old.deliveries.has(k)).map(id => stmt("INSERT OR IGNORE INTO deliveries VALUES(?1,?2)", [id, at])),
+    old.deliveries.list().filter(k => !new.deliveries.has(k)).map(id => stmt("DELETE FROM deliveries WHERE id=?1", [id])),
+    changed_ids(old.watches, new.watches).flat_map(id => save_watch(id, old.watches.get(id), new.watches.get(id), at)),
+  ].flat_map(l => l)
+fn save_watch(id: String, old: Watch?, new: Watch?, at: Int): Stmt[] {
+  const w = new ?> { Some(w) => w, None => { return forget_watch(id) } }
   const bare: Json = Watch { ..w, seen: [] }
-  save_row(db, "watches", id, Some(bare))
   const before = old.map(o => o.seen).or([])
-  for s in before.filter(s => !w.seen.contains(s)) { const done = sql(db, "DELETE FROM watch_seen WHERE watch_id=?1 AND fingerprint=?2", [id, s]) }
-  for s in w.seen.filter(s => !before.contains(s)) { const done = sql(db, "INSERT INTO watch_seen VALUES(?1,?2,?3)", [id, s, at]) }
+  return save_row("watches", id, Some(bare))
+    .concat(before.filter(s => !w.seen.contains(s)).map(s => stmt("DELETE FROM watch_seen WHERE watch_id=?1 AND fingerprint=?2", [id, s])))
+    .concat(w.seen.filter(s => !before.contains(s)).map(s => stmt("INSERT INTO watch_seen VALUES(?1,?2,?3)", [id, s, at])))
 }
-fn forget_watch(db: Db, id: String) throws HookFailure {
-  for s in ["watches WHERE id", "watch_seen WHERE watch_id", "terminal_watches WHERE id"] { const done = sql(db, "DELETE FROM ${s}=?1", [id]) }
-}
+fn forget_watch(id: String): Stmt[] = ["watches WHERE id", "watch_seen WHERE watch_id", "terminal_watches WHERE id"].map(s => stmt("DELETE FROM ${s}=?1", [id]))
 
 // ── what is too old
 
@@ -214,22 +266,26 @@ const MOST_EVENTS = 10000
 fn pruned(db: Db, from: Data, at: Int): Data throws HookFailure {
   const cutoff = at - RETENTION_SECONDS
   let d = from
+  let todo: Stmt[] = []
   const old_events = d.event_history.entries().sorted_by(e => e.key).reverse().sorted_by(e => 0 - e.value.created_at).indexed().filter(e => e.index >= MOST_EVENTS || e.value.value.created_at < cutoff * 1000).map(e => e.value.key)
-  for id in old_events { save_row(db, "event_history", id, None); d.event_history.delete(id) }
+  for id in old_events { todo = todo.concat(save_row("event_history", id, None)); d.event_history.delete(id) }
   const old_states = d.notification_state.entries().sorted_by(e => e.key).reverse().sorted_by(e => 0 - e.value.created_at).indexed().filter(e => e.index >= MOST_EVENTS || e.value.value.created_at < cutoff * 1000).map(e => e.value.key)
-  for id in old_states { save_row(db, "notification_state", id, None); d.notification_state.delete(id) }
+  for id in old_states { todo = todo.concat(save_row("notification_state", id, None)); d.notification_state.delete(id) }
   let kept = 0
   for r in sql(db, "SELECT id,created_at FROM deliveries ORDER BY created_at DESC,id DESC") {
     const id = text_cell(r, 0)
     if d.jobs.has("inbox:${id}") { continue }
     kept += 1
-    if int_cell(r, 1) < cutoff || kept > MOST_DELIVERIES { const done = sql(db, "DELETE FROM deliveries WHERE id=?1", [id]); d.deliveries.delete(id) }
+    if int_cell(r, 1) < cutoff || kept > MOST_DELIVERIES { todo.push(stmt("DELETE FROM deliveries WHERE id=?1", [id])); d.deliveries.delete(id) }
   }
-  d.watches = pruned_seen(db, d.watches, cutoff)
-  for id in ended_long_ago(db, d, at) { forget_watch(db, id); d.watches.delete(id) }
+  d.watches = pruned_seen(db, d.watches, cutoff, mut todo)
+  write_all(db, todo.concat(ended_now(d, at)))
+  const ended = ended_long_ago(db, at)
+  write_all(db, ended.flat_map(id => forget_watch(id)))
+  for id in ended { d.watches.delete(id) }
   return d
 }
-fn pruned_seen(db: Db, watches: Map<String, Watch>, cutoff: Int): Map<String, Watch> throws HookFailure {
+fn pruned_seen(db: Db, watches: Map<String, Watch>, cutoff: Int, mut todo: Stmt[]): Map<String, Watch> throws HookFailure {
   let out = watches
   let counts: Map<String, Int> = map()
   for r in sql(db, "SELECT watch_id,fingerprint,created_at FROM watch_seen ORDER BY watch_id,created_at DESC,fingerprint DESC") {
@@ -237,20 +293,22 @@ fn pruned_seen(db: Db, watches: Map<String, Watch>, cutoff: Int): Map<String, Wa
     const n = counts.get(id).or(0) + 1
     counts.set(id, n)
     if int_cell(r, 2) >= cutoff && n <= MOST_SEEN { continue }
-    const done = sql(db, "DELETE FROM watch_seen WHERE watch_id=?1 AND fingerprint=?2", [id, text_cell(r, 1)])
+    todo.push(stmt("DELETE FROM watch_seen WHERE watch_id=?1 AND fingerprint=?2", [id, text_cell(r, 1)]))
     out.get(id) ?> { Some(w) => { out.set(id, { ..w, seen: w.seen.filter(s => s != text_cell(r, 1)) }) }, None => {} }
   }
   return out
 }
 /// The watches that ended and hold nothing any more: no lease, no webhook, no job.
-fn ended_long_ago(db: Db, d: Data, at: Int): String[] throws HookFailure {
+fn ended_now(d: Data, at: Int): Stmt[] {
   const needed = set(d.jobs.values().map(j => j ?> { Notify { event, target: _ } => event.watch_id, ReviewNotify { event, target: _, payload: _, due_at: _, first_at: _ } => event.watch_id, Inbox { repo: _, event: _, delivery: _, body: _ } => "" }))
   const live = set(d.watches.values().filter(w => is_live(w)).map(w => w.spec.repo))
-  for e in d.watches.entries() {
+  return d.watches.entries().map(e => {
     const w = e.value
     const cleaned = !is_live(w) && w.status != WatchState::CleanupPending && w.lease_id == None && (!d.repos.has(w.spec.repo) || live.has(w.spec.repo)) && !needed.has(e.key)
-    const done = if cleaned { sql(db, "INSERT OR IGNORE INTO terminal_watches VALUES(?1,?2)", [e.key, at]) } else { sql(db, "DELETE FROM terminal_watches WHERE id=?1", [e.key]) }
-  }
+    return if cleaned { stmt("INSERT OR IGNORE INTO terminal_watches VALUES(?1,?2)", [e.key, at]) } else { stmt("DELETE FROM terminal_watches WHERE id=?1", [e.key]) }
+  })
+}
+fn ended_long_ago(db: Db, at: Int): String[] throws HookFailure {
   return sql(db, "SELECT id,cleaned_at FROM terminal_watches ORDER BY cleaned_at DESC,id DESC").indexed()
     .filter(r => int_cell(r.value, 1) < at - RETENTION_SECONDS || r.index >= MOST_ENDED && int_cell(r.value, 1) <= at - LEAST_ENDED_SECONDS).map(r => text_cell(r.value, 0))
 }

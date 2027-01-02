@@ -1,0 +1,65 @@
+// The judge that `browser::run` asks. Nobody needs to have one: the call itself finds out, and after a failure it is left
+// alone for a while, so that a run without a judge costs one quick refusal. Each provider is left alone by itself.
+
+enum JudgeError {
+  /// Not there, without a key, too slow, or with an answer that is none.
+  Unavailable { why: String } says "judge unavailable: ${why}"
+  /// It found the question wrong. That is a fault of this worker, and no reason to leave the judge alone.
+  Rejected { code: String } says "judge rejected the request: ${code}"
+}
+/// Until when each provider is left alone, on the clock of `uptime`. "" is the usual one.
+resource Paused = memory<Int>() aside
+const JUDGE_PAUSE = 30000
+
+/// The provider that the session of the caller chose.
+fn session_judge(): String? = baggage("iii.judge.provider").filter(p => p.matches(r"^[a-z0-9-]{1,64}$"))
+
+/// The answers to one evaluation, by question.
+fn ask_judge(evaluation: Json, within: Int, provider: String?): Json throws JudgeError {
+  const key = provider.or("")
+  if Paused.get(key).or(0) > uptime() { throw Unavailable { why: "paused after a recent failure" } }
+  const request: Json = { timeout_ms: max(within, 1), evaluations: [evaluation] }
+  const whole = provider ?> { Some(p) => plus(request, { provider: p }), None => request }
+  // Later than the judge's own time, so that its own word for it arrives.
+  const said: Json = call("judge::evaluate", whole) with { timeout: within + 1000 } ?> {
+    Ok(v) => v
+    Err(e) => throw no_judge(key, e.message)
+  }
+  if words(said, "status") != "ok" {
+    const code = said.get("code").then(c => c.string()).or("error")
+    if code == "invalid_request" { throw Rejected { code } }
+    throw no_judge(key, code)
+  }
+  const answers = said.get("results").then(r => r.get(words(evaluation, "id"))).then(r => r.get("answers"))
+  return answers ?> { Some(a) => a, None => throw no_judge(key, "reply carries no answers") }
+}
+fn no_judge(key: String, why: String): JudgeError {
+  log.debug("judge unavailable for browser::run", { reason: why })
+  Paused.set(key, uptime() + JUDGE_PAUSE)
+  return Unavailable { why }
+}
+
+type Choice = { choice: String, probabilities: Map<String, Float>, confidence: Float, .. }
+/// A choice among exactly these keys: each has a probability, they add up to 1, and the choice is the likeliest.
+fn chosen_of(answer: Json?, keys: String[]): Choice throws JudgeError {
+  const c = answer.then(a => a.read<Choice>()) ?> { Some(c) => c, None => throw Unavailable { why: "invalid choice answer" } }
+  const all = c.probabilities.entries().map(e => e.value)
+  const fits = keys.contains(c.choice) && all.len() == keys.len() && keys.all(k => c.probabilities.get(k) != None)
+  const sums = all.all(p => is_part(p)) && is_part(c.confidence) && abs(all.sum() - 1.0) <= 0.02
+  const good = fits && sums && c.probabilities.get(c.choice).or(0.0) >= all.fold(0.0, (a, b) => max(a, b)) - 0.000001
+  if !good { throw Unavailable { why: "invalid choice answer" } }
+  return c
+}
+fn is_part(p: Float): Bool = p >= 0.0 && p <= 1.0
+
+test "a choice is the likeliest of exactly the keys that were offered" {
+  const two: Json = { choice: "a", probabilities: { a: 0.8, b: 0.2 }, confidence: 0.9, extra: true }
+  const wrong: Json = { choice: "b", probabilities: { a: 0.8, b: 0.2 }, confidence: 0.9 }
+  const much: Json = { choice: "a", probabilities: { a: 0.8, b: 0.8 }, confidence: 0.9 }
+  expect chosen_of(Some(two), ["a", "b"]).choice == "a"
+  expect chosen_of(Some(wrong), ["a", "b"]) throws Unavailable
+  expect chosen_of(Some(two), ["a", "c"]) throws Unavailable
+  expect chosen_of(Some(two), ["a", "b", "c"]) throws Unavailable
+  expect chosen_of(Some(much), ["a", "b"]) throws Unavailable
+  expect chosen_of(None, ["a"]) throws Unavailable
+}

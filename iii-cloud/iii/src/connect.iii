@@ -1,0 +1,211 @@
+// Signing in and out. The session stays in the vault; a record has only what a screen shows.
+
+const SESSION_SECRET = "IIICLOUD_SESSION"
+/// The sign-in that waits now: an older one stops at its next look.
+resource Waits = memory<String>() aside
+
+fn vault_said(e: Failure): No = no(trouble("VAULT_UNAVAILABLE", if e.code == "" || e.code == "TIMEOUT" { "the vault did not answer" } else { "the vault refused the call (${e.code})" }))
+fn resolved(name: String): String? throws No {
+  const v: Json = call("secrets::resolve", { ref: "secret://${name}" }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => if e.code == "SECRET_NOT_FOUND" { return None } else { throw vault_said(e) } }
+  return v.get("value").then(t => t.string())
+}
+fn swapped(name: String, expected: String?, value: String): Bool throws No {
+  const was: Json = expected ?> { Some(e) => e, None => null }
+  const v: Json = call("secrets::compare-and-set", { name, expected: was, value, consumers: ["iii-cloud"] }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw vault_said(e) }
+  return v.get("swapped").then(s => s.bool()).or(false)
+}
+
+/// The connection as it is kept. One of another `cloud_url` is signed out.
+fn connection(): CloudConnection {
+  const conn = record("connection").then(r => r.read<CloudConnection>()) ?> { Some(c) => c, None => { return signed_out(config.cloud_url) } }
+  if conn.status == SignedOut || conn.cloud_url == config.cloud_url { return conn }
+  const out = signed_out(config.cloud_url)
+  forget_sign_in()
+  set_connection(out)
+  return out
+}
+fn forget_sign_in() {
+  Waits.delete("now")
+  Cred.delete("now")
+}
+fn summary_of(s: ConnStatus): String = s ?> {
+  Connected => "signed in to iii cloud"
+  Waiting => "waiting for the sign-in approval"
+  Expired => "the iii cloud credential expired"
+  SignedOut => "signed out of iii cloud"
+  Failed => "iii cloud sign-in failed"
+}
+fn set_connection(conn: CloudConnection) {
+  const terminal = conn.status != Waiting
+  const had = record("check")
+  keep(s => {
+    let next = s
+    next.set("connection", conn)
+    next.set("refresh_error", null)
+    if terminal { next.set("pending_device", null) }
+    if conn.status == Connected {
+      s.get("check").filter(c => c != null) ?> { Some(c) => next.set("check", without_signed_out(c)), None => {} }
+      next.set("checks", s.get("checks").or([]).items().map(c => without_signed_out(c)))
+    }
+    return next
+  })
+  const check = record("check")
+  check ?> { Some(c) => { if check != had { on_change(kind: CheckKind, id: c.get("id").then(i => i.string()).or(""), terminal: true, summary: "the signed-out problem is gone", record: c, rev: next_rev()) } }, None => {} }
+  on_change(kind: ConnectionKind, id: "current", terminal, summary: summary_of(conn.status), record: conn, rev: next_rev())
+}
+/// A check, without the problem that nobody was signed in.
+fn without_signed_out(check: Json): Json {
+  const all = check.get("problems").or([]).items()
+  const left = all.filter(p => p.get("code").then(c => c.string()) != Some("SIGN_IN_REQUIRED"))
+  if left.len() == all.len() { return check }
+  const here = check.get("here").or(null)
+  const count: Json = { problems: max(here.get("problems").then(n => n.int()).or(0) - (all.len() - left.len()), 0) }
+  const changed_: Json = { problems: left, here: count.over(here) }
+  return changed_.over(check)
+}
+
+/// Sign in. Call it with {method: "browser"} and give the person device.user_code to type at the cloud's device page; then wait for iii-cloud::on-change kind connection. Or {method: "api_key", secret} with an API key already saved in the vault: the secret's name alone is enough.
+export fn connect(
+  method: SignInWith,
+  /// `api_key`: the vault secret that holds the key. Never the key itself.
+  secret: String? = None,
+  /// Only for an older cloud without `GET /keys/self`: the key's team.
+  team_id: String? = None,
+  /// Only for an older cloud without `GET /keys/self`: the key's environment.
+  environment_id: String? = None,
+): CloudConnection metadata { trace_hidden: true } {
+  if method == Browser {
+    if secret != None || team_id != None || environment_id != None { throw invalid("method browser takes no other field") }
+    return start_browser()
+  }
+  const name = secret ?> { Some(s) => s, None => throw invalid("missing field `secret`") }
+  return connect_key(name, team_id, environment_id)
+}
+/// The page's own: sign out of iii cloud. Stops a sign-in that is waiting for approval and forgets the stored credential; the vault's secret stays. Answers the connection with status signed_out. Agents never call it.
+export fn disconnect(): CloudConnection {
+  guard("iii-cloud::disconnect")
+  forget_sign_in()
+  const out = signed_out(config.cloud_url)
+  set_connection(out)
+  return out
+}
+
+/// The browser's list shows it: no control characters, and none that hide or turn text.
+fn device_name(host: String): String {
+  const plain = "iii-cloud worker on ${host}".split_match(r"[\p{Cc}\x{AD}\x{600}-\x{605}\x{61C}\x{6DD}\x{70F}\x{180E}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{2066}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}\x{E0001}\x{E0020}-\x{E007F}]").join("")
+  return plain.chars().take(64).join("")
+}
+fn waits_still(conn: CloudConnection): Bool = conn.status == Waiting && Waits.get("now") != None && conn.device.then(d => d.expires_at.time()).map(t => t > now()).or(false)
+fn start_browser(): CloudConnection throws No {
+  const waiting = connection()
+  if waits_still(waiting) { return waiting }
+  Waits.delete("now")
+  const host = env("HOSTNAME").map(h => h.trim()).filter(h => h != "").or("this machine")
+  const a = ask({ ...get("/auth/device"), verb: Post, body: Some({ name: device_name(host), platform: "worker" }) }, None)
+  const message = a.body.get("message").then(m => m.string()).or("").lower()
+  if a.status == 422 && message.contains("platform") {
+    throw no(trouble("BROWSER_SIGN_IN_UNAVAILABLE", "This iii cloud does not accept worker sign-in yet; use an API key.", Some(422)))
+  }
+  if a.status != 200 { throw no(cloud_trouble(a.status, a.body)) }
+  const code = text_at(a.body, "device_code").or("")
+  const user_code = text_at(a.body, "user_code").or("")
+  if code == "" || user_code == "" { throw cloud_fault("iii cloud sent no device code.") }
+  const expires = a.body.get("expires_in").then(n => n.int()).or(600)
+  const every = a.body.get("interval").then(n => n.int()).or(5)
+  const device: Device = { user_code, verification_uri: text_at(a.body, "verification_uri").or(""), expires_at: "${(now() + expires * 1000).iso().before(".")}Z" }
+  const conn = { ...signed_out(config.cloud_url), status: Waiting, method: Some(Browser), device: Some(device) }
+  set_connection(conn)
+  keep(s => with_section(s, "pending_device", [code, every]))
+  follow_sign_in(code, expires, every)
+  return conn
+}
+fn follow_sign_in(code: String, expires: Int, every: Int) {
+  const own = uuid()
+  Waits.set("now", own)
+  spawn look_for_approval(own, code, uptime() + expires * 1000, every)
+}
+const CODE_EXPIRED = "The sign-in code expired. Start again."
+fn look_for_approval(own: String, code: String, until: Int, first_every: Int) {
+  const cloud_url = config.cloud_url
+  let every = max(first_every, 1)
+  while true {
+    sleep(every * 1000)
+    if Waits.get("now") != Some(own) { return }
+    if uptime() > until { return end_sign_in(own, sign_in_failed(cloud_url, trouble("DEVICE_CODE_EXPIRED", CODE_EXPIRED))) }
+    const a = ask({ ...get("/auth/device/token"), verb: Post, body: Some({ device_code: code }) }, None) ?> { Ok(a) => a, Err(_) => continue }
+    if Waits.get("now") != Some(own) { return }
+    const said = a.body.get("code").then(c => c.string()).or("")
+    if a.status == 200 {
+      const conn = finished(own, cloud_url, a.body) ?> { Ok(c) => c, Err(e) => sign_in_failed(cloud_url, trouble(e.code, e.message)) }
+      return end_sign_in(own, conn)
+    }
+    if a.status == 429 { every += 5 } else if said != "AUTHORIZATION_PENDING" && a.status < 500 || said == "DEVICE_CODE_EXPIRED" || said == "ACCOUNT_BLOCKED" {
+      const ended = said == "DEVICE_CODE_EXPIRED" || said == "ACCOUNT_BLOCKED"
+      const t = if ended { trouble(said, a.body.get("message").then(m => m.string()).or("The sign-in ended."), Some(a.status)) } else { cloud_trouble(a.status, a.body) }
+      return end_sign_in(own, sign_in_failed(cloud_url, t))
+    }
+  }
+}
+/// Nothing of a sign-in that somebody stopped or replaced is kept.
+fn end_sign_in(own: String, conn: CloudConnection) {
+  if Waits.get("now") != Some(own) { return }
+  Waits.delete("now")
+  set_connection(conn)
+}
+fn finished(own: String, cloud_url: String, body: Json): CloudConnection throws No {
+  const token = body.get("token").then(t => t.string()).or("")
+  if !swapped(SESSION_SECRET, resolved(SESSION_SECRET), token) { throw invalid("The vault changed while signing in. Sign in again.") }
+  const me = ask(get("/me"), Some(token))
+  if me.status != 200 { throw no(cloud_trouble(me.status, me.body)) }
+  if Waits.get("now") == Some(own) { Cred.set("now", { method: Browser, token }) }
+  const teams = me.body.get("teams").or([]).items().map(t => team_of(t)).filter(t => t != None).flat_map(t => t ?> { Some(t) => [t], None => [] })
+  return { ...signed_out(cloud_url), status: Connected, method: Some(Browser), user: me.body.get("user").then(u => user_of(u)), teams, expires_at: body.get("expires_at").then(e => e.string()) }
+}
+fn user_of(u: Json): User? = Some({ id: text_at(u, "id")?, email: text_at(u, "email")?, name: text_at(u, "name") })
+fn team_of(t: Json): TeamRole? = Some({ id: text_at(t, "id")?, name: text_at(t, "name")?, slug: text_at(t, "slug")?, role: text_at(t, "role").or("") })
+
+const KEY_ALONE = "This iii cloud can't sign in with an API key alone yet. Sign in with the browser, or send team_id and environment_id with the key."
+const KEY_FIX = "call iii-cloud::connect with method browser, or send team_id and environment_id with the key"
+const UUID = r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$"
+fn connect_key(secret: String, team_id: String?, environment_id: String?): CloudConnection throws No {
+  if !secret.matches(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$") { throw invalid("secret must be a vault secret name") }
+  const token = resolved(secret).filter(t => t != "") ?> { Some(t) => t, None => throw invalid("No secret with that name in the vault.") }
+  const self = ask(get("/keys/self"), Some(token))
+  const refused = self.status == 401 && is_route_refusal(self.body)
+  if self.status == 404 && (team_id == None || environment_id == None) { throw no(trouble("KEY_SIGN_IN_UNAVAILABLE", KEY_ALONE, Some(404), Some(KEY_FIX))) }
+  if self.status == 401 && !refused { throw no(key_rejected()) }
+  if self.status != 200 && self.status != 404 && !refused { throw no(cloud_trouble(self.status, self.body)) }
+  const unknown = "this iii cloud can't tell the key's environment; send team_id and environment_id"
+  const team = (if self.status == 200 { text_at(self.body, "team_id") } else { team_id }) ?> { Some(t) => t, None => throw invalid(unknown) }
+  const environment = (if self.status == 200 { text_at(self.body, "environment_id") } else { environment_id }) ?> { Some(e) => e, None => throw invalid(unknown) }
+  if !team.matches(UUID) { throw invalid("team_id must be a UUID") }
+  if !environment.matches(UUID) { throw invalid("environment_id must be a UUID") }
+  const a = ask(get("/teams/${team}/environments/${environment}"), Some(token))
+  if a.status == 401 { throw no(key_rejected()) }
+  if a.status == 404 { throw no(trouble("KEY_WRONG_ENVIRONMENT", "The API key can't read that team and environment.", Some(404))) }
+  if a.status != 200 { throw no(cloud_trouble(a.status, a.body)) }
+  Waits.delete("now")
+  Cred.set("now", { method: ApiKey, token })
+  const conn = { ...signed_out(config.cloud_url), status: Connected, method: Some(ApiKey), api_key: Some({ secret, team_id: team, environment_id: environment }) }
+  set_connection(conn)
+  return conn
+}
+
+/// Goes on with a sign-in that waited when the worker stopped.
+fn resume() {
+  const conn = connection()
+  if conn.status != Waiting { return }
+  const left = conn.device.then(d => d.expires_at.time()).map(t => (t - now()) / 1000).or(0)
+  const pending = record("pending_device")
+  const code = pending.then(p => p.at(0)).then(c => c.string()) ?> { Some(c) if left > 0 => c, _ => { return set_connection(sign_in_failed(conn.cloud_url, trouble("DEVICE_CODE_EXPIRED", CODE_EXPIRED))) } }
+  follow_sign_in(code, left, pending.then(p => p.at(1)).then(n => n.int()).or(5))
+}
+
+test "the name of this machine, for the person who approves it" {
+  expect device_name("box\n\u{202E}x") == "iii-cloud worker on boxx" && device_name("y".repeat(99)).len() == 64
+}
+test "signing in takes the signed-out problem from a check" {
+  const check: Json = { id: "c", problems: [{ code: "SIGN_IN_REQUIRED" }, { code: "X" }], here: { problems: 2, files: 1 } }
+  const after: Json = { id: "c", problems: [{ code: "X" }], here: { problems: 1, files: 1 } }
+  expect without_signed_out(check) == after
+}

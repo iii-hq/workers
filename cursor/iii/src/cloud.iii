@@ -1,0 +1,284 @@
+// A turn through the Bridge, and what else only the Bridge knows.
+
+fn agent_options(r: SessionRecord, name: String?): Json throws CursorTrouble {
+  let all: Json = { apiKey: api_key()?, agentId: r.agent_id, mode: "AGENT_MODE_OPTION_AGENT" }
+  if r.model != "" { all = with_field(all, "model", { id: r.model }) }
+  name.filter(n => n != "") ?> { Some(n) => { all = with_field(all, "name", n) }, None => {} }
+  if r.runtime == Local { return with_field(with_field(all, "tools", { names: r.tools }), "local", { cwd: [r.workspace], sandboxOptions: { enabled: true } }) }
+  return with_field(all, "cloud", { env: { type: "CLOUD_ENVIRONMENT_TYPE_CLOUD" }, repos: r.repositories.map(x => repo_json(x)), workOnCurrentBranch: r.work_on_current_branch, autoCreatePr: r.auto_create_pr })
+}
+fn with_field(j: Json, key: String, v: Json): Json {
+  let one: Map<String, Json> = map()
+  one.set(key, v)
+  const more: Json = one
+  return more.over(j)
+}
+fn repo_json(x: Repository): Json {
+  let j: Json = { url: x.url }
+  x.starting_ref.filter(r => r != "") ?> { Some(r) => { j = with_field(j, "startingRef", r) }, None => {} }
+  x.pr_url ?> { Some(u) => { j = with_field(j, "prUrl", u) }, None => {} }
+  return j
+}
+fn lookup_options(r: SessionRecord): Json throws CursorTrouble {
+  const all: Json = { apiKey: api_key()? }
+  return if r.runtime == Local { with_field(all, "cwd", r.workspace) } else { all }
+}
+fn run_options(r: SessionRecord): Json throws CursorTrouble =
+  with_field(with_field(lookup_options(r)?, "runtime", if r.runtime == Local { "RUNTIME_LOCAL" } else { "RUNTIME_CLOUD" }), "agentId", r.agent_id)
+fn bridge_for(r: SessionRecord): Bridge throws CursorTrouble = open_bridge(if r.runtime == Local { r.workspace } else { resolved(config.workspace) })
+
+fn resume_agent(b: Bridge, r: SessionRecord) throws CursorTrouble {
+  const a = unary(b, AGENTS, "ResumeAgent", { agentId: r.agent_id, options: agent_options(r, None)? })?
+  if words(a, "agentId") != Some(r.agent_id) { throw Failed { why: "Cursor Bridge resumed a different agent id than requested" } }
+}
+fn create_agent(b: Bridge, r: SessionRecord) throws CursorTrouble {
+  const ask: Json = { options: agent_options(r, said(r.name))? }
+  const a = unary(b, AGENTS, "CreateAgent", if r.runtime == Cloud { with_field(ask, "idempotencyKey", r.create_idempotency_key) } else { ask }) ?> {
+    Ok(a) => a
+    // It was made before this worker heard so.
+    Err(Denied_ { code: "already_exists" }) => { return resume_agent(b, r)? }
+    Err(e) => throw e
+  }
+  if words(a, "agentId") != Some(r.agent_id) { throw Failed { why: "Cursor Bridge returned a different agent id than requested" } }
+}
+/// A run that is over by now cannot be stopped any more, and that is fine.
+fn cancel_run(b: Bridge, agent: String?, run_id: String) throws CursorTrouble {
+  const ask: Json = { runId: run_id }
+  unary(b, AGENTS, "CancelRun", agent ?> { Some(a) => with_field(ask, "agentId", a), None => ask }) ?> {
+    Ok(_) => {}
+    Err(Denied_ { code, why, detail }) => { if detail.then(d => d.sdk_error_code) != Some("RUN_NOT_CANCELLABLE") { throw Denied_ { code, why, detail } } }
+    Err(e) => throw e
+  }
+}
+
+fn bridge_turn(before: SessionRecord, claim: String, prompt: String): RunAnswer throws CursorTrouble {
+  const s = before.session_id
+  let r = before
+  let renewed = said(r.claim_started_at_ms).or(now())
+  note(s, claim, t => Turn { ..t, agent_id: Some(before.agent_id) })
+  const b = bridge_for(r)?
+  note(s, claim, t => Turn { ..t, bridge: Some(b) })
+  if r.agent_created { resume_agent(b, r)? } else {
+    create_agent(b, r)?
+    if r.runtime == Local {
+      r = change_own(s, c => if !is_same_agent(before, c) { Lost { why: "Cursor CreateAgent identity changed concurrently" } } else if c.agent_created { Keep } else { Put(SessionRecord { ..c, agent_created: true, updated_at_ms: now() }) })
+    }
+  }
+  let g = gathered(s, r.model)
+  const running = said(r.active_run_id).or("")
+  if running != "" {
+    note(s, claim, t => Turn { ..t, run_id: Some(running) })
+    if r.cancel_requested { cancel_run(b, Some(r.agent_id), running)? }
+  } else if !send_to_agent(b, mut r, claim, mut renewed, prompt)? { return never_asked(r, claim, r.agent_created) }
+  observe_run(b, mut r, claim, mut renewed, mut g)?
+
+  const run_id = g.run_id ?> { Some(id) => id, None => throw Failed { why: "Cursor sdk.v1 run reached terminal handling without a run id" } }
+  let cost: Cost? = None
+  if r.runtime == Cloud {
+    usage_from(b, r, Some(run_id)) ?> {
+      Ok(u) => {
+        const mine = u.runs.find(x => x.run_id == run_id)
+        const used = mine.map(x => x.usage) ?> { Some(x) => Some(x), None => said(u.usage) }
+        if used != None { g.usage = used }
+        cost = mine.then(x => said(x.cost)) ?> { Some(x) => Some(x), None => said(u.cost) }
+      }
+      Err(_) => {}
+    }
+  }
+  return end_of_run(r, run_id, mut g, cost, Some(claim), "Cursor terminal state no longer owns the recorded run")?
+}
+/// Writes down how a run ended, and tells it unless somebody else has done both already.
+fn end_of_run(r: SessionRecord, run_id: String, mut g: Gathered, cost: Cost?, claim: String?, why: String): RunAnswer throws CursorTrouble {
+  const state = g.state
+  const model = g.model
+  const usage = g.usage
+  const c = change(r.session_id, c => {
+    if c.agent_id != r.agent_id || is(c.active_run_id, Some(run_id)) && !is(c.claim_id, claim) { return Lost { why } }
+    if is(c.last_run_id, Some(run_id)) && !has(c.active_run_id) { return Keep }
+    if !is(c.active_run_id, Some(run_id)) { return Lost { why } }
+    return Put(SessionRecord { ..ended(c, run_id, record_status(state)), model: if model != "" { model } else { c.model }, usage: if usage != None { Some(usage) } else { c.usage }, cost: if cost != None { Some(cost) } else { c.cost } })
+  })? ?> { Some(c) => c, None => throw Conflict { why: GONE } }
+  if c.did { return ended_answer(c.s.r, run_id, g.result, state, finish(mut g)) }
+  forget_counts(r.session_id)
+  const reason = c.s.r.status ?> { Done => End, Cancelled => Aborted, _ => Wrong }
+  return ended_answer(c.s.r, run_id, g.result, state, { stop_reason: reason, error: if reason == End { None } else if g.error != None { g.error } else { g.error_code } })
+}
+fn is_same_agent(a: SessionRecord, b: SessionRecord): Bool =
+  a.agent_id == b.agent_id && a.runtime == b.runtime && a.workspace == b.workspace && a.name == b.name && a.model == b.model && a.tools == b.tools && a.repositories == b.repositories &&
+  a.work_on_current_branch == b.work_on_current_branch && a.auto_create_pr == b.auto_create_pr && a.create_idempotency_key == b.create_idempotency_key
+
+/// Sends the prompt and waits for the id of its run. False when it was stopped before. Cursor knows a prompt to the cloud again by its
+/// key, and not one to this machine: that is never sent twice.
+fn send_to_agent(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, prompt: String): Bool throws CursorTrouble {
+  const s = r.session_id
+  const key = r.send_idempotency_key
+  const asked_to_stop = turn_of(s, claim).cancel
+  r = change_own(s, c => {
+    if !is(c.claim_id, Some(claim)) || c.send_idempotency_key != key { return Lost { why: "Cursor Send claim is no longer owned by this worker" } }
+    if c.send_started { return Keep }
+    return Put(if asked_to_stop || c.cancel_requested { unprompted(c, c.agent_created) } else { SessionRecord { ..c, send_started: true, updated_at_ms: now() } })
+  })
+  if !r.send_started { return false }
+  const plain: Json = { agentId: r.agent_id, message: { text: prompt }, options: { enableDeltas: true, enableSteps: false } }
+  const ask = said(key).filter(_ => r.runtime == Cloud) ?> { Some(k) => with_field(plain, "idempotencyKey", k), None => plain }
+  for attempt in 1..3 {
+    const e: CursorTrouble = send_once(b, mut r, claim, mut renewed, ask) ?> {
+      Ok(_) => { return true }
+      Err(Refused { why }) => Refused { why }
+      Err(Conflict { why }) => Conflict { why }
+      Err(Recovery { why }) => Recovery { why }
+      Err(LineBroke { why }) => LineBroke { why }
+      Err(Denied_ { code, why, detail }) => Denied_ { code, why, detail }
+      Err(Failed { why }) => Failed { why }
+    }
+    if has(r.active_run_id) { return true }
+    if r.runtime == Local {
+      const why = "local Send ended before a run id was observed: ${text_of(e)}"
+      const _after = change(s, c => if has(c.active_run_id) { Keep } else if !is(c.claim_id, Some(claim)) { Lost { why: "Cursor local Send claim changed during recovery" } } else { Put(SessionRecord { ..freed(c), status: RecoveryRequired }) })?
+      throw Recovery { why }
+    }
+    const wait = pause_after(e) ?> { Some(w) if attempt < 2 => w, _ => throw e }
+    const until = uptime() + wait
+    while uptime() < until {
+      sleep(min(RENEW, max(until - uptime(), 1)))
+      renew(mut r, claim, mut renewed)
+    }
+  }
+  return true
+}
+/// How long to wait before the same is asked again; None when that does not help.
+fn pause_after(e: CursorTrouble): Int? = e ?> {
+  LineBroke => Some(250)
+  Denied_ { code, detail } => {
+    const d = detail.or({})
+    const again = ["aborted", "resource_exhausted", "unavailable"].contains(code) || ["AGENT_BUSY", "RATE_LIMIT_EXCEEDED", "UPSTREAM_ERROR", "INTERNAL_ERROR"].contains(d.sdk_error_code.then(c => c.string()).or(""))
+    const reset = d.rate_limit.then(l => said(l.reset_epoch_seconds)).then(t => t.int())
+    if !again { None } else if d.retry_after_seconds != None { Some(max(int(d.retry_after_seconds.or(0.0) * 1000.0), 0)) } else { Some(reset.map(t => max(t * 1000 - now(), 0)).or(250)) }
+  }
+  _ => None
+}
+fn send_once(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, ask: Json) throws CursorTrouble {
+  let f = stream_of(b, "Send", ask)?
+  using line = f.a.c then line.close()
+  const key = r.send_idempotency_key
+  while true {
+    const frame = next_frame(mut f)? ?> { Some(x) => x, None => throw LineBroke { why: "Cursor Send stream ended before reporting a run id" } }
+    renew(mut r, claim, mut renewed)
+    const run_id = run_id_of(frame) ?> { Some(id) => id, None => continue }
+    r = change_own(r.session_id, c => {
+      if !is(c.claim_id, Some(claim)) || c.send_idempotency_key != key { return Lost { why: "Cursor Send claim is no longer owned by this worker" } }
+      if is(c.active_run_id, Some(run_id)) { return Keep }
+      if has(c.active_run_id) { return Lost { why: "Cursor run id conflicts with durable session state" } }
+      return Put(SessionRecord { ..c, active_run_id: Some(Some(run_id)), agent_created: c.runtime == Cloud || c.agent_created, updated_at_ms: now() })
+    })
+    note(r.session_id, claim, t => Turn { ..t, run_id: Some(run_id) })
+    if r.cancel_requested || turn_of(r.session_id, claim).cancel { cancel_run(b, Some(r.agent_id), run_id)? }
+    return
+  }
+}
+
+/// Follows a run to its end. When the stream breaks, it waits for the result alone.
+fn observe_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, mut g: Gathered) throws CursorTrouble {
+  const run_id = said(r.active_run_id).or("")
+  unary(b, AGENTS, "GetRun", { runId: run_id, options: run_options(r)? })?
+  follow_run(b, mut r, claim, mut renewed, mut g, run_id) ?> {
+    Ok(_) => { return }
+    Err(LineBroke) => {}
+    Err(Denied_) => {}
+    Err(e) => throw e
+  }
+  take_end(r, mut g, wait_for_run(b, mut r, claim, mut renewed, run_id)?)?
+}
+fn turn_key(r: SessionRecord): String = [said(r.send_idempotency_key), said(r.active_run_id), said(r.last_run_id)].compact().first().or("pending")
+fn frame_key(r: SessionRecord, frame: Json, mut seen: Map<String, Int>): String {
+  const offset = words(frame, "offset").or("")
+  if offset != "" { return "cursor-${hash("${r.agent_id}:${turn_key(r)}:observe:${offset}").take(40)}" }
+  let all: Map<String, Json> = map()
+  for k in ["sdkMessage", "result", "done", "interactionUpdate", "step"] { frame.get(k) ?> { Some(v) => { all.set(k, v) }, None => {} } }
+  return stable_id(r.agent_id, turn_key(r), "", all, mut seen)
+}
+fn follow_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, mut g: Gathered, run_id: String) throws CursorTrouble {
+  let f = stream_of(b, "ObserveRun", { runId: run_id })?
+  using line = f.a.c then line.close()
+  let seen: Map<String, Int> = map()
+  let has_result = false
+  let is_done = false
+  while true {
+    const frame = next_frame(mut f)? ?> { Some(x) => x, None => break }
+    renew(mut r, claim, mut renewed)
+    if run_id_of(frame).filter(id => id != "" && id != run_id) != None { throw Conflict { why: "Cursor ObserveRun returned an unexpected run id" } }
+    const key = frame_key(r, frame, mut seen)
+    tell_raw(r.session_id, frame, Some("${key}-raw"))
+    take(mut g, frame, true, Some(key))
+    has_result = has_result || object_in(frame, "result") != None
+    is_done = is_done || object_in(frame, "done") != None
+  }
+  if !has_result || !is_done { throw LineBroke { why: "Cursor run stream ended before result and done" } }
+}
+/// The result of a run as the last frame of its stream would tell it.
+fn take_end(r: SessionRecord, mut g: Gathered, run: Json) throws CursorTrouble {
+  let result: Json = { result: run }
+  for k in ["agentId", "runId", "status"] { run.get(k) ?> { Some(v) => { result = with_field(result, k, v) }, None => {} } }
+  const frame: Json = { result }
+  let seen: Map<String, Int> = map()
+  const key = frame_key(r, frame, mut seen)
+  tell_raw(r.session_id, frame, Some("${key}-raw"))
+  take(mut g, frame, false, Some(key))
+}
+fn wait_for_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, run_id: String): Json throws CursorTrouble {
+  const c = posted(b, AGENTS, "WaitLiveRun", "application/json", { runId: run_id }, false)?
+  using line = c then line.close()
+  const until = uptime() + LONG_TURN
+  while true {
+    begun(c, RENEW) ?> {
+      Ok(a) => {
+        let x = a
+        return answer_of(b, mut x, uptime() + config.rpc_timeout_ms)?.get("result") ?> { Some(j) if is_object(j) => j, _ => throw Failed { why: "Cursor Bridge gave no result of a run" } }
+      }
+      Err(NoAnswer) if uptime() < until => renew(mut r, claim, mut renewed)
+      Err(e) => throw broken(e.message)
+    }
+  }
+}
+
+// ── usage, models, and what an agent is
+
+type RunUsage = { run_id: String, usage: TokenUsage, cost: Cost?? }
+type AgentUsage = { usage: TokenUsage??, cost: Cost??, runs: RunUsage[] }
+fn cost_of(j: Json?): Cost? {
+  const c = j?
+  return Some({ raw_cost_cents: c.get("rawCostCents").then(x => x.float())?, charged_cents: c.get("chargedCents").then(x => x.float())? })
+}
+fn usage_from(b: Bridge, r: SessionRecord, run_id: String?): AgentUsage throws CursorTrouble {
+  const ask: Json = { agentId: r.agent_id }
+  return usage_in(unary(b, AGENTS, "GetUsage", run_id ?> { Some(id) => with_field(ask, "runId", id), None => ask })?)?
+}
+fn usage_in(a: Json): AgentUsage throws CursorTrouble {
+  const u = a.get("usage").or(null)
+  let runs: RunUsage[] = []
+  for x in u.get("runs").or([]).items() { usage_of(x.get("usage").or(null))? ?> { Some(used) => { runs.push({ run_id: words(x, "runId").or(""), usage: used, cost: Some(cost_of(x.get("cost"))) }) }, None => {} } }
+  return { usage: Some(usage_of(u.get("usage").or(null))?), cost: Some(cost_of(u.get("cost"))), runs }
+}
+type AgentInfo = { agent_id: String, name: String, summary: String, status: String, archived: Bool, created_at: String??, last_modified: String??, runtime: Runtime??, cwd: String??, repositories: String[], metadata: Map<String, String> }
+type RunSnapshot = { run_id: String, agent_id: String, status: String, result: String, model: String, duration_ms: Int??, created_at: String??, usage: TokenUsage?? }
+fn agent_info(a: Json): AgentInfo {
+  const local = object_in(a, "local")
+  const cloud = object_in(a, "cloud")
+  return {
+    agent_id: words(a, "agentId").or(""), name: words(a, "name").or(""), summary: words(a, "summary").or(""), status: state_word(a.get("status"), AGENT_STATES, "AGENT_INFO_STATUS_"),
+    archived: a.get("archived") == Some(true), created_at: Some(words(a, "createdAt")), last_modified: Some(words(a, "lastModified")),
+    runtime: Some(if local != None { Some(Local) } else if cloud != None { Some(Cloud) } else { None }),
+    cwd: Some(local.then(l => words(l, "cwd"))),
+    repositories: cloud.then(c => c.get("repos")).or([]).items().map(x => x.string()).compact(),
+    metadata: cloud.then(c => c.get("metadata")).then(m => m.read<Map<String, String>>()).or(map()),
+  }
+}
+fn run_snapshot(r: Json): RunSnapshot throws CursorTrouble = {
+  run_id: words(r, "runId").or(""), agent_id: words(r, "agentId").or(""), status: run_state(r.get("status")), result: words(r, "result").or(""), model: r.get("model").then(m => words(m, "id")).or(""),
+  duration_ms: Some(r.get("durationMs") ?> { Some(d) => Some(whole(d)?), None => None }), created_at: Some(words(r, "createdAt")), usage: Some(usage_of(r.get("usage").or(null))?),
+}
+fn bridge_models(a: Json): CursorModel[] = a.get("items").or([]).items().map(m => CursorModel {
+  id: words(m, "id").or(""), display_name: words(m, "displayName").or(""), description: words(m, "description").or(""),
+  parameters: m.get("parameters").or([]).items().map(p => Parameter { id: words(p, "id").or(""), display_name: words(p, "displayName").or(""), values: p.get("values").or([]).items().map(v => ParameterValue { value: words(v, "value").or(""), display_name: words(v, "displayName").or("") }) }),
+  variants: m.get("variants").or([]).items().map(v => Variant { params: v.get("params").or([]).items().map(x => x.read<Chosen>()).compact(), display_name: words(v, "displayName").or(""), description: words(v, "description").or(""), is_default: v.get("isDefault") == Some(true) }),
+})

@@ -1,0 +1,197 @@
+// The archive of messages, kept through the database worker in tables of its own for each session and Cloud number.
+
+enum Dialect { Sqlite, Postgres, Mysql }
+type Box = { prefix: String, dialect: Dialect, db: String, namespace: String, within: Int }
+/// The archives whose tables were looked at since the start, by prefix.
+resource Boxes = memory<Box>() aside
+/// Where the files of an older version may still lie.
+resource Legacy = folder(env "WHATSAPP_DATA", "data/whatsapp-go") read
+
+const SECRET_FAULT = "database worker request failed; details suppressed to protect stored data"
+/// Errors of the database may hold SQL, rows or keys, so nothing of them is told.
+fn database(b: Box, name: String, payload: Json): Json throws WaError = call("database::${name}", payload) with { namespace: b.namespace, timeout: b.within } ?> {
+  Ok(v) => v
+  Err(e) => throw plain(if e.code == "NO_ANSWER" { "database worker request timed out; outcome may be unknown; no retry" } else { SECRET_FAULT })
+}
+
+// ── which database it is
+
+type Listed = { name: String, driver: String, problem: String }
+fn listed(b: Box): Listed[] throws WaError {
+  const all = database(b, "listDatabases", {}) ?> { Ok(v) => v.get("databases").or([]).items(), Err(_) => throw plain("configured WhatsApp database is unavailable") }
+  return all.map(d => {
+    const driver = text_at(d, "driver")
+    const one = d.get("pool").then(p => p.get("max")) == Some(1)
+    const problem = if driver == "sqlite" && !one { "sqlite_pool" } else if !["sqlite", "postgres", "mysql"].contains(driver) { "unsupported_driver" } else if d.get("error").filter(e => e != null) != None { "unavailable" } else { "" }
+    return Listed { name: text_at(d, "name"), driver, problem }
+  })
+}
+fn box_for(r: Running, prefix: String): Box = { prefix, dialect: Sqlite, db: r.database, namespace: if r.database_namespace == "" { own_namespace() } else { r.database_namespace }, within: patience(r) }
+fn discovered(b: Box): Dialect throws WaError {
+  const d = listed(b).find(d => d.name == b.db) ?> { Some(d) => d, None => throw plain("invalid WhatsApp database configuration: named connection is missing") }
+  d.problem ?> {
+    "sqlite_pool" => throw plain("invalid WhatsApp database configuration: SQLite requires a dedicated pool with max=1")
+    "unsupported_driver" => throw plain("invalid WhatsApp database configuration: unsupported driver")
+    "unavailable" => throw plain("configured WhatsApp database is unavailable")
+    _ => {}
+  }
+  database(b, "query", { db: b.db, sql: "SELECT 1 AS ready" }) ?> { Ok(_) => {}, Err(_) => throw plain("configured WhatsApp database is unavailable") }
+  return d.driver ?> { "postgres" => Postgres, "mysql" => Mysql, _ => Sqlite }
+}
+/// Lists the connections of the database worker for the settings form. An address or an error of them may carry a credential, so neither is told.
+export fn database_connections as "database-connections"(): { namespace: String, connections: { name: String, driver: String, usable: Bool, problem: String? }[] } throws WaError metadata { internal: true, trace_hidden: true } {
+  const r = running()
+  const all = listed(box_for(r, "")) ?> { Ok(l) => l, Err(_) => throw Unavailable { why: "configured WhatsApp database is unavailable" } }
+  return { namespace: r.database_namespace, connections: all.map(d => { name: d.name, driver: d.driver, usable: d.problem == "", problem: told(Some(d.problem)) }) }
+}
+
+// ── names and statements
+
+/// The same after each start, whatever folder the worker runs in.
+fn prefix_of(scope: String): String = "wa_${"${own_namespace()}\u{0}${config_id()}\u{0}${scope}\u{0}inbox".sha256().slice(0, 16).hex()}_"
+/// Servers cut long names, so those are a digest of the whole.
+fn physical(b: Box, name: String): String {
+  const all = "${b.prefix}${name}"
+  const most = if b.dialect == Mysql { 64 } else { 63 }
+  return if b.dialect == Sqlite || all.len() <= most { all } else { "wa_h_${all.sha256().slice(0, 24).hex()}" }
+}
+/// Only statements of this file come here. None of them has `inbox_` or `?` in a text.
+fn written(b: Box, sql: String): String {
+  const named_ = sql.replace_match("\\binbox_[a-z_]+\\b", m => physical(b, m.text))
+  if b.dialect != Postgres { return named_ }
+  const parts = named_.split("?")
+  return parts.indexed().map(p => if p.index == 0 { p.value } else { "$${p.index}${p.value}" }).join("")
+}
+fn run(b: Box, tx: String, sql: String, params: Json[]): Int throws WaError {
+  const s = written(b, sql)
+  const a = if tx == "" {
+    if b.dialect == Sqlite && !sql.starts_with("PRAGMA ") { database(b, "execute", { db: b.db, sql: "PRAGMA secure_delete=ON" }) }
+    database(b, "execute", { db: b.db, sql: s, params })
+  } else { database(b, "transactionExecute", { transaction_id: tx, sql: s, params }) }
+  return a.get("affected_rows").then(n => n.int()).or(0)
+}
+fn rows(b: Box, tx: String, sql: String, params: Json[]): Json[] throws WaError {
+  const s = written(b, sql)
+  const a = if tx == "" { database(b, "query", { db: b.db, sql: s, params }) } else { database(b, "transactionQuery", { transaction_id: tx, sql: s, params }) }
+  return a.get("rows").or([]).items()
+}
+/// PostgreSQL gives its large numbers as text, and a flag is a number in some databases and true in others.
+fn number_at(row: Json, name: String): Int? = row.get(name)? ?> { Int(n) => Some(n), Text(t) => t.int(), Bool(x) => Some(if x { 1 } else { 0 }), _ => None }
+/// MySQL gives its binary columns as base64.
+fn word_at(b: Box, row: Json, name: String): String {
+  const t = text_at(row, name)
+  return if b.dialect == Mysql && ["chat_id", "message_id", "kind"].contains(name) { t.from_base64().then(x => x.text()).or(t) } else { t }
+}
+
+/// All of it or nothing. A commit that nobody confirmed is not tried again.
+fn together<T>(b: Box, work: (String) => T): T {
+  if b.dialect == Sqlite { database(b, "execute", { db: b.db, sql: "PRAGMA foreign_keys=ON" }) }
+  const tx = database(b, "beginTransaction", { db: b.db, isolation: "serializable", timeout_ms: b.within }).get("transaction").map(t => text_at(t, "id")).or("")
+  if tx == "" { throw plain("database worker returned an invalid transaction handle") }
+  if b.dialect == Sqlite {
+    for p in ["PRAGMA secure_delete=ON", "PRAGMA busy_timeout=5000"] { run(b, tx, p, []) ?> { Ok(_) => {}, Err(e) => { undo(b, tx); throw e } } }
+  }
+  const out = work(tx) ?> { Ok(v) => v, Err(e) => { undo(b, tx); throw plain(e.message) } }
+  const done = database(b, "commitTransaction", { transaction_id: tx }) ?> { Ok(v) => v.get("committed") == Some(true), Err(_) => false }
+  if !done { undo(b, tx); throw plain("database commit was not confirmed; outcome may be unknown; no retry") }
+  return out
+}
+fn undo(b: Box, tx: String) { database(Box { ..b, within: min(b.within, 1000) }, "rollbackTransaction", { transaction_id: tx }) ?> { Ok(_) => {}, Err(_) => {} } }
+
+// ── tables
+
+fn tables(d: Dialect): String[] {
+  const key = d ?> { Sqlite => "TEXT", Postgres => "TEXT COLLATE \"C\"", Mysql => "VARBINARY(512)" }
+  const chat = if d == Mysql { "VARBINARY(268)" } else { key }
+  const kind = if d == Mysql { "VARBINARY(64)" } else { key }
+  const plain_ = if d == Mysql { "TEXT" } else { key }
+  const count = d ?> { Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT", Postgres => "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY", Mysql => "BIGINT AUTO_INCREMENT PRIMARY KEY" }
+  const mark = d ?> { Sqlite => "TEXT", Postgres => "BYTEA", Mysql => "VARBINARY(32)" }
+  const end = if d == Mysql { " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin" } else { "" }
+  return [
+    "CREATE TABLE IF NOT EXISTS inbox_meta (id INTEGER PRIMARY KEY CHECK(id=1),capture_started_at_ms BIGINT NOT NULL,last_history_sync_at_ms BIGINT,last_history_sync_progress INTEGER,retention_truncated INTEGER NOT NULL DEFAULT 0,account TEXT)${end}",
+    "CREATE TABLE IF NOT EXISTS inbox_chats (chat_id ${chat} PRIMARY KEY,title ${plain_} NOT NULL,is_group INTEGER NOT NULL)${end}",
+    "CREATE TABLE IF NOT EXISTS inbox_messages (row_id ${count},chat_id ${chat} NOT NULL,sender_key ${key} NOT NULL,message_id ${key} NOT NULL,sender_id TEXT NOT NULL,sender_name TEXT,from_me INTEGER NOT NULL,timestamp_ms BIGINT NOT NULL,kind ${kind} NOT NULL,text TEXT NOT NULL,source TEXT NOT NULL,status ${plain_},expires_at_ms BIGINT,edited INTEGER NOT NULL DEFAULT 0,UNIQUE(chat_id,sender_key,message_id))${end}",
+    "CREATE TABLE IF NOT EXISTS inbox_external_receipts(message_id ${key} PRIMARY KEY,chat_id ${chat} NOT NULL,status ${plain_} NOT NULL,${rank(d)} INTEGER NOT NULL,received_at_ms BIGINT NOT NULL,sent_at_ms BIGINT)${end}",
+    "CREATE TABLE IF NOT EXISTS inbox_cloud_event_markers(sequence ${count},event_key ${mark} UNIQUE NOT NULL)${end}",
+  ]
+}
+/// A word of MySQL's own since 8.
+fn rank(d: Dialect): String = if d == Mysql { "`rank`" } else { "rank" }
+type Index = { name: String, on: String, only: String }
+const INDEXES = [
+  Index { name: "inbox_chat_order", on: "chat_id,timestamp_ms DESC,row_id DESC", only: "" },
+  Index { name: "inbox_retention_order", on: "timestamp_ms DESC,row_id DESC", only: "" },
+  Index { name: "inbox_expiration", on: "expires_at_ms", only: " WHERE expires_at_ms IS NOT NULL" },
+]
+fn prepare(b: Box) throws WaError {
+  if b.dialect == Sqlite {
+    for p in ["PRAGMA foreign_keys=ON", "PRAGMA busy_timeout=5000", "PRAGMA secure_delete=ON", "PRAGMA journal_mode=DELETE"] { run(b, "", p, []) }
+    if rows(b, "", "SELECT hex(unhex(?)) AS probe", ["00FF"]).first().map(r => text_at(r, "probe")) != Some("00FF") { throw plain("database worker requires SQLite 3.41 or later with unhex support") }
+  }
+  for t in tables(b.dialect) { run(b, "", t, []) }
+  const has = b.dialect ?> {
+    Sqlite => rows(b, "", "SELECT COUNT(*) AS n FROM pragma_table_info(?) WHERE name='sent_at_ms'", [physical(b, "inbox_external_receipts")])
+    Postgres => rows(b, "", "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=? AND column_name='sent_at_ms'", [physical(b, "inbox_external_receipts")])
+    Mysql => rows(b, "", "SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name='sent_at_ms'", [physical(b, "inbox_external_receipts")])
+  }
+  if has.first().then(r => number_at(r, "n")).or(0) == 0 { run(b, "", "ALTER TABLE inbox_external_receipts ADD COLUMN sent_at_ms BIGINT", []) }
+  for i in INDEXES { prepare_index(b, i) }
+  // This row says that the tables are complete, so it comes last.
+  run(b, "", b.dialect ?> {
+    Sqlite => "INSERT OR IGNORE INTO inbox_meta(id,capture_started_at_ms) VALUES(1,?)"
+    Postgres => "INSERT INTO inbox_meta(id,capture_started_at_ms) VALUES(1,?) ON CONFLICT(id) DO NOTHING"
+    Mysql => "INSERT INTO inbox_meta(id,capture_started_at_ms) VALUES(1,?) ON DUPLICATE KEY UPDATE id=id"
+  }, [now()])
+}
+fn prepare_index(b: Box, i: Index) throws WaError {
+  if b.dialect != Mysql { run(b, "", "CREATE INDEX IF NOT EXISTS ${i.name} ON inbox_messages(${i.on})${i.only}", []); return }
+  const there = rows(b, "", "SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?", [physical(b, "inbox_messages"), physical(b, i.name)])
+  if there.first().then(r => number_at(r, "n")).or(0) == 0 { run(b, "", "CREATE INDEX ${i.name} ON inbox_messages(${i.on})", []) }
+}
+
+/// The archive of a scope such as `cloud:123` or `session:support`. `folder`: where an older version had its file.
+fn opened(r: Running, scope: String, folder: String): Box throws WaError {
+  const prefix = prefix_of(scope)
+  using t = turn("open ${prefix}") then t.give()
+  Boxes.get(prefix) ?> { Some(b) => { return Box { ..b, within: patience(r) } }, None => {} }
+  if Legacy.at("${folder}/inbox.db").exists() { throw plain("legacy SQLite data requires the whatsapp-migrate command before starting this worker") }
+  const bare_ = box_for(r, prefix)
+  const b = Box { ..bare_, dialect: discovered(bare_) }
+  prepare(b)
+  together(b, tx => { trim_archive(b, tx, r.max_inbox_messages); return true })
+  Boxes.set(prefix, b)
+  return b
+}
+/// The archive of the configured number, as long as the settings are still the ones that the caller read.
+fn cloud_box(r: Running): Box throws WaError {
+  if !r.cloud.enabled || r.cloud != running().cloud { throw plain("Cloud configuration is disabled or changed") }
+  if r.cloud.phone_number_id == "" { throw plain("Cloud API phone number is not configured") }
+  return opened(r, "cloud:${r.cloud.phone_number_id}", ".cloud/${r.cloud.phone_number_id}")
+}
+
+// ── how much is kept
+
+fn expire(b: Box, tx: String) throws WaError { run(b, tx, "UPDATE inbox_messages SET text='',kind='expired' WHERE expires_at_ms<=? AND kind!='expired'", [now()]) }
+fn trimmed(d: Dialect, table: String, key: String, order: String, only: String): String {
+  const all = "SELECT ${key} FROM ${table} ORDER BY ${order}"
+  const extra = d ?> { Sqlite => "${all} LIMIT -1 OFFSET ?", Postgres => "${all} OFFSET ?", Mysql => "SELECT ${key} FROM (${all} LIMIT 18446744073709551615 OFFSET ?) AS excess" }
+  return "DELETE FROM ${table} WHERE ${only}${key} IN (${extra})"
+}
+fn trim_archive(b: Box, tx: String, most: Int) throws WaError {
+  expire(b, tx)
+  const gone = run(b, tx, trimmed(b.dialect, "inbox_messages", "row_id", "timestamp_ms DESC,row_id DESC", ""), [most])
+  if gone > 0 { run(b, tx, "UPDATE inbox_meta SET retention_truncated=1 WHERE id=1", []) }
+  run(b, tx, trimmed(b.dialect, "inbox_chats", "chat_id", "chat_id", "chat_id NOT IN (SELECT chat_id FROM inbox_messages) AND "), [most])
+  run(b, tx, trimmed(b.dialect, "inbox_external_receipts", "message_id", "received_at_ms DESC,message_id DESC", ""), [most])
+  run(b, tx, trimmed(b.dialect, "inbox_cloud_event_markers", "sequence", "sequence DESC", ""), [5 * most])
+}
+
+test "names and places in statements" {
+  const b = Box { prefix: "wa_0123456789abcdef0123456789abcdef_", dialect: Sqlite, db: "x", namespace: "default", within: 1 }
+  expect written(b, "SELECT 1 FROM inbox_chats WHERE a=? AND b=?") == "SELECT 1 FROM wa_0123456789abcdef0123456789abcdef_inbox_chats WHERE a=? AND b=?"
+  const p = Box { ..b, dialect: Postgres }
+  expect written(p, "x=? AND y=?") == "x=$1 AND y=$2"
+  expect physical(p, "inbox_cloud_event_markers") == "wa_0123456789abcdef0123456789abcdef_inbox_cloud_event_markers"
+  expect physical(p, "inbox_cloud_event_markers_long").starts_with("wa_h_")
+}

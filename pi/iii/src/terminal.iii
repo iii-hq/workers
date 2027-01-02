@@ -1,0 +1,167 @@
+// The terminal of the console. Everything here happens on the machine of the `ide` worker, which owns the terminal: pi is installed
+// there, and its folder gets the notes on iii and the extension that reports what pi does.
+
+const INSTALL = "curl -fsSL https://pi.dev/install.sh | sh"
+const EXTENSION = embed("extension.ts.txt")
+const NOTES = embed("notes.md")
+const NOTES_BEGIN = "<!-- iii:begin — written by the pi worker on every boot; edits inside are lost -->"
+const NOTES_END = "<!-- iii:end -->"
+
+type Ran = { stdout: String, stderr: String, exit_code: Int }
+fn exec(command: String, env_: Map<String, String>, within: Int): Ran throws PiTrouble {
+  let input: Json = { command, timeout_ms: within }
+  if !env_.is_empty() {
+    const more: Json = { env: env_ }
+    input = more.over(input)
+  }
+  const v = ask("shell::exec", input, within + 30000)
+  // Without an exit code it was killed, and that is no success.
+  return { stdout: words(v, "stdout"), stderr: words(v, "stderr"), exit_code: v.get("exit_code").then(c => c.int()).or(-1) }
+}
+/// What a command prints, and nothing when it fails.
+fn probe(command: String): String = exec(command, map(), 15000) ?> {
+  Ok(r) => if r.exit_code == 0 { r.stdout.trim() } else { "" }
+  Err(e) => {
+    log.warn("probe failed (${command}): ${e.message}")
+    ""
+  }
+}
+/// One word for the shell, whatever is in it.
+fn quoted(value: String): String = "'${value.replace("'", "'\\''")}'"
+fn write_file(path: String, content: String) throws PiTrouble { ask("shell::fs::write", { path, content, parents: true }, 60000) }
+/// None when there is no such file. Any other failure is one: who took it for an empty file would overwrite what a person wrote.
+fn read_file(path: String): String? throws PiTrouble = ask("coder::read-file", { path }, 30000) ?> {
+  Ok(v) => v.get("content").then(c => c.string())
+  Err(e) => if e.message.contains("C211") { None } else { throw e }
+}
+
+/// What a session of the terminal runs.
+type Prepared = {
+  workspace: String,
+  executable: String,
+  env: Map<String, String>,
+  /// Why it is not ready, or what is missing. Empty when nothing is.
+  detail: String,
+  /// The `iii` CLI there, by which the extension reaches the engine. Empty: nothing of this terminal reaches the feed.
+  bridge: String,
+}
+resource Host = memory<Prepared>() aside
+/// Each preparation has a number, and only the newest one counts.
+resource Preparations = memory<Int>() aside
+fn host_now(): Prepared = Host.get("it").or({ workspace: config.terminal.workspace_dir.or(""), executable: "", env: map(), detail: "the terminal host has not been prepared yet", bridge: "" })
+
+/// It can take minutes, and the functions are there before.
+fn prepare_soon() {
+  const n = Preparations.get("it").or(0) + 1
+  Preparations.set("it", n)
+  prepare(n) with { wait: false }
+}
+fn prepare(n: Int) {
+  using t = turn("prepare host") then t.give()
+  const p = prepare_workspace(config.terminal)
+  if Preparations.get("it") != Some(n) { return }
+  Host.set("it", p)
+  if p.detail != "" { log.warn("pi terminal: ${p.detail}") } else { log.info("pi terminal: ${p.executable} in ${p.workspace}") }
+}
+fn prepare_workspace(t: TerminalSettings): Prepared {
+  const own = t.workspace_dir.or("")
+  const workspace = if own != "" { own } else { "${Some(probe("pwd")).filter(p => p != "").or(".")}/pi" }
+  const base = Prepared { workspace, executable: "", env: session_env(), detail: "", bridge: "" }
+  ask("shell::fs::mkdir", { path: workspace, parents: true }, 30000) ?> {
+    Ok(_) => {}
+    Err(e) => { return { ..base, detail: "workspace ${workspace} is unreachable: ${e.message}" } }
+  }
+  const executable = find_pi(t)
+  const no_pi = if executable != "" { "" } else if t.auto_install.or(true) { "pi could not be installed on the terminal host" } else { "pi is not on the terminal host and auto_install is off" }
+  if !t.setup_workspace.or(true) { return { ..base, executable, detail: no_pi } }
+  // A folder that can not be equipped still opens.
+  const bridge = equip(workspace) ?> {
+    Ok(b) => b
+    Err(e) => { return { ..base, executable, detail: joined([no_pi, "the workspace could not be equipped (${e.message}); the terminal opens without the iii notes or the activity extension"], "; ") } }
+  }
+  const mute = if bridge != "" { "" } else { "the `iii` CLI is not on the terminal host, so the activity extension cannot reach the bus: the terminal works, but no run will reach pi::on-agent-event" }
+  return { ..base, executable, bridge, detail: joined([no_pi, mute], "; ") }
+}
+fn engine_url(): String = env("III_URL").or("ws://127.0.0.1:49134")
+/// A login belongs to a user, and a worker that compose started has none in its environment. So the machine is asked who it is.
+/// `COLORFGBG` says that the page is dark.
+fn session_env(): Map<String, String> {
+  let e: Map<String, String> = map()
+  e.set("III_URL", engine_url())
+  e.set("COLORFGBG", "15;0")
+  const user = probe("id -un")
+  if user == "" {
+    log.warn("pi terminal: the terminal host did not name its user; a stored provider login may read as absent")
+  } else {
+    e.set("USER", user)
+    e.set("LOGNAME", user)
+  }
+  return e
+}
+fn find_pi(t: TerminalSettings): String {
+  const own = t.executable.or("")
+  if own != "" { return own }
+  const found = probe("command -v pi")
+  if found != "" || !t.auto_install.or(true) { return found }
+  log.info("pi not found on the terminal host — installing: ${INSTALL}")
+  exec(INSTALL, map(), 600000) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("pi install failed: ${e.message}")
+      return ""
+    }
+  }
+  // It lands in a folder that a shell without a login may not have on its PATH yet.
+  const there = probe("command -v pi")
+  return if there == "" { probe("ls ~/.local/bin/pi") } else { there }
+}
+/// Writes the notes and the extension, and gives the `iii` CLI that was found.
+fn equip(workspace: String): String throws PiTrouble {
+  const context = iii_context()
+  const missing = if context.detail == "" { "the `iii-directory` worker did not answer" } else { context.detail }
+  const of_iii = if context.text.trim() != "" { context.text.trim() } else { "_The iii context is unavailable: ${missing}. Discover everything from the engine itself with `iii call engine::functions::list`, and tell the operator the directory is missing._" }
+  const notes = NOTES.replace("{{ENGINE}}", engine_url()).replace("{{WORKSPACE}}", workspace).replace("{{CONTEXT}}", of_iii)
+  const file = "${workspace}/AGENTS.md"
+  const was = read_file(file).or("")
+  const next = with_block(was, "${NOTES_BEGIN}\n${notes.trim()}\n${NOTES_END}")
+  if next != was { write_file(file, next) }
+
+  const cli = probe("command -v iii")
+  const path = "${workspace}/.pi/extensions/iii-activity.ts"
+  const program: Json = if cli == "" { "iii" } else { cli }
+  const source = EXTENSION.replace("\"{{CLI}}\"", program.text())
+  if read_file(path) != Some(source) { write_file(path, source) }
+  return cli
+}
+/// Ours is between the marks. What is around them belongs to the operator.
+fn with_block(was: String, block: String): String {
+  if was.contains(NOTES_BEGIN) && was.contains(NOTES_END) {
+    const before = was.before(NOTES_BEGIN)
+    const from = was.index_of(NOTES_END).or(0) + NOTES_END.len()
+    return "${before}${block}${was.slice(from, was.len())}"
+  }
+  return if was.trim() == "" { "${block}\n" } else { "${block}\n\n${was.trim_start()}" }
+}
+
+/// What a Pi terminal session runs: the pi binary, its argv, the workspace directory, and the session environment. The console page passes this straight to shell::pty::open.
+export fn describe as "terminal::describe"(): {
+  program: String,
+  args: String[],
+  cwd: String,
+  env: Map<String, String>,
+  /// The `iii` CLI on the terminal host that carries this session's activity to the bus. Empty means nothing will reach the pi::on-agent-event feed.
+  activity_bridge: String?,
+  /// Anything wrong that does not stop a session from opening.
+  detail: String?,
+} throws PiTrouble metadata { internal: true, trace_hidden: true } {
+  const h = host_now()
+  if h.executable == "" { throw PiFailed { why: if h.detail == "" { "pi is not available on the terminal host" } else { h.detail } } }
+  return { program: h.executable, args: terminal_args(), cwd: h.workspace, env: h.env, activity_bridge: h.bridge, detail: h.detail }
+}
+
+test "the operator's part of AGENTS.md stays" {
+  const block = "${NOTES_BEGIN}\nnew\n${NOTES_END}"
+  expect with_block("", block) == "${block}\n" && with_block("\nmine", block) == "${block}\n\nmine"
+  expect with_block("a\n${NOTES_BEGIN}\nold\n${NOTES_END}\nb", block) == "a\n${block}\nb"
+  expect quoted("a'b c") == "'a'\\''b c'"
+}

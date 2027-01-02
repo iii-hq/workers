@@ -1,0 +1,33 @@
+// The rows of `claude agents`, as Claude Code prints them.
+
+fn a_row(more: Json): AgentRow throws Trouble {
+  const base: Json = { id: "ab12cd34" }
+  return fields(more).entries().fold(base, (r, e) => r.and(e.key, e.value)).read<AgentRow>() ?> { Some(r) => r, None => throw Trouble { why: "no row" } }
+}
+test "what a row says" {
+  expect !busy(a_row({ state: "working" })?) && !running(a_row({ state: "done" })?) && asks_to_start(a_row({ state: "blocked" })?)
+  expect busy(a_row({ status: "busy" })?) && !busy(a_row({ status: "idle" })?) && !busy(a_row({ status: "shell" })?) && !busy(a_row({ pid: 1 })?)
+  expect busy(a_row({ status: "idle", waitingFor: "dialog open" })?) && only_waits(a_row({ status: "waiting" })?) && !only_waits(a_row({ status: "busy" })?)
+  expect waits_on_permission(a_row({ waitingFor: " Permission prompt " })?) && !waits_on_permission(a_row({ waitingFor: "dialog open" })?)
+}
+test "one session among the rows" {
+  const ended: Json = { id: "a", kind: "background", state: "done" }
+  const live: Json = { id: "a", pid: 4, status: "idle" }
+  const other: Json = { id: "b", pid: "x" }
+  const terminal: Json = { kind: "interactive", sessionId: "s" }
+  const nameless: Json = { kind: "background", pid: 3 }
+  const old: Json = { kind: "background" }
+  expect read_rows([ended, live, other, terminal], "a").row.then(r => r.pid) == Some(4) && read_rows([live, ended], "a").row.then(r => r.pid) == Some(4)
+  expect read_rows([other, terminal], "a") == Reading { row: None, unreadable: None, unreadable_running: None }
+  expect read_rows([nameless], "a").unreadable_running != None && read_rows([old], "a").unreadable_running == None && read_rows([old], "a").unreadable != None
+  expect read_rows([other], "b").unreadable_running != None && read_rows([{ id: "a", kind: 5 }], "a").unreadable != None && read_rows(["x"], "a").unreadable_running != None
+  expect running_and_listed([old], "a")? == { row: None, listed: None } && running_and_listed([terminal], "a")? == { row: None, listed: Some(false) }
+  expect running_and_listed([ended], "a")? == { row: None, listed: Some(true) }
+  expect running_and_listed([nameless], "a") ?> { Ok(_) => false, Err(_) => true }
+}
+test "what the program prints" {
+  expect backgrounded_id("x\nbackgrounded · ab12cd34\n") == Some("ab12cd34") && backgrounded_id("backgrounded · ab") == None
+  const in_ = "{\"type\":\"worktree-state\",\"worktreeSession\":{\"worktreePath\":\"/w\"}}"
+  expect last_worktree([in_]) == Some("/w") && last_worktree([in_, "{\"type\":\"worktree-state\",\"worktreeSession\":null}"]) == None
+  expect last_worktree([in_, "{\"type\":\"user\",\"text\":\"worktree-state\"}", "{\"half"]) == Some("/w") && last_worktree(["{\"type\":\"worktree-state\",\"worktreeSession\":{}}"]) == Some("a worktree")
+}

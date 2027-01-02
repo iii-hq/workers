@@ -141,7 +141,7 @@ fn visit_answer(p: Policy, a: Asked, key: String, who: Who, bytes: Bytes): Locke
   }
   if a.method != "POST" { return Locked { ..bare(405), headers: [{ name: "allow", value: "POST, DELETE" }] } }
   const text = bytes.text().or("")
-  const body = json_in(text) ?> { Some(j) => j, None => { return bare(400) } }
+  const body = text.json() ?> { Some(j) => j, None => { return bare(400) } }
   const method_ = body.get("method").then(m => m.string()) ?> { Some(m) if body.get("jsonrpc") == Some("2.0") => m, _ => { return bare(400) } }
   // A bearer has no place in what is asked, also when it is written in another way.
   if body.text().contains(key) || (method_ == "initialize") == (sid != None) { return bare(400) }

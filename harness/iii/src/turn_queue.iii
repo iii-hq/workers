@@ -1,0 +1,163 @@
+// The steps of turns: each one waits in a queue, and a turn whose step got lost gets it again.
+
+const TURN_QUEUE = "harness-turn"
+const TURNS_BELL = "turns"
+const ENQUEUE_TRIES = 5
+const ENQUEUE_PAUSE = 500
+/// A turn that waits for a step this long, and has none here, lost it.
+const ORPHAN_AFTER = 120000
+/// A follow-up that fails comes again after one such time, then two, four, .. Past this, the next change of a worker or the daily sweep looks.
+const MOST_FOLLOW_UPS = 5
+const LOOK_AFTER_START = 30000
+
+/// Puts the step that the record stands at into the queue.
+fn enqueue_step(r: TurnRecord, step: Int) throws HarnessError execution { in_order } {
+  const payload: Json = also({ session_id: r.session_id, turn_id: r.turn_id, step, depth: r.depth }, "message_preview", r.message_preview)
+  let why = ""
+  for attempt in 0..ENQUEUE_TRIES {
+    call("harness::turn", payload) with { queue: TURN_QUEUE } ?> {
+      Ok(_) => { return }
+      Err(e) => { why = e.message }
+    }
+    if attempt + 1 < ENQUEUE_TRIES {
+      log.warn("enqueue harness::turn failed; retrying", { session_id: r.session_id, turn_id: r.turn_id, step, attempt: attempt + 1, error: why })
+      sleep(ENQUEUE_PAUSE)
+    }
+  }
+  suspect_unenqueued(r.session_id, r.turn_id, step)
+  throw Dependency { why: "enqueue harness::turn: ${why}" }
+}
+
+// ── which steps run here
+
+resource StepsHere = memory<Int>() aside
+fn step_begins(session_id: String) { StepsHere.set(session_id, StepsHere.get(session_id).or(0) + 1) }
+fn step_ends(session_id: String) {
+  const left = StepsHere.get(session_id).or(0) - 1
+  if left > 0 { StepsHere.set(session_id, left) } else { StepsHere.delete(session_id) }
+}
+fn runs_here(session_id: String): Bool = StepsHere.get(session_id) != None
+fn is_orphan(r: TurnRecord, here: Bool, at: Int): Bool = r.awaits_step() && !here && at - r.updated_at >= ORPHAN_AFTER
+
+/// A stop uses it too: a turn without a step would never see it.
+fn redrive_if_idle(r: TurnRecord): Bool throws HarnessError {
+  if !r.awaits_step() || runs_here(r.session_id) { return false }
+  enqueue_step(r, r.step)
+  return true
+}
+type Redriven = { redriven: Int, too_recent: TurnRecord[] }
+/// Looks at the records that changed since the last time.
+fn redrive_orphans(): Redriven throws HarnessError execution { in_order } {
+  const changed = read_changed_turns()
+  const at = now()
+  let redriven = 0
+  let too_recent: TurnRecord[] = []
+  for r in changed {
+    if is_orphan(r, runs_here(r.session_id), at) {
+      if redrive(r, at) ?> { Ok(done) => done, Err(_) => false } { redriven += 1 }
+    } else if r.awaits_step() && !runs_here(r.session_id) { too_recent.push(r) }
+  }
+  return { redriven, too_recent }
+}
+/// Looks once more, in the turn of the session: the step can have gone on or ended. Without the prompts: a turn whose prompt is gone must come too, so that its step fails it.
+fn redrive(seen: TurnRecord, at: Int): Bool throws HarnessError execution { in_order } {
+  using t = turn(seen.session_id) then t.give()
+  const r = get_turn_unhydrated(seen.session_id) ?> {
+    Ok(fresh) => fresh.filter(f => f.turn_id == seen.turn_id && f.step == seen.step && is_orphan(f, runs_here(f.session_id), at))
+    Err(e) => {
+      log.warn("could not re-read an orphan candidate; skipped this pass", { session_id: seen.session_id, error: e.message })
+      throw e
+    }
+  }
+  const orphan = r ?> { Some(o) => o, None => { return false } }
+  if !redrive_if_idle(orphan) { return false }
+  put_turn({ ..orphan, updated_at: at }) ?> { Ok(_) => {}, Err(_) => {} }
+  log.warn("re-enqueued the step of an orphaned turn", { session_id: orphan.session_id, turn_id: orphan.turn_id, step: orphan.step })
+  return true
+}
+
+// ── turns to look at once more, at a known time
+
+/// `seen`: when the record was last written. Any later write means that the turn lives. None: its step never came into the queue, so only the age of the record counts.
+type Suspect = { turn_id: String, step: Int, seen: Int?, due: Int, tries: Int }
+resource Suspects = memory<Suspect>() aside
+fn suspect_unenqueued(session_id: String, turn_id: String, step: Int) { watch_step(session_id, turn_id, step, None, now() + ORPHAN_AFTER) }
+fn watch_step(session_id: String, turn_id: String, step: Int, seen: Int?, due: Int) {
+  const next = Suspects.get(session_id).filter(s => s.turn_id == turn_id && s.step == step) ?> {
+    Some(s) => if s.seen == None { { ..s, due: min(s.due, due) } } else { { ..s, seen, due } }
+    None => Suspect { turn_id, step, seen, due, tries: 0 }
+  }
+  Suspects.set(session_id, next)
+  ring(TURNS_BELL)
+}
+/// None: the turn lives or is gone. Otherwise when it counts as an orphan.
+fn orphan_at(r: TurnRecord?, s: Suspect, here: Bool): Int? = r.filter(x =>
+  x.awaits_step() && x.turn_id == s.turn_id && x.step == s.step && !here && s.seen.map(at => at == x.updated_at).or(true)).map(x => x.updated_at + ORPHAN_AFTER)
+fn follow_up(at: Int) execution { in_order } {
+  for session_id in Suspects.keys() {
+    const s = Suspects.get(session_id).filter(s => s.due <= at) ?> { Some(s) => s, None => { continue } }
+    const next = looked_after(session_id, s, at) ?> { Ok(n) => n, Err(_) => backed_off(session_id, s, at) }
+    // Somebody can have put another step there meanwhile.
+    if Suspects.get(session_id).map(x => x.turn_id == s.turn_id && x.step == s.step).or(false) {
+      next ?> { Some(n) => { Suspects.set(session_id, n) }, None => { Suspects.delete(session_id) } }
+    }
+  }
+}
+fn looked_after(session_id: String, s: Suspect, at: Int): Suspect? throws HarnessError {
+  const found = get_turn_unhydrated(session_id)
+  const due = orphan_at(found, s, runs_here(session_id)) ?> { Some(d) => d, None => { return None } }
+  if due > at { return Some({ ..s, due }) }
+  found ?> { Some(r) => { redrive(r, at) }, None => {} }
+  return None
+}
+fn backed_off(session_id: String, s: Suspect, at: Int): Suspect? {
+  const tries = s.tries + 1
+  if tries > MOST_FOLLOW_UPS {
+    log.warn("orphan follow-up out of attempts; the next worker event or sweep retries", { session_id, turn_id: s.turn_id })
+    return None
+  }
+  let pause = ORPHAN_AFTER
+  for _ in 1..tries { pause = pause * 2 }
+  return Some({ ..s, tries, due: at + pause })
+}
+
+// ── what wakes it
+
+resource TurnKicks = memory<Bool>() aside
+/// A worker came or went: lost steps can run again.
+fn kick_turns() {
+  TurnKicks.set("turns", true)
+  ring(TURNS_BELL)
+}
+fn look_for_orphans() {
+  redrive_orphans() ?> {
+    Ok(p) => { for r in p.too_recent { watch_step(r.session_id, r.turn_id, r.step, Some(r.updated_at), r.updated_at + ORPHAN_AFTER) } }
+    Err(e) => log.warn("orphaned-turn redrive pass failed", { error: e.message })
+  }
+}
+/// Runs as long as the worker does.
+fn watch_turns() execution { in_order } {
+  hang_up(TURNS_BELL)
+  sleep(LOOK_AFTER_START)
+  look_for_orphans()
+  while true {
+    if TurnKicks.get("turns") != None {
+      TurnKicks.delete("turns")
+      look_for_orphans()
+    }
+    follow_up(now())
+    const due = Suspects.list().map(s => s.due).min()
+    due ?> {
+      Some(d) => nap_short(TURNS_BELL, uptime() + max(d - now(), 0))
+      None => nap(TURNS_BELL, uptime() + ORPHAN_AFTER)
+    }
+  }
+}
+
+test "a suspect that moved is let go, and one that did not is an orphan in time" {
+  const s = Suspect { turn_id: "t", step: 2, seen: Some(5), due: 0, tries: 0 }
+  expect orphan_at(None, s, false) == None
+  expect backed_off("s", s, 0).map(n => n.due) == Some(ORPHAN_AFTER)
+  expect backed_off("s", { ..s, tries: 2 }, 0).map(n => n.due) == Some(ORPHAN_AFTER * 4)
+  expect backed_off("s", { ..s, tries: 5 }, 0) == None
+}

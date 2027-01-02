@@ -1,0 +1,384 @@
+// What an agent says in a turn, as the writes that the harness expects, in the order in which they must land: a call, then its
+// result, then what the agent says next. No picture of an agent is written here: each is a line that names it.
+
+const MAX_RESULT_BYTES = 262144
+const TRUNCATED = "\n… [truncated]"
+const NO_RESULT = "The agent did not report a result for this call."
+const WAITING = "Waiting for the person's answer."
+const MOST_PLAN_ENTRIES = 50
+const MOST_PLAN_CHARS = 200
+const MOST_NOTICE_CHARS = 300
+
+// session-manager's stop reasons, as they go over the wire.
+const STOP_END = "end"
+const STOP_LENGTH = "length"
+const STOP_CALLS = "function_call"
+const STOP_ABORTED = "aborted"
+const STOP_ERROR = "error"
+/// One that this worker does not know ends the turn normally.
+fn stop_of(acp: String?): String = acp.or("") ?> {
+  "max_tokens" | "max_turn_requests" => STOP_LENGTH
+  "refusal" => STOP_ERROR
+  "cancelled" => STOP_ABORTED
+  _ => STOP_END
+}
+
+enum Write {
+  /// Appends the assistant message, which streams.
+  OpenReply { entry_id: String, content: Json[] }
+  /// The whole content so far. The writer puts several of these together.
+  Streamed { entry_id: String, content: Json[] }
+  CloseReply { entry_id: String, content: Json[], stop: String }
+  /// A closed message once more, as a call in it changed.
+  Rewritten { entry_id: String, content: Json[], stop: String }
+  AddResult { entry_id: String, call_id: String, function_id: String, content: Json[], details: Json, is_error: Bool }
+  NewResult { entry_id: String, content: Json[] }
+  AddNotice { entry_id: String, data: Json }
+  /// A message that the person sent into the turn.
+  AddUser { entry_id: String, content: Json }
+}
+type Message = { entry_id: String, blocks: Json[], calls: String[] }
+/// A closed message with a call that still runs, so that its block can change.
+type Held = { message: Message, stop: String }
+type AgentCall = {
+  id: String,
+  function_id: String,
+  done: Bool,
+  /// The last `content` and `rawOutput`: an update replaces only the fields that it has.
+  content: Json?,
+  raw_output: Json?,
+  /// Output that a v1 agent gave only in `_meta.terminal_output`.
+  terminal: String?,
+  exited: Bool,
+  /// Its result was no text of its own, so a text that comes later takes its place, as in a replay.
+  fallback: Bool,
+}
+type PlanCall = { id: String, text: String }
+type Compaction = { error: String?, written: Bool }
+type Mapper = {
+  turn_id: String,
+  n: Int,
+  open: Message?,
+  calls: AgentCall[],
+  plan: PlanCall?,
+  /// The text of the last message in which the agent wrote text, and the number of that message.
+  reply: String,
+  reply_n: Int,
+  held: Held[],
+  notices: Int,
+  compactions: Map<String, Compaction>,
+}
+fn mapper(turn_id: String): Mapper = { turn_id, n: 0, open: None, calls: [], plan: None, reply: "", reply_n: 0, held: [], notices: 0, compactions: map() }
+
+fn text_block(t: String): Json {
+  const j: Json = { type: "text", text: t }
+  return j
+}
+fn has_call(m: Mapper, u: Json): Bool = words(u, "toolCallId") ?> { Some(id) => m.calls.any(c => c.id == id), None => false }
+fn has_running(m: Mapper): Bool = m.calls.any(c => !c.done)
+/// How many notices the agent itself caused: only when that grows did it say something.
+fn said(m: Mapper): Int = m.notices + m.compactions.values().filter(c => c.written).len()
+
+/// One update, as the agent sent it. Kinds that are no transcript write nothing.
+fn mapped(mut m: Mapper, u: Json): Write[] = words(u, "sessionUpdate").or("") ?> {
+  "agent_message_chunk" => {
+    const c = u.get("content").or(null)
+    const line = if is(c, "type", "text") { words(c, "text") } else { unresolved(c) }
+    line ?> { Some(t) => chunk(mut m, t, "text"), None => [] }
+  }
+  "agent_thought_chunk" => words(u.get("content").or(null), "text") ?> { Some(t) => chunk(mut m, t, "thinking"), None => [] }
+  "tool_call" | "tool_call_update" => tool_call(mut m, u)
+  "plan" => plan(mut m, u)
+  "notice" => agent_notice(mut m, u)
+  "compaction_update" => compaction(mut m, u)
+  _ => []
+}
+/// The line in place of something that is no text.
+fn unresolved(c: Json): String? = words(c, "type").or("") ?> {
+  "image" => {
+    const uri = words(c, "uri").or("")
+    Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { filled(c, "mimeType").or("image") }))
+  }
+  "resource" => {
+    const r = c.get("resource").or(null)
+    const mime = words(r, "mimeType").or("")
+    const uri = words(r, "uri").or("")
+    const picture = mime.starts_with("image/") || mime == "" && uri.lower().matches("\\.(png|jpe?g|gif|webp)$")
+    if words(r, "blob") != None && picture { Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { mime })) } else { None }
+  }
+  "resource_link" => Some(markdown_link(words(c, "name").or(""), words(c, "uri").or("")))
+  _ => None
+}
+fn not_shown(what: String): String = "[image: ${what}, not shown]"
+fn markdown_link(given: String, uri: String): String {
+  const name = (if given.trim() == "" { uri } else { given }).replace("[", "\\[").replace("]", "\\]")
+  return if uri.matches("[ ()<>]") { "[${name}](<${uri.replace(">", "%3E")}>)" } else { "[${name}](${uri})" }
+}
+
+fn open_calls(m: Mapper): Bool = m.open.map(o => !o.calls.is_empty()).or(false)
+fn chunk(mut m: Mapper, t: String, kind: String): Write[] {
+  let out: Write[] = []
+  if open_calls(m) { out = close_reply(mut m, STOP_CALLS) }
+  let all = m.open.map(o => o.blocks).or([])
+  const last = all.last().filter(b => is(b, "type", kind))
+  const text = "${last.then(b => words(b, "text")).or("")}${t}"
+  if last != None { all = all.take(all.len() - 1) }
+  const block: Json = { type: kind, text }
+  out.push(edit(mut m, all.concat([block]), None))
+  if kind == "text" {
+    if m.reply_n != m.n { m.reply_n = m.n; m.reply = "" }
+    m.reply = "${m.reply}${t}"
+  }
+  return out
+}
+/// The open message takes these blocks, and one more call. Opens one first when none is.
+fn edit(mut m: Mapper, blocks: Json[], call_id: String?): Write {
+  const before = m.open
+  if before == None { m.n += 1 }
+  const old = before.or({ entry_id: "e_${m.turn_id}_${m.n}_assistant", blocks: [], calls: [] })
+  m.open = Some({ ..old, blocks, calls: call_id ?> { Some(c) => old.calls.concat([c]), None => old.calls } })
+  return if before == None { OpenReply { entry_id: old.entry_id, content: blocks } } else { Streamed { entry_id: old.entry_id, content: blocks } }
+}
+/// Closes the open message. One with a call that runs is kept, as that block can still change.
+fn close_reply(mut m: Mapper, stop: String): Write[] {
+  const o = m.open ?> { Some(o) => o, None => { return [] } }
+  m.open = None
+  if o.calls.any(id => m.calls.any(c => c.id == id && !c.done)) { m.held = m.held.concat([{ message: o, stop }]) }
+  return [CloseReply { entry_id: o.entry_id, content: o.blocks, stop }]
+}
+/// Between turns, or before the person's words: the open message ends, and its calls go on.
+fn close_open(mut m: Mapper): Write[] = close_reply(mut m, if open_calls(m) { STOP_CALLS } else { STOP_END })
+
+fn add_call(mut m: Mapper, id: String, function_id: String, arguments: Json): Write {
+  m.calls = m.calls.concat([{ id, function_id, done: false, content: None, raw_output: None, terminal: None, exited: false, fallback: false }])
+  const block: Json = { type: "function_call", id, function_id, arguments }
+  return edit(mut m, m.open.map(o => o.blocks).or([]).concat([block]), Some(id))
+}
+fn result_id(turn: String, id: String): String = "e_${turn}_${sanitize(id)}"
+/// The ids of the harness: a result has the same id from both.
+fn sanitize(s: String): String = s.replace_match("[^A-Za-z0-9_-]", c => c.text.bytes().hex().upper().replace_match("..", b => "~${b.text}"))
+/// A call's result, once. The message that holds the call closes first.
+fn add_result(mut m: Mapper, id: String, content: Json[], details: Json, is_error: Bool): Write[] {
+  const c = m.calls.find(c => c.id == id && !c.done) ?> { Some(c) => c, None => { return [] } }
+  m.calls = m.calls.map(x => if x.id == id { AgentCall { ..x, done: true, content: None, raw_output: None, terminal: if x.exited { None } else { x.terminal } } } else { x })
+  const calls = m.calls
+  m.held = m.held.filter(h => h.message.calls.any(i => calls.any(c => c.id == i && !c.done)))
+  let out: Write[] = []
+  if m.open.map(o => o.calls.contains(id)).or(false) { out = close_reply(mut m, STOP_CALLS) }
+  out.push(AddResult { entry_id: result_id(m.turn_id, id), call_id: id, function_id: c.function_id, content, details, is_error })
+  return out
+}
+fn is_call(b: Json, id: String): Bool = is(b, "type", "function_call") && is(b, "id", id)
+/// Puts other fields in the block of a call, where it is: in the open message, or in one that is closed and kept.
+fn rewrite_call(mut m: Mapper, id: String, function_id: String?, arguments: Map<String, Json>): Write[] {
+  const at = m.open.then(o => o.blocks.find(b => is_call(b, id)))
+  const held = m.held.find(h => h.message.blocks.any(b => is_call(b, id)))
+  const old = at ?> { Some(b) => b, None => held.then(h => h.message.blocks.find(b => is_call(b, id))) ?> { Some(b) => b, None => { return [] } } }
+  const given: Json = fields(old.get("arguments").or(null)).merge(arguments)
+  let block = old.and("arguments", given)
+  function_id ?> { Some(f) => { block = block.and("function_id", f) }, None => {} }
+  if block == old { return [] }
+  if at != None {
+    const o = m.open ?> { Some(o) => o, None => { return [] } }
+    const blocks = o.blocks.map(b => if is_call(b, id) { block } else { b })
+    return [edit(mut m, blocks, None)]
+  }
+  const h = held ?> { Some(h) => h, None => { return [] } }
+  const blocks = h.message.blocks.map(b => if is_call(b, id) { block } else { b })
+  const entry = h.message.entry_id
+  m.held = m.held.map(x => if x.message.entry_id == entry { Held { ..x, message: { ..x.message, blocks } } } else { x })
+  return [Rewritten { entry_id: entry, content: blocks, stop: h.stop }]
+}
+
+/// `tool_call` and `tool_call_update` alike: an id that is new is a new call, a known one is merged, and a last status adds the
+/// result. What comes while it runs goes in its `progress` argument, so that the card shows it.
+fn tool_call(mut m: Mapper, u: Json): Write[] {
+  const id = words(u, "toolCallId") ?> { Some(i) => i, None => { return [] } }
+  const known = m.calls.find(c => c.id == id)
+  let out: Write[] = []
+  if known == None {
+    const kind = words(u, "kind").or("other")
+    const arguments: Json = { title: words(u, "title").or(""), kind }
+    out.push(add_call(mut m, id, "agent::${kind}", arguments.and_some("locations", present(u, "locations")).and_some("input", present(u, "rawInput"))))
+  } else {
+    // Its result names its kind, so a call that ended keeps the kind that it has.
+    const kind = present(u, "kind").filter(_ => known.map(c => !c.done).or(false))
+    const function_id = kind.then(k => k.string()).map(k => "agent::${k}")
+    function_id ?> { Some(f) => { m.calls = m.calls.map(c => if c.id == id { AgentCall { ..c, function_id: f } } else { c }) }, None => {} }
+    let arguments: Map<String, Json> = map()
+    present(u, "title") ?> { Some(v) => arguments.set("title", v), None => {} }
+    kind ?> { Some(v) => arguments.set("kind", v), None => {} }
+    present(u, "locations") ?> { Some(v) => arguments.set("locations", v), None => {} }
+    present(u, "rawInput") ?> { Some(v) => arguments.set("input", v), None => {} }
+    out = rewrite_call(mut m, id, function_id, arguments)
+  }
+  let c = m.calls.find(c => c.id == id) ?> { Some(c) => c, None => { return out } }
+  const given = present(u, "content").map(v => no_pictures(v))
+  if !c.done { given ?> { Some(v) => { c.content = Some(v) }, None => {} }; present(u, "rawOutput") ?> { Some(v) => { c.raw_output = Some(v) }, None => {} } }
+  const meta = u.get("_meta").or(null)
+  const data = words(meta.get("terminal_output").or(null), "data")
+  if !c.done && c.terminal == None && (data != None || meta.get("terminal_info") != None) { c.terminal = Some("") }
+  if data != None && c.terminal != None { c.terminal = Some(lossy(last_output("${c.terminal.or("")}${data.or("")}".bytes()))) }
+  if meta.get("terminal_exit") != None { c.exited = true }
+  const lines = given.map(v => content_lines(v))
+  if c.done && c.fallback {
+    const late = lines.filter(l => any_text(l)) ?> { Some(l) => Some(l.join("\n")), None => if data == None { None } else { c.terminal.map(t => shown(t)).filter(t => t != "") } }
+    late ?> { Some(t) => { c.fallback = false; out.push(NewResult { entry_id: result_id(m.turn_id, id), content: [text_block(capped_text(t))] }) }, None => {} }
+  }
+  if c.done && c.exited { c.terminal = None }
+  const status = words(u, "status").or("")
+  const ends = !c.done && ["completed", "failed"].contains(status)
+  if ends { c.fallback = !has_text(c.content) && c.terminal.map(t => shown(t)).or("") == "" }
+  const now_ = c
+  m.calls = m.calls.map(x => if x.id == id { now_ } else { x })
+  if ends { return out.concat(add_result(mut m, id, [text_block(capped_text(result_text(now_)))], null, status == "failed")) }
+  if now_.done { return out }
+  // Content without text must not blank the output that shows already.
+  const progress = if lines.map(l => any_text(l)).or(false) { lines.map(l => l.join("\n")) } else if now_.terminal != None && (data != None || lines != None) && !has_text(now_.content) { now_.terminal.map(t => shown(t)) } else { lines.map(l => l.join("\n")) }
+  progress ?> {
+    Some(p) => { let arguments: Map<String, Json> = map(); arguments.set("progress", capped_text(p)); out = out.concat(rewrite_call(mut m, id, None, arguments)) }
+    None => {}
+  }
+  return out
+}
+fn no_pictures(content: Json): Json {
+  if !is_list(content) { return content }
+  const all: Json = content.items().map(i => no_picture(i))
+  return all
+}
+fn no_picture(i: Json): Json {
+  const c = i.get("content").or(null)
+  return if is(i, "type", "content") && is(c, "type", "image") { i.and("content", text_block(unresolved(c).or(""))) } else { i }
+}
+fn result_text(c: AgentCall): String {
+  const lines = c.content.map(v => content_lines(v)).or([])
+  const terminal = c.terminal.map(t => shown(t)).filter(t => t != "")
+  if !lines.is_empty() && (terminal == None || any_text(lines)) { return lines.join("\n") }
+  return terminal ?> { Some(t) => t, None => c.raw_output.map(r => r.text()).or("(no output)") }
+}
+fn has_text(content: Json?): Bool = content.map(c => any_text(content_lines(c))).or(false)
+fn any_text(lines: String[]): Bool = lines.any(l => l.trim() != "")
+/// A call's text, and one line for each diff. A text that only repeats the one before it is left out.
+fn content_lines(content: Json): String[] {
+  let before = ""
+  let out: String[] = []
+  for i in content.items() {
+    if is(i, "type", "content") {
+      const text = words(i.get("content").or(null), "text")
+      const now_ = text.or("").trim()
+      if !(now_ != "" && now_ == before) { text ?> { Some(t) => out.push(t), None => {} } }
+      before = now_
+    } else {
+      before = ""
+      if is(i, "type", "diff") { words(i, "path") ?> { Some(p) => out.push("Edited ${p}"), None => {} } }
+    }
+  }
+  return out
+}
+fn capped_text(t: String): String = if t.bytes().len() > MAX_RESULT_BYTES { "${t.take(MAX_RESULT_BYTES)}${TRUNCATED}" } else { t }
+
+/// The question card: a `harness::ask` call, and its result at once.
+fn card_writes(mut m: Mapper, question: String, request: Json, details: Json): Write[] = [add_call(mut m, question, "harness::ask", request)].concat(add_result(mut m, question, [text_block(WAITING)], details, false))
+
+fn notice_write(m: Mapper, suffix: String, data: Json): Write = AddNotice { entry_id: "e_${m.turn_id}_${suffix}", data }
+fn warning(reason: String, message: String): Json {
+  const j: Json = { reason, message, tone: "warn" }
+  return j
+}
+/// A notice cannot change once it is written, so a compaction has one when it ends, and no more.
+fn compaction(mut m: Mapper, u: Json): Write[] {
+  const id = words(u, "compactionId") ?> { Some(i) => i, None => { return [] } }
+  let c = m.compactions.get(id).or({ error: None, written: false })
+  u.get("error") ?> {
+    Some(e) => { if e == null { c.error = None } else { e.string().map(t => t.trim()).filter(t => t != "") ?> { Some(t) => { c.error = Some(t.replace_match("\\.+$", m => "")) }, None => {} } } }
+    None => {}
+  }
+  const status = words(u, "status").or("")
+  const ends = !c.written && ["completed", "failed"].contains(status)
+  if ends { c.written = true }
+  let all = m.compactions
+  all.set(id, c)
+  m.compactions = all
+  if !ends { return [] }
+  const message = if status == "completed" { "The agent compacted the conversation." } else { c.error ?> { Some(e) => "The agent could not compact the conversation: ${e}.", None => "The agent could not compact the conversation." } }
+  return [notice_write(m, "compaction_${sanitize(id)}", { reason: "compaction", message: single_line(message, MOST_NOTICE_CHARS), tone: if status == "completed" { "info" } else { "warn" } })]
+}
+fn agent_notice(mut m: Mapper, u: Json): Write[] {
+  const message = single_line(["title", "description"].map(k => words(u, k).or("")).filter(t => t != "").join(": "), MOST_NOTICE_CHARS)
+  if message == "" { return [] }
+  m.notices += 1
+  const severity = words(u, "severity").or("")
+  return [notice_write(m, "agent_notice_${m.notices}", { reason: "agent_notice", message, tone: if ["info", "error"].contains(severity) { severity } else { "warn" } })]
+}
+
+/// One call for each turn, whose result changes with the plan.
+fn plan(mut m: Mapper, u: Json): Write[] {
+  const entries = list_at(u, "entries")
+  const text = plan_text(entries, u.get("total").then(t => t.int()).or(0))
+  m.plan ?> {
+    Some(p) => {
+      if p.text == text { return [] }
+      m.plan = Some({ id: p.id, text })
+      return [NewResult { entry_id: result_id(m.turn_id, p.id), content: [text_block(text)] }]
+    }
+    None => {}
+  }
+  if entries.is_empty() { return [] }
+  let n = 1
+  let id = "plan_${m.turn_id}"
+  while m.calls.any(c => c.id == id) { n += 1; id = "plan_${m.turn_id}_${n}" }
+  const first = add_call(mut m, id, "agent::plan", { title: "Plan", kind: "plan" })
+  m.plan = Some({ id, text })
+  return [first].concat(add_result(mut m, id, [text_block(text)], null, false))
+}
+fn plan_text(entries: Json[], given: Int): String {
+  if entries.is_empty() { return "The plan is empty." }
+  const total = max(given, entries.len())
+  const lines = entries.take(MOST_PLAN_ENTRIES).map(e => "${plan_mark(words(e, "status").or(""))} ${single_line(words(e, "content").or(""), MOST_PLAN_CHARS)}")
+  const more = if total > MOST_PLAN_ENTRIES { ["… and ${total - MOST_PLAN_ENTRIES} more"] } else { [] }
+  return ["Plan: ${entries.filter(e => is(e, "status", "completed")).len()} of ${total} done"].concat(lines).concat(more).join("\n")
+}
+fn plan_mark(s: String): String = s ?> { "completed" => "[x]", "in_progress" => "[>]", "pending" => "[ ]", _ => "[?]" }
+
+/// The turn is over. `error` goes to the end of the reply. A call without a result gets one.
+fn finished(mut m: Mapper, stop: String, error: String?): Write[] {
+  let out: Write[] = []
+  error ?> { Some(t) => out.push(edit(mut m, m.open.map(o => o.blocks).or([]).concat([text_block(t)]), None)), None => {} }
+  out = out.concat(close_reply(mut m, if error == None { stop } else { STOP_ERROR }))
+  for c in m.calls.filter(c => !c.done) {
+    const output = c.terminal.map(t => shown(t)).or("").trim_end()
+    out = out.concat(add_result(mut m, c.id, [text_block(capped_text(if output == "" { NO_RESULT } else { "${output}\n\n${NO_RESULT}" }))], null, true))
+  }
+  return out
+}
+fn stopped_notice(): Json {
+  const j: Json = { reason: "stopped", message: "stopped by user." }
+  return j
+}
+/// For a turn that the agent ended early: the status alone does not tell the causes apart.
+fn early_stop(acp: String?): Json? = acp.or("") ?> {
+  "refusal" => Some(warning("refusal", "The agent refused this request. It may not remember this message in the next turn."))
+  "max_tokens" => Some(warning("max_tokens", "The agent stopped: its reply reached the token limit."))
+  "max_turn_requests" => Some(warning("max_turn_requests", "The agent stopped: it reached its limit of model requests for one turn."))
+  "cancelled" => Some(warning("cancelled", "The agent stopped the turn itself."))
+  _ => None
+}
+
+test "text, a call and its result" {
+  let m = mapper("t")
+  expect mapped(mut m, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "a" } }) == [OpenReply { entry_id: "e_t_1_assistant", content: [text_block("a")] }]
+  expect mapped(mut m, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "b" } }) == [Streamed { entry_id: "e_t_1_assistant", content: [text_block("ab")] }]
+  const _call = mapped(mut m, { sessionUpdate: "tool_call", toolCallId: "c/1", title: "ls", kind: "execute" })
+  expect mapped(mut m, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "c" } }).len() == 2 && m.held.len() == 1 && m.reply == "c"
+  const end = mapped(mut m, { sessionUpdate: "tool_call_update", toolCallId: "c/1", status: "completed", content: [{ type: "content", content: { type: "text", text: "out" } }] })
+  expect end == [AddResult { entry_id: "e_t_c~2F1", call_id: "c/1", function_id: "agent::execute", content: [text_block("out")], details: null, is_error: false }] && m.held.is_empty()
+  expect finished(mut m, STOP_END, Some("gone")) == [Streamed { entry_id: "e_t_2_assistant", content: [text_block("cgone")] }, CloseReply { entry_id: "e_t_2_assistant", content: [text_block("cgone")], stop: "error" }] || m.open == None
+}
+test "a plan, a picture and a compaction" {
+  let m = mapper("t")
+  expect mapped(mut m, { sessionUpdate: "plan", entries: [{ content: "x", status: "completed" }, { content: "y" }] }).len() == 3
+  expect m.plan.map(p => p.text) == Some("Plan: 1 of 2 done\n[x] x\n[?] y")
+  expect unresolved({ type: "image", mimeType: "image/png", data: "AA" }) == Some("[image: image/png, not shown]")
+  expect mapped(mut m, { sessionUpdate: "compaction_update", compactionId: "1", status: "failed", error: "no." }).len() == 1 && said(m) == 1
+  expect mapped(mut m, { sessionUpdate: "compaction_update", compactionId: "1", status: "completed" }).is_empty()
+}

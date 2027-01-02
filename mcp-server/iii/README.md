@@ -23,12 +23,10 @@ What differs:
   `SECRETS_DATA_DIR`. When `secrets::status` names another file, none is sent, and the log says so.
 - A stream ends as soon as the http worker closes its channel, and not with the next observation.
 - Wrong arguments of `iii_observe` are told in the words of iii, after `invalid observe arguments: `.
+- In `--restricted`, a body that takes longer than 10 seconds ends the connection without a `408`, and a skill whose front
+  matter is more than plain YAML is hidden. The bundle is in `MCP_BUNDLE_DIR` and the port in `MCP_RESTRICTED_PORT` (8082).
 
 What is NOT there yet:
 
-- **`--restricted` does not start.** All of it is written and tested (`bundle.iii`, `reads.iii`, `locked.iii`), but iii can not
-  see whether a file of the bundle is a hard link, so `only_name` refuses each bundle. When it is there, two things differ:
-  a body that takes longer than 10 seconds ends the connection without a `408`, and a skill whose front matter is more than
-  plain YAML is hidden. The bundle is in `MCP_BUNDLE_DIR` and the port in `MCP_RESTRICTED_PORT` (8082).
 - `--manifest`.
 - Messages over 16 MiB, for which the Rust SDK has channels.

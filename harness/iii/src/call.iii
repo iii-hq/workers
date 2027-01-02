@@ -1,0 +1,289 @@
+// What a call of an agent gives back: refused here, or run by the engine and made ready for the model.
+
+fn failed_result(text: String, details: Json): ResultData = { content: [said(text)], is_error: true, details }
+fn error_result(code: String?, message: String): ResultData = failed_result(message, { error: { code, message } })
+/// A value as the model reads it: its own content blocks, a text, or the whole as JSON.
+fn result_of(value: Json): ResultData = { content: blocks_of(value), is_error: value.bool_at("is_error").or(false), details: value }
+fn blocks_of(value: Json): ContentBlock[] = value ?> {
+  Text(t) => [said(t)]
+  other => other.get("content").then(c => c.read<ContentBlock[]>()).filter(b => !b.is_empty()).or([said(other.text())])
+}
+
+// ── the call
+
+const SCAFFOLD_WORKER = "coder::scaffold-worker"
+const FUNCTIONS_INFO = "engine::functions::info"
+type Invoked = { result: ResultData, outcome_unknown: Bool }
+/// Runs it. The policy was asked before; here is only what no policy can allow.
+fn invoke_target(p: FunctionPolicy?, session_id: String?, id: String, namespace: String?, arguments: Json): Invoked {
+  const gate = scaffold_start_gate(id, namespace, arguments, policy_allows(p, "compose::add"))
+  const start = gate ?> {
+    Denied { result } => { return { result, outcome_unknown: false } }
+    Passes { arguments, note } => StartPassed { arguments, note }
+  }
+  const denied = compose_denial(id, start.arguments)
+  denied ?> { Some(result) => { return { result, outcome_unknown: false } }, None => {} }
+  const asked_ = if namespace == None && id == FUNCTIONS_INFO { info_requests(start.arguments) } else { None }
+  const answer = asked_ ?> {
+    Some(all) => merged_info(session_id, all)
+    None => dispatch_within(p.then(x => x.allowed_effects), session_id, id, namespace, start.arguments)
+  }
+  return answer ?> {
+    Broken { error } => { result: error_result(error.code, error.message), outcome_unknown: error.outcome_unknown }
+    Answer { value } => {
+      const r = result_of(id ?> { "engine::functions::list" => offered_rows(p, value), "engine::functions::info" => offered_contracts(p, value), _ => value })
+      Invoked { result: { ..r, content: r.content.concat(start.note.map(n => [said(n)]).or([])) }, outcome_unknown: false }
+    }
+  }
+}
+/// One question for each namespace, since an id alone is looked for only where the harness itself is.
+fn info_requests(payload: Json): Json[]? {
+  if there(payload.get("namespace")) != None { return None }
+  payload.text_at("function_id") ?> { Some(id) => { return Some([payload.and("namespace", resolve_namespace(id))]) }, None => {} }
+  const asked_ = payload.get("function_ids") ?> { Some(List(l)) => l.map(x => x.string()), _ => { return None } }
+  if asked_.is_empty() || asked_.contains(None) { return None }
+  const ids = asked_.compact()
+  return Some(ids.map(id => resolve_namespace(id)).unique().sorted().map(ns => payload.and("function_ids", ids.filter(id => resolve_namespace(id) == ns)).and("namespace", ns)))
+}
+fn merged_info(session_id: String?, requests: Json[]): Dispatched_ execution { in_order } {
+  let first: Json? = None
+  for r in requests {
+    dispatch(session_id, FUNCTIONS_INFO, None, r) ?> {
+      Broken { error } => { return Broken { error } }
+      Answer { value } => {
+        first = Some(first ?> {
+          Some(f) => if f.get("functions") != None && value.get("functions") != None { f.and("functions", f.items_at("functions").concat(value.items_at("functions"))) } else { f }
+          None => value
+        })
+      }
+    }
+  }
+  return Answer { value: first.or(null) }
+}
+
+// ── what nobody may run here
+
+type StartPassed = { arguments: Json, note: String? }
+enum StartGate { Passes { arguments: Json, note: String? }, Denied { result: ResultData } }
+fn scaffold_starts(id: String, arguments: Json): Bool = id == SCAFFOLD_WORKER && arguments.get("start") != Some(false)
+/// A scaffold that starts its worker adds it to the stack: it needs compose::add too.
+fn scaffold_start_gate(id: String, namespace: String?, arguments: Json, may_add: Bool): StartGate {
+  if id != SCAFFOLD_WORKER { return Passes { arguments } }
+  if namespace.map(n => n != resolve_namespace(id)).or(false) {
+    return start_refused(arguments, "a scaffold named in another namespace cannot start its worker from this session", "Call it without `namespace` to start it in this harness's stack.")
+  }
+  if may_add { return Passes { arguments } }
+  return start_refused(arguments, "it runs compose::add, which this session may not call", "Adding it to the stack needs compose::add: ask for it, or for someone who has it to send the compose_add.")
+}
+fn start_refused(arguments: Json, why: String, next: String): StartGate = arguments.get("start") ?> {
+  Some(Bool(false)) => Passes { arguments }
+  None => Passes { arguments: arguments.and("start", false), note: Some("[harness] Not started (${why}): only the files were written. ${next}") }
+  Some(_) => Denied {
+    result: error_result(Some("scaffold_start_denied"), "coder::scaffold-worker with start: true is refused here: ${why}. Call it with start: false to write the files only. ${next}")
+  }
+}
+const PROJECT_WIDE = ["compose::restart", "compose::down", "compose::stop", "compose::remove", "compose::update"]
+fn names_container(arguments: Json): Bool = ["container", "worker", "workers"].any(f => arguments.get(f) ?> {
+  Some(Text(t)) => t.trim() != ""
+  Some(List(l)) => l.any(x => x.string().map(t => t.trim() != "").or(false))
+  _ => false
+})
+fn compose_denial(id: String, arguments: Json): ResultData? {
+  if PROJECT_WIDE.contains(id) && !names_container(arguments) {
+    return Some(error_result(Some("compose_project_scope_denied"), "${id} without a target acts on every container in this project, including the harness running this session: the turn would be lost mid-flight and the session left with an unanswered call. Pass `container` (or `worker` / `workers`) to ${id.after("::")} one worker, or ask the user to run `iii call ${id}` from their own terminal."))
+  }
+  const own = compose_file().filter(_ => id == "compose::validate")?
+  const other = ["file", "path"].map(f => arguments.text_at(f).map(t => t.trim())).compact().find(t => t != "" && t != own)?
+  return Some(error_result(Some("compose_validate_file_not_read"), "compose::validate here checks only this project's own compose file: ${other} was not read and is not verified. Call it with no arguments to check the project."))
+}
+
+// ── the catalog, as the policy lets the agent see it
+
+fn row_namespace(row: Json): String = row.text_at("namespace").or("default")
+fn offered_rows(p: FunctionPolicy?, value: Json): Json {
+  if value.get("functions") == None { return value }
+  const c = compiled(p)
+  return value.and("functions", value.items_at("functions").filter(r => row_id(r).map(id => offers_in(c, row_namespace(r), id)).or(false)).map(r => with_control_contract(r, row_id(r).or(""))))
+}
+fn offered_contracts(p: FunctionPolicy?, value: Json): Json {
+  const c = compiled(p)
+  if value.get("functions") != None {
+    return value.and("functions", value.items_at("functions").map(r => {
+      const id = contract_id(r).or("")
+      return if offers_in(c, row_namespace(r), id) { with_control_contract(r, id) } else { { function_id: id, error: "not available" } }
+    }))
+  }
+  const id = contract_id(value) ?> { Some(id) => id, None => { return value } }
+  return if offers_in(c, row_namespace(value), id) { with_control_contract(value, id) } else { null }
+}
+fn contract_id(row: Json): String? = row.get("function_id").or(row.get("id").or(null)).string()
+/// What the turn answers itself has the contract that the turn goes by, and not the one that is registered.
+fn with_control_contract(row: Json, id: String): Json {
+  const c = control_contract(id).filter(_ => row.get("error") == None && row_namespace(row) == resolve_namespace(id)) ?> { Some(c) => c, None => { return row } }
+  let out = row.and("description", c.description)
+  for key in ["request_schema", "parameters", "request_format"] { if row.get(key) != None { out = out.and(key, c.request) } }
+  for key in ["response_schema", "response_format"] { if row.get(key) != None { c.response ?> { Some(r) => { out = out.and(key, r) }, None => {} } } }
+  return out
+}
+
+// ── how much of a result comes back
+
+const WITHHELD_ACCESS_KEY = "<withheld: a turn cannot read a stream channel. For a file's text call coder::read-file, or in a sandbox cat it with sandbox::exec>"
+/// Without the keys of streams, and not more than the setting allows: 0 is no limit.
+fn cap_result(r: ResultData, most: Int): ResultData {
+  const own = { ..r, details: without_stream_keys(r.details), content: r.content.map(b => without_keys_in(b)) }
+  if most == 0 { return own }
+  const limit = max(most, 1024)
+  const blocks: Json = own.content
+  const whole_: Json = [blocks, own.details]
+  const total = whole_.text().len()
+  if total <= limit { return own }
+  const marker = "<omitted: result was ~${total / 1024} KB, over the ${limit / 1024} KB harness result cap; re-call with narrower arguments, or ask for a slice or summary instead>"
+  return { content: [said(marker)], is_error: r.is_error, details: { result_capped: { original_bytes: total, max_bytes: limit } } }
+}
+fn without_keys_in(b: ContentBlock): ContentBlock {
+  const text = text_in(b).filter(t => t.contains("access_key")) ?> { Some(t) => t, None => { return b } }
+  const j = json_in(text) ?> { Some(j) => j, None => { return b } }
+  const clean = without_stream_keys(j)
+  return if clean == j { b } else { said(clean.text()) }
+}
+fn without_stream_keys(j: Json): Json throws Never = j ?> {
+  Object(o) => {
+    if o.get("channel_id").then(c => c.string()) != None && o.get("access_key").then(k => k.string()) != None { return j.and("access_key", WITHHELD_ACCESS_KEY) }
+    each_value(j, v => without_stream_keys(v))
+  }
+  List(l) => l.map(x => without_stream_keys(x))
+  _ => j
+}
+
+// ── refusals
+
+fn denied_result(id: String, held: Bool, did_you_mean: String?, namespaces: String[]): ResultData {
+  const why = if held {
+    "${id} was not run: this chat can only do what it was opened with, and no message in it changes that. Open a new chat to change things."
+  } else { "function ${id} is not permitted by this agent's dispatch policy (no allow-glob match or a deny-glob match)." }
+  const hint = did_you_mean.map(m => " No registered function has this id; did you mean ${m}?").or("")
+  const elsewhere = if namespaces.is_empty() { "" } else { " It is permitted in namespace ${namespaces.join(", ")}: pass `namespace` to call it there." }
+  const message = "${why}${hint}${elsewhere} Calling it again will be denied again: use a permitted function or report the blocker."
+  return failed_result(message, { error: "policy_denied", function_id: id, message })
+}
+fn hook_denied(reason: String): ResultData = failed_result(reason, { error: "hook_denied", message: reason })
+/// An approval gate that knows no namespaces would approve a call that goes elsewhere.
+fn old_gate_refusal(id: String, namespace: String, implicit: String, gate: Bool?): ResultData? = if namespace == implicit || gate != Some(false) { None } else {
+  Some(error_result(Some("approval_gate_too_old"), "${id} was not called in namespace ${namespace}: the approval gate is too old to approve calls in another namespace. Upgrade approval-gate, or call it without `namespace` to run it in ${implicit}."))
+}
+fn unregistered_result(id: String, namespace: String, did_you_mean: String?): ResultData =
+  error_result(Some("function_not_found"), "${id}: no function with this id is registered in namespace ${namespace} right now, so it was not called.${did_you_mean.map(m => " Did you mean ${m}?").or("")}")
+/// The permitted function that an id which nobody has comes closest to.
+fn closest_permitted(namespace: String, id: String, p: FunctionPolicy?, known: FunctionsSnapshot): String? {
+  if known.internal_ids.has(id) || known.functions.any(f => f.function_id == id) { return None }
+  const c = compiled(p)
+  const most = max(id.chars().len() / 8, 2)
+  const unwired = id.replace("__", "::")
+  const near = known.functions.filter(f => f.namespace == namespace && offers_in(c, namespace, f.function_id)).map(f => Near { id: f.function_id, distance: min(edit_distance(id, f.function_id), edit_distance(unwired, f.function_id)) })
+  return near.filter(n => n.distance <= most).sorted_by(n => n.id).sorted_by(n => n.distance).first().map(n => n.id)
+}
+type Near = { id: String, distance: Int }
+fn permitted_namespaces(id: String, p: FunctionPolicy?, known: FunctionsSnapshot): String[] {
+  const c = compiled(p)
+  return known.functions.filter(f => f.function_id == id && offers_in(c, f.namespace, id)).map(f => f.namespace).unique().sorted()
+}
+fn edit_distance(a: String, b: String): Int {
+  const others = b.chars()
+  let row: Int[] = [0].concat(others.indexed().map(o => o.index + 1))
+  for ca in a.chars() {
+    let next = [row[0] + 1]
+    for o in others.indexed() {
+      next.push(min(min(row[o.index + 1] + 1, next[o.index] + 1), row[o.index] + if ca == o.value { 0 } else { 1 }))
+    }
+    row = next
+  }
+  return row[others.len()]
+}
+
+// ── arguments that did not arrive whole
+
+const ARGUMENTS_PREVIEW = 200
+const SALVAGE_MARKS = ["_partial", "_raw", "_streaming", "_invalid"]
+fn without_marks(arguments: Json): Json {
+  let out = arguments
+  if is_object(arguments) { for m in SALVAGE_MARKS { out = out.without(m) } }
+  return out
+}
+fn arguments_preview(arguments: Json): String = truncate_chars(without_marks(arguments).text(), ARGUMENTS_PREVIEW)
+fn salvage_preview(arguments: Json): String = arguments.text_at("_raw").map(r => truncate_chars(r, ARGUMENTS_PREVIEW)).or(arguments_preview(arguments))
+fn arguments_degraded(arguments: Json): Bool = !is_object(arguments) || arguments.get("_partial") != None || arguments.get("_raw") != None
+fn no_target_result(arguments: Json): ResultData {
+  const message = "agent_call was called without a usable target (arguments were ${arguments_preview(arguments)}); expected {\"function\": \"<function id>\", \"payload\": {...}}. Re-issue the call with the target function id."
+  return failed_result(message, { error: "agent_call_no_target", message })
+}
+fn truncated_result(id: String, arguments: Json, stop_reason: StopReason): ResultData {
+  const invalid = arguments.get("_invalid").filter(i => is_object(i))
+  const about = invalid ?> {
+    Some(i) => {
+      const error = i.text_at("error").or("syntax error")
+      const near = truncate_chars(i.text_at("context").or(""), ARGUMENTS_PREVIEW)
+      const hint = if error.contains("after the root value") {
+        " Text after a complete object usually means an object closed too soon, so the fields after it landed one level up: check where each object closes, and remove a bracket only if it is truly extra."
+      } else { "" }
+      Cut { cause: "invalid_json", message: "${id} did not run: its arguments are not valid JSON (${error}, near `${near}`).${hint} Nothing ran. Re-send the call with every bracket and quote balanced; a large edit is easier to get right as several smaller calls." }
+    }
+    None if stop_reason == Length => Cut {
+      cause: "max_output_tokens",
+      message: "${id} did not run: the model reached its maximum output length before it finished writing this call's arguments, so they arrived incomplete (received ${salvage_preview(arguments)}). The output was too long for one turn. Produce it in smaller pieces: send this call with a shorter payload and continue in follow-up calls (for example, create a file with its first part and append the rest in later calls), or split the work across several smaller calls.",
+    }
+    None => Cut { cause: "incomplete_json", message: "${id} did not run: its arguments stopped before the JSON object was complete (received ${salvage_preview(arguments)}). Nothing ran. Re-send the complete call." }
+  }
+  return failed_result(about.message, { error: "arguments_truncated", cause: about.cause, message: about.message })
+}
+type Cut = { cause: String, message: String }
+
+// ── the same call that failed before
+
+const REPEATED_FAILURE_LIMIT = 2
+fn digest_of(value: Json): String = value.text().sha256().hex()
+fn content_digest(content: ContentBlock[]): String {
+  const j: Json = content
+  return digest_of(j)
+}
+fn call_digest(namespace: String, id: String, arguments: Json): String = digest_of([namespace, id, arguments])
+fn with_call_result(failed: Map<String, FailedCall>, key: String, r: ResultData): Map<String, FailedCall> {
+  let out = failed
+  if !r.is_error {
+    out.delete(key)
+    return out
+  }
+  const error_digest = content_digest(r.content)
+  out.set(key, { error_digest, count: failed.get(key).filter(f => f.error_digest == error_digest).map(f => f.count + 1).or(1) })
+  return out
+}
+fn repeated_failure(failed: Map<String, FailedCall>, key: String, id: String): ResultData? = failed.get(key).filter(f => f.count >= REPEATED_FAILURE_LIMIT).map(f => {
+  const message = "This exact call to ${id} (same arguments) already failed ${f.count} times this turn with the identical error shown above. It was not run again. Change the arguments or the approach, or report the blocker."
+  return failed_result(message, { error: "repeated_failure", function_id: id, count: f.count, message })
+})
+
+test "a worker is not started past the policy" {
+  const start: Json = { name: "w", start: true }
+  const plain_: Json = { name: "w" }
+  const refused = scaffold_start_gate(SCAFFOLD_WORKER, None, start, false) ?> { Denied { result } => result.details.text_at("error.code"), Passes => None }
+  const files_only = scaffold_start_gate(SCAFFOLD_WORKER, None, plain_, false) ?> { Passes { arguments, note } => arguments.get("start") == Some(false) && note != None, Denied => false }
+  expect refused == Some("scaffold_start_denied") && files_only
+}
+test "nobody stops the whole project from a turn" {
+  const one: Json = { container: "web" }
+  const none: Json = { workers: [" "] }
+  expect compose_denial("compose::down", one) == None && compose_denial("compose::down", none) != None && compose_denial("compose::status", none) == None
+}
+test "the key of a stream stays here" {
+  const r = cap_result(result_of({ deep: [{ channel_id: "c", access_key: "secret" }] }), 0)
+  expect !r.details.text().contains("secret") && r.content.all(b => !text_in(b).or("").contains("secret"))
+  const big = cap_result({ content: [said("x".repeat(3000))], is_error: false, details: null }, 2000)
+  expect big.details.int_at("result_capped.max_bytes") == Some(2000)
+}
+test "a call that fails twice alike is not run a third time" {
+  const bad = failed_result("no", null)
+  const once = with_call_result(map(), "k", bad)
+  const twice = with_call_result(once, "k", bad)
+  expect repeated_failure(once, "k", "a::b") == None && repeated_failure(twice, "k", "a::b") != None
+  expect with_call_result(twice, "k", failed_result("else", null)).get("k").map(f => f.count) == Some(1) && edit_distance("shel::exec", "shell::exec") == 1
+}

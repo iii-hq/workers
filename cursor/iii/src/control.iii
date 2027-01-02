@@ -1,0 +1,253 @@
+// The functions of this worker. `run.iii` and `cloud.iii` have how a turn goes.
+
+/// Reads a request in one of its two shapes: with a `runtime`, or as ACP gives it, without one.
+fn request_of(session_id: String?, runtime: Runtime?, prompt: String?, messages: Message[]?, name: String?, cwd: String?, model: String?, tools: String[]?, timeout_ms: Int?, repositories: Repository[]?, on_branch: Bool?, with_pr: Bool?, system_prompt: String?): RunRequest throws CursorTrouble {
+  const session = session_id.or_else(() => uuid())
+  if runtime == Some(Cloud) { return { runtime: Cloud, session_id: session, prompt: prompt_in(prompt, messages)?, name, cwd: "", model, repositories, work_on_current_branch: on_branch, auto_create_pr: with_pr } }
+  const where_ = cwd ?> { Some(c) => resolved(c), None => throw Refused { why: "`cwd` is missing" } }
+  if model == None { throw Refused { why: "`model` is missing" } }
+  const text = prompt_in(prompt, messages)?
+  const is_acp = runtime == None
+  return {
+    runtime: Local, session_id: session, prompt: system_prompt.filter(s => is_acp && s != "") ?> { Some(s) => "${s}\n\n${text}", None => text },
+    name: if is_acp { None } else { name }, cwd: where_, model, tools: if is_acp { None } else { tools }, timeout_ms,
+  }
+}
+enum OnlyCursor { Cursor_ "cursor" }
+
+/// Run one Cursor coding-agent turn and wait for its terminal result. Local runs default to the login-backed Cursor CLI ACP; cloud runs use the separately installed sdk.v1 Bridge. The ACP-compatible shape requires cwd and model.
+export fn run(
+  /// `local` needs `cwd` and `model`, and `cloud` a repository for a new session. Without it, this is the ACP-compatible shape.
+  runtime: Runtime?,
+  session_id: NotEmpty?,
+  prompt: String?,
+  messages: Message[]?,
+  name: NotEmpty?,
+  cwd: NotEmpty?,
+  model: NotEmpty?,
+  tools: String[]?,
+  timeout_ms: Positive?,
+  repositories: Repository[]?,
+  work_on_current_branch: Bool?,
+  auto_create_pr: Bool?,
+  /// Only in the ACP-compatible shape.
+  provider: OnlyCursor?,
+  /// Only in the ACP-compatible shape: it comes before the prompt.
+  system_prompt: String?,
+  ..
+): RunAnswer throws CursorTrouble misread (why) => Refused { why } {
+  const session = session_id.map(s => "${s}").or_else(() => uuid())
+  const q = request_of(Some(session), runtime, prompt, messages, name.map(n => "${n}"), cwd.map(c => "${c}"), model.map(m => "${m}"), tools, timeout_ms.map(t => t + 0), repositories, work_on_current_branch, auto_create_pr, system_prompt) ?> {
+    Ok(q) => q
+    // An empty prompt is an answer, and a field that is missing is not.
+    Err(Refused { why }) if runtime != None && why.starts_with("cursor::run requires") => { return fail_turn(session, "", Refused { why }) }
+    Err(e) => throw e
+  }
+  return turn_in(q, "")
+}
+
+/// Start a Cursor agent turn and return immediately. Observe cursor::on-agent-event with args { session_id } for progress frames.
+export fn start_turn as "start"(
+  runtime: Runtime,
+  session_id: NotEmpty?,
+  prompt: String?,
+  messages: Message[]?,
+  name: NotEmpty?,
+  cwd: NotEmpty?,
+  model: NotEmpty?,
+  tools: String[]?,
+  timeout_ms: Positive?,
+  repositories: Repository[]?,
+  work_on_current_branch: Bool?,
+  auto_create_pr: Bool?,
+  ..
+): { session_id: String, started: Bool } throws CursorTrouble misread (why) => Refused { why } {
+  const q = request_of(session_id.map(s => "${s}"), Some(runtime), prompt, messages, name.map(n => "${n}"), cwd.map(c => "${c}"), model.map(m => "${m}"), tools, timeout_ms.map(t => t + 0), repositories, work_on_current_branch, auto_create_pr, None)?
+  const s = q.session_id
+  const prior = load(s)?.map(p => p.r)
+  check_request(q, prior)?
+  const taken = Turns.get(s) != None || prior.map(r => cannot_start(r, q)).or(false)
+  if taken { return { session_id: s, started: false } }
+  const ticket = uuid()
+  using t = ticket then Tickets.delete(t)
+  background(q, ticket) with { wait: false }
+  while true {
+    Tickets.get(ticket) ?> { Some(yes) => { return { session_id: s, started: yes } }, None => sleep(LOOK) }
+  }
+}
+fn background(q: RunRequest, ticket: String) {
+  const a = turn_in(q, ticket)
+  if a.is_error { log.warn("a cursor run in the background failed", { session_id: q.session_id, error: said(a.error).or("") }) }
+}
+fn cannot_start(r: SessionRecord, q: RunRequest): Bool =
+  r.status == RecoveryRequired || has(r.send_idempotency_key) && !has(r.active_run_id) && r.send_started && is_held(r) || has(r.active_run_id) && is_held(r) ||
+  r.status == Working && (!is(r.pending_prompt_sha256, Some(hash(q.prompt))) || q.model != None && q.model != Some(r.model))
+
+// ── stop
+
+type StopAnswer = { session_id: String, stopped: Bool, reason: String?? }
+fn stopped(session: String): StopAnswer = { session_id: session, stopped: true, reason: Some(None) }
+fn not_stopped(session: String, why: String): StopAnswer = { session_id: session, stopped: false, reason: Some(Some(why)) }
+fn asked_to_cancel(c: SessionRecord): SessionRecord = SessionRecord { ..c, cancel_requested: true, updated_at_ms: now() }
+const NOTHING = "no cancellable run id"
+
+/// Stop the active Cursor run for a session.
+export fn stop_turn as "stop"(session_id: NotEmpty, ..): StopAnswer throws CursorTrouble misread (why) => Refused { why } {
+  Turns.get(session_id) ?> { Some(t) => { if stop_here(session_id, t)? { return stopped(session_id) } }, None => {} }
+  const r = load(session_id)? ?> { Some(s) => s.r, None => { return not_stopped(session_id, NOTHING) } }
+  if backend_of(r) == CliAcp { return stop_elsewhere(r)? }
+  if r.runtime == Local && r.status == RecoveryRequired && !has(r.active_run_id) { return not_stopped(session_id, guidance(r)) }
+  return stop_bridge_run(r)?
+}
+/// A turn of this worker. False when the session is not its any more.
+fn stop_here(session: String, t: Turn): Bool throws CursorTrouble {
+  const c = change(session, c => if !is_of(c, t) || c.cancel_requested || !has(c.active_run_id) && !has(c.send_idempotency_key) && !c.send_started { Keep } else { Put(asked_to_cancel(c)) })?
+  if c.map(c => !is_of(c.s.r, t)).or(false) { return false }
+  note(session, t.claim, x => Turn { ..x, cancel: true })
+  const now_ = turn_of(session, t.claim)
+  if now_.acp != None && now_.agent_id != None { send_cancel(session, t.claim) } else if now_.bridge != None && now_.run_id != None {
+    now_.bridge ?> { Some(b) => cancel_run(b, now_.agent_id, now_.run_id.or(""))?, None => {} }
+  }
+  return true
+}
+fn is_of(c: SessionRecord, t: Turn): Bool = is(c.claim_id, Some(t.claim)) && (t.run_id == None || is(c.active_run_id, t.run_id))
+
+/// A turn of the CLI that another worker runs, or has left behind.
+fn stop_elsewhere(r: SessionRecord): StopAnswer throws CursorTrouble {
+  const s = r.session_id
+  if !has(r.active_run_id) && !r.send_started && !has(r.send_idempotency_key) { return not_stopped(s, NOTHING) }
+  if is_held(r) {
+    const c = change(s, c => if !is_same_turn(c, r) || c.cancel_requested { Keep } else { Put(asked_to_cancel(c)) })?
+    return if c.map(c => is_same_turn(c.s.r, r)).or(false) { stopped(s) } else { not_stopped(s, "Cursor session changed before its active prompt was asked to stop") }
+  }
+  if !has(r.active_run_id) && !r.send_started {
+    const c = change(s, c => if backend_of(c) != CliAcp || c.status != Working || has(c.active_run_id) || c.send_started || !has(c.send_idempotency_key) || c.send_idempotency_key != r.send_idempotency_key || is_held(c) { Keep } else { Put(settled(c, Cancelled)) })?
+    return if c.map(c => c.did).or(false) { stopped(s) } else { not_stopped(s, "Cursor session changed before its pending prompt was stopped") }
+  }
+  const c = change(s, c => if backend_of(c) != CliAcp || c.status != Working || !has(c.active_run_id) && !c.send_started || is_held(c) { Keep } else { Put(for_recovery(c)) })?
+  return not_stopped(s, if c.map(c => c.did).or(false) { "the Cursor ACP process is unavailable; start a new session to avoid replaying work" } else { "Cursor session changed before its active prompt was marked for recovery" })
+}
+fn is_same_turn(c: SessionRecord, r: SessionRecord): Bool =
+  backend_of(c) == CliAcp && c.status == Working && c.claim_id == r.claim_id && c.send_idempotency_key == r.send_idempotency_key && c.active_run_id == r.active_run_id && c.pending_prompt_sha256 == r.pending_prompt_sha256
+
+fn stop_bridge_run(first: SessionRecord): StopAnswer throws CursorTrouble {
+  const s = first.session_id
+  let r = first
+  if !has(r.active_run_id) {
+    if !has(r.send_idempotency_key) && !r.send_started { return not_stopped(s, NOTHING) }
+    const c = change(s, c => if has(c.active_run_id) || c.cancel_requested || !has(c.send_idempotency_key) && !c.send_started { Keep } else { Put(asked_to_cancel(c)) })?
+    r = c ?> { Some(c) if has(c.s.r.active_run_id) => c.s.r, _ => { return stopped(s) } }
+  }
+  const run_id = said(r.active_run_id).or("")
+  const changed = not_stopped(s, "active run changed")
+  if is_held(r) {
+    const holder = r.claim_id
+    const c = change(s, c => if !is(c.active_run_id, Some(run_id)) || c.claim_id != holder || c.cancel_requested { Keep } else { Put(asked_to_cancel(c)) })? ?> { Some(c) => c.s.r, None => { return changed } }
+    if !is(c.active_run_id, Some(run_id)) || c.claim_id != holder { return changed }
+    const b = bridge_for(c)?
+    using open = b then close_bridge(open)
+    cancel_run(b, Some(c.agent_id), run_id)?
+    return stopped(s)
+  }
+  // Its worker is gone: this one takes the run, and sees it to its end.
+  const claim = uuid()
+  const mine = change(s, c => if !is(c.active_run_id, Some(run_id)) || is_held(c) { Keep } else { Put(SessionRecord { ..asked_to_cancel(c), claim_id: Some(Some(claim)), claim_started_at_ms: Some(Some(now())) }) })? ?> { Some(c) => c.s.r, None => { return changed } }
+  if !owns(mine, run_id, claim) { return changed }
+  end_left_run(mine, run_id, claim) ?> {
+    Ok(_) => { return stopped(s) }
+    Err(e) => {
+      const _freed = after_change(mine, c => if is(c.claim_id, Some(claim)) { Put(freed(c)) } else { Keep })
+      throw e
+    }
+  }
+}
+fn end_left_run(mine: SessionRecord, run_id: String, claim: String) throws CursorTrouble {
+  let r = mine
+  let renewed = said(r.claim_started_at_ms).or(now())
+  const b = bridge_for(r)?
+  using open = b then close_bridge(open)
+  const there = unary(b, AGENTS, "GetRun", { runId: run_id, options: run_options(r)? })?.get("run").or({})
+  let run = there
+  if !is_over(run_state(there.get("status"))) {
+    cancel_run(b, Some(r.agent_id), run_id)?
+    run = wait_for_run(b, mut r, claim, mut renewed, run_id)?
+  }
+  let g = gathered(r.session_id, r.model)
+  take_end(r, mut g, run)?
+  if !is_over(g.state) { throw Failed { why: "Cursor cancelled run remained non-terminal: ${g.state}" } }
+  const _answer = end_of_run(r, run_id, mut g, None, Some(claim), "Cursor cancellation no longer owns the active run")?
+}
+fn is_over(state: String): Bool = ["FINISHED", "CANCELLED", "ERROR", "EXPIRED"].contains(state)
+
+// ── questions
+
+/// Check the status of a Cursor session (local ACP or Bridge).
+export fn status(session_id: NotEmpty, ..): { session_id: String, live: Bool, record: SessionRecord??, agent: AgentInfo??, run: RunSnapshot??, remote_error: String?? } throws CursorTrouble misread (why) => Refused { why } {
+  const live = Turns.get(session_id) != None
+  const r = load(session_id)? ?> { Some(s) => s.r, None => { return { session_id, live, record: Some(None), agent: Some(None), run: Some(None), remote_error: Some(None) } } }
+  if backend_of(r) == CliAcp {
+    let meta: Map<String, String> = map()
+    meta.set("backend", "cli-acp")
+    const agent = AgentInfo { agent_id: r.agent_id, name: said(r.name).or(""), summary: "", status: word_of(r.status), archived: false, created_at: Some(None), last_modified: Some(None), runtime: Some(Some(Local)), cwd: Some(Some(r.workspace)), repositories: [], metadata: meta }
+    return { session_id, live, record: Some(Some(r)), agent: Some(Some(agent)), run: Some(None), remote_error: Some(None) }
+  }
+  return ask_bridge(r) ?> {
+    Ok(x) => { session_id, live, record: Some(Some(r)), agent: Some(Some(x.agent)), run: Some(x.run), remote_error: Some(None) }
+    Err(e) => { session_id, live, record: Some(Some(r)), agent: Some(None), run: Some(None), remote_error: Some(Some(e.message)) }
+  }
+}
+fn ask_bridge(r: SessionRecord): { agent: AgentInfo, run: RunSnapshot? } throws CursorTrouble {
+  const b = bridge_for(r)?
+  using open = b then close_bridge(open)
+  const agent = agent_info(unary(b, AGENTS, "GetAgent", { agentId: r.agent_id, options: lookup_options(r)? })?.get("agent").or({}))
+  const id = if said(r.active_run_id) != None { said(r.active_run_id) } else { said(r.last_run_id) }
+  const run = id.filter(i => i != "") ?> { Some(i) => Some(run_snapshot(unary(b, AGENTS, "GetRun", { runId: i, options: run_options(r)? })?.get("run").or({}))?), None => None }
+  return { agent, run }
+}
+
+/// List durable iii-to-Cursor session mappings owned by this worker.
+export fn sessions_list as "sessions::list"(): { sessions: SessionRecord[] } throws CursorTrouble = { sessions: all_sessions()? }
+
+/// List the current account-scoped Cursor model catalog. Select sdk-bridge for the cloud/API-key catalog.
+export fn models_list as "models::list"(backend: Backend?, ..): { models: CursorModel[] } throws CursorTrouble misread (why) => Refused { why } {
+  const workspace = resolved(config.workspace)
+  if backend.or(config.local_backend) == CliAcp { return { models: cli_models(workspace)? } }
+  const b = open_bridge(workspace)?
+  using open = b then close_bridge(open)
+  return { models: bridge_models(unary(b, "SdkCursorService", "ListModels", { options: { apiKey: api_key()? } })?) }
+}
+
+/// Check whether the official Cursor Agent CLI can reuse an existing cursor-agent login. Account details and credentials are never returned.
+export fn auth_status as "auth::status"(): { available: Bool, authenticated: Bool, status: LoginState, version: String??, login_command: String, error: String?? } =
+  login(resolved(config.workspace)) ?> {
+    Ok(l) => { available: true, authenticated: l.state == Authenticated, status: l.state, version: Some(Some(l.version)), login_command: LOGIN, error: Some(None) }
+    Err(e) => { available: false, authenticated: false, status: Unavailable, version: Some(None), login_command: LOGIN, error: Some(Some(e.message)) }
+  }
+
+/// Read token usage and billed cost for a cloud Cursor session.
+export fn usage(session_id: NotEmpty, run_id: NotEmpty?, ..): { session_id: String, agent_id: String, usage: AgentUsage } throws CursorTrouble misread (why) => Refused { why } {
+  const r = load(session_id)? ?> { Some(s) => s.r, None => throw Failed { why: "Cursor session ${session_id} was not found" } }
+  if r.runtime != Cloud { throw Failed { why: "Cursor usage is available for cloud agents only" } }
+  const b = bridge_for(r)?
+  using open = b then close_bridge(open)
+  resume_agent(b, r)?
+  const u = usage_from(b, r, run_id.map(i => "${i}"))?
+  if run_id != None { return { session_id: r.session_id, agent_id: r.agent_id, usage: u } }
+  const c = change_own(session_id, c => Put(SessionRecord { ..c, usage: if said(u.usage) != None { u.usage } else { c.usage }, cost: if said(u.cost) != None { u.cost } else { c.cost }, updated_at_ms: now() }))
+  return { session_id: c.session_id, agent_id: c.agent_id, usage: AgentUsage { ..u, usage: c.usage, cost: c.cost } }
+}
+
+// ── the end of this worker
+
+/// Nobody hears the CLI any more when this worker ends, so its sessions say so.
+fn close_all() {
+  close_streams()
+  for s in Turns.keys() {
+    const t = Turns.get(s) ?> { Some(t) => t, None => continue }
+    change(s, c => {
+      if backend_of(c) != CliAcp || c.status != Working || !is(c.claim_id, Some(t.claim)) { return Keep }
+      return Put(if has(c.active_run_id) || c.send_started { for_recovery(c) } else { unsent(c) })
+    }) ?> { Ok(_) => {}, Err(e) => log.warn("a session can not be marked", { session_id: s, error: e.message }) }
+  }
+  Programs.list().at_once(p => end_program(p))
+}

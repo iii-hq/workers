@@ -1,0 +1,150 @@
+// The files of a clone: what there is, and what an agent reads of it.
+
+const SKIPPED = [".git", "node_modules", "dist", "build", ".venv", "__pycache__", "target", ".next", ".turbo", "coverage", ".cache"]
+const MOST_FILE = 200000
+type Source = { path: String, size: Int, language: String, is_doc: Bool, priority: Int }
+
+fn ending(path: String): String = name_in(path).find_match(r"[^.](?<ext>\.[^.]*)$").map(m => m.ext.lower()).or("")
+fn name_in(path: String): String = path.split("/").last().or("")
+fn language_of(path: String): String = ending(path) ?> {
+  ".ts" | ".tsx" => "typescript"
+  ".js" | ".jsx" | ".mjs" | ".cjs" => "javascript"
+  ".py" => "python"
+  ".rs" => "rust"
+  ".go" => "go"
+  ".java" => "java"
+  ".kt" => "kotlin"
+  ".swift" => "swift"
+  ".c" | ".h" => "c"
+  ".cpp" | ".cc" | ".hpp" => "cpp"
+  ".rb" => "ruby"
+  ".php" => "php"
+  ".md" | ".mdx" => "markdown"
+  ".yml" | ".yaml" => "yaml"
+  ".json" => "json"
+  ".toml" => "toml"
+  ".sh" => "shell"
+  ".html" => "html"
+  ".css" => "css"
+  ".scss" => "scss"
+  ".sql" => "sql"
+  ".proto" => "protobuf"
+  _ => "text"
+}
+fn stem_of(base: String): String = base.take(base.len() - ending_size(base))
+fn ending_size(base: String): Int = ending(base).len()
+/// What a reader wants first: 3 for the README, the changelog and the docs, 2 for what describes or starts the project, 1 for code.
+fn priority_of(path: String): Int {
+  const base = name_in(path)
+  const stem = stem_of(base)
+  const at_root = !path.contains("/")
+  if at_root && (base == "README.md" || base == "README.mdx" || stem.upper() == "CHANGELOG") || path.starts_with("docs/") { return 3 }
+  if at_root && (["package.json", "pyproject.toml", "Cargo.toml", "go.mod", "tsconfig.json", "pnpm-workspace.yaml"].contains(base) || ["LICENSE", "CONTRIBUTING"].contains(stem.upper())) { return 2 }
+  if (stem == "index" || stem == "main") && (at_root || path.matches("^src/[^/]+$")) { return 2 }
+  return if ["text", "json", "yaml", "toml"].contains(language_of(path)) { 0 } else { 1 }
+}
+fn is_doc(path: String): Bool = path.starts_with("docs/") || [".md", ".mdx"].contains(ending(path)) || ["README", "CHANGELOG", "CONTRIBUTING", "LICENSE"].contains(stem_of(name_in(path)).upper())
+
+/// What was found in a clone, until it changes. An agent asks many times for one page.
+resource Found = memory<Source[]>()
+fn files_of(id: String): Source[] = Found.get(id) ?> {
+  Some(all) => all
+  None => {
+    const all = walk(clone_of(id), "").sorted_by(f => "${9 - f.priority}${f.path}")
+    Found.set(id, all)
+    all
+  }
+}
+fn walk(dir: File, under: String): Source[] throws Never = (dir.list() ?> { Ok(l) => l, Err(_) => [] }).flat_map(f => {
+  const name = f.name()
+  const path = "${under}${name}"
+  const info = f.info() ?> { Ok(i) => i, Err(_) => None }
+  return info ?> {
+    // A link leads anywhere, and is not followed.
+    Some(i) => if i.kind == Folder && !SKIPPED.contains(name) { walk(f, "${path}/") } else if i.kind == Plain {
+      [Source { path, size: i.size, language: language_of(path), is_doc: is_doc(path), priority: priority_of(path) }]
+    } else { [] }
+    None => []
+  }
+})
+
+/// The start of a file, and whether there is more. Nothing outside of the clone is read, also not through a link.
+fn start_of(id: String, path: String, most: Int): { content: String, truncated: Bool } throws WikiError {
+  const root = clone_of(id)
+  const file = root.at(path).real() ?> { Ok(f) => f, Err(Denied) => throw PathEscape, Err(e) => throw failed(e.message) }
+  const base = root.real() ?> { Ok(f) => f, Err(e) => throw failed(e.message) }
+  if !file.path.starts_with("${base.path}/") { throw PathEscape }
+  const b = file.read_part(0, most + 1) ?> { Ok(b) => b, Err(e) => throw failed(e.message) }
+  return if b.len() > most { { content: "${readable(b.slice(0, most))}\n...[truncated]", truncated: true } } else { { content: readable(b), truncated: false } }
+}
+/// A cut can go through a character. What is no text at all is empty.
+fn readable(b: Bytes): String {
+  for less in 0..4 { b.slice(0, max(0, b.len() - less)).text() ?> { Some(t) => return t, None => {} } }
+  return ""
+}
+fn lines_in(text: String): String[] = text.split("\n").map(l => if l.ends_with("\r") { l.take(l.len() - 1) } else { l })
+
+type Window = { text: String, from: Int, to: Int, total_lines: Int, truncated: Bool }
+/// From one line to another, counted from 1, both of them too. 0 is as if it was not said.
+fn window(content: String, from: Int, to: Int): Window {
+  const lines = lines_in(content)
+  const total = lines.len()
+  if from == 0 && to == 0 { return Window { text: content, from: 1, to: total, total_lines: total, truncated: false } }
+  const a = max(1, from)
+  const b = min(total, if to == 0 { total } else { to })
+  return Window { text: lines.slice(min(a - 1, total), max(min(a - 1, total), b)).join("\n"), from: a, to: b, total_lines: total, truncated: a > 1 || b < total }
+}
+
+/// How much an agent read for a wiki: most of what it costs.
+type Reads = { read_calls: Int, read_bytes: Int, list_calls: Int, list_bytes: Int, grep_calls: Int, grep_bytes: Int }
+resource Counted = memory<Reads>()
+const NO_READS = Reads { read_calls: 0, read_bytes: 0, list_calls: 0, list_bytes: 0, grep_calls: 0, grep_bytes: 0 }
+fn counted(id: String): Reads = Counted.get(id).or(NO_READS)
+
+const MOST_GREP_FILES = 2000
+const MOST_PATTERN = 256
+const GREP_WITHIN = 5000
+type Hit = { path: String, line: Int, text: String }
+fn grep_in(id: String, pattern: String, most: Int): { matches: Hit[], truncated: Bool } {
+  if pattern.len() > MOST_PATTERN { return { matches: [], truncated: false } }
+  const p = "(?i)${pattern}".pattern() ?> { Some(p) => p, None => { return { matches: [], truncated: false } } }
+  const until = uptime() + GREP_WITHIN
+  let hits: Hit[] = []
+  let seen = 0
+  for f in files_of(id) {
+    if uptime() > until || hits.len() >= most || seen >= MOST_GREP_FILES { return { matches: hits, truncated: true } }
+    if f.language == "text" && f.priority <= 0 { continue }
+    seen += 1
+    const text = start_of(id, f.path, MOST_FILE) ?> { Ok(s) => s.content, Err(_) => { continue } }
+    let n = 0
+    for line in lines_in(text) {
+      n += 1
+      if p.fits(line) {
+        hits.push(Hit { path: f.path, line: n, text: line.take(300) })
+        if hits.len() >= most { return { matches: hits, truncated: true } }
+      }
+    }
+  }
+  return { matches: hits, truncated: false }
+}
+
+test "what comes first" {
+  for p in ["README.md", "CHANGELOG", "docs/x.txt"] { expect priority_of(p) == 3 }
+  for p in ["package.json", "LICENSE.txt", "index.ts", "src/main.rs"] { expect priority_of(p) == 2 }
+  expect [priority_of("src/a/index.ts"), priority_of("x/package.json"), priority_of("a.bin")] == [1, 0, 0]
+  expect [ending("a/.env"), ending("a.TAR.gz"), ending("Makefile")] == ["", ".gz", ""]
+}
+test "a window of lines" {
+  expect window("a\nb\r\nc", 2, 3) == Window { text: "b\nc", from: 2, to: 3, total_lines: 3, truncated: true }
+  expect window("a\nb", 0, 0).text == "a\nb"
+  expect window("a\nb", 5, 9).text == ""
+}
+test "an agent stays in the clone" {
+  clone_of("w").make_folder()
+  Data.at("secret").write_text("x")
+  clone_of("w").at("a.ts").write_text("export const x = 1;\nconst y = 2\n")
+  expect start_of("w", "a.ts", 6) == { content: "export\n...[truncated]", truncated: true }
+  for p in ["../../secret", "/etc/passwd", "../w2/a", ""] { expect start_of("w", p, 10) ?> { Ok(_) => false, Err(_) => true } }
+  expect grep_in("w", "CONST Y", 9).matches == [Hit { path: "a.ts", line: 2, text: "const y = 2" }]
+  expect grep_in("w", "(", 9).matches == []
+}

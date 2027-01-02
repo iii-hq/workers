@@ -98,7 +98,7 @@ fn zip_format(b: Bytes): Format? {
   const kind = parts.find(p => p.name == "mimetype")
   if kind != None { return kind.then(p => part_bytes(b, p)).then(t => t.text()).then(t => format_of_mime(t.trim())) }
   const names = parts.map(p => p.name)
-  // What really names the main part is packed XML, which iii can not unpack yet. Every program that writes these files puts it here.
+  // What really names the main part is XML, which iii can not read. Every program that writes these files puts it here.
   if names.contains("word/document.xml") { return Some(Docx) }
   if names.contains("ppt/presentation.xml") { return Some(Pptx) }
   if names.contains("xl/workbook.xml") || names.contains("xl/workbook.bin") { return Some(Excel) }
@@ -137,10 +137,13 @@ fn zip_end(b: Bytes): Int? {
   }
   return None
 }
-/// None for a part that is packed.
+const PART_MOST = 1048576
+/// None for a part that is broken or unpacks to more than what these small parts ever have.
 fn part_bytes(b: Bytes, p: Part): Bytes? {
   const from = p.at + 30 + number_at(b, p.at + 26, 2) + number_at(b, p.at + 28, 2)
-  return if p.packed || from + p.size > b.len() { None } else { Some(b.slice(from, from + p.size)) }
+  if from + p.size > b.len() { return None }
+  const kept = b.slice(from, from + p.size)
+  return if p.packed { kept.inflate(PART_MOST) } else { Some(kept) }
 }
 
 test "the marks" {

@@ -78,7 +78,9 @@ fn deserialize_args<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String
 /// to `None` so the caller hits the default timeout. This preserves the
 /// long-standing wire contract documented in `functions/exec.rs` (covered by
 /// e2e: `cases-exec-sandbox.ts`).
-fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+pub(crate) fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u64>, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
     Ok(v.as_u64())
 }

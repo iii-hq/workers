@@ -1,10 +1,21 @@
-// The two commits of a validation, and the stacks that are built from them. What git says can not be asked in iii yet, and a
-// stack in YAML can not be read or written: `git` and `stack_yaml` stand for that, and everything around them is here.
+// The two commits of a validation, and the stacks that are built from them. A stack in YAML can not be read or written
+// in iii yet: `stack_yaml` stands for that, and everything around it is here.
 
 const BASELINE_BRANCH = "origin/main"
 
+const GIT_WITHIN = 60000
+type GitSaid = { stdout: String, exit_code: Int?, timed_out: Bool, stdout_truncated: Bool, .. }
 /// What git prints, run in the folder without asking anybody. None when it ends with an error.
-fn git(repository: String, args: String[]): String? throws EvalError { throw Dependency { why: "git_unavailable: could not run git: iii has no way to run a program yet" } }
+fn git(repository: String, args: String[]): String? throws EvalError {
+  const v = call("shell::exec", { command: "git", args: ["-C", repository].concat(args), env: { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" }, timeout_ms: GIT_WITHIN }) with { timeout: GIT_WITHIN + 10000 } ?> {
+    Ok(v) => v
+    Err(e) => throw Dependency { why: "git_unavailable: could not run git: ${e.message}" }
+  }
+  const s = v.read<GitSaid>() ?> { Some(s) => s, None => throw Dependency { why: "git_unavailable: the shell worker gave an answer this one does not know" } }
+  if s.timed_out { throw Dependency { why: "git_unavailable: git took longer than ${GIT_WITHIN / 1000} s" } }
+  if s.stdout_truncated { throw Dependency { why: "git_unavailable: git wrote more than the shell worker keeps" } }
+  return if s.exit_code == Some(0) { Some(s.stdout) } else { None }
+}
 type Stack = { yaml: String, kits: String[] }
 /// The stack with its `harness` container built from this commit, and every kit that `kits` names installed from it.
 fn stack_yaml(yaml: String, commit: String, kits: Map<String, String>): Stack throws EvalError { throw Dependency { why: "e2e_unavailable: the E2E stack cannot be pinned: iii can not read YAML yet" } }

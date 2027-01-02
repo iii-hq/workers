@@ -1,0 +1,29 @@
+// What is wrong with a page that an agent wrote, in words that it can act on.
+
+/// Words of real text: code, paths, addresses and lists of sources are none.
+fn count_words(markdown: String): Int = markdown.replace_match(r"(?s)```.*?```", m => " ").replace_match(r"`[^`\n]+`", m => " ")
+  .replace_match(r"(?im)^.*\bSources:\s*.*$", m => " ").replace_match(r"https?://\S+", m => " ").replace_match(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+", m => " ")
+  .match_all(r"[A-Za-z0-9][A-Za-z0-9'-]*").len()
+
+fn issues_of(markdown: String, least: Int): String[] {
+  // What stands in a code block counts for nothing.
+  const md = markdown.replace_match(r"(?s)```.*?```", m => "")
+  let all: String[] = []
+  if !md.matches(r"(?m)^#\s+.+") { all.push("Start with a single level-1 heading: \"# Page Title\".") }
+  const sections = md.match_all(r"(?m)^##\s+").len()
+  if sections < 3 { all.push("Include at least 3 level-2 sections (\"## ...\"); found ${sections}. Use sections like Purpose and Scope, Relevant Source Files, System-to-Code Mapping, Execution Flow, Extension Points, Things to Watch.") }
+  if !md.matches(r"(?im)^##\s+Relevant Source Files\b") { all.push("Add a \"## Relevant Source Files\" section with bullets naming the key files and why each one matters.") }
+  if !md.matches(r"(?i)Sources:") { all.push("Ground concrete claims with visible \"Sources: path/a.ts, path/b.ts\" lines in the prose.") }
+  const words = count_words(md)
+  if words < least { all.push("Add more explanation: only ${words} words of prose, need at least ${least}. Explain what the area does, why it exists, and what to watch when changing it.") }
+  return all
+}
+fn feedback(issues: String[]): String = "Your previous draft did not meet the quality bar. Keep what was accurate and fix ALL of these:\n${issues.map(i => "- ${i}").join("\n")}"
+
+test "a page that is thin, and one that is not" {
+  expect issues_of("# T\nshort", 50).len() == 4
+  const words = "word ".repeat(60)
+  expect issues_of("# Title\n\n## Purpose and Scope\n${words}\n\n## Relevant Source Files\n- `src/a.ts` matters.\n\n## Execution Flow\n${words}\nSources: src/a.ts", 50) == []
+  const n = count_words("# T\nHello world here.\n```js\nlots of code words\n```\nSee src/a.ts and http://x.com\nSources: src/b.ts, src/c.ts")
+  expect n >= 4 && n <= 8
+}

@@ -1,5 +1,5 @@
-// What iii can not do yet: run another program. Each function here stands for what is missing, and says so. What they are
-// for, and what exactly they have to do, each one says. The rest of the worker is written as if they were there.
+// Running `agy`. The shell worker does it, in calls that nobody can observe, as the environment holds keys and its input is a
+// whole conversation. What a program writes comes to a function of its own, under an id that nobody can guess.
 
 type Program = {
   bin: String,
@@ -9,7 +9,7 @@ type Program = {
   folder: String,
 }
 /// One that runs, in a process group of its own and without a terminal.
-type Running = { pid: Int }
+type Running = { id: String }
 type Output = { ok: Bool, code: Int?, out: String, err: String }
 
 enum ProgramError {
@@ -19,28 +19,161 @@ enum ProgramError {
   NotUsable { bin: String, why: String } says "agy binary not usable: ${why} (${bin})"
   /// It was killed, because it took too long.
   TookTooLong { ms: Int } says "it took longer than ${ms / 1000} seconds"
-  CanNotRun "can_not_run" says "provider-antigravity in iii can not run the Antigravity CLI yet"
+  CanNotRun "can_not_run" says "the shell worker, which runs the Antigravity CLI, is not there"
 }
+const SHELL_WITHIN = 30000
+const ERRORS_KEPT = 4096
+/// How often a turn looks whether something came.
+const LOOK_AGAIN = 15
+/// After so long without a word the shell worker is asked whether it still runs.
+const STILL_THERE = 30000
+/// Takes away every variable that is not named, and then becomes the program: the values are never among the arguments, which
+/// everybody on the machine can read.
+const ONLY_THESE = "set -f; keep=\" $1 \"; shift; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$keep\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; exec \"$@\""
+/// 127: it is not there. 126: nobody may run it.
+const WHERE_IS = "case \"$1\" in */*) p=\"$1\" ;; *) p=$(command -v -- \"$1\") || exit 127 ;; esac; [ -e \"$p\" ] || exit 127; [ -f \"$p\" ] && [ -x \"$p\" ] || exit 126; printf '%s\\n' \"$p\"; stat -c %Y \"$p\" 2>/dev/null || stat -f %m \"$p\""
 
+fn in_shell(p: Program): String[] = ["-c", ONLY_THESE, "sh", p.env.keys().join(" "), p.bin].concat(p.args)
+fn not_run(code: String, message: String, bin: String): ProgramError = if code.lower() == "function_not_found" { CanNotRun } else { NotUsable { bin, why: message } }
+type ShellSaid = { stdout: String, stderr: String, exit_code: Int?, timed_out: Bool, .. }
 /// Runs it to its end, without input, and kills its group after this time.
-fn output_of(p: Program, within: Int): Output throws ProgramError { throw CanNotRun }
-/// Starts it, with pipes for its input, its output and its errors.
-fn start_program(p: Program): Running throws ProgramError { throw CanNotRun }
-fn write_line(r: Running, line: String) throws ProgramError { throw CanNotRun }
-/// The next line of its output. None when it closed that, and `Silence` when none came in this time.
-fn next_line(r: Running, within: Int): Line throws ProgramError { throw CanNotRun }
-enum Line { Came { line: String }, Silence, Closed }
-/// How it ended, `SIGKILL` or its code, and None when it still runs after this time.
-fn end_of(r: Running, within: Int): String? throws ProgramError { throw CanNotRun }
-/// The last 4096 bytes of what it wrote to its errors.
-fn errors_of(r: Running): String throws ProgramError { throw CanNotRun }
-/// Closes its input, and ends its group: SIGTERM, and SIGKILL after 3 seconds for what is left. It waits until all are gone.
-fn end_program(r: Running) throws ProgramError { throw CanNotRun }
-/// Where the file of this worker itself is: agy starts it again as `mcp-stub`.
-fn own_program(): String throws ProgramError { throw CanNotRun }
-/// One line of this program's own input, None at its end, and one line to its output.
-fn read_input(): String? throws ProgramError { throw CanNotRun }
-fn write_output(line: String) throws ProgramError { throw CanNotRun }
+fn output_of(p: Program, within: Int): Output throws ProgramError {
+  const s = ran(p.bin, { program: "/bin/sh", args: in_shell(p), env: p.env, cwd: p.folder, timeout_ms: within }, within)
+  if s.exit_code == Some(127) { throw NoProgram { bin: p.bin } }
+  if s.exit_code == Some(126) { throw NotUsable { bin: p.bin, why: "EACCES" } }
+  return { ok: s.exit_code == Some(0), code: s.exit_code, out: s.stdout, err: s.stderr }
+}
+fn ran(bin: String, input: Json, within: Int): ShellSaid throws ProgramError {
+  const v = call("shell::program::run", input) with { timeout: within + SHELL_WITHIN } ?> { Ok(v) => v, Err(e) => throw not_run(e.code, e.message, bin) }
+  const s = v.read<ShellSaid>() ?> { Some(s) => s, None => throw NotUsable { bin, why: "the shell worker gave an answer this one does not know" } }
+  if s.timed_out { throw TookTooLong { ms: within } }
+  return s
+}
 /// The file that this name stands for, looked for on PATH when it is a name alone, and when it was changed. An error when it is
 /// not there or nobody may run it.
-fn find_program(bin: String): { file: String, changed: Int } throws ProgramError { throw CanNotRun }
+fn find_program(bin: String): { file: String, changed: Int } throws ProgramError {
+  let env_: Map<String, String> = map()
+  env("PATH") ?> { Some(p) => { env_.set("PATH", p) }, None => {} }
+  const s = ran(bin, { program: "/bin/sh", args: ["-c", WHERE_IS, "sh", bin], env: env_, timeout_ms: 5000 }, 5000)
+  if s.exit_code == Some(127) { throw NoProgram { bin } }
+  if s.exit_code == Some(126) { throw NotUsable { bin, why: "EACCES" } }
+  const lines = s.stdout.lines()
+  return { file: lines.first().or(bin), changed: lines.get(1).then(l => l.trim().int()).or(0) * 1000 }
+}
+
+// ── one to talk with
+
+type Talk = {
+  program_id: String, access_key: String,
+  /// Pieces that came before their turn.
+  early: Map<Int, Piece>, next: Int,
+  /// The start of a line whose end did not come yet.
+  rest: Bytes, lines: String[], errors: Bytes, ended: String?, heard_at: Int,
+}
+type Piece = { stream: String, data: Bytes, end: String? }
+resource Talks = memory<Talk>() aside
+fn output_id(id: String): String = "provider::antigravity::program-output::${id}"
+
+/// What one program wrote, and its end.
+fn program_output(talk: String, program_id: String, sequence: Int, stream: String?, data: String?, exit_code: Int??, signal: Json??) {
+  let t = Talks.get(talk) ?> { Some(t) => t, None => { return } }
+  const end = if stream == None { Some(exit_code.or(None) ?> { Some(c) => "${c}", None => signal.or(None).map(s => s.string().or(s.text())).or("null") }) } else { None }
+  t.early.set(sequence, { stream: stream.or(""), data: data.or("").from_base64().or("".bytes()), end })
+  t.heard_at = uptime()
+  while t.early.has(t.next) {
+    const p = t.early.get(t.next) ?> { Some(p) => p, None => break }
+    t.early.delete(t.next)
+    t.next += 1
+    if p.end != None {
+      if t.rest.len() > 0 { take_lines(mut t, "\n".bytes()) }
+      t.ended = p.end
+    } else if p.stream == "stderr" {
+      const all = t.errors.concat(p.data)
+      t.errors = all.slice(max(all.len() - ERRORS_KEPT, 0), all.len())
+    } else { take_lines(mut t, p.data) }
+  }
+  Talks.set(talk, t)
+}
+fn take_lines(mut t: Talk, data: Bytes) {
+  let end = data.len()
+  while end > 0 && data.at(end - 1) != 10 { end -= 1 }
+  if end == 0 { t.rest = t.rest.concat(data); return }
+  const whole = t.rest.concat(data.slice(0, end))
+  t.rest = data.slice(end, data.len())
+  whole.text() ?> { Some(text) => { for l in text.split("\n") { if l.trim() != "" { t.lines.push(l) } } }, None => log.warn("agy wrote a line that is not UTF-8") }
+}
+type Started = { program_id: String, access_key: String, .. }
+/// Starts it, with pipes for its input, its output and its errors.
+fn start_program(p: Program): Running throws ProgramError {
+  const found = find_program(p.bin)
+  const id = uuid()
+  Talks.set(id, { program_id: "", access_key: "", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: uptime() })
+  offer(program_output, output_id(id), given: { talk: id }, about: "Internal: what agy writes.", metadata: { internal: true, trace_hidden: true })
+  const args = in_shell(Program { ..p, bin: found.file })
+  const made = call("shell::program::open", { program: "/bin/sh", args, env: p.env, cwd: p.folder, output_function_id: output_id(id) }) with { timeout: SHELL_WITHIN } ?> {
+    Ok(v) => v.read<Started>()
+    Err(e) => { forget_talk(id); throw not_run(e.code, e.message, p.bin) }
+  }
+  const s = made ?> { Some(s) => s, None => { forget_talk(id); throw NotUsable { bin: p.bin, why: "the shell worker gave no program" } } }
+  Talks.get(id) ?> { Some(t) => Talks.set(id, Talk { ..t, program_id: s.program_id, access_key: s.access_key }), None => {} }
+  return { id }
+}
+fn forget_talk(id: String) { const gone = withdraw(output_id(id)); Talks.delete(id) }
+/// Nothing, when it ended meanwhile: that is seen where its lines are read.
+fn write_line(r: Running, line: String) throws ProgramError {
+  const t = Talks.get(r.id).filter(t => t.ended == None) ?> { Some(t) => t, None => { return } }
+  call("shell::program::write", { program_id: t.program_id, access_key: t.access_key, data: "${line}\n".bytes().base64() }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => {}, Err(e) => throw NotUsable { bin: "agy", why: e.message } }
+}
+enum Line { Came { line: String }, Silence, Closed }
+/// The next line of its output. None when it closed that, and `Silence` when none came in this time.
+fn next_line(r: Running, within: Int): Line throws ProgramError {
+  const until = uptime() + within
+  while true {
+    const t = Talks.get(r.id) ?> { Some(t) => t, None => { return Closed } }
+    if !t.lines.is_empty() { Talks.set(r.id, Talk { ..t, lines: t.lines.skip(1) }); return Came { line: t.lines[0] } }
+    if t.ended != None { return Closed }
+    if uptime() - t.heard_at > STILL_THERE { look_after(r.id, t) }
+    if uptime() >= until { return Silence }
+    sleep(LOOK_AGAIN)
+  }
+}
+/// The shell worker can go away, and its programs with it, and then nobody says that they ended.
+fn look_after(id: String, t: Talk) {
+  const there = call("shell::program::status", { program_id: t.program_id, access_key: t.access_key }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => true, Err(_) => false }
+  Talks.get(id) ?> { Some(x) if x.ended == None => Talks.set(id, Talk { ..x, heard_at: uptime(), ended: if there { None } else { Some("SIGHUP") } }), _ => {} }
+}
+/// How it ended, `SIGKILL` or its code, and None when it still runs after this time.
+fn end_of(r: Running, within: Int): String? throws ProgramError {
+  const until = uptime() + within
+  while uptime() < until {
+    Talks.get(r.id) ?> { Some(t) if t.ended == None => {}, Some(t) => { return t.ended }, None => { return Some("null") } }
+    sleep(LOOK_AGAIN)
+  }
+  return Talks.get(r.id).then(t => t.ended)
+}
+/// The last 4096 bytes of what it wrote to its errors.
+fn errors_of(r: Running): String throws ProgramError {
+  let b = Talks.get(r.id).map(t => t.errors).or("".bytes())
+  // The first character can be cut.
+  while b.len() > 0 && b.at(0) >= 128 && b.at(0) < 192 { b = b.slice(1, b.len()) }
+  return b.text().or("")
+}
+/// Ends its group and waits until all are gone, also when it ended by itself and a child of it lives on.
+fn end_program(r: Running) throws ProgramError {
+  const t = Talks.get(r.id) ?> { Some(t) => t, None => { return } }
+  forget_talk(r.id)
+  call("shell::program::stop", { program_id: t.program_id, access_key: t.access_key }) with { timeout: SHELL_WITHIN } ?> { Ok(_) => {}, Err(e) => { if t.ended == None { throw NotUsable { bin: "agy", why: e.message } } } }
+}
+
+test "lines of agy, in pieces" {
+  Talks.set("t", { program_id: "p", access_key: "k", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: uptime() })
+  const all = "{\"a\":\"é\"}\n{\"b\"".bytes()
+  program_output("t", "p", 1, Some("stdout"), Some(all.slice(7, all.len()).base64()), None, None)
+  expect next_line({ id: "t" }, 0) == Silence
+  program_output("t", "p", 0, Some("stdout"), Some(all.slice(0, 7).base64()), None, None)
+  expect next_line({ id: "t" }, 0) == Came { line: "{\"a\":\"é\"}" }
+  program_output("t", "p", 2, Some("stderr"), Some("bad".bytes().base64()), None, None)
+  program_output("t", "p", 3, None, None, Some(Some(1)), Some(None))
+  expect next_line({ id: "t" }, 0) == Came { line: "{\"b\"" } && next_line({ id: "t" }, 0) == Closed
+  expect end_of({ id: "t" }, 0) == Some("1") && errors_of({ id: "t" }) == "bad"
+}

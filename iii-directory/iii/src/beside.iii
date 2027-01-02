@@ -1,0 +1,145 @@
+// What a search finds beside the installed functions: workers of the registry, skills, and observers that already run.
+
+// ── workers that could be installed
+
+const MOST_LISTS = 6
+const MOST_INSTALLABLE = 2
+const MOST_INSTALLABLE_FUNCTIONS = 6
+
+/// The needs as they are, and then single words of them: the registry can miss a long sentence that one of its words finds.
+fn registry_queries(queries: String[]): String[] {
+  const single = in_turns(queries.map(q => words_in(q).map(w => Hit { id: w, score: 0.0 })), 1000)
+  return queries.take(MOST_LISTS).concat(single.filter(w => !queries.contains(w))).take(MOST_LISTS)
+}
+type Owned = { entry: Entry, worker: Worker }
+/// Never fails the search: without the registry there is nothing to install.
+fn from_the_registry(queries: String[], all: Entry[], judge: Judge?): InstallableWorker[] {
+  if queries.is_empty() || !config.registry_search { return [] }
+  const here = all.map(e => worker_of(e.name)).compact().key_by(w => w)
+  const lists = registry_queries(queries).at_once(q => workers_found(q)).map(l => l.filter(w => !here.has(w.name)))
+  const by_name = lists.flat().reverse().key_by(w => w.name)
+  const workers = in_turns(lists.map(l => l.map(w => Hit { id: w.name, score: 0.0 })), MOST_LISTS).map(n => by_name.get(n)).compact()
+  const installed_ids = all.key_by(e => e.name)
+  let pool: Map<String, Owned> = map()
+  for o in workers.at_once(w => contracts_of(w)).flat() { if !installed_ids.has(o.entry.name) && !pool.has(o.entry.name) { pool.set(o.entry.name, o) } }
+  const entries = pool.values().map(o => o.entry).sorted_by(e => e.name)
+  if entries.is_empty() { return [] }
+  const dense = by_meaning(entries, queries)
+  const ranked = judge.then(j => functions_judged(entries, queries, dense, j) ?> { Ok(r) => Some(r), Err(_) => None })
+  const best = ranked.or(with_exact(entries, queries, with_meaning(by_words(index_of_words(entries), queries), dense)))
+  return installable_of(in_turns(best, MOST_INSTALLABLE_FUNCTIONS).map(i => pool.get(i)).compact())
+}
+fn workers_found(query: String): Worker[] = registry_workers(search: Some(query)) ?> { Ok(p) => p.workers, Err(e) => { log.warn("registry search: list variant failed; skipping", { error: e.message }); [] } }
+fn contracts_of(w: Worker): Owned[] {
+  const card = whole_card(w.name)
+  return card.map(c => c.api_reference.functions.filter(f => f.metadata.then(m => m.get("internal")).then(b => b.bool()) != Some(true) && !is_hidden_from_search(f.name))
+    .map(f => Owned { worker: w, entry: entry(f.name, f.description.or(""), field_names(f.request_schema)) })).or([])
+}
+fn whole_card(name: String): WorkerCard? = whole_worker({ name, by: "tag", value: "latest" }) ?> { Ok(c) => Some(c), Err(e) => { log.warn("registry search: info failed; skipping candidate", { error: e.message }); None } }
+fn installable_of(best: Owned[]): InstallableWorker[] = best.group_by(o => o.worker.name).values().take(MOST_INSTALLABLE).map(all => {
+  const w = all[0].worker
+  const install = InstallCall { function: "compose::add", payload: { worker: w.name } }
+  return InstallableWorker { name: w.name, version: w.version.or(""), description: w.description.or(""), install, functions: all.map(o => FunctionCandidate { function_id: o.entry.name, description: first_sentence(o.entry.description), namespaces: None, touches: None }) }
+})
+/// A worker that two batches found is there once, with what both found.
+fn merged_installable(all: InstallableWorker[]): InstallableWorker[] =
+  all.group_by(w => w.name).values().map(same => {
+    const functions = same.flat_map(w => w.functions)
+    return InstallableWorker { ..same[0], functions: functions.map(f => f.function_id).unique().map(i => functions.find(f => f.function_id == i)).compact() }
+  })
+
+// ── skills and observers
+
+type Side<T> = { rows: T[], judged: Bool }
+/// The ids that fit, in turns of the needs.
+fn side_ranked(needs: String[], entries: Entry[], judge: Judge?, corpus: Corpus): Side<String> {
+  const queries = queries_of(needs)
+  if queries.is_empty() || entries.is_empty() { return { rows: [], judged: false } }
+  const dense = by_meaning(entries.sorted_by(e => e.name), queries)
+  const ranked = judge.then(j => judged(lanes_of(queries, entries, dense, SHORT_LIST / 2), ask_as(j, corpus, config.function_search_judge_side_lane_min_relevance)) ?> { Ok(r) => Some(r), Err(_) => None })
+  const best = ranked.or(with_meaning(by_words(index_of_words(entries), queries), dense))
+  return { rows: in_turns(best, MOST_SIDE), judged: ranked != None }
+}
+fn skills_found(needs: String[], judge: Judge?): Side<SkillCandidate> {
+  const all = visible_skills()
+  const ids = all.map(s => s.id)
+  const rows = all.map(s => row_of(s, ids)).filter(r => !r.disable_model_invocation)
+  const side = side_ranked(needs, rows.map(r => entry(r.id, at_most("${r.title}: ${r.description}", MOST_SIDE_TEXT).trim_end())), judge, OfSkills)
+  const by_id = rows.key_by(r => r.id)
+  return { rows: side.rows.map(i => by_id.get(i)).compact().map(r => SkillCandidate { id: r.id, title: r.title, description: first_sentence(r.description) }), judged: side.judged }
+}
+fn observers_found(needs: String[], judge: Judge?): Side<ObserverCandidate> {
+  const v = call("engine::observers::list", {}) with { timeout: CATALOG_WITHIN } ?> { Ok(v) => v, Err(e) => { log.warn("observers list failed; omitting the observers section", { error: e.message }); return { rows: [], judged: false } } }
+  const rows = v.get("observers").map(o => o.items()).or([]).map(r => observer_in(r)).compact()
+  const side = side_ranked(needs, rows.map(o => entry(o.id, told_by_names(o))), judge, OfObservers)
+  const by_id = rows.key_by(o => o.id)
+  return { rows: side.rows.map(i => by_id.get(i)).compact(), judged: side.judged }
+}
+/// Only the names of what it was given: the values can be addresses and keys, and this text goes to the judge.
+fn told_by_names(o: ObserverCandidate): String {
+  const given = names_in(o.args)
+  const filters = names_in(o.filters)
+  return at_most("${o.function_id} observer runs ${o.target}${if given == "" { "" } else { " with args ${given}" }}${if filters == "" { "" } else { " filtered by ${filters}" }}", MOST_SIDE_TEXT).trim_end()
+}
+fn names_in(v: Json): String = v ?> { Object(all) => all.keys().sorted().join(", "), _ => "" }
+/// None for what no agent could use again: what an open page of the console observes, what agents may not observe, and what
+/// only tells one session.
+fn observer_in(r: Json): ObserverCandidate? {
+  const id = words(r, "id")?
+  const function_id = words(r, "function_id")?
+  const target = words(r.get("target")?, "function_id")?
+  const closed = function_id.starts_with("harness::") && !["harness::on-timer", "harness::hook::on-post-turn"].contains(function_id)
+  if closed || ["harness::observer::deliver", "mcp-server::observed"].contains(target) || function_id.starts_with("ade::ui::") || target.starts_with("iii::") { return None }
+  return Some({ id, function_id, target, worker_name: r.get("worker").then(w => words(w, "worker_name")), args: object_at(r, "args"), filters: object_at(r, "filters"), namespace: words(r, "namespace"), target_namespace: r.get("target").then(t => words(t, "namespace")) })
+}
+fn object_at(v: Json, key: String): Json {
+  const none: Json = {}
+  return v.get(key).filter(x => x ?> { Object(_) => true, _ => false }).or(none)
+}
+
+// ── what a function touches
+
+const MOST_CHECKED = 256
+const MOST_TOUCHES = 160
+/// What the engine knows of the functions in a result, so that an agent sees which one only reads. Nobody waits for it long.
+fn with_touches(workers: SearchWorker[]): SearchWorker[] {
+  const calls = workers.flat_map(w => w.functions).take(MOST_CHECKED).map(f => {
+    let c = with_field("function_id", f.function_id)
+    f.namespaces.then(n => n.first()) ?> { Some(n) => c.set("namespace", n), None => {} }
+    return c
+  })
+  if calls.is_empty() { return workers }
+  const v = call("engine::fx::check", { calls, touches: true }) with { timeout: 500 } ?> { Ok(v) => v, Err(_) => { return workers } }
+  let known: Map<String, String> = map()
+  for d in v.get("decisions").map(d => d.items()).or([]) { words(d, "function_id") ?> { Some(id) => { d.get("touches").then(t => in_one_line(t)) ?> { Some(t) => known.set(id, t), None => {} } }, None => {} } }
+  return workers.map(w => SearchWorker { ..w, functions: w.functions.map(f => FunctionCandidate { ..f, touches: known.get(f.function_id) }) })
+}
+/// None when one of them is unknown: a list with a hole would look harmless.
+fn in_one_line(touches: Json): String? {
+  const all = touches ?> { List(l) => l, _ => { return None } }
+  if all.any(t => words(t, "kind") == Some("unknown") || words(t, "text") == None) { return None }
+  if all.is_empty() { return Some("nothing outside itself") }
+  let out = ""
+  for i in 0..all.len() {
+    const next = words(all[i], "text").or("")
+    if out != "" && out.len() + next.len() + 2 > MOST_TOUCHES { return Some("${out}; and ${all.len() - i} more") }
+    out = if out == "" { next } else { "${out}; ${next}" }
+  }
+  return Some(out)
+}
+
+test "observers that can be used again" {
+  const row: Json = { id: "o1", function_id: "http::on-request", target: { function_id: "shop::order", namespace: "x" }, args: { path: "/secret-path", method: "GET" }, filters: [] }
+  const o = observer_in(row)?
+  expect told_by_names(o) == "http::on-request observer runs shop::order with args method, path" && o.target_namespace == Some("x") && o.filters == {}
+  expect observer_in({ id: "o", function_id: "harness::hook::on-pre-generate", target: { function_id: "a::b" } }) == None
+  expect observer_in({ id: "o", function_id: "cron::on-tick", target: { function_id: "harness::observer::deliver" } }) == None && observer_in({ id: "o" }) == None
+}
+test "what it touches, in one line" {
+  expect in_one_line([]) == Some("nothing outside itself") && in_one_line([{ text: "reads a" }, { text: "writes b" }]) == Some("reads a; writes b")
+  expect in_one_line([{ text: "reads a" }, { kind: "unknown", text: "?" }]) == None
+  expect in_one_line([{ text: "x".repeat(150) }, { text: "writes b and c" }, { text: "z" }]) == Some("${"x".repeat(150)}; and 2 more")
+}
+test "what the registry is asked" {
+  expect registry_queries(["send an email", "web pages"]) == ["send an email", "web pages", "send", "web", "email", "page"]
+}

@@ -1,0 +1,23 @@
+// Calls of other workers, and the small things that all of this worker uses.
+
+enum PiTrouble { PiFailed "invocation_failed" { why: String } says "${why}" }
+
+fn ask(id: String, input: Json, within: Int): Json throws PiTrouble = call(id, input) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) => throw PiFailed { why: if e.code == "" { e.message } else { "${e.code}: ${e.message}" } }
+}
+/// For what may fail without harm: false, and a line in the log.
+fn tried(what: String, id: String, input: Json, within: Int): Bool = ask(id, input, within) ?> {
+  Ok(_) => true
+  Err(e) => {
+    log.warn("pi: ${what}: ${e.message}")
+    false
+  }
+}
+fn words(v: Json, field: String): String = v.get(field).then(x => x.string()).or("")
+/// One line, and an ellipsis when it is longer than this.
+fn one_line(text: String, most: Int): String {
+  const line = text.replace_match(r"\s+", " ").trim()
+  return if line.char_count() > most { "${first_chars(line, most - 1)}…" } else { line }
+}
+fn joined(parts: String[], by: String): String = parts.filter(p => p != "").join(by)

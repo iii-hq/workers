@@ -26,7 +26,7 @@ fn base64_text(raw: String): String? {
 fn cursor_of(j: Json): String = j.text().bytes().base64()
 type EntryCursor = { id: String, .. }
 fn cursor_text(raw: String): String throws SessionError = base64_text(raw) ?> { Some(t) => t, None => throw InvalidCursor { why: "cursor is not valid base64" } }
-fn cursor_entry(raw: String): String throws SessionError = json_in(cursor_text(raw)).then(j => j.read<EntryCursor>()) ?> {
+fn cursor_entry(raw: String): String throws SessionError = cursor_text(raw).json().then(j => j.read<EntryCursor>()) ?> {
   Some(c) => c.id
   None => throw InvalidCursor { why: "cursor payload is malformed" }
 }

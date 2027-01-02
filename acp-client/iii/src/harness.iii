@@ -1,0 +1,181 @@
+// The functions that each enabled agent has in its namespace `acp-<agent>`, which the harness calls.
+
+const VIEW = "{rev, options: [{id, name, description?, type: select | boolean, permission, value, values?: [{value, name, description?}]}], chosen, asks, auto_allow, auto_allow_level}"
+/// What each agent was offered with, so that an edit which changes nothing here leaves its functions alone.
+resource Offered = memory<String>() aside
+fn ids_of(ns: String): String[] = ["describe", "models", "commands", "turn", "cancel", "answer", "release", "adopt", "sessions", "steer", "options::get", "options::set", "options::reset", "options::on-changed"].map(s => "${ns}::harness::${s}").concat(["${ns}::task"])
+fn take_back(key: String) {
+  for id in ids_of("${HARNESS_PREFIX}${key}") { const _gone = withdraw(id) }
+  Offered.delete(key)
+}
+fn offer_agent(e: Entry) {
+  const print_ = "${e.name}\n${e.protocol}"
+  if Offered.get(e.key) == Some(print_) { return }
+  if Offered.get(e.key) != None { take_back(e.key) }
+  Offered.set(e.key, print_)
+  const key = e.key
+  const ns = harness_id(e)
+  offer(agent_describe, "${ns}::harness::describe", given: { key }, about: "The ACP agent ${e.name} as a Chat harness.", metadata: { internal: true })
+  offer(agent_models, "${ns}::harness::models", given: { key }, about: "The models and efforts this ACP agent offers, from its last probe.", metadata: { internal: true })
+  offer(agent_commands, "${ns}::harness::commands", given: { key }, about: "The slash commands this ACP agent last reported: {commands: [{name, description, input_hint?}]}, names without the slash; empty when none are known.", metadata: { internal: true })
+  offer(agent_turn, "${ns}::harness::turn", given: { key }, about: "Start one turn of ${e.name} in a Chat session.", metadata: { internal: true })
+  offer(agent_cancel, "${ns}::harness::cancel", given: { key }, about: "Stop the running turn of this ACP agent in a Chat session.", metadata: { internal: true })
+  offer(agent_answer, "${ns}::harness::answer", given: { key }, about: "Answer the question card a running turn of this ACP agent opened.", metadata: { internal: true })
+  offer(agent_release, "${ns}::harness::release", given: { key }, about: "Between turns, stop this ACP agent's process for a Chat session and forget its agent session, before the harness moves the chat to another harness. Answers busy while a turn runs.", metadata: { internal: true })
+  offer(agent_adopt, "${ns}::harness::adopt", given: { key }, about: "Before a Chat session's first turn, name the session this ACP agent already has, started outside iii, that the turn resumes. Answers refused with a reason when it cannot. With history: true, it first copies the session's earlier messages, as the agent replays them on ACP session/load, into a chat that has no message yet (up to about 2.5 minutes), and answers history: loaded | none | failed with messages and first_message.", metadata: { internal: true })
+  offer(list_sessions, "${ns}::harness::sessions", given: { key }, about: "The sessions this ACP agent lists over ACP session/list, for the ADE's import dialog: {status: ok, sessions: [{agent_session_id, cwd, title, updated_at}], truncated} or {status: unsupported | sign_in | failed, message}. Starts the agent for the call (up to 60 s, plus the time to stop the agent) and stops it; opens no session. With cwd (an absolute folder), only that folder's sessions, and the agent starts there.", metadata: { internal: true })
+  offer(options_get, "${ns}::harness::options::get", given: { key }, about: "This ACP agent's mode and other options as one chat has them, else the settings' defaults: ${VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says; auto_allow: a boolean, true when the settings allow any request with no card, so for \"edits\" too; auto_allow_level: true, \"edits\" or false, as in the settings.", metadata: { internal: true })
+  offer(options_set, "${ns}::harness::options::set", given: { key }, about: "Pick a value of one of this ACP agent's options for one chat; picking a mode makes the chat ask before each permission request. Answers the view once stored; the agent takes it with the next message.", metadata: { internal: true })
+  offer(options_reset, "${ns}::harness::options::reset", given: { key }, about: "Put one chat's options back to the settings' defaults: auto_allow decides again. Answers the view.", metadata: { internal: true })
+  offer(options_changed, "${ns}::harness::options::on-changed", given: { key }, about: "Called by acp-client, for windows to observe, when a chat's options changed: {session_id, ...view}. Does nothing.", metadata: { internal: true })
+  offer(give_task, "${ns}::task", given: { key }, about: task_about(e), metadata: {})
+  // Only ACP v2 lets a message reach the agent while it works.
+  if e.protocol == 2 { offer(agent_steer, "${ns}::harness::steer", given: { key }, about: "Hand a message the person sent while a turn of this ACP agent runs to that turn: {accepted: true} once the agent gets it, else {accepted: false, reason} and the harness queues it.", metadata: { internal: true }) }
+}
+fn agent_describe(key: String, ..): Json throws NoAgent = described(entry_of(key), Knowns.get(key))
+fn agent_models(key: String, ..): Json throws NoAgent = models_of(entry_of(key), Knowns.get(key))
+fn agent_commands(key: String, ..): Json throws NoAgent { entry_of(key); return commands_of(Knowns.get(key)) }
+
+fn agent_turn(
+  key: String,
+  /// The iii session.
+  session_id: String,
+  turn_id: String,
+  /// The harness the session runs in, `acp-<key>`.
+  harness: String,
+  /// The user message, as the transcript holds it.
+  message: Json,
+  user_entry_id: String = "",
+  model: String??,
+  provider: String??,
+  thinking_level: String??,
+  /// The session's working folder.
+  cwd: String??,
+  /// The account the harness resolved for the turn, for an agent that runs on an account family. Absent from an older harness, or where no worker holds the family: the agent runs as before.
+  account: TurnAccount??,
+  /// What the conversation's client tells the agent about it: the end of the iii note.
+  instructions: String??,
+  /// The conversation has limits: `harness::limits::check` says what a command may do with iii.
+  limited: Bool = false,
+  /// With `limited`: the person knows that a rule of theirs lets the agent past them, and the turn runs all the same.
+  unheld: Bool = false,
+  /// A person wrote `message`; said in a conversation with limits alone, where any other one is never a command of the agent's.
+  person: Bool = false,
+  /// What was said aloud in the conversation before `message`, for the agent to know: a block of its own, after the person's words.
+  said: String??,
+  ..
+): { accepted: Bool } throws NoAgent | Trouble {
+  bind_task(session_id, turn_id, user_entry_id)
+  const req: TurnAsked = { session_id, turn_id, message, user_entry_id, model: model.or(None), thinking_level: thinking_level.or(None), cwd: cwd.or(None), account: account.or(None), instructions: instructions.or(None), limited, unheld, person, said: said.or(None) }
+  const why = take_turn(key, harness, req) ?> { Ok(_) => { return { accepted: true } }, Err(e) => e.message }
+  // The harness fails a turn that its worker did not take.
+  settle_task(session_id, turn_id, end_report(session_id, turn_id, "failed", Some(why), None, None), "")
+  throw Trouble { why }
+}
+fn take_turn(key: String, harness: String, req: TurnAsked): Unit throws NoAgent | Trouble {
+  const e = entry_for(key)
+  if harness != harness_id(e) { throw Trouble { why: "This turn is for the harness ${harness}, but this is ${harness_id(e)}." } }
+  accept_turn(key, e, req)
+}
+fn agent_cancel(key: String, session_id: String, turn_id: String, ..): {
+  /// False when that turn is not running here.
+  cancelling: Bool,
+} {
+  const runs = Convs.get(session_id).map(c => c.key == key && c.running && c.turn_id == Some(turn_id)).or(false)
+  return { cancelling: runs && send_event(session_id, turn_id, Cancel) }
+}
+fn agent_answer(key: String, session_id: String, turn_id: String, question_id: String, answers: AnswerItem[] = [], answer_text: String??, dismissed: Bool = false, ..): { delivered: Bool } {
+  const reply = uuid()
+  return { delivered: ask_turn(key, session_id, turn_id, reply, CardAnswer { answer: { question_id, answers, dismissed }, reply }, 60000) == "yes" }
+}
+type Steered = { accepted: Bool, reason: String? }
+/// Less than the 3 s that the harness waits before it queues the message, so that a late yes cannot deliver it twice.
+const STEER_MS = 1500
+fn agent_steer(
+  key: String,
+  session_id: String = "",
+  turn_id: String = "",
+  harness: String = "",
+  /// The person's message, as the transcript holds it.
+  message: Json??,
+  user_entry_id: String = "",
+  /// As a turn's.
+  said: String??,
+  ..
+): Steered {
+  const m = message.or(None).or(null)
+  if session_id == "" || turn_id == "" || user_entry_id == "" { return { accepted: false, reason: "missing session, turn or entry ids" } }
+  if has_files(m, false) { return { accepted: false, reason: "a message with files attached waits for a turn of its own" } }
+  let blocks = plain_blocks(m, false)
+  if blocks.all(b => words(b, "text").or("").trim() == "") { return { accepted: false, reason: "the message is empty" } }
+  if may_be_command(first_text(m)) { return { accepted: false, reason: "a slash command runs as a turn of its own" } }
+  said.or(None) ?> { Some(s) => blocks.push(text_block(s)), None => {} }
+  const prompt: Json = blocks
+  const reply = uuid()
+  const answer = ask_turn(key, session_id, turn_id, reply, Steer { prompt, content: m.get("content").or([]), entry_id: user_entry_id, reply }, STEER_MS)
+  return if answer == "yes" { { accepted: true, reason: None } } else { { accepted: false, reason: answer } }
+}
+
+/// So that another harness can take the chat.
+fn agent_release(key: String, session_id: String, ..): Json throws Trouble {
+  // One that comes after the chat moved on would stop the next agent's process and empty what the chat picked there.
+  if runs_elsewhere(key, session_id) { throw Trouble { why: MOVED } }
+  const rev = options_rev(session_id)
+  if Convs.get(session_id).map(c => c.turn_id != None).or(false) { return { status: "busy", reason: "turn" } }
+  Convs.delete(session_id)
+  stop_idle(session_id)
+  const row = load_row(session_id)
+  row ?> { Some(r) => save_row(released(r)), None => {} }
+  // A chat that comes back to this agent starts from the settings.
+  release_options(session_id, key, rev)
+  return { status: "released" }
+}
+
+fn no_adopt(reason: String, message: String): Json {
+  const j: Json = { status: "refused", reason, message }
+  return j
+}
+fn has_started(name: String): Json = no_adopt("started", "This chat has already run, so it cannot continue a ${name} session.")
+fn agent_adopt(
+  key: String,
+  session_id: String,
+  /// The agent's own id of the session to continue.
+  agent_session_id: String,
+  /// The folder the agent session ran in, where the chat resumes it.
+  cwd: String,
+  /// Copies the session's earlier messages, as the agent replays them on ACP `session/load`, into the chat before it is bound, when the chat has no message yet.
+  history: Bool = false,
+  ..
+): Json throws NoAgent | Trouble {
+  const e = entry_for(key)
+  const quoted: Json = agent_session_id
+  if !is_session_id(agent_session_id) { return no_adopt("invalid_id", "${quoted.text()} is not a ${e.name} session id.") }
+  if !cwd.starts_with("/") || real_folder(cwd) == None { return no_adopt("no_folder", "The folder ${cwd} that the ${e.name} session ran in is not there.") }
+  // With nothing known yet, the turn falls back by itself when the agent refuses.
+  if Knowns.get(key).map(k => !k.caps.resume && !k.caps.load_session).or(false) { return no_adopt("cannot_resume", cannot_resume(e.name)) }
+  if Convs.get(session_id) != None || Preparing.get(session_id) != None { return has_started(e.name) }
+  Preparing.set(session_id, true)
+  const answer = adopt_now(e, session_id, agent_session_id, cwd, history) ?> { Ok(a) => a, Err(why) => { Preparing.delete(session_id); throw Trouble { why: why.message } } }
+  Preparing.delete(session_id)
+  return answer
+}
+fn adopt_now(e: Entry, session: String, id: String, cwd: String, history: Bool): Json throws Trouble {
+  // Two imports of one agent session at once would both pass the check.
+  using t = turn("acp adopt") then t.give()
+  // Any row counts: a release clears the session and the turn, and keeps the row.
+  if Convs.get(session) != None || load_row(session) != None { return has_started(e.name) }
+  if continued_elsewhere(e.key, id, session) { return no_adopt("in_use", "Another chat already continues this ${e.name} session.") }
+  save_row({ ..empty_row(), session_id: session, agent: e.key, fingerprint: fingerprint(e), cwd, acp_session_id: Some(id), adopted: true })
+  if !history { return { status: "adopted" } }
+  // Stands for the copy of the earlier messages, which is not written yet: said as a copy that failed, as the chat has none.
+  log.warn("acp-client: the earlier messages of an adopted session are not copied yet; ${session} starts without them")
+  return { status: "adopted", history: "failed", messages: 0 }
+}
+fn continued_elsewhere(key: String, id: String, except: String): Bool throws Trouble {
+  for v in ask("state::list", { scope: SESSION_SCOPE }, 10000).items() {
+    const r = row_from(v) ?> { Some(r) => r, None => continue }
+    if r.session_id == except || r.agent != key || r.acp_session_id != Some(id) { continue }
+    if ask("session::get", { session_id: r.session_id }, 10000) != null { return true }
+  }
+  return false
+}

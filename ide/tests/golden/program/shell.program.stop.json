@@ -1,0 +1,35 @@
+{
+  "description": "Worker-to-worker: end a program and what it started: TERM to its process group, then KILL after a grace time. Answers when they are gone; `stopped: false` when there was nothing to stop.",
+  "function_id": "shell::program::stop",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "access_key": {
+        "type": "string"
+      },
+      "program_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "access_key",
+      "program_id"
+    ],
+    "title": "StopRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "stopped": {
+        "description": "False when there was nothing left to stop.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "stopped"
+    ],
+    "title": "StopResponse",
+    "type": "object"
+  }
+}

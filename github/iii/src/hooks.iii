@@ -89,10 +89,9 @@ joins (id, asked) => {
 leaves (id, asked) => { remove_subscriber(id) } metadata { title: "Something happened in a pull request" }
 
 /// Tells one observer, whose answer says that it arrived: a failure tries the job again. It has eight seconds. It fails when the
-/// observer is gone, and is done without a call when its filters do not take it. iii can not do this yet: an event tells all who
-/// observe it, and hears nothing.
-fn notify(subscriber: String, _payload: Json) throws HookFailure {
-  throw EngineFailed { why: "subscriber `${subscriber}` of github::pr::on-event can not be told: the iii language can not call one observer and hear its answer yet" }
+/// observer is gone, and is done without a call when its filters do not take it.
+fn notify(subscriber: String, payload: Json) throws HookFailure {
+  call("github::pr::on-event", payload) with { through: subscriber, timeout: 8000 } ?> { Ok(_) => {}, Err(e) => throw EngineFailed { why: e.message } }
 }
 enum NotObservable {
   InvalidArgs "INVALID_ARGS" { message: String } says "${message}"

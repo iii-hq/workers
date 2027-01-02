@@ -1,0 +1,61 @@
+// What an observer's filters say of a call. The engine asks them before it tells an event; a hook calls its observers itself, and so it
+// asks them here. They are in the engine's normal form: `{ "<path>": { "$op": .. } }`, with `$and`, `$or` and `$not`.
+
+/// `call`: `{ input, output }`.
+fn filters_fit(filters: Json, call_: Json): Bool = fits_all(filters, call_, null)
+/// `element`: the one of a list that `$any` looks at, which its paths name `@`.
+fn fits_all(filters: Json, call_: Json, element: Json): Bool throws Never = fields_of(filters).entries().all(e => e.key ?> {
+  "$and" => e.value.items().all(f => fits_all(f, call_, element))
+  "$or" => e.value.items().any(f => fits_all(f, call_, element))
+  "$not" => !fits_all(e.value, call_, element)
+  path => fields_of(e.value).entries().all(op => op_fits(op.key, op.value, value_at(path, call_, element), call_))
+})
+/// `a.b\.c` names the field `b.c` of `a`. None when there is nothing at the path.
+fn value_at(path: String, call_: Json, element: Json): Json? {
+  const names = path.match_all(r"(?:[^.\\]|\\.)+").map(m => m.text.replace_match(r"\\(.)", x => x.text.slice(1, x.text.len())))
+  const root = names.first().or("")
+  let at = if root == "@" { Some(element) } else { call_.get(root) }
+  for name in names.skip(1) { at = at.then(j => step_into(j, name)) }
+  return at
+}
+fn step_into(j: Json, name: String): Json? = j ?> {
+  List(all) => if name.matches(r"^(0|[1-9]\d*)$") { name.int().then(i => all.get(i)) } else { None }
+  _ => j.get(name)
+}
+fn op_fits(op: String, want: Json, have: Json?, call_: Json): Bool throws Never = op ?> {
+  "$eq" => have == Some(want)
+  "$ne" => have != Some(want)
+  "$in" => have.map(h => want.items().contains(h)).or(false)
+  "$nin" => !have.map(h => want.items().contains(h)).or(false)
+  "$gt" => order_of(have, want) == Some(1)
+  "$gte" => order_of(have, want).map(o => o >= 0).or(false)
+  "$lt" => order_of(have, want) == Some(0 - 1)
+  "$lte" => order_of(have, want).map(o => o <= 0).or(false)
+  "$exists" => (have != None) == (want == true)
+  "$prefix" => have.then(h => h.string()).map(h => h.starts_with(want.string().or(""))).or(false)
+  "$any" => have.filter(h => is_list(h)).map(h => h.items().any(x => any_fits(want, x, call_))).or(false)
+  // One that is not known here takes nothing away: the hook is asked once too often, and never passed over.
+  _ => true
+}
+fn any_fits(want: Json, item: Json, call_: Json): Bool throws Never = if fields_of(want).keys().all(k => k.starts_with("$") && k != "$and" && k != "$or" && k != "$not") {
+  fields_of(want).entries().all(op => op_fits(op.key, op.value, Some(item), call_))
+} else { fits_all(want, call_, item) }
+/// -1, 0 or 1; None for two that have no order.
+fn order_of(have: Json?, want: Json): Int? {
+  const h = have?
+  const a = h.string()
+  const b = want.string()
+  if a != None && b != None { return Some(if a.or("") < b.or("") { 0 - 1 } else if a == b { 0 } else { 1 }) }
+  const x = h.float()?
+  const y = want.float()?
+  return Some(if x < y { 0 - 1 } else if x == y { 0 } else { 1 })
+}
+
+test "filters are asked as the engine asks them" {
+  const c: Json = { input: { session_id: "s_1", depth: 2, tags: ["a", "b"], call: { "x.y": 1 }, rows: [{ n: 1 }, { n: 5 }] } }
+  expect filters_fit({}, c) && filters_fit({ "input.session_id": { "$eq": "s_1" }, "input.depth": { "$gt": 1, "$lte": 2 } }, c)
+  expect !filters_fit({ "input.agent_id": { "$eq": "x" } }, c) && filters_fit({ "input.agent_id": { "$ne": "x" } }, c)
+  expect filters_fit({ "$or": [{ "input.depth": { "$eq": 0 } }, { "input.tags": { "$any": { "$eq": "b" } } }] }, c)
+  expect filters_fit({ "input.rows": { "$any": { "@.n": { "$gte": 5 } } } }, c) && !filters_fit({ "$not": { "input.session_id": { "$prefix": "s_" } } }, c)
+  expect filters_fit({ "input.call.x\\.y": { "$eq": 1 }, "input.tags.1": { "$in": ["b"] } }, c) && !filters_fit({ "input.nope": { "$exists": true } }, c)
+}

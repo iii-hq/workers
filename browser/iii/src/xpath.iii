@@ -1,0 +1,515 @@
+// XPath 1.0 over the tree of `dom.iii`, with the functions and the slips that libxml2 and lxml have as Scrapling sees them.
+
+/// An element, a text, or an attribute of an element when `at` is not -1.
+type Spot = { id: Int, at: Int }
+enum XValue {
+  Truth { is: Bool }
+  Amount { n: Float }
+  Words { text: String }
+  Nodes { all: Spot[] }
+}
+enum XExpr {
+  Value { v: XValue }
+  Both { op: String, left: XExpr, right: XExpr }
+  Minus { of: XExpr }
+  Asked { name: String, args: XExpr[] }
+  /// `from` has one expression or none. An option of itself is more than the compiler can take.
+  Steps { from: XExpr[], root: Bool, steps: XStep[] }
+  Screened { of: XExpr, tests: XExpr[] }
+}
+type XStep = { axis: String, test: String, tests: XExpr[] }
+enum XFault { Wrong "Invalid XPath selector" says "Invalid XPath selector" }
+
+// ── words
+
+enum XKind { Mark, Name, Text, Number, Function, NodeType, Axis }
+type XToken = { kind: XKind, text: String }
+const NODE_TYPES = ["node", "text", "comment", "processing-instruction"]
+const WORD_MARKS = ["and", "or", "mod", "div"]
+
+fn xpath_tokens(text: String): XToken[] throws XFault {
+  let out: XToken[] = []
+  for m in text.match_all(r"(?s)[ \t\r\n\x0C]+|(?<number>[0-9]+(?:\.[0-9]*)?|\.[0-9]+)|(?<name>[A-Za-z_][A-Za-z0-9_.\-]*(?::(?:\*|[A-Za-z_][A-Za-z0-9_.\-]*))?)|\x22(?<double>[^\x22]*)\x22|'(?<single>[^']*)'|(?<mark>::|\.\.|//|!=|<=|>=|[()\[\]@,|+\-=*./<>])|(?<bad>.)") {
+    if m.bad != None { throw Wrong }
+    if m.number != None { out.push({ kind: XKind::Number, text: m.number.or("") }) }
+    if m.double != None || m.single != None { out.push({ kind: XKind::Text, text: m.double.or(m.single.or("")) }) }
+    const after = out.last().map(t => ends_operand(t)).or(false)
+    if m.name != None { out.push({ kind: if after && WORD_MARKS.contains(m.name.or("")) { XKind::Mark } else { XKind::Name }, text: m.name.or("") }) }
+    if m.mark != None { out.push({ kind: if m.mark == Some("*") && !after { XKind::Name } else { XKind::Mark }, text: m.mark.or("") }) }
+  }
+  return out.indexed().map(t => told_apart(out, t.index, t.value))
+}
+fn ends_operand(t: XToken): Bool = t.kind == XKind::Number || t.kind == XKind::Text || t.kind == XKind::Name || t.kind == XKind::Mark && [")", "]", ".", "..", "*"].contains(t.text)
+/// A name before `(` is a function or a kind of node, and one before `::` an axis.
+fn told_apart(all: XToken[], i: Int, t: XToken): XToken {
+  if t.kind != XKind::Name || i > 0 && ends_operand(all[i - 1]) { return t }
+  const next = all.get(i + 1).filter(n => n.kind == XKind::Mark).map(n => n.text).or("")
+  if next == "(" { return { ..t, kind: if NODE_TYPES.contains(t.text) { XKind::NodeType } else { XKind::Function } } }
+  return if next == "::" { { ..t, kind: XKind::Axis } } else { t }
+}
+
+// ── grammar
+
+type XReader = { all: XToken[], at: Int }
+fn xpath_of(text: String): XExpr throws XFault {
+  let r = XReader { all: xpath_tokens(text)?, at: 0 }
+  const e = weaker(mut r, 0)?
+  if r.at < r.all.len() { throw Wrong }
+  return e
+}
+fn sees(r: XReader, mark: String): Bool = r.all.get(r.at).map(t => t.kind == XKind::Mark && t.text == mark).or(false)
+fn eats(mut r: XReader, mark: String): Bool {
+  if !sees(r, mark) { return false }
+  r.at = r.at + 1
+  return true
+}
+fn needs(mut r: XReader, mark: String) throws XFault { if !eats(mut r, mark) { throw Wrong } }
+/// From the weakest to the strongest.
+const BINDING = [["or"], ["and"], ["=", "!="], ["<", "<=", ">", ">="], ["+", "-"], ["*", "div", "mod"]]
+fn weaker(mut r: XReader, level: Int): XExpr throws XFault {
+  if level == BINDING.len() { return negated(mut r) }
+  let left = weaker(mut r, level + 1)
+  while true {
+    const op = BINDING[level].find(o => sees(r, o)) ?> { Some(o) => o, None => break }
+    r.at = r.at + 1
+    const right = weaker(mut r, level + 1)
+    left = Both { op, left, right }
+  }
+  return left
+}
+fn negated(mut r: XReader): XExpr throws XFault {
+  if eats(mut r, "-") {
+    const of = negated(mut r)
+    return Minus { of }
+  }
+  let left = path_part(mut r)
+  while eats(mut r, "|") {
+    const right = path_part(mut r)
+    left = Both { op: "|", left, right }
+  }
+  return left
+}
+const ALL_BELOW = XStep { axis: "descendant-or-self", test: "node()", tests: [] }
+fn path_part(mut r: XReader): XExpr throws XFault {
+  const t = r.all.get(r.at) ?> { Some(t) => t, None => throw Wrong }
+  if t.kind == XKind::Mark && t.text == "/" {
+    r.at = r.at + 1
+    const steps = if starts_step(r) { more_steps(mut r, []) } else { [] }
+    return Steps { from: [], root: true, steps }
+  }
+  if t.kind == XKind::Mark && t.text == "//" {
+    r.at = r.at + 1
+    return Steps { from: [], root: true, steps: more_steps(mut r, [ALL_BELOW]) }
+  }
+  if starts_step(r) { return Steps { from: [], root: false, steps: more_steps(mut r, []) } }
+  const first = one_value(mut r)
+  const tests = tests_here(mut r)
+  const kept = if tests.len() == 0 { first } else { Screened { of: first, tests } }
+  if eats(mut r, "//") { return Steps { from: [kept], root: false, steps: more_steps(mut r, [ALL_BELOW]) } }
+  if eats(mut r, "/") { return Steps { from: [kept], root: false, steps: more_steps(mut r, []) } }
+  return kept
+}
+fn one_value(mut r: XReader): XExpr throws XFault {
+  const t = r.all.get(r.at) ?> { Some(t) => t, None => throw Wrong }
+  r.at = r.at + 1
+  if t.kind == XKind::Text { return Value { v: Words { text: t.text } } }
+  if t.kind == XKind::Number { return Value { v: Amount { n: number_of(t.text) } } }
+  if t.kind == XKind::Function {
+    needs(mut r, "(")
+    let args: XExpr[] = []
+    if !sees(r, ")") {
+      args.push(weaker(mut r, 0))
+      while eats(mut r, ",") { args.push(weaker(mut r, 0)) }
+    }
+    needs(mut r, ")")
+    return Asked { name: t.text, args }
+  }
+  if t.kind != XKind::Mark || t.text != "(" { throw Wrong }
+  const e = weaker(mut r, 0)
+  needs(mut r, ")")
+  return e
+}
+fn starts_step(r: XReader): Bool = r.all.get(r.at).map(t => [XKind::Name, XKind::NodeType, XKind::Axis].contains(t.kind) || t.kind == XKind::Mark && [".", "..", "@"].contains(t.text)).or(false)
+fn more_steps(mut r: XReader, before: XStep[]): XStep[] throws XFault {
+  let steps = before
+  steps.push(step_here(mut r))
+  while true {
+    if eats(mut r, "//") {
+      steps.push(ALL_BELOW)
+      steps.push(step_here(mut r))
+    } else if eats(mut r, "/") {
+      if !starts_step(r) { throw Wrong }
+      steps.push(step_here(mut r))
+    } else { break }
+  }
+  return steps
+}
+fn step_here(mut r: XReader): XStep throws XFault {
+  if eats(mut r, ".") { return { axis: "self", test: "node()", tests: [] } }
+  if eats(mut r, "..") { return { axis: "parent", test: "node()", tests: [] } }
+  const axis = axis_here(mut r)
+  const test = node_test(mut r)
+  return { axis, test, tests: tests_here(mut r) }
+}
+const AXES = ["child", "descendant", "parent", "ancestor", "following-sibling", "preceding-sibling", "following", "preceding", "attribute", "namespace", "self", "descendant-or-self", "ancestor-or-self"]
+fn axis_here(mut r: XReader): String throws XFault {
+  if eats(mut r, "@") { return "attribute" }
+  const t = r.all.get(r.at) ?> { Some(t) => t, None => throw Wrong }
+  if t.kind != XKind::Axis { return "child" }
+  if !AXES.contains(t.text) { throw Wrong }
+  r.at = r.at + 2
+  return t.text
+}
+/// A name, `*`, or a kind of node with `()` behind it.
+fn node_test(mut r: XReader): String throws XFault {
+  const t = r.all.get(r.at) ?> { Some(t) => t, None => throw Wrong }
+  r.at = r.at + 1
+  if t.kind == XKind::Name { return t.text }
+  if t.kind != XKind::NodeType { throw Wrong }
+  needs(mut r, "(")
+  const named = t.text == "processing-instruction" && r.all.get(r.at).map(n => n.kind == XKind::Text).or(false)
+  if named { r.at = r.at + 1 }
+  needs(mut r, ")")
+  return "${t.text}()"
+}
+fn tests_here(mut r: XReader): XExpr[] throws XFault {
+  let out: XExpr[] = []
+  while eats(mut r, "[") {
+    out.push(weaker(mut r, 0))
+    needs(mut r, "]")
+  }
+  return out
+}
+
+// ── walking
+
+/// Where an expression is looked at: the node, its number among the others, and how many they are.
+type Here = { spot: Spot, position: Int, size: Int }
+
+fn walked(d: Doc, from: Spot[], steps: XStep[]): Spot[] throws XFault {
+  let now_at = from
+  let i = 0
+  while i < steps.len() {
+    // `//x` in one go. With a test, the numbers count in each parent.
+    const fused = steps[i] == ALL_BELOW && steps.get(i + 1).map(s => s.axis == "child" && s.tests.len() == 0).or(false)
+    now_at = if fused { one_walk(d, now_at, { axis: "descendant", test: steps[i + 1].test, tests: [] }) } else { one_walk(d, now_at, steps[i]) }
+    i = i + (if fused { 2 } else { 1 })
+  }
+  return now_at
+}
+fn one_walk(d: Doc, from: Spot[], s: XStep): Spot[] throws XFault {
+  let out: Spot[] = []
+  for spot in from {
+    let some = along(d, spot, s.axis, s.test)
+    for t in s.tests { some = passing(d, some, t) }
+    out = if from.len() == 1 { some } else { out.concat(some) }
+  }
+  return in_order(out)
+}
+fn in_order(all: Spot[]): Spot[] {
+  let sorted = all
+  sorted.sort_by(s => s.id * 4096 + s.at + 1)
+  return sorted.indexed().filter(x => x.index == 0 || sorted[x.index - 1] != x.value).map(x => x.value)
+}
+/// The nodes on an axis that fit, the nearest first.
+fn along(d: Doc, from: Spot, axis: String, test: String): Spot[] {
+  const n = d.nodes[from.id]
+  if axis == "attribute" { return if from.at >= 0 { [] } else { n.attrs.indexed().filter(a => a.value.name != "xmlns" && (test == "*" || test == "node()" || a.value.name == test)).map(a => Spot { id: from.id, at: a.index }) } }
+  if axis == "namespace" { return if from.at < 0 && is_element(n) && ["*", "node()", "xml"].contains(test) { [Spot { id: from.id, at: -1 }] } else { [] } }
+  if from.at >= 0 {
+    const own = if test == "node()" && ["self", "ancestor-or-self", "descendant-or-self"].contains(axis) { [from] } else { [] }
+    const others = axis ?> {
+      "parent" => [from.id]
+      "ancestor" => lineage(d, from.id)
+      "ancestor-or-self" => lineage(d, from.id)
+      "following" => after_all(d, from.id)
+      "preceding" => before_all(d, from.id)
+      _ => []
+    }
+    return own.concat(fitting(d, others, test))
+  }
+  const ids = axis ?> {
+    "child" => n.kids
+    "descendant" => (from.id + 1..n.end + 1).map(i => i)
+    "descendant-or-self" => (from.id..n.end + 1).map(i => i)
+    "self" => [from.id]
+    "parent" => if n.up >= 0 { [n.up] } else { [] }
+    "ancestor" => if n.up >= 0 { lineage(d, n.up) } else { [] }
+    "ancestor-or-self" => lineage(d, from.id)
+    "following-sibling" => if n.up >= 0 { d.nodes[n.up].kids.filter(k => k > from.id) } else { [] }
+    "preceding-sibling" => if n.up >= 0 { d.nodes[n.up].kids.filter(k => k < from.id).reverse() } else { [] }
+    "following" => after_all(d, from.id)
+    "preceding" => before_all(d, from.id)
+    _ => []
+  }
+  return fitting(d, ids, test)
+}
+fn fitting(d: Doc, ids: Int[], test: String): Spot[] = ids.filter(i => fits_test(d.nodes[i], test)).map(i => Spot { id: i, at: -1 })
+fn fits_test(n: HtmlNode, test: String): Bool = test ?> {
+  "node()" => true
+  "text()" => n.name == ""
+  "*" => is_element(n)
+  "comment()" => false
+  "processing-instruction()" => false
+  _ => n.name == test && is_element(n)
+}
+fn lineage(d: Doc, id: Int): Int[] {
+  let out: Int[] = []
+  let at = id
+  while at >= 0 { out.push(at); at = d.nodes[at].up }
+  return out
+}
+fn after_all(d: Doc, id: Int): Int[] = (d.nodes[id].end + 1..d.nodes.len()).map(i => i)
+fn before_all(d: Doc, id: Int): Int[] {
+  const up = lineage(d, id)
+  return (0..id).filter(i => !up.contains(i)).reverse()
+}
+fn passing(d: Doc, all: Spot[], test: XExpr): Spot[] throws XFault {
+  let out: Spot[] = []
+  for x in all.indexed() {
+    const v = value_at(d, { spot: x.value, position: x.index + 1, size: all.len() }, test)
+    const keep = v ?> { Amount { n } => n == float(x.index + 1), _ => truth(v) }
+    if keep { out.push(x.value) }
+  }
+  return out
+}
+
+// ── values
+
+fn value_at(d: Doc, h: Here, e: XExpr): XValue throws XFault = e ?> {
+  Value { v } => v
+  Minus { of } => Amount { n: 0.0 - amount(d, value_at(d, h, of)) }
+  Steps { from, root, steps } => Nodes { all: walked(d, from.first() ?> { Some(f) => nodes_in(value_at(d, h, f)), None => if root { [Spot { id: 0, at: -1 }] } else { [h.spot] } }, steps) }
+  Screened { of, tests } => Nodes { all: kept_by(d, nodes_in(value_at(d, h, of)), tests) }
+  Asked { name, args } => answer_of(d, h, name, args)
+  Both { op, left, right } => both_at(d, h, op, left, right)
+}
+fn kept_by(d: Doc, all: Spot[], tests: XExpr[]): Spot[] throws XFault {
+  let out = all
+  for t in tests { out = passing(d, out, t) }
+  return out
+}
+fn nodes_in(v: XValue): Spot[] throws XFault = v ?> { Nodes { all } => all, _ => throw Wrong }
+fn both_at(d: Doc, h: Here, op: String, left: XExpr, right: XExpr): XValue throws XFault {
+  const a = value_at(d, h, left)
+  if op == "and" && !truth(a) { return Truth { is: false } }
+  if op == "or" && truth(a) { return Truth { is: true } }
+  const b = value_at(d, h, right)
+  return op ?> {
+    "and" => Truth { is: truth(b) }
+    "or" => Truth { is: truth(b) }
+    "|" => Nodes { all: in_order(nodes_in(a).concat(nodes_in(b))) }
+    "+" => Amount { n: amount(d, a) + amount(d, b) }
+    "-" => Amount { n: amount(d, a) - amount(d, b) }
+    "*" => Amount { n: amount(d, a) * amount(d, b) }
+    "div" => Amount { n: amount(d, a) / amount(d, b) }
+    "mod" => Amount { n: rest_of(amount(d, a), amount(d, b)) }
+    "=" => Truth { is: same(d, a, b, true) }
+    "!=" => Truth { is: same(d, a, b, false) }
+    _ => Truth { is: compared_by(d, op, a, b) }
+  }
+}
+fn rest_of(a: Float, b: Float): Float = a - b * (a / b).trunc()
+const NO_NUMBER = 0.0 / 0.0
+fn number_of(text: String): Float = text.trim().float().or(NO_NUMBER)
+fn truth(v: XValue): Bool = v ?> {
+  Truth { is } => is
+  Amount { n } => n != 0.0 && n == n
+  Words { text } => text != ""
+  Nodes { all } => all.len() > 0
+}
+fn amount(d: Doc, v: XValue): Float = v ?> {
+  Truth { is } => if is { 1.0 } else { 0.0 }
+  Amount { n } => n
+  Words { text } => number_of(text)
+  Nodes { all } => all.first().map(s => number_of(said_at(d, s))).or(NO_NUMBER)
+}
+fn text_value(d: Doc, v: XValue): String = v ?> {
+  Truth { is } => if is { "true" } else { "false" }
+  Amount { n } => number_text(n)
+  Words { text } => text
+  Nodes { all } => all.first().map(s => said_at(d, s)).or("")
+}
+fn said_at(d: Doc, s: Spot): String {
+  const n = d.nodes[s.id]
+  if s.at >= 0 { return n.attrs[s.at].value }
+  return if n.name == "" { n.text } else { (s.id..n.end + 1).map(i => d.nodes[i].text).join("") }
+}
+fn number_text(n: Float): String {
+  if n != n { return "NaN" }
+  if !n.is_finite() { return if n > 0.0 { "Infinity" } else { "-Infinity" } }
+  return if n == n.trunc() && n.abs() < 1000000000000000000.0 { int(n).text() } else { "${n}" }
+}
+/// With a list of nodes, it is enough when one of them fits: `!=` is not the opposite of `=`.
+fn same(d: Doc, a: XValue, b: XValue, equal: Bool): Bool {
+  const has_truth = a ?> { Truth { is: _ } => true, _ => b ?> { Truth { is: _ } => true, _ => false } }
+  if has_truth { return (truth(a) == truth(b)) == equal }
+  return a ?> {
+    Nodes { all } => b ?> {
+      Nodes { all: others } => {
+        const texts = others.map(s => said_at(d, s))
+        all.any(s => texts.any(t => (said_at(d, s) == t) == equal))
+      }
+      Amount { n } => all.any(s => (number_of(said_at(d, s)) == n) == equal)
+      _ => all.any(s => (said_at(d, s) == text_value(d, b)) == equal)
+    }
+    Amount { n } => b ?> { Nodes { all } => all.any(s => (number_of(said_at(d, s)) == n) == equal), _ => (n == amount(d, b)) == equal }
+    _ => b ?> {
+      Nodes { all } => all.any(s => (said_at(d, s) == text_value(d, a)) == equal)
+      Amount { n } => (amount(d, a) == n) == equal
+      _ => (text_value(d, a) == text_value(d, b)) == equal
+    }
+  }
+}
+fn compared_by(d: Doc, op: String, a: XValue, b: XValue): Bool {
+  const left = numbers_in(d, a, b)
+  const right = numbers_in(d, b, a)
+  return left.any(x => right.any(y => op ?> { "<" => x < y, "<=" => x <= y, ">" => x > y, _ => x >= y }))
+}
+/// A list of nodes next to a yes or no is one itself.
+fn numbers_in(d: Doc, v: XValue, other: XValue): Float[] = v ?> {
+  Nodes { all } => other ?> { Truth { is: _ } => [if all.len() > 0 { 1.0 } else { 0.0 }], _ => all.map(s => number_of(said_at(d, s))) }
+  _ => [amount(d, v)]
+}
+
+// ── functions
+
+fn answer_of(d: Doc, h: Here, name: String, args: XExpr[]): XValue throws XFault {
+  const v = args.map(a => value_at(d, h, a))
+  const n = v.len()
+  const first = v.first().or(Nodes { all: [h.spot] })
+  const text = text_value(d, first)
+  const second = v.get(1).map(x => text_value(d, x)).or("")
+  if !(arguments_of(name) ?> { Some(c) => n >= c.least && n <= c.most, None => false }) { throw Wrong }
+  return name ?> {
+    "last" => Amount { n: float(h.size) }
+    "position" => Amount { n: float(h.position) }
+    "count" => Amount { n: float(nodes_in(first).len()) }
+    "local-name" => Words { text: name_at(d, nodes_in(first)).split(":").last().or("") }
+    "name" => Words { text: name_at(d, nodes_in(first)) }
+    "namespace-uri" => Words { text: "" }
+    "string" => Words { text }
+    "concat" => Words { text: v.map(x => text_value(d, x)).join("") }
+    "starts-with" => Truth { is: text.starts_with(second) }
+    "ends-with" => Truth { is: text.ends_with(second) }
+    "contains" => Truth { is: text.contains(second) }
+    "substring-before" => Words { text: if text.contains(second) { text.before(second) } else { "" } }
+    "substring-after" => Words { text: if second == "" { text } else { text.after(second) } }
+    "substring" => Words { text: part_of(text, amount(d, v[1]), v.get(2).map(x => amount(d, x))) }
+    "string-length" => Amount { n: float(text.char_count()) }
+    "normalize-space" => Words { text: text.trim().split_match(r"\s+").join(" ") }
+    "translate" => Words { text: translated(text, second.chars(), text_value(d, v[2]).chars()) }
+    "upper-case" => Words { text: text.upper() }
+    "lower-case" => Words { text: text.lower() }
+    "boolean" => Truth { is: truth(first) }
+    "not" => Truth { is: !truth(first) }
+    "true" => Truth { is: true }
+    "false" => Truth { is: false }
+    "empty" => Truth { is: first ?> { Nodes { all } => all.len() == 0, Words { text } => text == "", _ => false } }
+    "exists" => Truth { is: first ?> { Nodes { all } => all.len() > 0, Words { text } => text != "", _ => true } }
+    "lang" => Truth { is: speaks(d, h.spot.id, text.lower()) }
+    "number" => Amount { n: amount(d, first) }
+    "sum" => Amount { n: nodes_in(first).map(s => number_of(said_at(d, s))).sum() }
+    "floor" => Amount { n: amount(d, first).floor() }
+    "ceiling" => Amount { n: amount(d, first).ceil() }
+    "round" => Amount { n: (amount(d, first) + 0.5).floor() }
+    "abs" => Amount { n: amount(d, first).abs() }
+    "min" => Amount { n: outermost(d, first, (a, b) => a < b) }
+    "max" => Amount { n: outermost(d, first, (a, b) => a > b) }
+    "id" => Nodes { all: by_ids(d, first) }
+    "reverse" => first ?> { Nodes { all } => Nodes { all: all.reverse() }, _ => first }
+    "string-join" => first ?> { Nodes { all } => Words { text: all.map(s => said_at(d, s)).join(second) }, _ => Words { text } }
+    "matches" => Truth { is: fits_pattern(text, second, v.get(2).map(x => text_value(d, x)).or("")) }
+    // `replace` and `tokenize` need the places of a pattern that is made while this runs.
+    _ => throw Wrong
+  }
+}
+type HowMany = { least: Int, most: Int }
+fn arguments_of(name: String): HowMany? {
+  if ["last", "position", "true", "false"].contains(name) { return Some({ least: 0, most: 0 }) }
+  if ["local-name", "name", "namespace-uri", "string", "string-length", "normalize-space", "number"].contains(name) { return Some({ least: 0, most: 1 }) }
+  if ["count", "boolean", "not", "empty", "exists", "lang", "sum", "floor", "ceiling", "round", "abs", "min", "max", "id", "reverse", "upper-case", "lower-case"].contains(name) { return Some({ least: 1, most: 1 }) }
+  if ["starts-with", "ends-with", "contains", "substring-before", "substring-after"].contains(name) { return Some({ least: 2, most: 2 }) }
+  return name ?> {
+    "concat" => Some({ least: 2, most: 1000 })
+    "substring" => Some({ least: 2, most: 3 })
+    "matches" => Some({ least: 2, most: 3 })
+    "translate" => Some({ least: 3, most: 3 })
+    "string-join" => Some({ least: 1, most: 2 })
+    _ => None
+  }
+}
+fn name_at(d: Doc, all: Spot[]): String = all.first().map(s => if s.at >= 0 { d.nodes[s.id].attrs[s.at].name } else if is_element(d.nodes[s.id]) { d.nodes[s.id].name } else { "" }).or("")
+fn part_of(text: String, from: Float, length: Float?): String {
+  const all = text.chars()
+  const start = (from + 0.5).floor()
+  const end = length.map(l => start + (l + 0.5).floor()).or(float(all.len()) + 1.0)
+  if start != start || end != end { return "" }
+  const a = int(min(max(start - 1.0, 0.0), float(all.len())))
+  const b = int(max(min(end - 1.0, float(all.len())), 0.0))
+  return if a >= b { "" } else { all.slice(a, b).join("") }
+}
+fn translated(text: String, from: String[], to: String[]): String = text.chars().map(c => from.index_of(c) ?> { Some(i) => to.get(i).or(""), None => c }).join("")
+fn outermost(d: Doc, v: XValue, better: (Float, Float) => Bool): Float = v ?> {
+  Nodes { all } => {
+    const numbers = all.map(s => number_of(said_at(d, s)))
+    if numbers.len() == 0 || numbers.any(n => n != n) { NO_NUMBER } else { numbers.fold(numbers[0], (a, b) => if better(b, a) { b } else { a }) }
+  }
+  _ => amount(d, v)
+}
+fn by_ids(d: Doc, v: XValue): Spot[] {
+  const texts = v ?> { Nodes { all } => all.map(s => said_at(d, s)), _ => [text_value(d, v)] }
+  const ids = texts.flat_map(t => t.trim().split_match(r"\s+")).filter(t => t != "")
+  return in_order(ids.flat_map(t => elements_in(d, 0).find(i => attribute_of(d.nodes[i], "id") == Some(t)) ?> { Some(i) => [Spot { id: i, at: -1 }], None => [] }))
+}
+fn speaks(d: Doc, id: Int, asked: String): Bool {
+  const lang = lineage(d, id).find(i => attribute_of(d.nodes[i], "xml:lang") != None).then(i => attribute_of(d.nodes[i], "xml:lang")).or("").lower()
+  return lang != "" && (lang == asked || lang.starts_with("${asked}-"))
+}
+fn fits_pattern(text: String, pattern: String, flags: String): Bool throws XFault {
+  const how = ["i", "s"].filter(f => flags.contains(f)).join("")
+  return (if how == "" { pattern } else { "(?${how})${pattern}" }).pattern() ?> { Some(p) => p.fits(text), None => throw Wrong }
+}
+
+// ── for the rest of the worker
+
+/// An element, or a text with the element that it is in.
+enum Hit {
+  Tagged { id: Int }
+  Phrase { value: String, up: Int }
+}
+enum SelectorError { Bad "selector" { why: String } says "${why}" }
+
+fn found_by_xpath(d: Doc, scope: Int, expression: String): Hit[] throws SelectorError {
+  const v = evaluated(d, scope, expression) ?> { Ok(v) => v, Err(_) => throw Bad { why: "Invalid XPath selector: ${expression}" } }
+  return v ?> {
+    Nodes { all } => all.flat_map(s => found_at(d, s))
+    Truth { is } => if is { throw Bad { why: "'bool' object is not iterable" } } else { [] }
+    Amount { n } => if n == 0.0 { [] } else { throw Bad { why: "'float' object is not iterable" } }
+    Words { text } => if text == "" { [] } else { throw Bad { why: "'str' object has no attribute 'iter'" } }
+  }
+}
+fn evaluated(d: Doc, scope: Int, expression: String): XValue throws XFault = value_at(d, { spot: { id: scope, at: -1 }, position: 1, size: 1 }, xpath_of(expression))
+fn found_at(d: Doc, s: Spot): Hit[] {
+  const n = d.nodes[s.id]
+  if s.at >= 0 { return [Phrase { value: n.attrs[s.at].value, up: s.id }] }
+  if n.name == "" { return if n.up > 0 { [Phrase { value: n.text, up: n.up }] } else { [] } }
+  return if is_element(n) { [Tagged { id: s.id }] } else { [] }
+}
+
+fn xpath_texts(d: Doc, expression: String): String[] throws SelectorError = found_by_xpath(d, d.root, expression)?.map(f => f ?> { Tagged { id } => "<${d.nodes[id].name}>", Phrase { value } => value })
+test "XPath finds what lxml finds" {
+  const d = doc_of("<main id='m'><section id='s' class='a b'><p>A</p><p>B</p></section><section><p>C<i>x</i>D</p></section></main>")?
+  expect xpath_texts(d, "//p/text()") == ["A", "B", "C", "D"]
+  expect xpath_texts(d, "//p/ancestor::*[1]/@id") == ["s"]
+  expect xpath_texts(d, "//p[1]") == ["<p>", "<p>"]
+  expect xpath_texts(d, "(//p)[last()]/text()[2]") == ["D"]
+  expect xpath_texts(d, "//section[@id and contains(concat(' ', normalize-space(@class), ' '), ' b ')]/p[position() = 2]/text()") == ["B"]
+  expect xpath_texts(d, "//p[. = 'B' or string-length(.) > 2]/text()") == ["B", "C", "D"]
+  expect xpath_texts(d, "//i/preceding::p | //i/..") == ["<p>", "<p>", "<p>"]
+  expect xpath_texts(d, "//p[count(preceding-sibling::*) mod 2 = 1]/text()") == ["B"]
+  expect xpath_texts(d, "//*[substring('abcde', 2, 3) = 'bcd' and @id != 'm']/@id") == ["s"]
+  expect xpath_texts(d, "boolean(//nope)") == []
+  expect xpath_texts(d, "boolean(//p)") throws Bad { why: "'bool' object is not iterable" }
+  expect xpath_texts(d, "//[") throws Bad { why: "Invalid XPath selector: //[" }
+}

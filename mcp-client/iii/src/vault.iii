@@ -19,11 +19,11 @@ fn random_bytes(n: Int): Bytes = "${uuid()}${uuid()}${uuid()}".sha256().slice(0,
 
 fn envelope(resource: String, credentials: Json): Json = { version: 1, resource, credentials }
 fn credentials_in(text: String, resource: String): Json? {
-  const v = json_in(text)?
+  const v = text.json()?
   if v.get("version") != Some(1) || text_at(v, "resource") != Some(resource) { return None }
   return v.get("credentials").filter(c => c != null)
 }
-fn generation_in(text: String): String? = json_in(text).then(v => text_at(v, "generation")).filter(g => g.matches("^[0-9a-f]{32}$"))
+fn generation_in(text: String): String? = text.json().then(v => text_at(v, "generation")).filter(g => g.matches("^[0-9a-f]{32}$"))
 
 /// Every token in it is hidden from then on in what this server makes us say.
 fn hide_tokens(server: String, v: Json) throws Never {
@@ -108,7 +108,7 @@ fn for_restore(k: Keeper): Keeper throws OauthError {
   const text = read_kept(k)? ?> { Some(t) => t, None => { return none } }
   const c = credentials_in(text, k.resource) ?> { Some(c) => c, None => { return none } }
   if !c.get("token_response").map(t => is_object(t)).or(false) { return none }
-  const row = json_in(text).or(null)
+  const row = text.json().or(null)
   if row.get("generation") != None {
     const g = generation_in(text) ?> { Some(g) => g, None => throw VaultSilent { why: "invalid session generation" } }
     return Keeper { ..none, generation: Some(g) }

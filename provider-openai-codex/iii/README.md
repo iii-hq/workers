@@ -23,9 +23,10 @@ place. What belongs to the accounts on this computer is only partly there: see b
 
 - All of `provider::openai-codex::accounts::*`: `describe`, `list`, `usage::read`, `sign_in::start`, `sign_in::status`,
   `sign_in::input`, `sign_in::cancel`, `set_default`, `add`, `update`, `remove`, `on-changed` and `home`. They run the Codex CLI
-  in a terminal and share a locked file with it. Accounts that are there already work: a turn runs on the one it names in
+  in a terminal and share a locked file with it, and none of that is written. Accounts that are there already work: a turn runs on the one it names in
   `provider_options.account`, or on the default one.
-- Renewing the sign-in of the CLI or of an added account. The CLI has to do that, and it cannot be started from here. Once such
+- Renewing the sign-in of the CLI or of an added account. The CLI has to do that, and only while
+  no other Codex runs on that account, or the sign-in is lost. That can not be seen from here, so it is not started. Once such
   a token is over or refused, a turn fails with `auth_expired`, and its text says to run Codex once. The provider's own sign-in
   renews itself.
 - `count_tokens` says `provider/not_supported`: the vocabularies are missing. It gives no estimate.

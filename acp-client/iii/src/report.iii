@@ -1,0 +1,44 @@
+// What the harness hears of a turn: its context while it runs, and its end. The end is told until the harness answers, as it
+// settles the turn and starts the next message only then.
+
+const REPORT_MS = 10000
+const PAUSES = [1000, 2000, 4000, 8000, 16000, 30000]
+const RESTARTED = "acp-client restarted during this turn, so the reply ends here."
+
+fn end_report(session_id: String, turn_id: String, status: String, reason: String?, error_kind: String?, context: Json?): Json {
+  const r: Json = { session_id, turn_id, kind: "completed", status }
+  return r.and_some("reason", reason.map(t => text_json(t))).and_some("error_kind", error_kind.map(t => text_json(t))).and_some("context", context)
+}
+/// Stale: the harness went on to another turn.
+fn is_stale(answer: Json): Bool = answer.get("ok") == Some(false) && answer.get("stale") == Some(true)
+/// The harness's own refusal is a JSON object with a `code`, or a code of its own, and the same report would be refused again.
+fn is_rejection(message: String): Bool {
+  if message.starts_with("harness.") { return true }
+  const at = message.index_of("{") ?> { Some(i) => i, None => { return false } }
+  return json_in(message.slice(at, message.len())).map(b => words(b, "code") != None).or(false)
+}
+/// `turn_id`: ends without an answer once the conversation runs another turn. The sweep at the start has none.
+fn report_until_heard(report: Json, turn_id: String?) {
+  let n = 0
+  const session = words(report, "session_id").or("")
+  while true {
+    if turn_id != None && Convs.get(session).then(c => c.turn_id) != turn_id { return }
+    const failed = ask("harness::turn::report", report, REPORT_MS) ?> { Ok(_) => { return }, Err(e) => e.message }
+    if is_rejection(failed) { log.warn("acp-client: the harness refused a turn report of ${session}: ${failed}"); return }
+    const wait = PAUSES[min(n, PAUSES.len() - 1)]
+    log.warn("acp-client: a turn report of ${session} failed, once more in ${wait} ms: ${failed}")
+    sleep(wait)
+    n += 1
+  }
+}
+/// Never told again: the next one, or the end, has a newer context.
+fn report_progress(session_id: String, turn_id: String, context: Json, account: Json?) {
+  const r: Json = { session_id, turn_id, kind: "progress", context }
+  ask("harness::turn::report", r.and_some("account", account), REPORT_MS) ?> {
+    Ok(a) => { if is_stale(a) { const _sent = send_event(session_id, turn_id, TurnIsStale) } }
+    Err(e) => log.warn("acp-client: a progress report of ${session_id} failed: ${e.message}")
+  }
+}
+test "a refusal of the harness" {
+  expect is_rejection("remote error (invocation_failed): handler error: {\"code\":\"x\",\"message\":\"no\"}") && !is_rejection("TIMEOUT: {") && !is_stale({ ok: true })
+}

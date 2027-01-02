@@ -1,0 +1,34 @@
+const AGENT = "hermes"
+const ASKS = "hermes::run "
+const NO_TEXT = ""
+const KEEPS_EMPTY_TEXT = false
+const KEEPS_FIRST_ERRORS = false
+
+/// Hermes worker: what a turn uses when it does not say, and where the gateway delivers.
+config "Hermes" {
+  /// Per-turn defaults applied when a hermes::run payload omits a field
+  defaults: Defaults = Defaults {},
+  /// Prepend the iii runtime context to the prompt on a fresh session, so that the agent discovers engine functions through the iii CLI
+  iii_context: Bool = true,
+  /// Path to the hermes CLI binary. Empty = resolve `hermes` on PATH.
+  hermes_executable: String = "",
+  /// Where the gateway delivers inbound platform and webhook events: a POST route of the http worker. Each delivery is told on hermes::on-raw-event. A change counts after a restart.
+  inbound_api_path: String = "/hermes/inbound",
+  /// Ignored. Frames are delivered on hermes::on-agent-event.
+  events_stream: String?,
+  /// Ignored. Raw frames are delivered on hermes::on-raw-event.
+  raw_events_stream: String?,
+}
+type Defaults = {
+  /// Empty = Hermes default; else a HERMES_INFERENCE_MODEL value, e.g. "anthropic/claude-sonnet-4.6"
+  model: String?,
+  /// Default working directory for runs
+  cwd: String?,
+  /// Comma-separated Hermes toolsets passed as -t. Default terminal,file,code_execution,web; "" is the full Hermes default.
+  tools: String?,
+}
+fn default_tools(): String = config.defaults.tools.or("terminal,file,code_execution,web")
+fn hermes(): String = if config.hermes_executable == "" { "hermes" } else { config.hermes_executable }
+
+fn start() { open_route() }
+fn stop() { stop_all() }

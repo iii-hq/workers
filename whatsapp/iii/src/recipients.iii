@@ -1,0 +1,91 @@
+// Who a Cloud message goes to, and sending it once.
+
+type MessageRef = String where it.len() <= 512
+type IdentityHash = String where it.len() <= 512
+
+/// A phone number as `+49…`, or a user id of a business, such as `US.abc`.
+fn recipient(raw: String): String throws WaError {
+  const r = raw.trim()
+  if r.contains(".") {
+    if !r.matches("^[A-Z]{2}\\.(ENT\\.)?[A-Za-z0-9]{1,128}$") { throw plain("invalid Cloud API business-scoped user ID") }
+    return r
+  }
+  const plain_ = r.replace_match("[ ()-]", m => "")
+  const digits = if plain_.starts_with("+") { plain_.slice(1, plain_.len()) } else { plain_ }
+  if digits.len() < 7 || digits.len() > 15 || digits.starts_with("0") { throw plain("Cloud API recipient must be an international phone number or business-scoped user ID; native JIDs are not supported") }
+  if !digits.matches("^[0-9]+$") { throw plain("invalid Cloud API recipient") }
+  return "+${digits}"
+}
+fn is_group_id(id: String): Bool = id.matches("^[A-Za-z0-9][A-Za-z0-9_+/=-]{0,255}$")
+/// A recipient, or `group:` and the id of a group.
+fn conversation(raw: String): String throws WaError {
+  if !raw.starts_with("group:") { return recipient(raw) }
+  if !is_group_id(raw.after("group:")) { throw bad("Invalid Cloud group identifier") }
+  return raw
+}
+/// The same failure with the code of a request that does not fit.
+fn as_bad<T>(r: () => T): T = r() ?> { Ok(v) => v, Err(e) => throw bad(e.message) }
+
+/// What every message has: to whom, the message it answers, and the identity the recipient should still have.
+type To = { chat_id: String, reply_to_message_id: String?, recipient_identity_key_hash: String? }
+fn addressed(to: To, more: Json): Json throws WaError {
+  const id = recipient(to.chat_id)
+  const who: Json = if id.starts_with("+") { { messaging_product: "whatsapp", recipient_type: "individual", to: id } } else { { messaging_product: "whatsapp", recipient_type: "individual", recipient: id } }
+  return references_of(to).over(more.over(who))
+}
+fn references_of(to: To): Json throws WaError {
+  let out: Map<String, Json> = map()
+  const reply = said(to.reply_to_message_id)
+  if reply != "" {
+    if reply.len() > 512 || reply.trim() != reply || has_control(reply) { throw bad("reply_to_message_id must be a valid Meta message ID of at most 512 bytes") }
+    out.set("context", { message_id: reply })
+  }
+  const hash = said(to.recipient_identity_key_hash)
+  if hash != "" {
+    if hash.len() > 512 || has_space(hash) || has_control(hash) { throw bad("recipient_identity_key_hash must be a single non-whitespace value of at most 512 bytes") }
+    out.set("recipient_identity_key_hash", hash)
+  }
+  return out
+}
+
+type SentMessage = {
+  chat_id: String,
+  message_id: String,
+  message_status: String?,
+  /// Graph accepted the request; delivery is reported separately by webhook.
+  status: String,
+}
+/// `kind` and `preview`: how the archive shows it. The archive is opened first, as nothing is sent a second time when it
+/// turns out later that it can not be kept.
+type Out = { chat: String, body: Json, kind: String, preview: String, endpoint: String }
+fn message(chat: String, body: Json, kind: String, preview: String): Out = { chat, body, kind, preview, endpoint: "messages" }
+fn send_kept(o: Out): SentMessage throws WaError {
+  const r = running()
+  ready(r)
+  const box = cloud_box(r) ?> { Ok(b) => b, Err(_) => throw NoStorage }
+  const at = now()
+  const sent = post_message(r, o)
+  keep_sent(r, box, sent, o, at) ?> { Ok(_) => {}, Err(_) => throw NotKept { message_id: sent.message_id } }
+  return sent
+}
+fn post_message(r: Running, o: Out): SentMessage throws WaError {
+  const answer = ask(r, sent_to("${r.cloud.phone_number_id}/${o.endpoint}", o.body))
+  const first = answer.get("messages").then(m => m.at(0)) ?> { Some(m) => m, None => throw answer_lost(Post, "Cloud API returned no message acknowledgement") }
+  const id = text_at(first, "id")
+  if id == "" || id.len() > 512 || has_control(id) || echoes(r.cloud, id) { throw answer_lost(Post, "Cloud API returned no valid message ID") }
+  const status = first.get("message_status").then(s => s.string()).filter(s => !echoes(r.cloud, s))
+  return { message_id: id, chat_id: conversation(o.chat) ?> { Ok(c) => c, Err(_) => "" }, status: "accepted", message_status: status }
+}
+/// The time is ours until the webhook tells Meta's.
+fn keep_sent(r: Running, b: Box, sent: SentMessage, o: Out, at: Int) throws WaError {
+  const m = Message { sequence: 0, message_id: sent.message_id, chat_id: "cloud:${sent.chat_id}", sender_id: "me", sender_name: None, from_me: true, timestamp_ms: at, kind: o.kind, text: o.preview, source: "sent", status: Some("submitted") }
+  keep_cloud(b, r.max_inbox_messages, [m], [], [])
+}
+
+test "who a message goes to" {
+  expect recipient(" +1 (555) 123-4567 ") == "+15551234567" && recipient("US.ENT.ab1") == "US.ENT.ab1" && conversation("group:Ab=") == "group:Ab="
+  for wrong in ["123456", "0123456789", "15551234567@s.whatsapp.net", "us.abc", "+1555123456x", "1234567890123456"] { expect recipient(wrong) throws Plain }
+  const to = To { chat_id: "15551234567", reply_to_message_id: Some("wamid.1"), recipient_identity_key_hash: None }
+  expect addressed(to, { type: "text" }) == { messaging_product: "whatsapp", recipient_type: "individual", to: "+15551234567", type: "text", context: { message_id: "wamid.1" } }
+  expect addressed(To { ..to, recipient_identity_key_hash: Some("a b") }, {}) throws Bad
+}

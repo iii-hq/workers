@@ -134,7 +134,7 @@ fn ask_agy(mut s: Session, run: Run, at: String, model: String, level: Level?, i
   }
 }
 fn ask_in(mut s: Session, run: Run, at: String, tools: Callable[], q: Question): TurnEnd {
-  const servers = servers_for(tools, q.folder) ?> { Ok(all) => all, Err(e) if e.code == "can_not_run" => { return Failed_ { message: e.message, kind: Permanent } }, Err(e) => { return Failed_ { message: e.message, kind: Transient } } }
+  const servers = servers_for(tools, q.folder) ?> { Ok(all) => all, Err(e) => { return Failed_ { message: e.message, kind: Transient } } }
   if unwanted(run, s.w) { return WasStopped }
   const args = ["acp", "--disable-telemetry", "--log-file", q.folder.at("agy.log").path]
   const p = start_program({ bin: at, args, env: agy_env(), folder: q.folder.path }) ?> {
@@ -161,7 +161,7 @@ test "while agy can not be started a turn says so, and leaves nothing behind" {
   const run = begin(Some("k"))
   let w = telling(None, "antigravity/default")
   answer(run, mut w, "antigravity/default", None, "", conversation([{ role: "user", content: [{ type: "text", text: "hi" }] }]), [])
-  expect w.told.last() ?> { Some(Broke { error }) => error.error_kind == Some(Permanent) && error.error_message == Some("provider-antigravity in iii can not run the Antigravity CLI yet"), _ => false }
+  expect w.told.last() ?> { Some(Broke { error }) => error.error_kind == Some(Permanent) && error.error_message == Some("the shell worker, which runs the Antigravity CLI, is not there"), _ => false }
   expect LastTurn.get("").map(o => o.ok) == Some(false)
 }
 test "an abort stops every try of a call, and only once" {

@@ -1,0 +1,47 @@
+// The points where a hook can stand, for who looks at them.
+
+enum HookAnswer { MayDeny "deny", MayHold "hold", MayMutate "mutate" }
+/// What an observer that fails or times out means: the point is denied, or the observer is skipped.
+enum OnHookError { FailClosed "fail_closed", FailOpen "fail_open" }
+type HookObserver = {
+  /// The function the observer calls.
+  target: String,
+  priority: Int,
+  on_error: OnHookError,
+  /// It only adds its `inject_prompt` to the system prompt (on-pre-generate): `target` is never called, so it cannot fail either.
+  static_prompt: Bool?,
+  /// The called functions it is limited to.
+  functions: String[]?,
+  /// The sessions it is limited to.
+  sessions: String[]?,
+}
+type HookRow = {
+  /// The `point` of the hook input (`pre_turn`).
+  point: String,
+  /// The function to observe (`harness::hook::on-pre-turn`).
+  function_id: String,
+  /// What an observer may answer besides `continue`; empty when the point is watched only.
+  answers: HookAnswer[],
+  /// What a failing observer means unless its args say otherwise.
+  on_error: OnHookError,
+  /// The observers active now, in the order they run.
+  observers: HookObserver[],
+}
+/// Internal control-plane: iii's hook points in the order a turn reaches them, { hooks: [{ point, function_id, answers: ["deny" | "hold" | "mutate"], on_error, observers: [{ target, priority, on_error, static_prompt?, functions?, sessions? }] }] }. `answers` is what an observer may answer besides `continue`; a point without any is watched only. `on_error` is what a failing observer means unless its args say otherwise. `observers` are the ones active now, in the order they run; one with `static_prompt` only adds its `inject_prompt` to the prompt, and its target is never called. What a point's target is called with is its function's request_format (engine::functions::info).
+export fn hooks_list as "hooks::list"(): { hooks: HookRow[] } metadata { internal: true } =
+  { hooks: [HookPoint::PreTurn, HookPoint::PreGenerate, HookPoint::PostGenerate, HookPoint::PreCall, HookPoint::PostCall, HookPoint::PostTurn].map(p => hook_row(p)) }
+fn hook_row(p: HookPoint): HookRow = {
+  point: "${p}", function_id: hook_function(p), answers: answers_of(p), on_error: on_hook_error(closes_on_failure(p)),
+  observers: hooks_of(p).map(b => HookObserver {
+    target: b.target, priority: b.args.priority.or(0), on_error: on_hook_error(b.fail_closed), static_prompt: flag(p == HookPoint::PreGenerate && b.args.inject_prompt != None),
+    functions: b.args.functions, sessions: b.args.sessions,
+  }),
+}
+fn on_hook_error(closed: Bool): OnHookError = if closed { FailClosed } else { FailOpen }
+fn answers_of(p: HookPoint): HookAnswer[] = p ?> {
+  PreTurn | PostTurn => [MayDeny]
+  PreGenerate => [MayDeny, MayMutate]
+  PostGenerate => []
+  PreCall => [MayDeny, MayHold, MayMutate]
+  PostCall => [MayHold, MayMutate]
+}

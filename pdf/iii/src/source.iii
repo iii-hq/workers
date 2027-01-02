@@ -1,0 +1,129 @@
+// How a document comes in, and how much of its text goes out.
+
+/// The filesystem jail a call runs under; `path` is checked against it.
+type FsScope = {
+  /// The session's working directory.
+  root: String,
+  /// Additional directories or files explicitly granted to this session.
+  grants: String[]?,
+  ..
+}
+/// Where the PDF comes from: exactly one of `path` and `bytes_base64`.
+type Source = { path: String?, bytes_base64: String?, fs_scope: FsScope? }
+
+enum PdfError { Refused "invocation_failed" { why: String } says "handler error: ${why}" }
+fn refused(why: String): PdfError = Refused { why }
+
+/// A caller names any file of this machine. What an agent may read is in its `fs_scope`.
+resource Disk = folder("/") read
+
+fn load(s: Source): Bytes throws PdfError = s ?> {
+  Source { path: Some(_), bytes_base64: Some(_) } => throw refused("provide either `path` or `bytes_base64`, not both")
+  Source { path: Some(path) } => read_file(path, s.fs_scope)
+  Source { bytes_base64: Some(text) } => decoded(text)
+  _ => throw refused("provide a `path` or `bytes_base64`")
+}
+/// The name of the file, and never its folder, which can be private.
+fn label(s: Source): String = s.path.map(p => last_name(p)).or("<inline>")
+fn last_name(path: String): String {
+  const parts = path.split("/").filter(p => p != "" && p != ".")
+  return parts.last().filter(p => p != "..").or(path)
+}
+
+fn read_file(path: String, scope: FsScope?): Bytes throws PdfError {
+  // Without links and `..` first: a check of the path as it was written would be about another file.
+  const file = place(path).real() ?> { Ok(f) => f, Err(e) => throw unread(path, e) }
+  if scope.filter(s => !is_inside(file, s)).is_some() { throw outside(file) }
+  const info = file.info() ?> { Ok(i) => i, Err(e) => throw unread(path, e) }
+  if info.map(i => i.kind) != Some(Plain) { throw refused("${path}: not a file") }
+  check_size(info.map(i => i.size).or(0))
+  const most = int(config.max_input_bytes)
+  // One more than allowed tells a file that grew since.
+  const bytes = read_up_to(file, most) ?> { Ok(b) => b, Err(e) => throw unread(path, e) }
+  check_size(bytes.len())
+  // A link that took the place of the file after the check would lead out of the scope.
+  const still = file.real() ?> { Ok(f) => f, Err(e) => throw unread(path, e) }
+  if still.path != file.path { throw outside(still) }
+  return bytes
+}
+fn read_up_to(f: File, most: Int): Bytes throws FileError = if most > 0 { f.read_part(0, most + 1) } else { f.read() }
+fn unread(path: String, e: Failure): PdfError = refused("${path}: ${e.message}")
+fn outside(f: File): PdfError = refused("${f.path} is outside this session's filesystem scope")
+fn place(path: String): File = Disk.at(if path.starts_with("/") { path } else { "${env("PWD").or("")}/${path}" })
+/// Whole names count: `/w/project-old` is not in `/w/project`. A grant that is not there any more allows nothing.
+fn is_inside(f: File, scope: FsScope): Bool = [scope.root].concat(scope.grants.or([])).any(named => place(named).real() ?> {
+  Ok(base) => f.path == base.path || base.path == "/" || f.path.starts_with("${base.path}/")
+  Err(_) => false
+})
+
+fn decoded(text: String): Bytes throws PdfError {
+  // The length tells the size exactly, before anything is decoded.
+  if text.len() % 4 != 0 { throw refused("bytes_base64 is not valid base64: ${text.len()} characters is not a whole number of padded quartets") }
+  const padding = if text.ends_with("==") { 2 } else if text.ends_with("=") { 1 } else { 0 }
+  check_size(text.len() / 4 * 3 - padding)
+  if !text.matches(r"^[A-Za-z0-9+/]*={0,2}$") { throw refused("bytes_base64 is not valid base64: Invalid symbol") }
+  return text.from_base64() ?> { Some(b) => b, None => throw refused("bytes_base64 is not valid base64: Invalid last symbol") }
+}
+fn check_size(bytes: Int) throws PdfError {
+  const most = int(config.max_input_bytes)
+  if most > 0 && bytes > most { throw refused("document is ${bytes} bytes, over the configured max_input_bytes of ${most}") }
+}
+
+/// A body that may have been shortened to fit one response, and the numbers a caller needs to decide what to do about it.
+///
+/// The cap is what keeps a long document from flooding a model's context. A caller that genuinely wants the whole thing asks for `max_chars: 0`, which is the shape a worker-to-worker pipeline uses to move a document without it passing through anyone's context.
+type Body = {
+  /// The content, shortened to the effective character cap.
+  text: String,
+  /// Characters returned in `text`.
+  chars: Int,
+  /// Characters the document actually holds. Equal to `chars` when nothing was dropped.
+  total_chars: Int,
+  /// `true` when `text` stops short of the document. Ask again with `max_chars: 0` to take everything, or on the functions that accept one, narrow with a `pages` filter.
+  truncated: Bool,
+  /// Leading characters of the content. Present only when the body was truncated, so a caller can see the shape of what it did not get without re-reading the start of `text`.
+  preview: String?,
+}
+/// As much of a text as the call asked for, or the settings allow. 0 is all of it.
+fn body_of(full: String, asked: U64?): Body = capped(full, int(asked.or(config.max_chars)), int(config.preview_chars))
+fn capped(full: String, most: Int, preview: Int): Body {
+  const total = full.char_count()
+  if most == 0 || total <= most { return Body { text: full, chars: total, total_chars: total, truncated: false } }
+  return Body { text: first_chars(full, most), chars: most, total_chars: total, truncated: true, preview: first_chars(full, preview) }
+}
+fn first_chars(s: String, n: Int): String {
+  let at = 0
+  let left = n
+  while left > 0 && at < s.len() {
+    const b = s.byte(at)
+    at += if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+    left -= 1
+  }
+  return s.slice(0, at)
+}
+
+fn inline(b: Bytes): Source = Source { bytes_base64: b.base64() }
+fn why_not(s: Source): String = load(s) ?> { Ok(_) => "", Err(e) => e.message }
+test "exactly one source, and sound base64" {
+  expect why_not(Source {}).contains("provide a `path`")
+  expect why_not(Source { path: "a.pdf", bytes_base64: "AAAA" }).contains("not both")
+  expect load(inline("a,b\n1,2\n".bytes())) == "a,b\n1,2\n".bytes()
+  expect why_not(Source { bytes_base64: "JVBERi0xLjQ" }).contains("not valid base64")
+  expect why_not(Source { bytes_base64: "not base64!!" }).contains("not valid base64")
+  // The other alphabet is none of this one.
+  expect why_not(Source { bytes_base64: "__--" }).contains("not valid base64")
+}
+test "the limit holds to the byte" {
+  with config = { ..config, max_input_bytes: 7 }
+  expect load(inline("%PDF-1.".bytes())).len() == 7
+  expect why_not(inline("%PDF-1.4".bytes())) == "handler error: document is 8 bytes, over the configured max_input_bytes of 7"
+}
+test "a label without the folder" {
+  expect Source { path: "/home/someone/private/report.pdf" }.label() == "report.pdf"
+  expect Source {}.label() == "<inline>"
+}
+test "what a cap leaves" {
+  expect capped("日本語のテキスト", 3, 2) == Body { text: "日本語", chars: 3, total_chars: 8, truncated: true, preview: "日本" }
+  expect capped("aé😀b", 3, 9).text == "aé😀"
+  expect !capped("abcdefghij", 0, 2).truncated
+}

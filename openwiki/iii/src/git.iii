@@ -1,0 +1,75 @@
+// Git, which the shell worker runs.
+
+type Ran = { exit_code: Int?, stdout: String?, stderr: String?, .. }
+fn git(args: String[], most: Int = 30000): String throws WikiError {
+  const answer: Json = call("shell::exec", { command: "git", args, timeout_ms: most }) with { timeout: most + 10000 } ?> {
+    Ok(v) => v
+    Err(e) => throw failed("git ${args.join(" ")}: ${e.message}")
+  }
+  const r = answer.read<Ran>().or(Ran {})
+  return r.exit_code ?> {
+    Some(0) => r.stdout.or("")
+    Some(n) => throw failed("git ${args.join(" ")} exited ${n}: ${r.stderr.or("").trim()}")
+    None => throw failed("git ${args.join(" ")}: shell::exec returned no exit_code")
+  }
+}
+
+/// What reaches the arguments of git. One that starts with `-` would be an option, and `ext::` runs any command.
+fn check_remote(url: String, ref: String) throws WikiError {
+  const u = url.trim()
+  if u.starts_with("-") || !(u.matches(r"^(?i:https?|git|ssh)://\S+$") || u.matches(r"^[\w.-]+@[\w.-]+:[^\s-]\S*$")) {
+    throw failed("invalid repo_url: expected an http(s)/git/ssh URL, got \"${u.take(100)}\"")
+  }
+  const r = ref.trim()
+  if ref != "" && (r == "" || r.starts_with("-") || r.matches(r"\s")) { throw failed("invalid ref: \"${r.take(100)}\"") }
+}
+/// The commit of a fresh clone.
+fn clone(id: String, url: String, ref: String): String throws WikiError {
+  check_remote(url, ref)
+  const to = clone_of(id).path
+  const branch = if ref == "" { [] } else { ["--branch", ref.trim()] }
+  git(["clone", "--depth", "1"].concat(branch).concat(["--", url.trim(), to]), 120000)
+  return head(to)
+}
+fn head(dir: String): String throws WikiError = git(["-C", dir, "rev-parse", "HEAD"]).trim()
+/// Brings a clone up to date, or says None: then it is made again. Without `--depth`, which would cut off the commit before.
+fn pull(dir: String): String? {
+  const steps = [["-C", dir, "fetch", "origin"], ["-C", dir, "reset", "--hard", "FETCH_HEAD"]]
+  for s in steps { git(s, 120000) ?> { Ok(_) => {}, Err(_) => { return None } } }
+  return head(dir) ?> { Ok(c) => Some(c), Err(_) => None }
+}
+type Change = { status: String, path: String }
+fn changes(dir: String, from: String, to: String): Change[] throws WikiError = changes_in(git(["-C", dir, "diff", "--name-status", "${from}..${to}"]))
+fn changes_in(text: String): Change[] = text.split("\n").filter(l => l.trim() != "").flat_map(l => {
+  const parts = l.split("\t")
+  const status = parts[0].take(1)
+  const path = parts.get(if status == "R" { 2 } else { 1 }).or("")
+  return if "AMDR".contains(status) && path != "" { [Change { status, path }] } else { [] }
+})
+fn repo_name(url: String): String {
+  const bare = url.trim().replace_match(r"\.git$", m => "").replace_match("/+$", m => "")
+  const parts = bare.split_match("[/:]").filter(p => p != "")
+  return if parts.is_empty() { bare } else { parts.skip(max(0, parts.len() - 2)).join("/") }
+}
+/// Where GitHub shows these lines at this commit, for a repository that is there.
+fn blob_url(repo: String, commit: String, path: String, from: Int?, to: Int?): String? {
+  if commit == "" || path == "" { return None }
+  const m = repo.replace_match(r"\.git$", m => "").find_match(r"(?i)github\.com[:/]+(?<owner>[^/]+)/(?<name>[^/]+)")?
+  const first = from.or(0)
+  const last = to.or(0)
+  const lines = if first == 0 { "" } else if last != 0 && last != first { "#L${first}-L${last}" } else { "#L${first}" }
+  return Some("https://github.com/${m.owner}/${m.name}/blob/${commit}/${path.split("/").map(p => p.url_encode()).join("/")}${lines}")
+}
+
+test "only what git takes for an address" {
+  for u in ["https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@h/x"] { check_remote(u, "") }
+  for u in ["", "-oops", "ext::sh -c x", "--upload-pack=x", "file:///etc", "https://a b"] { expect check_remote(u, "") throws Failed }
+  expect check_remote("https://a/b", "--x") throws Failed
+  expect check_remote("https://a/b", "a b") throws Failed
+}
+test "names, changes and links" {
+  for u in ["https://github.com/owner/repo.git", "git@github.com:owner/repo.git", "https://github.com/owner/repo/"] { expect repo_name(u) == "owner/repo" }
+  expect changes_in("M\tsrc/a.ts\nX\ty\nR100\told.ts\tnew.ts\n\n") == [Change { status: "M", path: "src/a.ts" }, Change { status: "R", path: "new.ts" }]
+  expect blob_url("git@github.com:o/r.git", "abc", "a b/c.ts", Some(3), Some(9)) == Some("https://github.com/o/r/blob/abc/a%20b/c.ts#L3-L9")
+  expect blob_url("https://gitlab.com/o/r", "abc", "a", None, None) == None
+}

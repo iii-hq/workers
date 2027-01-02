@@ -1,0 +1,285 @@
+// The turns without a terminal: `pi --mode rpc`, one program for each.
+
+type Message = { role: String, content: Json, .. }
+type Milliseconds = Int where it > 0
+type TaskText = String where it != ""
+/// The arguments of `run` and `start`.
+type RunRequest = {
+  session_id: String?,
+  parent_session_id: String?,
+  prompt: String?,
+  messages: Message[]?,
+  model: String?,
+  cwd: String?,
+  thinking_level: Thinking?,
+  tools: String[]?,
+  iii_context: Bool?,
+}
+type RunAnswer = {
+  session_id: String,
+  pi_session_id: String??,
+  result: String?,
+  stop_reason: String?,
+  is_error: Bool?,
+  num_turns: Int?,
+  total_cost_usd: Float?,
+  usage: Usage??,
+  busy: Bool?,
+  reason: String?,
+}
+type StartAnswer = { session_id: String, started: Bool, busy: Bool?, reason: String? }
+
+enum Status { Working "working", Done "done", Broke "error" }
+/// What `state` keeps: with the same session, pi goes on in the same file.
+type SessionRecord = { session_id: String, pi_session_id: String??, session_file: String??, cwd: String, model: String, status: Status, turns: Int, total_cost_usd: Float, usage: Usage??, updated_at_ms: Int, .. }
+
+/// What is no record of a session counts as none.
+fn load_session(session: String): SessionRecord? throws PiTrouble {
+  const v = load_record(session) ?> { Ok(v) => v.or(null), Err(e) => throw PiFailed { why: e.message } }
+  if v.get("session_id") == None { return None }
+  return v.read<SessionRecord>() ?> {
+    Some(r) => Some(r)
+    None => throw PiFailed { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" }
+  }
+}
+fn keep(r: SessionRecord) throws PiTrouble { save_record(r.session_id, r) ?> { Ok(_) => {}, Err(e) => throw PiFailed { why: e.message } } }
+
+/// Run one Pi coding-agent turn and wait for the result. Accepts `prompt` or a `messages` array; publishes raw Pi events on pi::on-raw-event and AgentEvent frames on pi::on-agent-event (observe with args { session_id }), and returns {session_id, result, usage, total_cost_usd}.
+export fn run(
+  /// iii session id; reuse to resume the same Pi conversation
+  session_id: String?,
+  /// The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt
+  messages: Message[]?,
+  /// Model as "provider/modelId"; empty = Pi settings default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Reasoning depth for this turn
+  thinking_level: Thinking?,
+  /// Tool allowlist; empty = Pi defaults (read, bash, edit, write)
+  tools: String[]?,
+  /// Prepend the iii runtime discovery context (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Milliseconds?,
+  ..
+): RunAnswer throws PiTrouble = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, parent_session_id, prompt, messages, model, cwd, thinking_level, tools, iii_context }).answer
+
+/// `messages`: all that the turn said, which the answer does not tell.
+type Done_ = { answer: RunAnswer, messages: Json[] }
+fn turn_in(session: String, r: RunRequest): Done_ throws PiTrouble {
+  const prompt = prompt_of(r.prompt, r.messages) ?> { Ok(p) => p, Err(e) => throw PiFailed { why: e.message } }
+  const run = reserve(session) ?> { Some(run) => run, None => { return { answer: { session_id: session, busy: true, reason: BUSY }, messages: [] } } }
+  using place = run then release(session, place)
+  const parent = r.parent_session_id.or("")
+  const is_linked = parent != "" && link_child(session, parent, prompt)
+  if is_linked { set_session_state(session, "working", None) }
+  const done = pi_turn(session, run, prompt, r) ?> {
+    Ok(d) => d
+    Err(e) => {
+      if is_linked { set_session_state(session, "error", Some("Error: ${e.message}")) }
+      throw e
+    }
+  }
+  if is_linked { set_session_state(session, "done", None) }
+  return done
+}
+
+/// The command line. `-a` trusts the folder, as pi does by itself when a program has it built in.
+fn args_of(session_file: String?, model: String, thinking: Thinking, allowed: String[]): String[] {
+  const known_model = model.index_of("/").or(0) > 0
+  if model != "" && !known_model { log.warn("model \"${model}\" is not in \"provider/modelId\" form; using Pi default") }
+  return ["--mode", "rpc", "-a", "--thinking", thinking_word(thinking)]
+    .concat(session_file.filter(f => f != "") ?> { Some(f) => ["--session", f], None => [] })
+    .concat(if known_model { ["--model", model] } else { [] })
+    .concat(if allowed.is_empty() { [] } else { ["--tools", allowed.join(",")] })
+}
+/// The extension of the workspace sees by the first one that this worker tells the turn already.
+fn own_env(agent_dir: String): Map<String, String> {
+  let e: Map<String, String> = map()
+  e.set("III_PI_HEADLESS", "1")
+  if agent_dir != "" { e.set("PI_CODING_AGENT_DIR", agent_dir) }
+  return e
+}
+
+fn pi_turn(session: String, run: String, prompt: String, r: RunRequest): Done_ throws PiTrouble {
+  const c = config
+  const prior = load_session(session)
+  let record = prior.or(SessionRecord { session_id: session, pi_session_id: Some(None), session_file: Some(None), cwd: r.cwd.or(c.defaults.cwd.or("")), model: r.model.or(c.defaults.model.or("")), status: Working, turns: 0, total_cost_usd: 0.0, usage: Some(None), updated_at_ms: now() })
+  if r.cwd.or("") != "" { record.cwd = r.cwd.or("") }
+  if r.model.or("") != "" { record.model = r.model.or("") }
+  const file = record.session_file.then(f => f)
+  // pi has the context in its history after the first turn.
+  const context = if r.iii_context.or(c.iii_context) && file.or("") == "" { iii_context().text } else { "" }
+  const whole = if context == "" { prompt } else { "${context}\n\n---\n\n${prompt}" }
+
+  using over = run then forget_program(over)
+  const program = Some(host_now().executable).filter(x => x != "").or("pi")
+  let reader = open_program(run, program, args_of(file, record.model, r.thinking_level.or(c.defaults.thinking_level.or(Medium)), r.tools.or(c.defaults.tools.or([]))), record.cwd, own_env(c.defaults.agent_dir.or(""))) ?> {
+    Ok(o) => o
+    Err(e) => throw PiFailed { why: e.message }
+  }
+  record.status = Working
+  record.updated_at_ms = now()
+  keep(record)
+  let t = new_turn(record.model, record.usage.then(u => u))
+  const stats = converse(mut reader, session, whole, mut t)
+  close_pi(mut reader)
+
+  stats ?> {
+    Some(s) => {
+      record.usage = Some(usage_of(s.tokens.or(null)))
+      record.total_cost_usd += s.cost.or(0.0)
+      record.turns += 1
+      record.pi_session_id = Some(s.sessionId)
+      record.session_file = Some(s.sessionFile ?> { Some(f) => Some(f), None => file })
+    }
+    None => {}
+  }
+  record.model = t.model
+  record.status = if t.is_error { Broke } else { Done }
+  record.updated_at_ms = now()
+  keep(record)
+  const usage = record.usage.then(u => u)
+  if t.said.last().map(m => words(m, "role")) != Some("assistant") { t.said.push(assistant_message([{ type: "text", text: t.result }], record.model, usage, t.stop_reason, "")) }
+  tell_agent(session, { type: "turn_end", message: t.said.last().or(null), function_results: t.function_results })
+  tell_agent(session, { type: "agent_end", messages: t.said })
+  return {
+    answer: { session_id: session, pi_session_id: Some(record.pi_session_id.then(x => x)), result: t.result, stop_reason: t.stop_reason, is_error: t.is_error, num_turns: record.turns, total_cost_usd: record.total_cost_usd, usage: Some(usage) },
+    messages: t.said,
+  }
+}
+
+/// Start a Pi turn and return immediately; observe pi::on-agent-event with args { session_id } for progress and turn_end.
+export fn start_turn as "start"(
+  /// iii session id; reuse to resume the same Pi conversation
+  session_id: String?,
+  /// The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt
+  messages: Message[]?,
+  /// Model as "provider/modelId"; empty = Pi settings default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Reasoning depth for this turn
+  thinking_level: Thinking?,
+  /// Tool allowlist; empty = Pi defaults (read, bash, edit, write)
+  tools: String[]?,
+  /// Prepend the iii runtime discovery context (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Milliseconds?,
+  ..
+): StartAnswer = start_alone(session_id.or_else(() => uuid()), RunRequest { session_id, parent_session_id, prompt, messages, model, cwd, thinking_level, tools, iii_context }, None)
+
+/// Delegate one task to Pi and return its session id immediately — the sub-agent shape: it never parks the caller. The outcome is written to state under scope `agent_tasks`, key the child session id, so observe state::on-changed with filters on input.scope and input.key BEFORE calling and be notified by it; progress arrives on pi::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.
+export fn task_ as "task"(
+  /// iii session id; reuse to resume the same Pi conversation
+  session_id: String?,
+  /// The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// Model as "provider/modelId"; empty = Pi settings default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Reasoning depth for this turn
+  thinking_level: Thinking?,
+  /// Tool allowlist; empty = Pi defaults (read, bash, edit, write)
+  tools: String[]?,
+  /// Prepend the iii runtime discovery context (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Milliseconds?,
+  /// The child's self-contained goal. It cannot see the caller's context, so name every resource it needs.
+  task: TaskText,
+  ..
+): StartAnswer = start_alone(session_id.or_else(() => uuid()), RunRequest { session_id, parent_session_id, prompt: Some(task), model, cwd, thinking_level, tools, iii_context }, Some(task))
+
+fn start_alone(session: String, r: RunRequest, task: String?): StartAnswer {
+  if is_live(session) { return { session_id: session, started: false, busy: true, reason: BUSY } }
+  behind(session, r, task) with { wait: false }
+  return { session_id: session, started: true }
+}
+/// A task also leaves what it said in its session, and its outcome in `state`.
+fn behind(session: String, r: RunRequest, task: String?) {
+  const o = TaskOutcome { session_id: session, parent_session_id: r.parent_session_id, agent: AGENT, task: task.or(""), status: "done", updated_at_ms: 0 }
+  turn_in(session, r) ?> {
+    Ok(d) => {
+      if task == None { return }
+      append_transcript(session, o.task, d.messages)
+      record_outcome({ ..o, result: d.answer.result, updated_at_ms: now() })
+    }
+    Err(e) => {
+      log.error("a pi run in the background failed for ${session}: ${e.message}")
+      mark_error(session)
+      if task != None { record_outcome({ ..o, status: "error", error: Some("Error: ${e.message}"), updated_at_ms: now() }) }
+    }
+  }
+}
+
+/// Inject a steering instruction into a live Pi run; applied after the current tool calls finish.
+export fn steer(
+  /// iii session id of a live run
+  session_id: String,
+  /// Instruction to inject into the live run
+  prompt: String,
+  ..
+): { session_id: String, steered: Bool, reason: String? } throws PiTrouble {
+  const steered = queue_live(session_id, { type: "steer", message: prompt })
+  return { session_id, steered, reason: not_live(steered) }
+}
+/// Queue a follow-up message for a live Pi run; processed after the agent would otherwise stop.
+export fn follow_up as "follow_up"(
+  /// iii session id of a live run
+  session_id: String,
+  /// Instruction to inject into the live run
+  prompt: String,
+  ..
+): { session_id: String, queued: Bool, reason: String? } throws PiTrouble {
+  const queued = queue_live(session_id, { type: "follow_up", message: prompt })
+  return { session_id, queued, reason: not_live(queued) }
+}
+fn not_live(went: Bool): String? = if went { None } else { Some("no live run") }
+
+/// Stop a live Pi run for a session.
+export fn stop_session as "stop"(
+  /// iii session id returned by pi::run / pi::start
+  session_id: String,
+  ..
+): { session_id: String, stopped: Bool, reason: String? } {
+  // pi ends its turn in good order. One that does not answer is stopped from outside.
+  const stopped = ask_live(session_id, { type: "abort" }) ?> { NotLive => false, Silent => stop_run(session_id), _ => true }
+  return { session_id, stopped, reason: not_live(stopped) }
+}
+
+/// Check the status of a Pi session.
+export fn status(
+  /// iii session id returned by pi::run / pi::start
+  session_id: String,
+  ..
+): { session_id: String, live: Bool, record: SessionRecord?? } throws PiTrouble = { session_id, live: is_live(session_id), record: Some(load_session(session_id)) }
+
+/// List every Pi session this worker has run.
+export fn list_sessions as "sessions::list"(): { sessions: SessionRecord[] } throws PiTrouble {
+  const all = list_records() ?> { Ok(all) => all, Err(e) => throw PiFailed { why: e.message } }
+  return { sessions: all.map(v => v.read<SessionRecord>()).compact() }
+}
+
+test "the command line" {
+  expect args_of(None, "", Medium, []) == ["--mode", "rpc", "-a", "--thinking", "medium"]
+  expect args_of(Some("/s.jsonl"), "anthropic/m", Off, ["read", "bash"]) == ["--mode", "rpc", "-a", "--thinking", "off", "--session", "/s.jsonl", "--model", "anthropic/m", "--tools", "read,bash"]
+  expect !args_of(None, "opus", High, []).contains("--model")
+}
+test "without a prompt, without a place and without a run" {
+  const _run = reserve("s")
+  expect turn_in("s", {}) throws PiFailed
+  expect turn_in("s", { prompt: Some("x") }).answer == RunAnswer { session_id: "s", busy: true, reason: BUSY }
+  expect steer("other", "x") == { session_id: "other", steered: false, reason: "no live run" } && stop_session("s").stopped == false
+}

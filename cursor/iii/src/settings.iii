@@ -1,0 +1,64 @@
+const AGENT = "cursor"
+const LOGIN = "cursor-agent login"
+
+enum Backend { CliAcp "cli-acp", SdkBridge "sdk-bridge" }
+type Positive = Int where it > 0
+
+/// Cursor provider and agent worker using normal Cursor CLI login for LLM Router and local ACP sessions, plus the optional sdk.v1 Bridge for explicit API-key or cloud sessions.
+config "Cursor" metadata { ui_form: "cursor" } {
+  /// Local Cursor backend; cli-acp reuses the normal Cursor Agent login
+  local_backend: Backend = CliAcp,
+  /// Optional path to the official Cursor Agent CLI binary
+  agent_binary: String = from_env("CURSOR_AGENT_BIN"),
+  /// Cursor API key environment reference used only by the SDK Bridge backend
+  api_key: String = from_env("CURSOR_API_KEY"),
+  /// Path to a separately installed cursor-sdk-bridge v1.0.28 binary
+  bridge_binary: String = from_env("CURSOR_SDK_BRIDGE_BIN"),
+  /// Default workspace used for cloud bridge processes
+  workspace: String = ".",
+  startup_timeout_ms: Positive = 30000,
+  shutdown_timeout_ms: Positive = 5000,
+  rpc_timeout_ms: Positive = 60000,
+  max_frame_bytes: Positive = 16777216,
+  /// Deprecated, ignored. AgentEvent frames are delivered on the cursor::on-agent-event function.
+  events_stream: String?,
+  /// Deprecated, ignored. Raw Cursor frames are delivered on the cursor::on-raw-event function.
+  raw_events_stream: String?,
+}
+/// What is stored names the variable, and never holds its secret. The configuration worker puts the value in its place.
+fn from_env(name: String): String = "$" + "{${name}:}"
+/// The setting, and what the environment says when nobody filled it in.
+fn filled(value: String, name: String, here: String?): String {
+  const v = value.trim()
+  return if v != "" && v != from_env(name) { v } else { here.or("").trim() }
+}
+fn agent_binary(): String = filled(config.agent_binary, "CURSOR_AGENT_BIN", env("CURSOR_AGENT_BIN"))
+fn bridge_binary(): String = Some(filled(config.bridge_binary, "CURSOR_SDK_BRIDGE_BIN", env("CURSOR_SDK_BRIDGE_BIN"))).filter(b => b != "").or("cursor-sdk-bridge")
+/// Only what is configured: the variable alone does not turn the Bridge on.
+fn api_key(): String throws CursorTrouble {
+  const key = config.api_key.trim()
+  if key == "" || key == from_env("CURSOR_API_KEY") { throw Failed { why: "Cursor API key is not configured; set CURSOR_API_KEY or update the cursor configuration entry" } }
+  return key
+}
+
+/// An absolute path without `.`, `..` and double `/`, seen from the folder of this worker.
+fn resolved(path: String): String {
+  let parts: String[] = []
+  const whole = if path.starts_with("/") { path } else { "${env("PWD").or("")}/${path}" }
+  for p in whole.split("/") {
+    if p == ".." { const _up = parts.pop() } else if p != "" && p != "." { parts.push(p) }
+  }
+  return "/${parts.join("/")}"
+}
+
+fn start() {
+  declare_and_list() with { wait: false }
+  list_now_and_then() with { wait: false }
+}
+fn stop() { close_all() }
+
+test "paths and settings" {
+  expect resolved("/a/./b//../c/") == "/a/c" && resolved("/") == "/" && resolved("/../x") == "/x"
+  expect filled(from_env("X"), "X", Some(" here ")) == "here" && filled(" set ", "X", Some("here")) == "set" && filled("", "X", None) == ""
+  expect api_key() throws Failed
+}

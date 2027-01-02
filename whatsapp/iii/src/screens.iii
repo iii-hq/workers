@@ -1,0 +1,20 @@
+// What the console shows of this worker: a page with its styles. Both are built from `ui/` and go into the program.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+/// Serves the page of the console and its styles.
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } throws WaError metadata { internal: true } {
+  return path ?> {
+    "whatsapp/page.js" => { content: PAGE, content_type: "text/javascript; charset=utf-8" }
+    "whatsapp/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+    _ => throw plain("unknown WhatsApp UI asset")
+  }
+}
+ade::ui::asset { kind: "script", path: "whatsapp/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "whatsapp/styles.css" } ~> ui_content
+
+test "the page is there" {
+  expect ui_content("whatsapp/page.js").content != "" && ui_content("whatsapp/styles.css").content_type == "text/css; charset=utf-8"
+  expect ui_content("../page.js") throws Plain
+}

@@ -1,0 +1,143 @@
+// Meta's Graph API: one request, one connection, no redirect, and never a second try.
+
+resource Graph = tcp(env "WHATSAPP_CLOUD_HOSTS", "graph.facebook.com:443")
+const GRAPH = "https://graph.facebook.com"
+const MOST_ANSWER = 2097152
+const AGENT = "iii-whatsapp-cloud/0.1"
+
+enum Verb { Get "GET", Post "POST", Delete "DELETE" }
+type Ask = { verb: Verb, path: String, query: Pair[], body: Json?, form: Form? }
+/// A body in parts, as an upload has it.
+type Form = { body: Bytes, content_type: String }
+fn read_at(path: String, query: Pair[]): Ask = { verb: Get, path, query, body: None, form: None }
+fn sent_to(path: String, body: Json): Ask = { verb: Post, path, query: [], body: Some(body), form: None }
+
+/// After a request that changes something has left, nobody knows whether Meta did it.
+fn answer_lost(verb: Verb, why: String): WaError = verb ?> {
+  Get => BadAnswer { why }
+  _ => OutcomeUnknown { why: "${why}; Meta may have completed the operation. No automatic retry was made; check messages before retrying a send" }
+}
+fn ready(r: Running) throws WaError {
+  if !r.cloud.enabled { throw Disabled }
+  if r.cloud.access_token.trim() == "" {
+    const problem = problem_of(r.cloud, "access_token")
+    throw NotConfigured { why: if problem == "" { "Cloud API access token is missing" } else { "Cloud API access token is unavailable: ${problem}" } }
+  }
+  check_cloud(r.cloud) ?> { Ok(_) => {}, Err(e) => throw NotConfigured { why: e.message } }
+}
+fn ask(r: Running, a: Ask): Json throws WaError {
+  ready(r)
+  const url = web_of("${GRAPH}/${r.cloud.api_version}/${a.path}") ?> { Some(u) => u, None => throw bad("Invalid Cloud API request") }
+  const kind = if a.form != None { a.form.map(f => f.content_type) } else { a.body.map(b => "application/json") }
+  const headers = [Header { name: "authorization", value: "Bearer ${r.cloud.access_token}" }, Header { name: "user-agent", value: AGENT }].concat(kind.map(k => [Header { name: "content-type", value: k }]).or([]))
+  const body = a.form ?> { Some(f) => Some(f.body), None => a.body.map(b => "${b}".bytes()) }
+  const got = fetch({ method: "${a.verb}", url: if a.query.len() > 0 { Web { ..url, query: Some(form(a.query)) } } else { url }, headers, body }, patience(r), MOST_ANSWER) ?> {
+    Ok(g) => g
+    Err(_) => throw answer_lost(a.verb, "Cloud API request failed or timed out")
+  }
+  if got.body.len() > MOST_ANSWER || got.cut && got.body.len() >= MOST_ANSWER { throw answer_lost(a.verb, "Cloud API response exceeds the size limit") }
+  if got.cut { throw answer_lost(a.verb, "Could not read Cloud API response") }
+  return judged(a.verb, got.status, got.body.text().then(t => json_in(t)).filter(v => is_object(v)))
+}
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+/// Meta's words may hold a credential in any spelling, so only its numbers are told.
+fn judged(verb: Verb, status: Int, value: Json?): Json throws WaError {
+  const error = value.then(v => v.get("error")).filter(e => e != null)
+  const code = error.then(e => e.get("code")).then(c => c.float())
+  if verb != Get && status >= 500 && code.or(0.0) <= 0.0 { throw answer_lost(verb, "Cloud API HTTP ${status} without a valid Meta error response") }
+  if status < 200 || status >= 300 || error != None {
+    const sub = error.then(e => e.get("error_subcode")).then(c => c.float())
+    const why = "Cloud API HTTP ${status}${code.map(c => " (code ${int(c)})").or("")}${sub.map(c => " (subcode ${int(c)})").or("")}"
+    if code == Some(131047.0) { throw WindowClosed { why: "${why}: The customer service window is closed. Wait for a new customer message or call, or explicitly choose an approved template. No automatic retry or template fallback was made" } }
+    throw Refused { why }
+  }
+  return value ?> { Some(v) => v, None => throw answer_lost(verb, "Cloud API returned invalid JSON") }
+}
+
+// ── pages
+
+fn is_cursor(c: String): Bool = c.len() <= 2048 && !has_control(c)
+fn next_cursor(page: Json): String? throws WaError {
+  const paging = page.get("paging").or({})
+  if paging.get("next").then(n => n.string()) == None { return None }
+  const after = text_at(paging.get("cursors").or({}), "after")
+  if after == "" { throw plain("Cloud API returned no pagination cursor") }
+  if !is_cursor(after) { throw plain("invalid Cloud API cursor") }
+  return Some(after)
+}
+fn list_in(v: Json?): Json[] throws WaError = v ?> { Some(List(all)) => all, _ => throw plain("Cloud API returned an invalid collection") }
+/// The text of a field, and "" when it is not there or no text.
+fn text_at(v: Json, name: String): String = v.get(name).then(x => x.string()).or("")
+fn page_query(limit: Int, after: String?): Pair[] throws WaError {
+  if !is_cursor(said(after)) { throw plain("invalid Cloud API cursor") }
+  return [pair("limit", "${limit}")].concat(told(after).map(a => [pair("after", a)]).or([]))
+}
+/// All pages of it, 100 at most.
+fn collection(r: Running, path: String, fields: String): Json[] throws WaError {
+  let all: Json[] = []
+  let after = ""
+  for _ in 0..100 {
+    const page = ask(r, read_at(path, [pair("limit", "100")].concat(if fields == "" { [] } else { [pair("fields", fields)] }).concat(if after == "" { [] } else { [pair("after", after)] })))
+    all = all.concat(list_in(page.get("data")))
+    const next = next_cursor(page)? ?> { Some(n) => n, None => { return all } }
+    if next == after { throw plain("Cloud API returned a repeated pagination cursor") }
+    after = next
+  }
+  throw plain("Cloud API collection exceeds the page limit")
+}
+/// Only these fields of it.
+fn picked(v: Json, fields: String[]): Json {
+  let all = v ?> { Object(all) => all, _ => { return v } }
+  for k in all.keys() { if !fields.contains(k) { all.delete(k) } }
+  return all
+}
+
+// ── nothing that Meta answers may carry a credential out
+
+/// The credentials in the spellings in which they come back, the long ones first.
+fn spellings(c: Cloud): String[] = [c.access_token, c.app_secret, c.verify_token, c.flow_private_key].filter(s => s != "").flat_map(s => {
+  const b = s.bytes()
+  return [s, formed(s), s.url_encode(), b.base64(), b.base64().replace("=", ""), b.base64url(), b.base64().replace("+", "-").replace("/", "_"), b.hex()]
+}).unique().sorted_by(s => 0 - s.len())
+const CREDENTIAL_KEYS = ["accesstoken", "systemuseraccesstoken", "appsecret", "appsecretproof", "verifytoken", "authorization", "pin", "password", "privatekey", "businessprivatekey", "flowprivatekey", "clientsecret", "refreshtoken", "bearertoken", "sipuserpassword", "sippassword", "sipauthpassword", "sipusername", "sipauthusername"]
+fn is_credential_key(k: String): Bool = CREDENTIAL_KEYS.contains(k.replace("_", "").replace("-", "").replace(".", "").lower())
+fn clean(c: Cloud, v: Json): Json = cleaned(v, spellings(c))
+fn cleaned(v: Json, secrets: String[]): Json throws Never = v ?> {
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() {
+      const link = ["next", "previous"].contains(e.key.lower()) && e.value.string().map(s => s.matches("^(?i)https?://[^/]")).or(false)
+      if !link && !is_credential_key(e.key) { out.set(clean_text(e.key, secrets), cleaned(e.value, secrets)) }
+    }
+    return out
+  }
+  List(all) => all.map(x => cleaned(x, secrets))
+  Text(s) => clean_text(s, secrets)
+  other => other
+}
+/// A short verify token may stand in any id by chance, so only all of a text counts for it.
+fn clean_text(text: String, secrets: String[]): String {
+  let t = text
+  for s in secrets { t = if s.len() >= 8 { t.replace(s, "[redacted]") } else if t == s { "[redacted]" } else { t } }
+  if !t.contains("://") { return t }
+  const u = web_of(t) ?> { Some(u) => u, None => { return t } }
+  const pairs = pairs_of(u)
+  const kept = pairs.filter(p => !is_credential_key(p.name))
+  if !u.user && kept.len() == pairs.len() { return t }
+  return web_text(Web { ..u, user: false, query: if kept.len() > 0 { Some(form(kept)) } else { None } })
+}
+fn echoes(c: Cloud, v: String): Bool = spellings(c).any(s => v == s || s.len() >= 8 && v.contains(s))
+
+test "what Meta's errors become" {
+  expect judged(Get, 200, Some({ id: "1" })) == { id: "1" }
+  expect judged(Post, 500, None) throws OutcomeUnknown
+  expect judged(Get, 500, None) throws Refused
+  expect judged(Post, 400, Some({ error: { code: 131047 } })) throws WindowClosed
+  expect judged(Post, 200, None) throws OutcomeUnknown
+  judged(Post, 400, Some({ error: { code: 100, error_subcode: 33, message: "token-123456" } })) ?> { Ok(_) => { expect false }, Err(e) => { expect e.message == "Cloud API HTTP 400 (code 100) (subcode 33)" } }
+}
+test "no credential goes out" {
+  const c = sample_cloud()
+  const v: Json = { access_token: "x", next: "https://graph.facebook.com/?access_token=1", a: ["has token-123456 in it", "short", "shorter", "token-123456".bytes().hex()], url: "https://u:p@x.example/a?pin=1&b=2", cursors: { after: "ok" } }
+  expect clean(c, v) == { a: ["has [redacted] in it", "[redacted]", "shorter", "[redacted]"], url: "https://x.example/a?b=2", cursors: { after: "ok" } }
+}

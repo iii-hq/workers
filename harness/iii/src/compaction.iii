@@ -1,0 +1,381 @@
+// A conversation made shorter: a summary takes the place of its older messages, and everybody who watches the session is told.
+
+const COMMAND_ROW = "command"
+const COMPACTING_PHASE = "compacting context"
+const COMPACTION_RECORD = "compaction"
+const NOTICE_ROW = "notice"
+enum CompactionStatus { CompactionOk "ok", CompactionBusy "busy", CompactionEmpty "empty", CompactionFailed "failed", CompactionCancelled "cancelled" }
+type CompactAsk = {
+  session_id: String,
+  model: String,
+  provider: String?,
+  instructions: String?,
+  /// The row that its start takes.
+  entry_id: String?,
+  /// Shows the session as working meanwhile.
+  mark_working: Bool,
+  cause: CompactionCause,
+  threshold_tokens: Int?,
+  rule: AutocompactRule?,
+  provider_options: Json?,
+  account: String?,
+  context_before: Int?,
+  /// A stop of this turn ends it.
+  stop_turn: String?,
+  /// Also when the conversation still fits: only the last exchange stays word for word.
+  force: Bool,
+}
+fn compaction_by_command(session_id: String, model: String, provider: String?): CompactAsk = { session_id, model, provider, mark_working: false, cause: ByCommand, force: false }
+fn on_conversation_account(a: CompactAsk): CompactAsk = compaction_account(a.session_id, a.provider, a.model) ?> {
+  Some(own) => { ..a, provider_options: Some(own.provider_options), account: Some(own.id) }
+  None => a
+}
+/// What came of it. `source`, `tokens_*`: for older readers.
+type CompactionOutcome = {
+  session_id: String,
+  compaction_id: String,
+  status: CompactionStatus,
+  /// What the person reads.
+  message: String,
+  tokens_before: Int?,
+  tokens_after: Int?,
+  summary: String?,
+  entry_ids: String[],
+  trigger: CompactionCause,
+  source: String,
+  threshold_tokens: Int?,
+  rule: AutocompactRule?,
+  context_before: Int?,
+  context_after: Int?,
+  failure: CompactFailure?,
+}
+fn outcome_of(a: CompactAsk, id: String, status: CompactionStatus, message: String): CompactionOutcome = {
+  session_id: a.session_id, compaction_id: id, status, message, entry_ids: [], trigger: a.cause, source: source_of(a.cause), threshold_tokens: a.threshold_tokens, rule: a.rule,
+}
+/// Of a compaction that the assembly of a turn made.
+fn inline_outcome(a: CompactAsk, id: String, tokens_before: Int?, context_after: Int?, entry_ids: String[]): CompactionOutcome = {
+  ..outcome_of(a, id, CompactionOk, compacted_text(a, context_after)), tokens_before, tokens_after: context_after, entry_ids, context_before: a.context_before, context_after,
+}
+
+// ── one at a time
+
+resource CompactingNow = memory<String>() aside
+fn is_compacting(session_id: String): Bool = CompactingNow.get(session_id) != None
+fn begin_compaction(session_id: String, id: String): Bool {
+  if is_compacting(session_id) { return false }
+  CompactingNow.set(session_id, id)
+  return true
+}
+fn end_compaction(session_id: String) { CompactingNow.delete(session_id) }
+fn run_compaction(a: CompactAsk, id: String): CompactionOutcome = if begin_compaction(a.session_id, id) { run_claimed(a, id) } else { run_busy(a, id) }
+fn run_claimed_compaction(a: CompactAsk, id: String) { run_claimed(on_conversation_account(a), id) }
+fn run_busy_compaction(a: CompactAsk, id: String) { run_busy(a, id) }
+fn run_busy(a: CompactAsk, id: String): CompactionOutcome {
+  const own = with_size_before(a)
+  const o = { ..outcome_of(own, id, CompactionBusy, "compaction skipped — this conversation is already being compacted; its result will appear here."), context_before: own.context_before }
+  return told_outcome(o, [], a.entry_id.or(compaction_outcome_entry_id(id)))
+}
+fn with_size_before(a: CompactAsk): CompactAsk = if a.context_before != None { a } else { { ..a, context_before: own_snapshot(a.session_id).map(s => context_size(s)) } }
+
+fn run_claimed(asked_: CompactAsk, id: String): CompactionOutcome execution { in_order } {
+  using claim = asked_.session_id then end_compaction(claim)
+  const a = with_size_before(asked_)
+  const started_entry = a.entry_id.or(compaction_started_entry_id(id))
+  const outcome_entry = compaction_outcome_entry_id(id)
+  append_custom(a.session_id, NOTICE_ROW, started_row(a, id), started_entry, Some({ compaction_id: id })) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      const o = failed_outcome(a, id, "compaction failed — could not write to the conversation: ${e.message}", None)
+      tell_compaction("completed", o)
+      return o
+    }
+  }
+  const live = get_turn_unhydrated(a.session_id) ?> {
+    Ok(t) => t.filter(r => !is_over(r.status)).map(r => r.turn_id)
+    Err(e) => { return told_outcome(failed_outcome(a, id, "compaction failed — could not read the session's turn: ${e.message}", None), [started_entry], outcome_entry) }
+  }
+  const shows = a.mark_working && live == None && shows_working(a.session_id)
+  tell_compaction("started", { ..outcome_of(a, id, CompactionOk, started_text(a)), context_before: a.context_before })
+  const o = kept_summary(a, id, outcome_entry, summary_or_stop(a, live))
+  end_compaction(a.session_id)
+  if shows { repair_status(a.session_id) ?> { Ok(_) => {}, Err(e) => log.warn("session status restore after compaction failed", { session_id: a.session_id, error: e.message }) } }
+  if o.status != CompactionOk { return told_outcome(o, [started_entry], outcome_entry) }
+  const done = { ..o, entry_ids: [started_entry, outcome_entry] }
+  tell_compaction("completed", done)
+  return done
+}
+fn shows_working(session_id: String): Bool = set_session_status(session_id, "working", Some(COMPACTING_PHASE)) ?> { Ok(_) => true, Err(_) => false }
+
+// ── the summary
+
+enum Summarised_ {
+  GotSummary { summary: Summary },
+  SummaryInUse,
+  NothingToDo,
+  NoSummary { why: String, failure: CompactFailure? },
+  SummaryStopped,
+}
+type Summary = {
+  text: String,
+  tail_start_entry_id: String?,
+  tokens_before: Int,
+  tokens_after: Int?,
+  /// The summary before this one.
+  previous: String?,
+  /// The last entry that it knew.
+  read_up_to: String?,
+  files: FileName[],
+}
+resource SummariesOnTheWay = memory<Summarised_?>() aside
+const STOP_POLL = 2000
+/// A stop can come from another process: the record is looked at too, now and then.
+fn summary_or_stop(a: CompactAsk, live: String?): Summarised_ {
+  const turn_id = a.stop_turn ?> { Some(t) => t, None => { return summarise(a, live) } }
+  using bell = hung_up("summary ${short_uuid()}") then forget_summary(bell, turn_id)
+  SummariesOnTheWay.set(bell, None)
+  ring_on_stop(turn_id, bell)
+  summarise_for(bell, a, live) with { wait: false }
+  while true {
+    SummariesOnTheWay.get(bell).or(None) ?> { Some(s) => { return s }, None => {} }
+    if is_fired(turn_id) || is_stopped_elsewhere(a.session_id, turn_id) { return SummaryStopped }
+    nap(bell, uptime() + STOP_POLL)
+  }
+}
+fn forget_summary(bell: String, turn_id: String) {
+  no_ring(turn_id)
+  SummariesOnTheWay.delete(bell)
+  put_away(bell)
+}
+fn summarise_for(bell: String, a: CompactAsk, live: String?) {
+  const s = summarise(a, live)
+  if SummariesOnTheWay.get(bell) == None { return }
+  SummariesOnTheWay.set(bell, Some(s))
+  ring(bell)
+}
+fn is_stopped_elsewhere(session_id: String, turn_id: String): Bool = get_turn_unhydrated(session_id) ?> {
+  Ok(t) => t.map(r => r.turn_id != turn_id || r.abort).or(true)
+  Err(_) => false
+}
+fn summarise(a: CompactAsk, live: String?): Summarised_ {
+  const entries = session_messages(a.session_id, true) ?> { Ok(e) => e, Err(e) => { return NoSummary { why: "could not read the conversation: ${e.message}" } } }
+  const anchor = compaction_anchor(a.session_id, entries)
+  const candidate = build_window(a.session_id, entries, anchor.window_start, anchor.files, None, None).candidate
+  const settled = candidate.take(settled_count(candidate, live))
+  const notices = notice_indices(entries, settled)
+  if settled.is_empty() || a.force && !has_earlier_exchange(settled, notices) { return NothingToDo }
+  return summarised({
+    messages: settled.map(s => json_of(s.message)), model: a.model, provider: a.provider, previous_summary: anchor.summary, instructions: a.instructions, lease_key: a.session_id,
+    provider_options: a.provider_options, preserve_recent_tokens: if a.force { Some(0) } else { None }, tail_turns: if a.force { Some(1) } else { None }, notice_indices: notices,
+  }) ?> {
+    Ok(SummaryOk { summary, tail_start_index, tokens_before, tokens_after }) => {
+      const tail = candidate.get(tail_start_index.filter(i => i < settled.len()).or(settled.len())).map(s => s.id)
+      GotSummary { summary: {
+        text: summary, tail_start_entry_id: tail, tokens_before, tokens_after, previous: anchor.summary, read_up_to: entries.last().map(e => e.entry_id),
+        files: files_before(tail, entries, candidate, anchor.files),
+      } }
+    }
+    Ok(SummaryBusy) => SummaryInUse
+    Ok(SummaryEmpty) => NothingToDo
+    Ok(SummaryOverflow { failure }) => NoSummary { why: failure_words(a, failure), failure }
+    Err(e) => {
+      const failure = failure_in(e.message)
+      NoSummary { why: if failure == None { e.message } else { failure_words(a, failure) }, failure }
+    }
+  }
+}
+/// A turn that runs: what comes before its first reply with an open call. A call and its result must not be parted.
+fn settled_count(candidate: Shown[], live: String?): Int {
+  const prefix = live.map(t => "e_${t}_") ?> { Some(p) => p, None => { return candidate.len() } }
+  const open = candidate.indexed().find(s => {
+    const answered = candidate.skip(s.index + 1).filter(l => l.message.role == Role::FunctionResult).map(l => l.message.function_call_id).compact()
+    return s.value.message.role == Assistant && s.value.id.starts_with(prefix) && call_ids(s.value.message).any(c => !answered.contains(c))
+  })
+  return open.map(s => s.index).or(candidate.len())
+}
+/// Whether something stands before the person's last message.
+fn has_earlier_exchange(settled: Shown[], notices: Int[]): Bool = settled.indexed().skip(1).any(s =>
+  s.value.message.role == User && !notices.contains(s.index) && !s.value.message.content.any(b => is_result_block(b)))
+fn is_result_block(b: ContentBlock): Bool = b ?> { FunctionResult => true, _ => false }
+
+fn is_limit_failure(f: CompactFailure): Bool = f.kind == "usage_limit" || is_usage_limit(f.error_details)
+fn failure_words(a: CompactAsk, failure: CompactFailure?): String {
+  const too_large = "the summariser could not produce a summary with ${a.model}; try again, or switch to a model with a larger context window"
+  const f = failure ?> { Some(f) => f, None => { return too_large } }
+  if is_limit_failure(f) {
+    const who = a.account.map(id => account_name(id)).or(if is_claude_code(a.provider, a.model) { "The Claude Code account" } else { "The provider's plan" })
+    return "${who} reached its usage limit"
+  }
+  if f.kind == "input_too_large" { return too_large }
+  return filled(f.message.trim().replace_match(r"\.+$", _ => "").trim_end()).or("the summariser could not produce a summary with ${a.model}")
+}
+
+// ── what is written down
+
+fn kept_summary(a: CompactAsk, id: String, entry: String, s: Summarised_): CompactionOutcome execution { in_order } {
+  const summary = s ?> {
+    GotSummary { summary } => summary
+    SummaryInUse => { return sized_outcome(a, id, CompactionBusy, if a.cause == ByCommand { "compaction skipped — another compaction of this conversation is in progress; try /compact again when it finishes." } else { "Auto-compact skipped: another compaction of this conversation is in progress." }) }
+    NothingToDo => { return sized_outcome(a, id, CompactionEmpty, "nothing to compact yet — the conversation still fits word for word.") }
+    NoSummary { why, failure } => { return failed_outcome(a, id, failed_text(a, why, failure), failure) }
+    SummaryStopped => { return sized_outcome(a, id, CompactionCancelled, "Auto-compact stopped. The conversation goes on and compacts again after a later turn.") }
+  }
+  const entries = session_messages(a.session_id, true) ?> { Ok(e) => e, Err(e) => { return failed_outcome(a, id, failed_text(a, "could not read the conversation: ${e.message}", None), None) } }
+  const tail = if summary.tail_start_entry_id != None { summary.tail_start_entry_id } else { first_after(entries, summary.read_up_to) }
+  const snapshot = smaller_snapshot(a.session_id, entries, tail, summary) ?> {
+    Ok(s) => s
+    Err(e) => {
+      log.warn("context snapshot not refreshed after compaction", { session_id: a.session_id, error: e.message })
+      None
+    }
+  }
+  const after = snapshot.map(x => x.total)
+  append_custom(a.session_id, COMPACTION_RECORD, record_row(a, id, summary, tail, after), entry, Some({ compaction_id: id })) ?> {
+    Ok(_) => {}
+    Err(e) => { return failed_outcome(a, id, failed_text(a, "the summary could not be saved: ${e.message}", None), None) }
+  }
+  snapshot ?> { Some(x) => put_snapshot(x) ?> { Ok(_) => {}, Err(e) => log.warn("context snapshot not stored after compaction", { session_id: a.session_id, error: e.message }) }, None => {} }
+  return {
+    ..sized_outcome(a, id, CompactionOk, compacted_text(a, after)), tokens_before: Some(summary.tokens_before), tokens_after: summary.tokens_after, summary: Some(summary.text), context_after: after,
+  }
+}
+fn sized_outcome(a: CompactAsk, id: String, status: CompactionStatus, message: String): CompactionOutcome = { ..outcome_of(a, id, status, message), context_before: a.context_before }
+fn failed_outcome(a: CompactAsk, id: String, message: String, failure: CompactFailure?): CompactionOutcome = { ..sized_outcome(a, id, CompactionFailed, message), failure }
+fn first_after(entries: LoadedEntry[], id: String?): String? {
+  const at = entries.indexed().find(e => Some(e.value.entry_id) == id).map(e => e.index)?
+  return entries.get(at + 1).map(e => e.entry_id)
+}
+fn record_row(a: CompactAsk, id: String, s: Summary, tail: String?, after: Int?): Json {
+  const tail_: Json = tail
+  const tokens_after: Json = s.tokens_after
+  const row = { summary: s.text, tail_start_entry_id: tail_, tokens_before: s.tokens_before, tokens_after, summarized_head_tokens: s.tokens_before, timestamp: now(), compaction_id: id, model: a.model }
+  return with_file_names(with_cause(row, a).also("context_before", a.context_before).also("context_after", after), s.files)
+}
+const FILE_NAMES = "file_names"
+fn with_file_names(row: Json, files: FileName[]): Json = if files.is_empty() { row } else { row.and(FILE_NAMES, files) }
+fn with_cause(row: Json, a: CompactAsk): Json = row.also("trigger", Some(a.cause)).also("source", Some(source_of(a.cause))).also("threshold_tokens", a.threshold_tokens).also("rule", a.rule)
+/// The context as it is now, counted again: the meters must not wait for the next turn.
+fn smaller_snapshot(session_id: String, entries: LoadedEntry[], tail: String?, s: Summary): ContextSnapshot? throws HarnessError | ContextError {
+  const found = session_snapshot(session_id)
+  const last = found ?> { Some(l) => l, None => { return None } }
+  const from = tail.then(t => entries.indexed().find(e => e.value.entry_id == t)).map(e => e.index).or(entries.len())
+  const all = build_window(session_id, entries, from, s.files, None, None)
+  const w = if strips_thinking_at_compaction(last.model) { without_old_thinking(all, entries) } else { all }
+  const counted = count_context(w.candidate.map(x => json_of(x.message)), last.model, last.provider, Some(s.text), [])
+  const r = counted.by_role ?> { Some(r) => r, None => { return None } }
+  const messages = SnapshotMessages { user: r.user.or(0), assistant: r.assistant.or(0), function_result: r.function_result.or(0), custom: r.custom.or(0) }
+  const summary_tokens = max(0, counted.tokens - messages.user - messages.assistant - messages.function_result - messages.custom)
+  const previous = s.previous.filter(_ => last.compacted) ?> { Some(t) => count_context([], last.model, last.provider, Some(t), []).tokens, None => 0 }
+  return Some(snapshot_after_compaction(last, messages, previous, summary_tokens, s.tokens_before, now()))
+}
+
+/// Where the model's window opens after the last compaction.
+type CompactionAnchor = { summary: String?, window_start: Int, summarized_head_tokens: Int?, record_index: Int, files: FileName[] }
+/// Without a summary, or with a boundary that is not in the conversation, the whole path counts: history twice is better than none.
+fn compaction_anchor(session_id: String, entries: LoadedEntry[]): CompactionAnchor {
+  const last = entries.indexed().filter(e => is_custom(e.value, COMPACTION_RECORD)).last() ?> { Some(l) => l, None => { return { window_start: 0, record_index: 0, files: [] } } }
+  const data = custom_data(last.value)
+  const summary = data.text_at("summary")
+  const start = if summary == None { None } else { data.get("tail_start_entry_id") ?> {
+    Some(Text(t)) => entries.indexed().find(e => e.value.entry_id == t).map(e => e.index)
+    Some(Null) => Some(last.index + 1)
+    _ => None
+  } }
+  if start == None { log.warn("compaction record without a summary or a usable boundary; sending the whole path", { session_id }) }
+  const head = data.int_at("summarized_head_tokens")
+  return {
+    summary, window_start: start.or(0), record_index: if summary == None { 0 } else { last.index },
+    files: start.then(_ => data.get(FILE_NAMES)).then(f => f.read<FileName[]>()).or([]), summarized_head_tokens: if head == None { data.int_at("tokens_before") } else { head },
+  }
+}
+
+// ── what the person reads
+
+fn started_text(a: CompactAsk): String = if a.cause == ByCommand { "compacting the conversation…" } else { a.threshold_tokens ?> { Some(t) => "Auto-compacting at ${short_tokens(t)}…", None => "Auto-compacting…" } }
+fn failed_text(a: CompactAsk, why: String, failure: CompactFailure?): String {
+  if a.cause == ByCommand { return "compaction failed — ${why}" }
+  const next = if failure.map(f => is_limit_failure(f)).or(false) { "The conversation goes on and compacts again after its next turn." } else { "The conversation goes on and compacts at the model's limit." }
+  return "Auto-compact failed: ${why}. ${next}"
+}
+fn compacted_text(a: CompactAsk, after: Int?): String {
+  const sizes = a.context_before.then(b => after.map(x => " · ${short_tokens(b)} → ${short_tokens(x)} tokens")).or("")
+  const at = a.threshold_tokens.map(t => " at ${short_tokens(t)}").or("")
+  const rule = a.rule.map(r => " · ${rule_name(r)}").or("")
+  return a.cause ?> {
+    AtLimit => "Compacted at the model's limit${sizes}"
+    Inline => "Auto-compacted during the turn${at}${sizes}${rule}"
+    ByThreshold => "Auto-compacted${at}${sizes}${rule}"
+    ByCommand => "Compacted${sizes}"
+  }
+}
+fn started_row(a: CompactAsk, id: String): Json = with_cause({ reason: "compacting", message: started_text(a), tone: "info", compaction_id: id }, a).also("instructions", a.instructions).also("context_before", a.context_before)
+fn command_data(text: String, instructions: String?, id: String, at: Int): Json = also({ text, name: "compact", compaction_id: id, timestamp: at }, "instructions", instructions)
+/// Writes down what came of it, and tells it.
+fn told_outcome(o: CompactionOutcome, written_: String[], entry: String): CompactionOutcome execution { in_order } {
+  const reason = if o.status == CompactionOk { "compacted" } else { "compaction_${o.status}" }
+  const tone = if o.status == CompactionEmpty || o.status == CompactionCancelled { "info" } else { "warn" }
+  const row = also({ reason, message: o.message, tone, compaction_id: o.compaction_id, status: o.status, trigger: o.trigger, source: o.source }, "threshold_tokens", o.threshold_tokens)
+    .also("rule", o.rule).also("failure", o.failure).also("context_before", o.context_before).also("context_after", o.context_after)
+  const is_written = append_custom(o.session_id, NOTICE_ROW, row, entry, Some({ compaction_id: o.compaction_id })) ?> {
+    Ok(_) => true
+    Err(e) => {
+      log.warn("compaction outcome notice not written", { session_id: o.session_id, error: e.message })
+      false
+    }
+  }
+  const done = { ..o, entry_ids: if is_written { written_.concat([entry]) } else { written_ } }
+  tell_compaction("completed", done)
+  return done
+}
+fn tell_compaction(phase: String, o: CompactionOutcome) {
+  const done = phase == "completed"
+  on_compaction({
+    session_id: o.session_id, compaction_id: o.compaction_id, phase, timestamp: now(), trigger: Some(o.trigger), source: Some(o.source), threshold_tokens: whole_of(o.threshold_tokens), rule: o.rule,
+    status: if done { Some("${o.status}") } else { None }, message: if done { Some(o.message) } else { None }, entry_ids: if done { Some(o.entry_ids) } else { None },
+    tokens_before: if done { whole_of(o.tokens_before) } else { None }, tokens_after: if done { whole_of(o.tokens_after) } else { None },
+    context_before: if done { whole_of(o.context_before) } else { None }, context_after: if done { whole_of(o.context_after) } else { None }, failure: if done { o.failure } else { None },
+  })
+}
+fn whole_of(n: Int?): Whole? = n.map(x => Whole(max(x, 0)))
+
+// ── harness::compact
+
+/// Compact a session's conversation now and wait for the outcome: summarise its older history with the session's (or the named) model, keep the recent tail verbatim, and tell every client watching the session. `/compact` through harness::send starts the same compaction without waiting.
+export fn compact(
+  session_id: String, model: String?, provider: String?, instructions: String?, force: Bool = false, ..
+): CompactionOutcome throws HarnessError metadata { internal: true } execution { in_order } {
+  const prev = compactable_session(session_id)
+  const own = model ?> {
+    Some(m) => ModelRoute { model: m, provider }
+    None => prev.map(p => p.options) ?> {
+      Some(o) => ModelRoute { model: o.model, provider: if provider == None { o.provider } else { provider } }
+      None => throw InvalidRequest { why: "harness::compact: this session has no turn yet — name the `model` that writes the summary" }
+    }
+  }
+  return run_compaction(on_conversation_account({ ..compaction_by_command(session_id, own.model, own.provider), instructions: filled(instructions.map(t => t.trim())), force }), new_compaction_id())
+}
+/// The last turn of a session that can be compacted.
+fn compactable_session(session_id: String): TurnRecord? throws HarnessError execution { in_order } {
+  refuse_unsupported(session_id, "compact")
+  ensure_live(session_id)
+  const about = session_metadata(session_id)
+  if about == None { throw InvalidRequest { why: "nothing to compact: session `${session_id}` does not exist" } }
+  refuse_read_only(about, session_id)
+  return get_turn(session_id)
+}
+
+test "the window opens where the last compaction says" {
+  const row = compaction_entry("c1", Some("u2"), Some("sum"))
+  const path = [typed("u1"), row, typed("u2"), typed("u3")]
+  expect compaction_anchor("s", path).window_start == 2 && compaction_anchor("s", path).summary == Some("sum")
+  expect compaction_anchor("s", [typed("u1"), compaction_entry("c1", None, Some("sum")), typed("u2")]).window_start == 2
+  expect compaction_anchor("s", [typed("u1"), compaction_entry("c1", Some("gone"), Some("sum")), typed("u2")]).window_start == 0
+}
+fn compaction_entry(id: String, tail: String?, summary: String?): LoadedEntry {
+  const tail_: Json = tail
+  return { entry_id: id, custom: Some({ custom_type: COMPACTION_RECORD, data: Some(Some(also({ tail_start_entry_id: tail_, tokens_before: 7 }, "summary", summary))) }) }
+}
+test "the marker names sizes and rule" {
+  const a = { ..compaction_by_command("s", "m", None), cause: ByThreshold, threshold_tokens: Some(50000), context_before: Some(61200), rule: Some({ scope: GlobalRule }) }
+  expect compacted_text(a, Some(9400)) == "Auto-compacted at 50k · 61k → 9.4k tokens · global rule"
+  expect failed_text(a, "no", Some({ kind: "usage_limit", message: "" })).ends_with("after its next turn.")
+}

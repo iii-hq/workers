@@ -1,0 +1,179 @@
+// The messages of a session as the model gets them: the notices of the harness among them, files as notes, and each message that
+// came while functions ran behind their results.
+
+const MODEL_NOTICE = "model_notice"
+const MESSAGE_ORDER = "message_order"
+const RUNTIME_CONTEXT = "runtime_context"
+/// A message that the model sees, with the entry that it comes from.
+type Shown = { id: String, message: Message }
+/// Messages that are read behind `after`, and not where they were written. It is written down, so that later requests begin alike.
+type MessageOrder = { after: String, moved: String[] }
+type Window = { candidate: Shown[], new_order: MessageOrder? }
+
+fn is_custom(e: LoadedEntry, type_: String): Bool = e.custom.map(c => c.custom_type == type_).or(false)
+fn custom_data(e: LoadedEntry): Json = e.custom.then(c => c.data.or(None)).or(null)
+/// What a session was told of its surroundings at first stays as it is.
+fn frozen_runtime_context(entries: LoadedEntry[]): String? = entries.find(e => is_custom(e, RUNTIME_CONTEXT)).then(e => custom_data(e).text_at("aid"))
+
+/// Models that refuse a thought which they did not have at this place.
+const BINDS_THINKING = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
+fn binds_thinking(model: String): Bool = BINDS_THINKING.any(m => model.contains(m))
+fn strips_thinking_at_compaction(model: String): Bool = binds_thinking(model) || model.contains("codex/")
+fn without_old_thinking(w: Window, before: LoadedEntry[]): Window {
+  const stale = before.map(e => e.entry_id).set()
+  return { ..w, candidate: w.candidate.map(s => if stale.has(s.id) { { ..s, message: without_thinking(s.message) } } else { s }) }
+}
+
+// ── notices
+
+/// A notice as it is stored: the model gets the same words with every later request.
+fn notice_data(kind: String, message: Json): Json =
+  { kind, text: message.items_at("content").map(b => b.text_at("text")).compact().join("\n"), message }
+fn notice_message(data: Json): Message? {
+  const stored = data.get("message").filter(m => is_object(m)).then(m => message_in(if m.get("timestamp") == None { m.and("timestamp", 0) } else { m })).filter(m => m.role == User)
+  if stored != None { return stored }
+  return filled(data.text_at("text")).map(t => Message { role: User, content: [said(t)], timestamp: 0 })
+}
+/// A notice as later requests will have it.
+fn replayed(message: Json): Json? = notice_message(notice_data("", message)).map(m => json_of(m))
+fn json_of(m: Message): Json = m
+fn latest_notice_text(entries: LoadedEntry[], w: Window, kind: String): String? =
+  entries.reverse().find(e => is_custom(e, MODEL_NOTICE) && custom_data(e).text_at("kind") == Some(kind) && w.candidate.any(s => s.id == e.entry_id)).then(e => custom_data(e).text_at("text"))
+/// Of these, the ones that are not written down for this step yet. None once the step has a reply.
+fn unsent_notices(entries: LoadedEntry[], own_reply: String, prefix: String, candidates: Notice[]): Notice[] {
+  if entries.any(e => e.entry_id == own_reply) { return [] }
+  const written_ = entries.filter(e => e.entry_id.starts_with(prefix) && e.custom != None).map(e => custom_data(e))
+  return candidates.filter(n => !written_.contains(notice_data(n.kind, n.message)))
+}
+type Notice = { kind: String, message: Json }
+const OWN_MARKS = ["skill_update", "validation", "resume"]
+/// Which messages the harness wrote itself: a summary must not take them for the person's.
+fn notice_indices(entries: LoadedEntry[], candidate: Shown[]): Int[] {
+  const own = entries.filter(e => e.message == None || OWN_MARKS.any(m => e.origin.then(o => o.get(m)) == Some(true))).map(e => e.entry_id).set()
+  return candidate.indexed().filter(s => own.has(s.value.id)).map(s => s.index)
+}
+
+// ── calls and their results
+
+fn call_ids(m: Message): String[] = m.content.map(b => b ?> { FunctionCall { id } => Some(id), _ => None }).compact()
+fn is_good_result(m: Message, id: String): Bool = m.role == Role::FunctionResult && m.function_id == Some(id) && m.is_error != Some(true)
+fn holds_successful_call(w: Window, id: String): Bool {
+  const calls = w.candidate.filter(s => s.message.role == Assistant).flat_map(s => call_ids(s.message)).set()
+  return w.candidate.any(s => is_good_result(s.message, id) && calls.has(s.message.function_call_id.or("")))
+}
+fn log_holds_successful_result(entries: LoadedEntry[], id: String): Bool = entries.any(e => e.message.map(m => is_good_result(m, id)).or(false))
+type LoggedResult = { entry_id: String, message: Message }
+type LoggedReply = { at: Int, reply: Message, results: LoggedResult[] }
+/// A reply with the first result of each of its calls.
+fn logged_results(entries: LoadedEntry[], id: String): LoggedReply? {
+  const at = entries.indexed().find(e => e.value.entry_id == id).map(e => e.index)?
+  const reply = entries[at].message.filter(m => m.role == Assistant)?
+  let open = call_ids(reply)
+  let results: LoggedResult[] = []
+  for e in entries.skip(at + 1) {
+    const m = e.message.filter(m => m.role == Role::FunctionResult && open.contains(m.function_call_id.or(""))) ?> { Some(m) => m, None => { continue } }
+    open = open.filter(c => Some(c) != m.function_call_id)
+    results.push({ entry_id: e.entry_id, message: m })
+  }
+  return Some({ at, reply, results })
+}
+fn is_dispatched(entries: LoadedEntry[], id: String): Bool = logged_results(entries, id).map(r => !r.results.is_empty()).or(false)
+
+// ── the window
+
+/// `from`: the first entry that is not in the summary. `known`: the files named before it. `watermark`: the last entry that the step
+/// before saw. `own_reply`: the reply of this very step, when it comes again.
+fn build_window(session_id: String, entries: LoadedEntry[], from: Int, known: FileName[], watermark: String?, own_reply: String?): Window {
+  const hidden = own_reply.filter(o => !is_dispatched(entries, o))
+  let list: Shown[] = []
+  let logged_at: Map<String, Int> = map()
+  let orders: MessageOrder[] = []
+  let arrived: String[] = []
+  let is_past = false
+  for e in entries.indexed() {
+    const id = e.value.entry_id
+    const m = if hidden == Some(id) { None } else { model_message(e.value) }
+    m ?> {
+      Some(message) => {
+        if is_past && e.value.message != None && message.role == User { arrived.push(id) }
+        logged_at.set(id, e.index)
+        list.push({ id, message })
+      }
+      None => {}
+    }
+    if is_custom(e.value, MESSAGE_ORDER) { orders = orders.concat([order_in(custom_data(e.value), logged_at)].compact()) }
+    if watermark == Some(id) { is_past = true }
+  }
+  for o in orders { list = in_order(list, o) }
+  list = list.skip(window_start(list, entries, from, logged_at))
+  const order = new_order(list, arrived)
+  const ordered = order ?> { Some(o) => in_order(list, o), None => list }
+  return { candidate: with_file_notes(session_id, ordered, entries, logged_at, known), new_order: order }
+}
+/// None for what the model never sees: a reply without content, or cut before it said anything.
+fn model_message(e: LoadedEntry): Message? = e.message ?> {
+  Some(m) => if m.role == Custom || m.role == Assistant && (!has_content(m) || cut_before_reply(m)) { None } else { Some(m) }
+  None => if is_custom(e, MODEL_NOTICE) { notice_message(custom_data(e)) } else { None }
+}
+fn order_in(data: Json, logged_at: Map<String, Int>): MessageOrder? {
+  const after = data.text_at("after").filter(a => logged_at.has(a))?
+  const moved = data.get("moved")?.items().map(m => m.string()).compact()
+  return if moved.is_empty() { None } else { Some({ after, moved: moved.filter(m => logged_at.has(m)) }) }
+}
+fn window_start(list: Shown[], entries: LoadedEntry[], from: Int, logged_at: Map<String, Int>): Int {
+  const first = entries.get(from).then(e => list.indexed().find(s => s.value.id == e.entry_id)).map(s => s.index)
+  if first != None { return first.or(0) }
+  return list.indexed().find(s => logged_at.get(s.value.id).map(at => at >= from).or(false)).map(s => s.index).or(list.len())
+}
+/// What a person wrote while functions ran is read behind their results: a call and its results must not be parted.
+fn new_order(list: Shown[], arrived: String[]): MessageOrder? {
+  const anchor = move_anchor(list)?
+  const moved = list.take(anchor).skip(1).map(s => s.id).filter(id => arrived.contains(id))
+  return if moved.is_empty() { None } else { Some({ after: list[anchor].id, moved }) }
+}
+fn move_anchor(list: Shown[]): Int? {
+  const last = list.indexed().filter(s => s.value.message.role != User).last().map(s => s.index).filter(i => i > 0)?
+  const reply = list.take(last + 1).indexed().filter(s => s.value.message.role == Assistant).last()?
+  const answered = list.take(last + 1).skip(reply.index + 1).filter(s => s.message.role == Role::FunctionResult).map(s => s.message.function_call_id).compact()
+  return if call_ids(reply.value.message).all(c => answered.contains(c)) { Some(last) } else { None }
+}
+fn in_order(list: Shown[], o: MessageOrder): Shown[] {
+  if !list.any(s => s.id == o.after) { return list }
+  const ids = o.moved.filter(m => m != o.after).unique()
+  const moved = ids.map(m => list.find(s => s.id == m)).compact()
+  return list.filter(s => !ids.contains(s.id)).flat_map(s => if s.id == o.after { [s].concat(moved) } else { [s] })
+}
+fn with_file_notes(session_id: String, list: Shown[], entries: LoadedEntry[], logged_at: Map<String, Int>, known: FileName[]): Shown[] {
+  let files = known
+  let out: Shown[] = []
+  for s in list {
+    const logged = logged_at.get(s.id).then(at => entries[at].message)
+    out.push(if logged == None { s } else { { ..s, message: for_model(s.message, Some(session_id), files) } })
+    files = remembered(files, logged.or(s.message).content)
+  }
+  return out
+}
+/// The files that were named before the entry `tail`.
+fn files_before(tail: String?, entries: LoadedEntry[], candidate: Shown[], known: FileName[]): FileName[] {
+  let files = known
+  for s in candidate {
+    if Some(s.id) == tail { break }
+    files = remembered(files, entries.find(e => e.entry_id == s.id).then(e => e.message).or(s.message).content)
+  }
+  return files
+}
+
+test "a message that came while a function ran is read behind its result" {
+  const call_: ContentBlock = ContentBlock::FunctionCall { id: "c", function_id: "a::b", arguments: Some(Some({})) }
+  const entries = [
+    typed("one"),
+    LoadedEntry { entry_id: "reply", message: Some({ role: Assistant, content: [call_], timestamp: 2 }) },
+    typed("late"),
+    LoadedEntry { entry_id: "result", message: Some(result_message("c", "a::b", [said("ok")], null, false)) },
+  ]
+  const w = build_window("s", entries, 0, [], Some("one"), None)
+  expect w.candidate.map(s => s.id) == ["one", "reply", "result", "late"] && w.new_order == Some(MessageOrder { after: "result", moved: ["late"] })
+  const again = build_window("s", entries.concat([LoadedEntry { entry_id: "o", custom: Some({ custom_type: MESSAGE_ORDER, data: Some(Some({ after: "result", moved: ["late"] })) }) }]), 1, [], Some("o"), None)
+  expect again.candidate.map(s => s.id) == ["reply", "result", "late"] && again.new_order == None && is_dispatched(entries, "reply")
+}
+fn typed(id: String): LoadedEntry = { entry_id: id, message: Some({ role: User, content: [said(id)], timestamp: 1 }) }

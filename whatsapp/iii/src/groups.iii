@@ -1,0 +1,137 @@
+// Groups of the Cloud API. A group id alone could be of another number that the same token opens, so each one is looked for
+// under the configured number first.
+
+/// Opaque official Cloud group ID, without group: prefix or native JID.
+type GroupId = String where it.matches("^[A-Za-z0-9][A-Za-z0-9_+/=-]{0,255}$")
+type GroupLimit = Int where it >= 1 && it <= 1024
+type Subject = String where it.char_count() >= 1 && it.char_count() <= 128
+type About = String where it.char_count() <= 2048
+enum JoinMode { AutoApprove "auto_approve", ApprovalRequired "approval_required" }
+enum GroupField { JoinApproval "join_approval_mode", GroupSubject "subject", GroupAbout "description", Suspended "suspended", CreatedAt "creation_timestamp", Participants "participants", HowMany "total_participant_count" }
+const GROUP_FIELDS = ["join_approval_mode", "subject", "description", "suspended", "creation_timestamp", "participants", "total_participant_count"]
+const UNFIT_GROUP = "Invalid Cloud group request; check the function's field constraints"
+
+fn after_of(v: Json): String = text_at(v.get("paging").then(p => p.get("cursors")).or({}), "after")
+fn find_group(r: Running, id: String) throws WaError {
+  let seen: String[] = []
+  let after = ""
+  for _ in 0..16 {
+    const v = ask(r, read_at("${r.cloud.phone_number_id}/groups", [pair("limit", "1024")].concat(if after == "" { [] } else { [pair("after", after)] })))
+    const data = v.get("data").or([])
+    const groups = if is_object(data) { data.get("groups").or([]).items() } else { data.items() }
+    if groups.any(g => text_at(g, "id") == id) { return }
+    after = after_of(v)
+    if after == "" || groups.len() == 0 { break }
+    if !is_cursor(after) || seen.contains(after) { throw BadAnswer { why: "Invalid Cloud group pagination" } }
+    seen.push(after)
+  }
+  throw NoSuchGroup
+}
+/// What a group does is done later, and told by a webhook. So nothing here says more than Meta did.
+fn group_answer(r: Running, a: Ask, fits: (Json) => Bool): Json {
+  const v = ask(r, a)
+  if a.verb != Get && v == no_fields() || !fits(v) { throw answer_lost(a.verb, "Cloud API returned no valid group acknowledgement; inspect group state and lifecycle webhooks before retrying") }
+  return clean(r.cloud, v)
+}
+fn about_group(id: GroupId, verb: Verb, path: String, query: Pair[], body: Json?, fits: (Json) => Bool): Json {
+  const r = with_phone("").r
+  find_group(r, id)
+  return group_answer(r, { verb, path: "${id.url_encode()}${path}", query, body, form: None }, fits)
+}
+fn any_answer(v: Json): Bool = true
+fn is_invite(v: Json): Bool = text_at(v, "invite_link").len() <= 2048 && text_at(v, "invite_link").matches("^https://chat\\.whatsapp\\.com/[^/?#\\s]+$")
+fn is_verdict(v: Json, key: String): Bool {
+  const good = v.get(key) ?> { Some(List(all)) => Some(all), _ => None }
+  const failed = v.get("failed_join_requests") ?> { Some(List(all)) => Some(all), _ => None }
+  return (good != None || failed != None) && good.or([]).len() + failed.or([]).len() <= 100 && good.or([]).all(i => i.string().map(s => is_group_id(s)).or(false)) && failed.or([]).all(f => is_object(f))
+}
+
+/// List active groups owned by the configured Cloud phone. Requires Meta Groups API eligibility.
+export fn list_groups as "cloud::groups::list"(limit: GroupLimit = 25, after: String?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const p = with_phone("/groups")
+  const query = page_query(limit, after) ?> { Ok(q) => q, Err(_) => throw bad(UNFIT_GROUP) }
+  return group_answer(p.r, read_at(p.path, query), any_answer)
+}
+/// Read group metadata after confirming ownership under the configured phone.
+export fn get_group as "cloud::groups::get"(group_id: GroupId, fields: GroupField[]?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const names = fields.or([]).map(f => "${f}")
+  fit(names.len() <= 7)
+  return about_group(group_id, Get, "", [pair("fields", (if names.len() == 0 { GROUP_FIELDS } else { names }).join(","))], None, any_answer)
+}
+/// Create an invite-only Cloud group; completion and invite link arrive in group_lifecycle_update. Requires an Official Business Account.
+export fn create_group as "cloud::groups::create"(subject: Subject, description: About?, join_approval_mode: JoinMode?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const p = with_phone("/groups")
+  const name = subject.trim()
+  if !words(name, 1, 128) || !words(said(description), 0, 2048) { throw bad(UNFIT_GROUP) }
+  return group_answer(p.r, sent_to(p.path, without_nulls({ messaging_product: "whatsapp", subject: name, description: told(description), join_approval_mode })), any_answer)
+}
+/// Update subject or description of an owned Cloud group.
+export fn update_group as "cloud::groups::update"(group_id: GroupId, subject: Subject?, description: About?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const name = subject.map(s => s.trim())
+  if subject == None && description == None || name.map(n => !words(n, 1, 128)).or(false) || !words(said(description), 0, 2048) { throw bad(UNFIT_GROUP) }
+  return about_group(group_id, Post, "", [], Some(without_nulls({ messaging_product: "whatsapp", subject: name, description })), any_answer)
+}
+/// Delete an owned Cloud group and remove all participants; asynchronous completion is reported by webhook. No automatic retry.
+export fn delete_group as "cloud::groups::delete"(group_id: GroupId): Json throws WaError misread (why) => Bad { why: MISFIT } = about_group(group_id, Delete, "", [], None, any_answer)
+/// Get the current invite link for an owned Cloud group.
+export fn get_invite as "cloud::groups::invite_link::get"(group_id: GroupId): Json throws WaError misread (why) => Bad { why: MISFIT } = about_group(group_id, Get, "/invite_link", [], None, is_invite)
+/// Reset an owned Cloud group invite link; previous invite links become invalid.
+export fn reset_invite as "cloud::groups::invite_link::reset"(group_id: GroupId): Json throws WaError misread (why) => Bad { why: MISFIT } = about_group(group_id, Post, "/invite_link", [], Some({ messaging_product: "whatsapp" }), is_invite)
+/// List pending join requests for an owned Cloud group; use the returned cursor for pagination.
+export fn list_join_requests as "cloud::groups::join_requests::list"(group_id: GroupId, limit: PageLimit = 50, after: String?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const query = page_query(limit, after) ?> { Ok(q) => q, Err(_) => throw bad(UNFIT_GROUP) }
+  return about_group(group_id, Get, "/join_requests", query, None, any_answer)
+}
+fn judge_requests(id: GroupId, verb: Verb, requests: GroupId[], fits: (Json) => Bool): Json {
+  fit(requests.len() >= 1 && requests.len() <= 100)
+  return about_group(id, verb, "/join_requests", [], Some({ messaging_product: "whatsapp", join_requests: requests }), fits)
+}
+/// Approve pending join requests for an owned Cloud group. Check per-request failures in the response.
+export fn approve_requests as "cloud::groups::join_requests::approve"(group_id: GroupId, join_request_ids: GroupId[]): Json throws WaError misread (why) => Bad { why: MISFIT } = judge_requests(group_id, Post, join_request_ids, v => is_verdict(v, "approved_join_requests"))
+/// Reject pending join requests for an owned Cloud group. Check per-request failures in the response.
+export fn reject_requests as "cloud::groups::join_requests::reject"(group_id: GroupId, join_request_ids: GroupId[]): Json throws WaError misread (why) => Bad { why: MISFIT } = judge_requests(group_id, Delete, join_request_ids, v => is_verdict(v, "rejected_join_requests"))
+/// Remove 1..8 participants from an owned Cloud group. Removed users cannot rejoin through its invite link.
+export fn remove_participants as "cloud::groups::participants::remove"(group_id: GroupId, participant_ids: String[]): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(participant_ids.len() >= 1 && participant_ids.len() <= 8)
+  const users = participant_ids.map(p => recipient(p) ?> { Ok(id) => { user: id }, Err(_) => throw bad(UNFIT_GROUP) })
+  return about_group(group_id, Delete, "/participants", [], Some({ messaging_product: "whatsapp", participants: users }), any_answer)
+}
+
+// ── messages to a group
+
+/// A message is checked as one to a person, and only then gets the group in place of this number, which never leaves here.
+const STAND_IN = "+15551234567"
+fn in_group(reply_to_message_id: String?): To = { chat_id: STAND_IN, reply_to_message_id, recipient_identity_key_hash: None }
+fn send_to_group(id: GroupId, body: Json, kind: String, preview: String): SentMessage throws WaError {
+  find_group(with_phone("").r, id)
+  const who: Json = { recipient_type: "group", to: id }
+  return send_kept(message("group:${id}", who.over(body), kind, preview))
+}
+fn as_group<T>(r: () => T): T = r() ?> { Ok(v) => v, Err(_) => throw bad(UNFIT_GROUP) }
+/// Send official Cloud group text, with optional quoted reply. API acceptance is distinct from webhook delivery.
+export fn send_group_text as "cloud::groups::messages::send_text"(group_id: GroupId, text: Words, preview_url: Bool = false, reply_to_message_id: MessageRef?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_to_group(group_id, as_group(() => text_body(in_group(reply_to_message_id), text, preview_url)), "text", text)
+/// Send an uploaded image/audio/video/sticker/document to an owned official Cloud group. Captions only for image/video/document; file_name only for document.
+export fn send_group_media as "cloud::groups::messages::send_media"(group_id: GroupId, media_type: MediaKind, media_id: MediaId, file_name: String?, caption: Caption?, reply_to_message_id: MessageRef?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  if media_type != DocumentMedia && said(file_name) != "" { throw bad(UNFIT_GROUP) }
+  const to = in_group(reply_to_message_id)
+  const body = as_group(() => if media_type == DocumentMedia { document_body(to, media_id, said(file_name), caption) } else { media_body(to, "${media_type}", media_id, caption) })
+  return send_to_group(group_id, body, "${media_type}", told(caption).or("${media_type}"))
+}
+/// Send an approved text/media template to an owned official Cloud group. Meta rejects unsupported authentication, commerce and interactive templates.
+export fn send_group_template as "cloud::groups::messages::send_template"(group_id: GroupId, name: TemplateName, language: Language, components: Json[]?, reply_to_message_id: MessageRef?): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = send_to_group(group_id, as_group(() => template_body(in_group(reply_to_message_id), name, language, components.or([]))), "template", name)
+type PinDays = Int where it >= 1 && it <= 30
+fn pin_in(id: GroupId, kind: String, message_id: String, days: Int?): SentMessage throws WaError {
+  fit(message_id != "")
+  references_of(in_group(Some(message_id)))
+  return send_to_group(id, without_nulls({ messaging_product: "whatsapp", type: "pin", pin: { type: kind, message_id, expiration_days: days } }), "pin", kind)
+}
+/// Pin one message in an owned official Cloud group for 1..30 days. Meta permits at most 3 simultaneous pins.
+export fn pin_in_group as "cloud::groups::messages::pin"(group_id: GroupId, message_id: MessageRef, expiration_days: PinDays): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = pin_in(group_id, "pin", message_id, Some(expiration_days))
+/// Unpin a message in an owned official Cloud group.
+export fn unpin_in_group as "cloud::groups::messages::unpin"(group_id: GroupId, message_id: MessageRef): SentMessage throws WaError misread (why) => Bad { why: MISFIT } = pin_in(group_id, "unpin", message_id, None)
+
+test "what Meta says of join requests" {
+  expect is_verdict({ approved_join_requests: ["Ab1"] }, "approved_join_requests") && is_verdict({ failed_join_requests: [{ id: "1" }] }, "approved_join_requests")
+  expect !is_verdict({}, "approved_join_requests") && !is_verdict({ approved_join_requests: ["a b"] }, "approved_join_requests")
+  expect is_invite({ invite_link: "https://chat.whatsapp.com/Abc" }) && !is_invite({ invite_link: "https://chat.whatsapp.com.evil.example/Abc" }) && !is_invite({ invite_link: "https://chat.whatsapp.com/a/b" })
+}

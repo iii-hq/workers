@@ -1,0 +1,108 @@
+// What code in a sandbox asks of the mesh through its global `iii`. The engines have no connection that it could use: each
+// wish comes here, is checked, and goes out with the rights of this worker.
+
+enum Wish by "type" {
+  /// `iii.call`. `queue` sends it through a queue, and `wait: false` asks for no answer.
+  Call "call" { function_id: String, payload: Json, timeout_ms: Int, queue: String?, wait: Bool? }
+  /// `iii.registerFunction`, in Node. The handler stays in the runtime, by this id.
+  Register "register" { function_id: String, description: String?, request_format: Json?, response_format: Json?, args_format: Json?, private: Bool? }
+  Unregister "unregister" { function_id: String }
+  /// `iii.observe`.
+  Observe "observe" { source: String, target: String, .. }
+}
+const MOST_PUBLISHED = 256
+const MOST_PAYLOAD = 1048576
+
+/// Internal: what code in a runtime of code-engine asks of the mesh. Nobody but code-engine is answered.
+export fn guest_asks as "guest"(
+  /// The name that code-engine has for the runtime.
+  runtime: String,
+  wish: Wish,
+): Json throws RunnerError | Refusal execution { unobservable } metadata { internal: true } {
+  if caller().then(c => c.worker_name) != Some("code-engine") { throw Refused { why: "only code-engine asks for its guests" } }
+  const id = Runtimes.keys().find(k => Runtimes.get(k).map(r => r.engine) == Some(runtime)) ?> { Some(id) => id, None => throw Refused { why: "this runtime is not there any more" } }
+  return wish ?> {
+    Call { function_id, payload, timeout_ms, queue, wait } => passed(function_id, payload, max(1, min(timeout_ms, int(config.max_timeout_ms))), queue, wait.or(true))
+    Register { function_id, description, request_format, response_format, args_format, private } => {
+      check_format("request_format", request_format)?
+      check_format("response_format", response_format)?
+      if args_format.or(null) != null || private.or(false) { throw Refused { why: "`argsFormat` and `private` of iii.registerFunction are not there yet" } }
+      publish_own(id, function_id, description)?
+      null
+    }
+    Unregister { function_id } => {
+      check_own(id, function_id)?
+      Runtimes.get(id).filter(r => r.functions.contains(function_id)) ?> { Some(r) => taken_back(id, r, function_id), None => {} }
+      null
+    }
+    Observe { source, target } => {
+      check_observe(source, target)?
+      throw Refused { why: "iii.observe is not there yet in this code-runner" }
+    }
+  }
+}
+fn passed(id: String, payload: Json, timeout_ms: Int, queue: String?, wait: Bool): Json throws Refusal {
+  if id.len() > MOST_ID { throw Refused { why: "function id is ${id.len()} bytes; the limit is ${MOST_ID}" } }
+  if payload.bytes() > MOST_PAYLOAD { throw Refused { why: "payload is ${payload.bytes()} bytes; the limit is ${MOST_PAYLOAD}" } }
+  check_call(id, payload, timeout_ms)?
+  queue ?> {
+    Some(q) => {
+      // The receipt of the queue is not told: the language keeps it.
+      call(id, payload) with { queue: q } ?> { Ok(_) => {}, Err(e) => throw remote(e.code, e.message) }
+      return null
+    }
+    None => {}
+  }
+  if !wait {
+    call(id, payload) with { wait: false }
+    return null
+  }
+  return call(id, payload) with { timeout: timeout_ms } ?> { Ok(v) => v, Err(e) => throw remote(e.code, e.message) }
+}
+fn remote(code: String, why: String): Refusal = Refused { why: "remote error (${code}): ${why}" }
+
+/// What a runtime may publish under: the namespace that it backs, or one of its own.
+fn namespace_for(runtime: String): String = Namespaces.keys().find(k => Namespaces.get(k) == Some(runtime)).map(k => k.after(" ")).or("code-runner::${runtime}::")
+fn check_own(runtime: String, id: String) throws RunnerError {
+  const own = namespace_for(runtime)
+  if !id.starts_with(own) { throw InvalidRequest { why: "id ${quoted(id)} must start with this runtime's namespace ${quoted(own)} — a runtime can only register or unregister ids inside its own namespace" } }
+}
+fn publish_own(runtime: String, id: String, about: String?) throws RunnerError {
+  if id.len() > MOST_ID { throw InvalidRequest { why: "function id is ${id.len()} bytes; the limit is ${MOST_ID}" } }
+  const size = about.or("").len()
+  if size > MOST_ABOUT { throw InvalidRequest { why: "description is ${size} bytes; the limit is ${MOST_ABOUT}" } }
+  check_own(runtime, id)?
+  const r = Runtimes.get(runtime) ?> { Some(r) => r, None => throw RuntimeNotFound { id: runtime } }
+  if r.functions.contains(id) {
+    // Its handler is another one already. Only a new description has to be told.
+    if about.or("") == "" { return }
+    const old = withdraw(id)
+  } else {
+    if r.functions.len() >= MOST_PUBLISHED { throw InvalidRequest { why: "this runtime already holds ${MOST_PUBLISHED} registrations (functions, observers, and observer hooks share one budget); reuse an id or tear the runtime down" } }
+    if Ids.get(id) != None { throw InvalidRequest { why: "id ${id} is already registered" } }
+    Ids.set(id, "node ${namespace_for(runtime)}")
+    Runtimes.set(runtime, Runtime { ..r, functions: r.functions.concat([id]) })
+  }
+  offer(published, id, given: { runtime, id }, about: about.filter(a => a != "").or(ABOUT))
+}
+fn taken_back(runtime: String, r: Runtime, id: String) {
+  const gone = withdraw(id)
+  Ids.delete(id)
+  Runtimes.set(runtime, Runtime { ..r, functions: r.functions.filter(f => f != id) })
+}
+
+test "a runtime publishes only under its own name" {
+  Runtimes.set("rt-9", Runtime { lang: Node, pinned: false, used: 0, functions: [], engine: "e9" })
+  expect check_own("rt-9", "app::x") throws InvalidRequest
+  check_own("rt-9", "code-runner::rt-9::x")?
+  Namespaces.set("node app::", "rt-9")
+  check_own("rt-9", "app::x")?
+  expect check_own("rt-9", "apple::x") throws InvalidRequest
+  Ids.set("app::taken", "python app::")
+  expect publish_own("rt-9", "app::taken", None) throws InvalidRequest
+}
+test "nobody else speaks for a guest" {
+  expect guest_asks("e9", Unregister { function_id: "app::x" }) throws Refused
+  expect passed("code-engine::eval", {}, 1000, None, true) throws Refused
+  expect passed("code-runner::guest", {}, 1000, None, true) throws Refused
+}

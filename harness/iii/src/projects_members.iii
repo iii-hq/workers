@@ -1,0 +1,231 @@
+// The functions of the chat projects, and which conversations belong to one.
+
+enum ProjectsAnswer by fields {
+  ProjectsNow {
+    /// Always 2.
+    version: Int,
+    /// Goes up on every change of the store.
+    revision: Int,
+    projects: Project[],
+  },
+  /// The saved folders, as `harness::projects::list` answered before projects.
+  OldFolders { projects: SavedFolder[] },
+}
+type ProjectWriteAnswer = {
+  project: Project,
+  /// Conversations `bring_existing` stamped.
+  moved: Int,
+}
+enum ProjectDeleteAnswer by fields {
+  /// Conversations that left the project (now under No project).
+  Released { released: Int },
+  FolderForgotten { deleted: Bool },
+}
+
+/// List the chat projects: named, coloured groups of folders, and the conversations started in them (a conversation's `metadata.project_id`). Always send `{ "version": 2 }`; it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: "inherit" | "on" | "off" }, whether the project's Claude Code conversations skip permission prompts (inherit: the Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and counts, as off). Without `version: 2` it answers the old saved-folder list, kept for apps released before projects.
+export fn projects_list as "projects::list"(
+  /// `2` lists the chat projects. Without it, the saved-folder catalogue in its pre-projects shape (deprecated).
+  version: Whole?,
+  ..
+): ProjectsAnswer throws HarnessError metadata { internal: true } {
+  if version != Some(2) {
+    warn_old_call("harness::projects::list without version: 2")
+    return OldFolders { projects: saved_folders() }
+  }
+  const d = projects_document()
+  return ProjectsNow { version: 2, revision: d.revision, projects: d.projects.map(p => shown_project(p)) }
+}
+
+/// Internal control-plane: create a chat project { name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }; account is { mode: "global" } (the default) or { mode: "pinned", account_id } (invalid_account otherwise); autocompact is { mode: "inherit" } (the default), { mode: "off" } or { mode: "tokens", tokens } with 20,000-2,000,000 tokens (bad_setting, bad_tokens otherwise); skip_permissions is { mode: "inherit" } (the default: the global Chat setting), { mode: "on" } (Claude Code runs with --dangerously-skip-permissions in the project's conversations) or { mode: "off" } (it always asks), bad_setting with field "skip_permissions" otherwise; bring_existing stamps the root conversations already in its folders. Answers { project, moved }.
+export fn projects_create as "projects::create"(
+  name: String,
+  /// blue, purple, teal, green, amber or rose.
+  color: String,
+  /// 1-20 absolute folders; `~` is expanded on the engine's computer.
+  folders: String[],
+  /// Stamp the root conversations already in these folders that have no `project_id`. One kept out on purpose (`"none"`) stays out.
+  bring_existing: Bool?,
+  /// The project's Claude Code account: `{mode: "global"}` (the default) or `{mode: "pinned", account_id}`. Anything else is `invalid_account`.
+  account: Json?,
+  /// The project's autocompact setting: `{mode: "inherit"}` (the default), `{mode: "off"}` or `{mode: "tokens", tokens}` with 20,000-2,000,000 tokens. Anything else is `bad_setting` or `bad_tokens`.
+  autocompact: Json?,
+  /// Whether the project's Claude Code conversations skip permission prompts: `{mode: "inherit"}` (the default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`. Anything else is `bad_setting`.
+  skip_permissions: Json?,
+  ..
+): ProjectWriteAnswer throws HarnessError metadata { internal: true } {
+  const w = add_project({ name, color, folders, account, autocompact, skip_permissions })
+  const moved = if is_set(bring_existing) { bring_conversations(w) } else { 0 }
+  tell_projects_changed(w.revision, w.project.id, "created")
+  return { project: shown_project(w.project), moved }
+}
+
+/// Internal control-plane: change a chat project (a patch: only the fields sent change); accounts: { <family>: { mode, account_id? } } pins it to accounts of other families than Claude Code (codex, ...), and a family left out keeps its own; autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update without skip_permissions, or with skip_permissions: null, keeps it (as for autocompact); bring_existing applies to the folders added in this call. Answers { project, moved }.
+export fn projects_update as "projects::update"(
+  id: String,
+  name: String?,
+  color: String?,
+  /// The whole new folder list.
+  folders: String[]?,
+  /// The project's Claude Code account: `{mode: "global"}` or `{mode: "pinned", account_id}`. Anything else is `invalid_account`.
+  account: Json?,
+  /// Its accounts in other families, by family id, each as `account`. A family left out keeps the one it has.
+  accounts: Map<String, Json>?,
+  /// The project's autocompact setting, checked as on create: `{mode: "inherit" | "off"}` or `{mode: "tokens", tokens}`.
+  autocompact: Json?,
+  /// Whether the project's Claude Code conversations skip permission prompts, checked as on create: `{mode: "inherit" | "on" | "off"}`. Left out, the stored value stays.
+  skip_permissions: Json?,
+  /// Bring the conversations in the folders this call adds.
+  bring_existing: Bool?,
+  ..
+): ProjectWriteAnswer throws HarnessError metadata { internal: true } {
+  const w = change_project(id, { name, color, folders, account, accounts, autocompact, skip_permissions })
+  const moved = if is_set(bring_existing) && !w.added.is_empty() { bring_conversations(w) } else { 0 }
+  if w.changed { tell_projects_changed(w.revision, w.project.id, "updated") }
+  return { project: shown_project(w.project), moved }
+}
+
+/// Internal control-plane: delete a chat project { id }; its conversations go to No project ({ released }). { path } without an id forwards to harness::folders::delete (apps released before projects).
+export fn projects_delete as "projects::delete"(
+  /// The project to delete.
+  id: String?,
+  /// Deprecated: without `id`, forget this saved folder (harness::folders::delete).
+  path: String?,
+  ..
+): ProjectDeleteAnswer throws HarnessError metadata { internal: true } {
+  id ?> {
+    Some(project) => {
+      const revision = drop_project(project)
+      const released = release_conversations(project)
+      tell_projects_changed(revision, project, "deleted")
+      return Released { released }
+    }
+    None => {}
+  }
+  const folder = path ?> { Some(p) => p, None => throw rejected("bad_request", "harness::projects::delete needs the project's `id`") }
+  warn_old_call("harness::projects::delete { path }")
+  return FolderForgotten { deleted: forget_folder(folder) }
+}
+
+/// Internal control-plane: move conversations { session_ids, project: <id> | "none" } and their sub-agents and side chats into a project, or keep them out of every project. Answers { updated }.
+export fn projects_assign as "projects::assign"(
+  session_ids: String[],
+  /// A project id, or `"none"` to keep the conversations out of every project on purpose.
+  project: String,
+  ..
+): {
+  /// Sessions written: the named ones and their descendants.
+  updated: Int,
+} throws HarnessError metadata { internal: true } {
+  const into = project.trim()
+  if into != NO_PROJECT && !projects_document().projects.any(p => p.id == into) { throw no_such_project(into) }
+  if session_ids.is_empty() { return { updated: 0 } }
+  const all = list_summaries(None)
+  let updated = 0
+  for id in with_descendants(session_ids, all) {
+    if all.find(s => s.session_id == id).then(s => s.meta_text(PROJECT_KEY)) == Some(into) { continue }
+    patch_meta(id, joining_project(into))
+    updated += 1
+  }
+  return { updated }
+}
+
+/// Deprecated: forwards to harness::folders::upsert (apps released before chat projects).
+export fn projects_upsert as "projects::upsert"(
+  path: String,
+  /// A custom display name. Omit to keep the current name (or use the folder name for a new folder); pass blank to reset to the folder name.
+  name: String?,
+  ..
+): FolderUpserted throws HarnessError metadata { internal: true } {
+  warn_old_call("harness::projects::upsert")
+  return save_folder(path, name)
+}
+
+/// A chat project was created, updated or deleted: { revision, project_id, change }. Refetch harness::projects::list { version: 2 }.
+export event on_projects_changed as "projects::on-changed"(
+  revision: Int,
+  project_id: String,
+  /// `created`, `updated` or `deleted`.
+  change: String,
+) for ()
+
+fn tell_projects_changed(revision: Int, project_id: String, change: String) {
+  on_projects_changed(revision, project_id, change)
+  accounts_see_projects()
+}
+resource OldCallers = memory<Bool>() aside
+/// Once for each connection.
+fn warn_old_call(what: String) {
+  const who = caller().then(c => c.worker_id.or(c.worker_name.or("unknown"))).or("unknown")
+  if OldCallers.keys().len() >= 1024 { for k in OldCallers.keys() { OldCallers.delete(k) } }
+  if OldCallers.get(who) != None { return }
+  OldCallers.set(who, true)
+  log.warn("${what} is deprecated: call harness::folders::* for saved folders, and harness::projects::list { version: 2 } for projects", { caller: who })
+}
+/// The stored setting stays as it was written until an update sets it.
+fn shown_project(p: Project): Project = { ..p, skip_permissions: { mode: "${skipping_mode(p.skip_permissions)}" } }
+
+// ── who belongs to one
+
+/// Belonging is no activity: it must not change the order of the lists.
+fn joining_project(project: String): MetaPatch = { ..setting_meta(PROJECT_KEY, project), quiet: true }
+fn leaving_project(): MetaPatch = { ..unsetting_meta(PROJECT_KEY), quiet: true }
+
+/// These sessions and all below them: sub-agents and side chats.
+fn with_descendants(roots: String[], sessions: SessionSummary[]): String[] {
+  let waiting = roots.filter(id => sessions.any(s => s.session_id == id)).unique()
+  let found: String[] = []
+  while !waiting.is_empty() {
+    const id = waiting.remove(0)
+    if found.contains(id) { continue }
+    found.push(id)
+    for s in sessions { if s.meta_text("parent_session_id") == Some(id) || s.meta_text("side_chat_of") == Some(id) { waiting.push(s.session_id) } }
+  }
+  return found
+}
+fn session_folder(s: SessionSummary): String? {
+  const about: Json = metadata_of(s)
+  return about.text_at("${FS_SCOPE}.root").filter(r => r != "")
+}
+fn is_root_session(s: SessionSummary): Bool = s.meta_text("parent_session_id") == None && s.meta_text("side_chat_of") == None
+/// The conversations that one of the added folders brings. `"none"` was chosen, so it stays.
+fn to_bring(sessions: SessionSummary[], w: ProjectWritten): String[] = sessions.filter(s => is_root_session(s) && s.meta_text(PROJECT_KEY) == None && brought_by(s, w)).map(s => s.session_id)
+fn brought_by(s: SessionSummary, w: ProjectWritten): Bool = session_folder(s).then(r => project_and_folder(r, w.projects)) ?> {
+  Some(o) => o.project.id == w.project.id && w.added.contains(o.folder)
+  None => false
+}
+fn bring_conversations(w: ProjectWritten): Int throws HarnessError {
+  const ids = to_bring(list_summaries(None), w)
+  for id in ids { patch_meta(id, joining_project(w.project.id)) }
+  return ids.len()
+}
+fn release_conversations(project: String): Int throws HarnessError {
+  const members = list_summaries(Some({ project_id: project })).filter(s => s.meta_text(PROJECT_KEY) == Some(project))
+  for m in members { patch_meta(m.session_id, leaving_project()) }
+  return members.len()
+}
+
+/// Gives a conversation the project of its folder before its turn, unless it says something of one already. A failure only goes to the log.
+fn stamp_on_send(session_id: String, metadata: Map<String, Json>?, root: String?) {
+  if metadata.map(m => m.has(PROJECT_KEY)).or(false) { return }
+  const folder = root ?> { Some(r) => r, None => return }
+  const d = projects_document() ?> {
+    Ok(d) => d
+    Err(e) => {
+      log.warn("projects store unreadable; send not stamped", { session_id, error: e.message })
+      return
+    }
+  }
+  const project = project_of_path(folder, d.projects) ?> { Some(p) => p, None => return }
+  patch_meta(session_id, joining_project(project.id)) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("could not stamp the conversation's project", { session_id, error: e.message })
+  }
+}
+/// The project of a session, or `none`, for a sub-agent to take over from its parent.
+fn project_of_session(session_id: String): String? = session_summary(session_id) ?> {
+  Ok(s) => s.then(x => x.meta_text(PROJECT_KEY))
+  Err(e) => {
+    log.warn("could not read the parent's project", { session_id, error: e.message })
+    None
+  }
+}

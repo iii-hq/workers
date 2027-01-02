@@ -1,0 +1,163 @@
+// `harness::set-description`: the agent keeps the one line that says what its conversation is about, and names a new one once. The turn
+// answers the call with its own session. Also `harness::agent-named`, by which another harness's agent names its conversation.
+
+const SET_DESCRIPTION_ID = "harness::set-description"
+const MOST_DESCRIPTION = 140
+const MOST_TITLE = 60
+const HISTORY_KEPT = 5
+const SUBAGENT_NAME_CHARS = 48
+/// The one who wrote a title that a client put there for the time being.
+const TITLE_BY_CLIENT = "client"
+const SET_DESCRIPTION_DESC = "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only when this message's text is your complete final reply and you will make no more calls; otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words."
+
+type DescriptionRequest = { description: String, title: String?, work_remains: Bool?, .. }
+type DescriptionResponse = {
+  ok: Bool,
+  reason: String?,
+  /// Set when a `title` was passed and not written: the user named the conversation, or the agent already did.
+  title_ignored: Bool?,
+}
+/// Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only when this message's text is your complete final reply and you will make no more calls; otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words.
+export fn set_description as "set-description"(
+  /// 1-140 characters, one line.
+  description: String,
+  /// 1-60 characters; honoured once, for a conversation nobody named yet.
+  title: String?,
+  /// false when the text beside this call is the final reply and no calls follow: the turn ends on that text.
+  work_remains: Bool?,
+  ..
+): DescriptionResponse throws HarnessError {
+  throw InvalidRequest { why: "harness::set-description only works inside an agent turn, for the conversation the turn runs in: call it from a model turn, not directly" }
+}
+fn description_tool(): AgentFunction = {
+  name: SET_DESCRIPTION_ID,
+  description: SET_DESCRIPTION_DESC,
+  parameters: {
+    type: "object",
+    properties: {
+      description: { type: "string", minLength: 1, maxLength: MOST_DESCRIPTION, description: "The one-line description: under 100 characters, plain text, no trailing period." },
+      title: { type: "string", minLength: 1, maxLength: MOST_TITLE, description: "Only for a new conversation: a short name of 2 to 6 words." },
+      work_remains: { type: "boolean", description: "false only when the text in this same message is your complete final reply and you will make no more calls this turn; true when work remains." },
+    },
+    required: ["description", "work_remains"],
+  },
+  execution_mode: Some("sequential"),
+}
+/// Every run of blanks as one, and cut.
+fn short_words(raw: String, most: Int): String = one_line(raw).chars().take(most).join("").trim_end()
+fn is_marked(m: Map<String, Json>, key: String): Bool = m.get(key).then(v => v.bool()) == Some(true)
+
+/// What the turn does with a call: writes `patch`, if there is one, and answers.
+type Described = { patch: MetaPatch?, response: DescriptionResponse }
+fn not_described(why: String): Described = { response: { ok: false, reason: Some(why) } }
+fn decide_description(arguments: Json, now_: SessionSummary, at: Int): Described {
+  const r = arguments.read<DescriptionRequest>() ?> { Some(r) => r, None => return not_described("invalid arguments: ${arguments.misread<DescriptionRequest>().or("unreadable")}") }
+  const text = short_words(r.description, MOST_DESCRIPTION)
+  if text == "" { return not_described("empty") }
+  const m = metadata_of(now_)
+  if is_marked(m, "description_manual") { return not_described("The user wrote this description; leave it.") }
+  const title = short_line(r.title, MOST_TITLE)
+  // What a client put there for the time being is no name yet.
+  const may_name = !is_marked(m, "title_manual") && m.get("title_by").map(by => by == TITLE_BY_CLIENT).or(true)
+  const named_ = title.filter(_ => may_name)
+  const response = DescriptionResponse { ok: true, title_ignored: flag(r.title != None && named_ == None) }
+  const old = now_.description.or("")
+  if text == old && named_ == None { return { response } }
+  let set: Map<String, Json> = map()
+  if text != old {
+    const before: Json[] = if old.trim() == "" { [] } else { [{ text: old, by: m.get("description_by").then(v => v.string()).or("user"), at_ms: m.get("description_at_ms").then(v => v.int()).or(now_.updated_at.or(0)) }] }
+    set.set("description_by", "agent")
+    set.set("description_at_ms", at)
+    set.set("description_history", before.concat(m.get("description_history").map(h => h.items()).or([])).take(HISTORY_KEPT))
+  }
+  named_ ?> {
+    Some(t) => {
+      // Clients name a sub-agent by its display name before its title.
+      m.get("subagent_display").filter(d => is_object(d)) ?> { Some(d) => { set.set("subagent_display", d.and("name", short_words(t, SUBAGENT_NAME_CHARS))) }, None => {} }
+      set.set("title_by", "agent")
+    }
+    None => {}
+  }
+  return { patch: Some({ ..no_change(), title: named_, description: if text == old { None } else { Some(text) }, set }), response }
+}
+fn description_result(r: DescriptionResponse): ResultData {
+  const details: Json = r
+  return { content: [said(details.text())], is_error: false, details }
+}
+fn description_not_saved(why: String): ResultData = { content: [said("The description could not be saved: ${why}")], is_error: true, details: { ok: false, reason: "write_failed" } }
+
+type NamedCall = { function_id: String, arguments: Json }
+/// Whether a step ends on the text of its reply: its only calls are descriptions that say that no work remains, and lists with nothing
+/// open. An announcement beside a description never ends a turn early.
+fn ends_on_reply(calls: NamedCall[], has_text: Bool, submits: Bool): Bool =
+  has_text && !submits && !calls.is_empty() && calls.all(c =>
+    c.function_id == TODO_ID && todo_closes(c.arguments) || c.function_id == SET_DESCRIPTION_ID && !is_cut_short(c.arguments) && c.arguments.bool_at("work_remains") == Some(false))
+/// The model need not read the result of such a call.
+fn is_bookkeeping(function_id: String): Bool = function_id == SET_DESCRIPTION_ID || function_id == TODO_ID
+
+// ── named by another harness's agent
+
+/// Internal: the owning harness worker passes on the name and the one-line summary its agent gave a conversation. A name the person typed, or the harness wrote, stays; { title, description } say what was written.
+export fn agent_named as "agent-named"(
+  session_id: String,
+  /// The agent's name for the conversation, cut to 60 characters.
+  title: String?,
+  /// What the agent says it is doing, cut to 140 characters.
+  description: String?,
+  ..
+): {
+  /// The title was written.
+  title: Bool,
+  /// The description was written.
+  description: Bool,
+} throws HarnessError metadata { internal: true } {
+  // The last read right before the write: a new name in between is the same small window that titles have.
+  const s = session_summary(session_id)? ?> { Some(s) => s, None => return { title: false, description: false } }
+  if session_harness(s.harness, s.metadata) == "iii" { throw rejected("not_foreign_session", "Session ${session_id} runs in the iii harness, which names it itself.", { session_id }) }
+  const patch = named_by_agent(title, description, s, agents_write_descriptions(), now())
+  if !patch.set.is_empty() { patch_meta(session_id, patch) }
+  return { title: patch.title != None, description: patch.description != None }
+}
+/// Nothing for a sub-agent's conversation or a side chat.
+fn named_by_agent(title: String?, description: String?, s: SessionSummary, may_describe: Bool, at: Int): MetaPatch {
+  const quiet = MetaPatch { ..no_change(), quiet: true }
+  if s.meta_text("parent_session_id") != None || s.meta_text("side_chat_of") != None { return quiet }
+  const m = metadata_of(s)
+  const title_now = s.title.or("")
+  const text_now = s.description.or("")
+  let set: Map<String, Json> = map()
+  const provisional = !is_marked(m, "title_manual") && m.get("title_by") == Some(TITLE_BY_CLIENT)
+  const named_ = short_line(title, MOST_TITLE)
+  const new_title = named_.filter(t => t != title_now && (provisional || is_free(m, title_now, "agent_title", "title_manual")))
+  // The agent chose the words that are there: they are its own now.
+  const same = provisional && title_now != "" && named_ == Some(title_now)
+  if new_title != None || same {
+    set.set("title_by", "agent")
+    set.set("agent_title", new_title.or(title_now))
+  }
+  const new_text = short_line(description, MOST_DESCRIPTION).filter(t => may_describe && t != text_now && is_free(m, text_now, "agent_description", "description_manual"))
+  new_text ?> {
+    Some(t) => {
+      set.set("description_by", "agent")
+      set.set("description_at_ms", at)
+      set.set("agent_description", t)
+    }
+    None => {}
+  }
+  return { ..quiet, title: new_title, description: new_text, set }
+}
+/// Empty, or still what the agent wrote here last.
+fn is_free(m: Map<String, Json>, now_: String, last: String, manual: String): Bool = !is_marked(m, manual) && (now_.trim() == "" || m.get(last) == Some(now_))
+
+test "the agent names a new conversation once and keeps its description" {
+  const fresh = SessionSummary { session_id: "s", title: Some("Hi there"), description: Some("old"), metadata: Some(fields_of({ title_by: "client" })), updated_at: Some(3) }
+  const d = decide_description({ description: " Fixing  the build ", title: "Build fix" }, fresh, 9)
+  expect d.patch.then(p => p.description) == Some("Fixing the build") && d.patch.then(p => p.title) == Some("Build fix") && d.response.title_ignored == None
+  const manual = SessionSummary { ..fresh, metadata: Some(fields_of({ description_manual: true })) }
+  expect decide_description({ description: "x" }, manual, 9).response.reason == Some("The user wrote this description; leave it.")
+  const typed = SessionSummary { ..fresh, metadata: Some(fields_of({ title_manual: true })) }
+  expect decide_description({ description: "old", title: "No" }, typed, 9).response.title_ignored == Some(true)
+  expect ends_on_reply([{ function_id: SET_DESCRIPTION_ID, arguments: { description: "d", work_remains: false } }], true, false)
+  expect !ends_on_reply([{ function_id: SET_DESCRIPTION_ID, arguments: { description: "d", work_remains: false } }, { function_id: "a::b", arguments: {} }], true, false)
+  expect named_by_agent(Some("Mine"), None, typed, true, 1).title == None && named_by_agent(Some("Mine"), None, fresh, true, 1).title == Some("Mine")
+}

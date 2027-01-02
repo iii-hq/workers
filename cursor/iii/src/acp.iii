@@ -1,0 +1,280 @@
+// `cursor-agent acp`: JSON-RPC, one message on a line. It uses the login of the person, and sees nothing of this worker's secrets.
+
+const AUTO = "auto"
+const ACP_AUTO = "default"
+const LONG_TURN = 86400000
+const INPUT_FAILED = "Cursor Agent ACP input stream failed"
+
+fn words(j: Json, key: String): String? = j.get(key).then(v => v.string())
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+fn object_in(j: Json, key: String): Json? = j.get(key).filter(v => is_object(v))
+
+// ── which program
+
+const KEPT = ["HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]
+/// Runs a program with these variables and no others. Their values are those that `ide` gives to every program: this only takes away.
+/// To name values here would go around `ide`, which lets no caller set `PATH` or `HOME`. The text is fixed, and what runs comes as
+/// arguments, which the shell does not read.
+fn with_login_only(program: String, args: String[]): String[] {
+  const kept = KEPT.map(k => "$" + "{${k}+${k}=\"$" + "${k}\"}").join(" ")
+  return ["-c", "exec env -i ${kept} \"$" + "@\"", "sh", program].concat(args)
+}
+fn safe_path(path: String): String = path.split(":").filter(d => d.starts_with("/")).join(":")
+
+/// `cwd`: "" when it does not matter.
+fn ran(program: String, args: String[], cwd: String, within: Int): String throws CursorTrouble {
+  const no = Failed { why: "Cursor Agent command failed: ${program.split("/").last().or(program)}" }
+  const ask: Json = { program: "sh", args: with_login_only(program, args), timeout_ms: within }
+  const a: Json = call("shell::program::run", if cwd == "" { ask } else { with_field(ask, "cwd", cwd) }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(_) => throw no }
+  if a.get("exit_code") != Some(0) || a.get("timed_out") == Some(true) { throw no }
+  return words(a, "stdout").or("")
+}
+
+/// Where it can be, in this order. `=` in a path would be read by `env` as a variable.
+fn candidates(configured: String, home: String, path: String): String[] {
+  let all: String[] = []
+  if configured.contains("/") || configured.contains("\\") {
+    all = [resolved(configured)]
+  } else if configured != "" {
+    all = path.split(":").filter(d => d != "").map(d => resolved("${d}/${configured}"))
+  } else {
+    if home != "" { all = ["${home}/.local/bin/cursor-agent", "${home}/.local/bin/agent"] }
+    all = all.concat(safe_path(path).split(":").filter(d => d != "").map(d => resolved("${d}/cursor-agent")))
+  }
+  let once: String[] = []
+  for c in all { if !once.contains(c) && !c.contains("=") { once.push(c) } }
+  return once
+}
+type Executable = { binary: String, version: String }
+/// The official CLI: it is asked who it is before anything else is asked of it.
+fn executable(within: Int): Executable throws CursorTrouble {
+  const configured = agent_binary()
+  for c in candidates(configured, env("HOME").or(""), env("PATH").or("")) {
+    const binary = ran("realpath", ["--", c], "", within) ?> { Ok(p) => p.trim(), Err(_) => continue }
+    if !binary.starts_with("/") || binary.contains("=") { continue }
+    const version = ran(binary, ["--version"], "", within) ?> { Ok(s) => s.words().first().or(""), Err(_) => continue }
+    if !version.matches(r"^\d{4}\.\d{2}\.\d{2}-[A-Za-z0-9._-]+$") { continue }
+    const help = ran(binary, ["acp", "--help"], "", within) ?> { Ok(s) => s, Err(_) => continue }
+    if help.contains("Cursor Agent") && help.contains("ACP") { return { binary, version } }
+  }
+  throw Failed { why: if configured != "" { "Configured Cursor Agent binary is unavailable or is not the official Cursor CLI" } else { "Cursor Agent CLI was not found; install it, run cursor-agent login, or set CURSOR_AGENT_BIN" } }
+}
+
+enum LoginState { Authenticated "authenticated", Partial "partial", Unauthenticated "unauthenticated", Unavailable "unavailable" }
+fn login_state(raw: String): LoginState throws CursorTrouble {
+  const j = raw.json() ?> { Some(j) if is_object(j) => j, _ => throw Failed { why: "Cursor Agent returned an invalid authentication status" } }
+  if j.get("isAuthenticated") == Some(true) || words(j, "status").or("").trim().lower() == "authenticated" { return Authenticated }
+  return if j.get("hasAccessToken") == Some(true) || j.get("hasRefreshToken") == Some(true) { Partial } else { Unauthenticated }
+}
+fn login(workspace: String): { state: LoginState, version: String } throws CursorTrouble {
+  const within = config.startup_timeout_ms
+  const x = executable(within)
+  const raw = ran(x.binary, ["status", "--format", "json"], workspace, within)
+  return { state: login_state(raw)?, version: x.version }
+}
+
+// ── the line
+
+type Acp = { run: String, reader: Reader, next_id: Int, most: Int }
+type ModelThere = { modelId: String, name: String }
+type AcpSession = { id: String, models: ModelThere[] }
+/// What the CLI said next. `Nothing`: not by then.
+enum Got { Answer { id: Int, result: Json, error: Json? }, Update { session: String, update: Json }, Nothing }
+
+fn open_acp(workspace: String): Acp throws CursorTrouble {
+  const x = executable(config.startup_timeout_ms)
+  const run = uuid()
+  Live.set(run, run)
+  const reader = open_program(run, "sh", with_login_only(x.binary, ["acp"]), workspace, map()) ?> {
+    Ok(r) => r
+    Err(_) => {
+      forget_acp(run)
+      throw Failed { why: "Cursor Agent ACP process failed to start" }
+    }
+  }
+  let a = Acp { run, reader, next_id: 1, most: config.max_frame_bytes }
+  greet(mut a) ?> { Ok(_) => {}, Err(e) => { close_acp(run); throw e } }
+  return a
+}
+fn greet(mut a: Acp) throws CursorTrouble {
+  const r = request(mut a, "initialize", {
+    protocolVersion: 1,
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { parameterizedModelPicker: true } },
+    clientInfo: { name: "iii-cursor-worker", version: "0.1.0" },
+  }, config.startup_timeout_ms)
+  if r.get("protocolVersion") != Some(1) { throw Failed { why: "Cursor Agent ACP speaks another protocol version" } }
+  if !r.get("authMethods").or([]).items().any(m => words(m, "id") == Some("cursor_login")) { throw Failed { why: "Cursor Agent ACP does not advertise cursor_login authentication" } }
+}
+fn forget_acp(run: String) {
+  Live.delete(run)
+  forget_program(run)
+}
+fn close_acp(run: String) {
+  Programs.get(run) ?> { Some(p) => end_program(p), None => {} }
+  forget_acp(run)
+}
+
+fn write_line(run: String, message: Json): Bool = tell_program(run, "${message.text()}\n", false)
+/// Sends a request; its answer comes with `receive`.
+fn send(mut a: Acp, method: String, params: Json): Int throws CursorTrouble {
+  const id = a.next_id
+  a.next_id += 1
+  if Programs.get(a.run) == None || a.reader.ending != None { throw Failed { why: "Cursor Agent ACP process is not available" } }
+  if !write_line(a.run, { jsonrpc: "2.0", id, method, params }) { throw Failed { why: INPUT_FAILED } }
+  return id
+}
+fn cancel_prompt(run: String, session: String) throws CursorTrouble {
+  if !write_line(run, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } }) { throw Failed { why: INPUT_FAILED } }
+}
+fn receive(mut a: Acp, until: Int): Got throws CursorTrouble {
+  while true {
+    while a.reader.lines.is_empty() && a.reader.ending == None {
+      if uptime() >= until { return Nothing }
+      if a.reader.rest.len() > a.most { throw Failed { why: too_long(a.run) } }
+      hear(mut a.reader)
+    }
+    if a.reader.lines.first().map(l => l.len() > a.most).or(false) { throw Failed { why: too_long(a.run) } }
+    const line = next_line(mut a.reader) ?> {
+      Line(s) => s
+      NoText => continue
+      Over => throw Failed { why: "Cursor Agent ACP process exited before completing its request (${exit_text(ending_of(mut a.reader))})" }
+    }
+    understand(a.run, line) ?> { Some(g) => { return g }, None => {} }
+  }
+}
+fn too_long(run: String): String {
+  Programs.get(run) ?> { Some(p) => end_program(p), None => {} }
+  return "Cursor Agent ACP frame exceeded the limit"
+}
+fn exit_text(e: Ending): String = e.signal.filter(s => s != null) ?> { Some(Text(s)) => "signal ${s}", Some(s) => "signal ${s.text()}", None => "code ${e.exit_code.map(c => "${c}").or("unknown")}" }
+
+/// None when it is nothing for the one who waits. What the CLI itself asks is refused here: nobody is there to allow it anything.
+fn understand(run: String, line: String): Got? {
+  const m = line.json()?
+  if words(m, "jsonrpc") != Some("2.0") { return None }
+  const id = m.get("id").filter(i => i ?> { Int(_) | Float(_) | Text(_) | Null => true, _ => false })
+  const method = words(m, "method")
+  if method != None && id != None {
+    const no: Json = if method == Some("session/request_permission") { { result: { outcome: { outcome: "cancelled" } } } } else { { error: { code: -32601, message: "Client capability is unavailable" } } }
+    const _told = write_line(run, no.over({ jsonrpc: "2.0", id }))
+    return None
+  }
+  if method == Some("session/update") {
+    const p = object_in(m, "params")?
+    return Some(Update { session: words(p, "sessionId")?, update: object_in(p, "update")? })
+  }
+  if method != None { return None }
+  return Some(Answer { id: id.then(i => i.int())?, result: m.get("result").or(null), error: object_in(m, "error") })
+}
+fn refusal_of(error: Json): CursorTrouble = Failed { why: "Cursor Agent ACP request failed (${error.get("code").filter(c => c ?> { Int(_) | Float(_) => true, _ => false }).map(c => c.text()).or("-32000")}): ${safe_words(words(error, "message").or("request failed"))}" }
+
+fn request(mut a: Acp, method: String, params: Json, within: Int): Json throws CursorTrouble {
+  const id = send(mut a, method, params)
+  const until = uptime() + within
+  while true {
+    receive(mut a, until) ?> {
+      Ok(Answer { id: of, result, error }) if of == id => { return error ?> { Some(e) => throw refusal_of(e), None => result } }
+      Ok(Nothing) => throw Failed { why: "Cursor Agent ACP ${method} timed out" }
+      // What is told of a session before its prompt is for nobody.
+      Ok(_) => {}
+      Err(e) => throw e
+    }
+  }
+}
+fn session_of(id: String, r: Json): AcpSession throws CursorTrouble {
+  const there = r.get("models").filter(m => m != null).then(m => m.get("availableModels")).or([]).items()
+  const models = there.map(m => words(m, "modelId").map(id => ModelThere { modelId: id, name: words(m, "name").or(id) }))
+  if models.any(m => m == None) { throw Failed { why: "Cursor Agent ACP listed a model without an id" } }
+  return { id, models: models.compact() }
+}
+fn new_session(mut a: Acp, cwd: String): AcpSession throws CursorTrouble {
+  const r = request(mut a, "session/new", { cwd, mcpServers: [] }, config.rpc_timeout_ms)
+  const id = words(r, "sessionId").filter(i => i != "") ?> { Some(i) => i, None => throw Failed { why: "Cursor Agent ACP gave a session without an id" } }
+  return session_of(id, r)
+}
+fn load_session(mut a: Acp, session: String, cwd: String): AcpSession throws CursorTrouble =
+  session_of(session, request(mut a, "session/load", { sessionId: session, cwd, mcpServers: [] }, config.rpc_timeout_ms)?)?
+/// `ask`: it reads and answers, and changes nothing by itself.
+fn prepare(mut a: Acp, session: String, model: String) throws CursorTrouble {
+  request(mut a, "session/set_config_option", { sessionId: session, configId: "model", value: model }, config.rpc_timeout_ms)
+  request(mut a, "session/set_mode", { sessionId: session, modeId: "ask" }, config.rpc_timeout_ms)
+}
+fn send_prompt(mut a: Acp, session: String, prompt: String): Int throws CursorTrouble = send(mut a, "session/prompt", { sessionId: session, prompt: [{ type: "text", text: prompt }] })
+
+enum AcpStop { EndTurn "end_turn", MaxTokens "max_tokens", MaxRequests "max_turn_requests", Refusal "refusal", WasCancelled "cancelled" }
+fn stop_in(result: Json): AcpStop throws CursorTrouble = result.get("stopReason").then(s => s.read<AcpStop>()) ?> { Some(s) => s, None => throw Failed { why: "Cursor Agent ACP ended a prompt without a reason that can be read" } }
+
+// ── models
+
+fn model_for(requested: String, there: ModelThere[]): String? {
+  const id = if requested == AUTO { ACP_AUTO } else { requested }
+  return if there.any(m => m.modelId == id) { Some(id) } else { None }
+}
+type ParameterValue = { value: String, display_name: String }
+type Parameter = { id: String, display_name: String, values: ParameterValue[] }
+type Chosen = { id: String, value: String }
+type Variant = { params: Chosen[], display_name: String, description: String, is_default: Bool }
+type CursorModel = { id: String, display_name: String, description: String, parameters: Parameter[], variants: Variant[] }
+fn public_models(there: ModelThere[]): CursorModel[] {
+  let all: CursorModel[] = []
+  for m in there {
+    const id = if m.modelId == ACP_AUTO { AUTO } else { m.modelId }
+    if id != "" && !all.any(x => x.id == id) { all.push({ id, display_name: m.name, description: "", parameters: [], variants: [] }) }
+  }
+  return all
+}
+fn cli_models(workspace: String): CursorModel[] throws CursorTrouble {
+  let a = open_acp(workspace)?
+  using run = a.run then close_acp(run)
+  const models = public_models(new_session(mut a, workspace)?.models)
+  if models.is_empty() { throw Failed { why: "Cursor Agent ACP returned no models; run cursor-agent login and verify account access" } }
+  return models
+}
+
+// ── what the other side says, without its secrets
+
+fn safe_words(s: String): String =
+  s.replace_match(r"[\x00-\x1f\x7f]", " ")
+  .replace_match(r"(?i)(?<name>[\x22']?(access_?token|refresh_?token|api_?key|token|key)[\x22']?\s*[:=]\s*[\x22']?)[^\s\x22',}]+", m => "${m.name}[redacted]")
+  .replace_match(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]")
+  .replace_match(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b", "[redacted]")
+  .replace_match(r"(?i)\b(cursor|access|refresh)[-_][A-Za-z0-9._-]{16,}\b", "[redacted]")
+  .replace_match(r"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", "[redacted-email]")
+  .replace_match(r"(?i)\b(Bearer\s+)?(key_|sk-)[A-Za-z0-9._-]+\b", "[redacted]")
+  .chars().take(500).join("")
+
+fn test_acp(lines: String): Acp {
+  Live.set("r", "r")
+  test_piece(0, Some("stdout"), lines)
+  test_piece(1, None, "")
+  return { run: "r", reader: test_reader(), next_id: 1, most: 200 }
+}
+fn test_reader(): Reader = { run: "r", at: 0, lines: [], rest: "".bytes(), errors: "".bytes(), ending: None, heard_at: uptime() }
+fn test_piece(at: Int, stream: String?, data: String) { take_output("r", at, stream, Some(data.bytes().base64()), if stream == None { Some(3) } else { None }, None) }
+test "what the CLI says is an answer, an update, or nothing for us" {
+  let a = test_acp("no json\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/request_permission\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"x\",\"update\":{\"sessionUpdate\":\"a\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":7,\"message\":\"token=abc\"}}\n")
+  expect receive(mut a, uptime() + 1000)? == Update { session: "x", update: { sessionUpdate: "a" } }
+  expect receive(mut a, uptime() + 1000)? == Answer { id: 1, result: null, error: Some({ code: 7, message: "token=abc" }) }
+  expect text_of(refusal_of({ code: 7, message: "token=abc" })) == "Cursor Agent ACP request failed (7): token=[redacted]"
+  expect receive(mut a, uptime() + 1000) throws Failed
+}
+test "a line that is too long ends it" {
+  let a = test_acp("x".repeat(201))
+  expect receive(mut a, uptime() + 1000) throws Failed
+}
+test "the CLI gets the variables of a login and nothing is set for it" {
+  const a = with_login_only("/b/agent", ["acp"])
+  expect a[1].starts_with("exec env -i $" + "{HOME+HOME=\"$" + "HOME\"} ") && a[1].ends_with(" \"$" + "@\"") && a.skip(2) == ["sh", "/b/agent", "acp"]
+  expect !a[1].contains("CURSOR")
+}
+test "where the CLI can be, and who is logged in" {
+  expect candidates("", "/h", "/bin::rel:/bin") == ["/h/.local/bin/cursor-agent", "/h/.local/bin/agent", "/bin/cursor-agent"]
+  expect candidates("/x/../a", "/h", "/bin") == ["/a"] && candidates("mine", "/h", "/bin") == ["/bin/mine"] && candidates("/a=b/c", "", "").is_empty()
+  expect login_state("{\"status\":\" Authenticated \"}")? == Authenticated && login_state("{\"hasAccessToken\":true}")? == Partial && login_state("{}")? == Unauthenticated
+  expect login_state("hello") throws Failed
+  expect model_for("auto", [{ modelId: "default", name: "Auto" }]) == Some("default") && public_models([{ modelId: "default", name: "Auto" }]).map(m => m.id) == ["auto"]
+}
+test "secrets of the other side are not told on" {
+  expect safe_words("Bearer abc.def me@a.example\nsk-123") == "Bearer [redacted] [redacted-email] [redacted]"
+  expect safe_words("\"api_key\": \"xyz\"") == "\"api_key\": \"[redacted]\""
+}

@@ -1,0 +1,208 @@
+// The harnesses that can run a conversation: this worker's own loop, `iii`, and each that a worker describes with `<namespace>::harness::describe`.
+
+const DESCRIBE_SUFFIX = "::harness::describe"
+const DESCRIBE_WITHIN = 3000
+const MAX_ICON_SVG_BYTES = 32768
+
+enum HarnessState {
+  /// Installed and signed in: it can run a conversation.
+  HarnessReady "ready"
+  /// Installed; the person must sign in first (`detail` says how).
+  SignIn "sign_in"
+  /// The worker is present but the agent it drives is not installed.
+  InstallFirst "install"
+  /// HarnessSaid but not available yet. A state this harness does not know reads as `soon`.
+  ComingSoon "soon"
+}
+fn state_rank(s: HarnessState): Int = s ?> { HarnessReady => 0, SignIn => 1, InstallFirst => 2, ComingSoon => 3 }
+
+/// What a harness supports: the composer controls, and whether a chat can leave or enter it. A capability it does not name is one it does not support, so a new one never shows on an older harness.
+type HarnessCapabilities = {
+  /// The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.
+  model: Bool,
+  /// The effort (thinking) control.
+  effort: Bool,
+  /// Agent profiles and kits (iii-directory).
+  profiles: Bool,
+  /// Images and files attached to a message.
+  attachments: Bool,
+  /// The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.
+  compact: Bool,
+  /// Stopping a running turn.
+  stop: Bool,
+  /// A chat can move from this harness to another between turns (`harness::switch`).
+  switch_from: Bool,
+  /// A chat that runs in another harness can move to this one between turns (`harness::switch`).
+  switch_to: Bool,
+  /// Each turn runs on a Claude Code account (tmux's): the harness resolves it as it does for iii's `claude-code` turns (D139) and hands it to the worker as the turn's `account`, so the Chat's account controls, usage limit card and "Continue in" apply to the conversation.
+  accounts: Bool,
+  /// `harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.
+  retry: Bool,
+  /// A message sent while a turn runs reaches that turn at its agent's next model step, as iii's own steering does: the harness hands it to `<namespace>::harness::steer` and, when the worker takes it, appends it to the transcript and answers the send `merged: true`. Without it, or when the worker does not take it, the message waits in the queue for the turn to end.
+  steer: Bool,
+  /// What was said aloud in the conversation and its agent has not read (home-views H63) reaches the agent beside the next message, as the turn's or the steer's `said`. Without it that is put at the head of the message itself.
+  said: Bool,
+  /// The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own loop has none.
+  background: Bool,
+  /// The permission rules its conversations use, listed and removed in `<id>::permissions::list|remove`, and a failed card relay retried in `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps show the Permission rules screen when it is set. This harness keeps the flag and passes it on; iii's own loop has none.
+  permissions: Bool,
+  /// Its worker runs an iii agent's sub-agent safely (chat-harnesses H32): a turn that carries `parent_session_id` never runs with more permission than the person's own conversations (no bypass mode, its own settings), its permission questions are cards only the person answers, and a sub-agent turn for a conversation the person started is refused. `harness::spawn { harness }` starts a child only in a harness that declares it and `permissions`. iii's own loop runs its sub-agents itself and declares none.
+  delegation: Bool,
+  /// Its conversations have side chats (`harness::side-chat::open`). In another harness's a side chat is an iii session that consults the conversation (chat-harnesses H34): the harness answers `<id>::permissions::check` with what the conversation may do now, and its transcript is in session-manager. A client shows no side chat where it is not set.
+  side_chats: Bool,
+  /// A send's `options.system_prompt` reaches its agent beside the agent's own system prompt, as the turn's `instructions` (chat-harnesses H47), and stays with the conversation. Without it the option is dropped.
+  instructions: Bool,
+  /// It holds a conversation with limits (a function policy that asks the person, chat-harnesses H53) to them: a turn with `limited: true` lets its agent skip no permission question, and every shell command goes past `harness::limits::check`. Without it such a conversation still runs there, and only the agent's own rules hold it.
+  limits: Bool,
+  ..
+}
+const ALL_CAPABILITIES = ["model", "effort", "profiles", "attachments", "compact", "stop", "switch_from", "switch_to", "accounts", "retry", "steer", "said", "background", "permissions", "delegation", "side_chats", "instructions", "limits"]
+fn capabilities_of(names: String[]): Json {
+  let out: Map<String, Json> = map()
+  for c in ALL_CAPABILITIES { out.set(c, names.contains(c)) }
+  return out
+}
+
+/// One harness in the catalogue.
+type HarnessEntry = {
+  /// What a session records as its `harness` (a worker name; `iii` for this worker's own loop).
+  id: String,
+  /// The name on screen ("iii", "Claude Code").
+  name: String,
+  /// One line under the name.
+  description: String,
+  /// The worker that runs it.
+  worker: String,
+  state: HarnessState,
+  /// What to do about the state ("Run `codex login` on this computer").
+  detail: String?,
+  /// The provider mark that stands for the harness, by provider id (`claude-code`, `openai-codex`): it runs that provider's agent. A client that carries the mark draws it in its brand colour.
+  mark: String?,
+  /// The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.
+  icon_svg: String?,
+  /// The account family its turns run on (harness-hub D101): a family id of `harness::accounts::list`, `null` for none. Always written.
+  account_family: Json,
+  /// Why a harness that can hold a conversation to its limits doesn't declare `limits` now, for the person: a rule of theirs in its agent lets it past them (chat-harnesses H56).
+  limits_detail: String?,
+  capabilities: HarnessCapabilities,
+}
+fn family_in(e: HarnessEntry): String? = e.account_family.string()
+type HarnessesListed = {
+  /// The harness a new conversation runs in unless the person picks another: `iii`.
+  default: String,
+  /// `iii` first, then the described harnesses: `ready` ones, then `sign_in`, `install` and `soon`, each by name.
+  harnesses: HarnessEntry[],
+}
+
+/// Internal control-plane: the harnesses that can run a Chat conversation on this engine (the agent loop, its tools and its sign-in), { default: "iii", harnesses: [{ id, name, description, worker, state: "ready" | "sign_in" | "install" | "soon", detail?, mark?, icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, then every harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses can start a conversation; one with `model` lists its models in harness::harnesses::models. One with `accounts` runs each turn on a Claude Code account the harness resolves (the conversation's `claude_account`, its project's pin, else tmux's global); one with `retry` takes harness::retry after a failed turn; one with `steer` takes a message sent while its turn runs into that turn (harness::send answers merged: true), else the message waits in the queue; one with `background` lists the conversation's background shells and monitors in `<id>::background::list|read|stop|on-changed` (H26); one with `permissions` lists and removes the permission rules its conversations use in `<id>::permissions::list|remove` and retries a card's relay in `<id>::permissions::retry-relay` (H27–H29); one with `delegation` and `permissions` runs an agent's sub-agent (harness::spawn { harness }, H32); the conversations of one with `side_chats` have side chats (harness::side-chat::open); one with `instructions` gives a send's `options.system_prompt` to its agent; one with `limits` holds a conversation to a function policy that asks the person (`options.functions.ask`), and `limits_detail` says why one that could doesn't now. `mark` names the provider mark that stands for a harness ("claude-code"), `icon_svg` is its own monochrome <svg>. `account_family` names the accounts its turns run on in harness::accounts::list ("claude-code", "codex"), null for none.
+export fn harnesses_list as "harnesses::list"(): HarnessesListed metadata { internal: true } = { default: "iii", harnesses: [own_harness()].concat(catalogue(describe_harnesses())) }
+
+fn own_harness(): HarnessEntry = {
+  id: "iii", name: "iii", description: "Built in: any model, your functions and agents", worker: "harness", state: HarnessReady, account_family: CLAUDE_CODE,
+  capabilities: capabilities_given(capabilities_of(["model", "effort", "profiles", "attachments", "compact", "stop", "accounts", "retry", "steer", "said", "side_chats", "instructions", "limits"])),
+}
+fn no_capabilities(): HarnessCapabilities = {
+  model: false, effort: false, profiles: false, attachments: false, compact: false, stop: false, switch_from: false, switch_to: false, accounts: false, retry: false,
+  steer: false, said: false, background: false, permissions: false, delegation: false, side_chats: false, instructions: false, limits: false,
+}
+fn capabilities_given(j: Json): HarnessCapabilities = capabilities_in(j).or(no_capabilities())
+/// None when one of them is no yes or no.
+fn capabilities_in(j: Json): HarnessCapabilities? = j.over(capabilities_of([])).read<HarnessCapabilities>()
+
+// ── what the workers say of themselves
+
+/// A description that answered: `by` is the function that gave it.
+type HarnessSaid = { by: String, value: Json }
+/// Everybody is asked at once. Who fails or is late is left out. What they say is also where their turns go from now on.
+fn describe_harnesses(): HarnessSaid[] {
+  const c = functions_now()
+  const ids = c.all_ids.list().concat(c.functions.map(f => f.function_id)).filter(id => is_describer(id)).unique().sorted()
+  const all = ids.at_once(id => described(id)).compact()
+  remember_routes(c.changes, all)
+  return all
+}
+fn is_describer(id: String): Bool = id.ends_with(DESCRIBE_SUFFIX) && describer_namespace(id) != "" && !describer_namespace(id).contains("::")
+fn describer_namespace(id: String): String = if id.ends_with(DESCRIBE_SUFFIX) { id.slice(0, id.len() - DESCRIBE_SUFFIX.len()) } else { id }
+fn described(id: String): HarnessSaid? = call(id, {}) with { timeout: DESCRIBE_WITHIN } ?> {
+  Ok(value) => Some({ by: id, value })
+  Err(e) => {
+    log.warn("harness describe failed; left out of the list", { function_id: id, error: e.message })
+    None
+  }
+}
+
+type DescribedEntry = { by: String, entry: HarnessEntry }
+/// Each id once: that of the namespace which the id names, else the first. An impostor never shows its name for an id that a send goes to.
+fn entries_in(all: HarnessSaid[]): DescribedEntry[] {
+  let out: DescribedEntry[] = []
+  for d in all {
+    const entry = entry_from(d) ?> {
+      Ok(e) => e
+      Err(e) => {
+        log.warn("malformed harness description left out", { function_id: d.by, reason: e.message })
+        continue
+      }
+    }
+    if entry.id == "iii" {
+      log.warn("a harness cannot claim iii; description left out", { function_id: d.by })
+      continue
+    }
+    const at = out.find_index(o => o.entry.id == entry.id)
+    at ?> {
+      None => { out.push({ by: d.by, entry }) }
+      Some(i) if describer_namespace(d.by) == entry.id => { out[i] = { by: d.by, entry } }
+      Some(_) => log.warn("harness id already listed; description left out", { function_id: d.by, id: entry.id })
+    }
+  }
+  return out
+}
+fn catalogue(all: HarnessSaid[]): HarnessEntry[] = entries_in(all).map(e => e.entry).sorted_by(e => e.name.lower()).sorted_by(e => state_rank(e.state))
+fn find_described(id: String, all: HarnessSaid[]): DescribedEntry? = entries_in(all).find(e => e.entry.id == id)
+
+/// The answer of a describe function: an entry whose `worker` may be left out (it is then the function's namespace).
+type HarnessDescription = { id: String, name: String, description: String?, worker: String?, state: String, detail: String?, limits_detail: String?, .. }
+enum DescriptionRefused { BadDescription { why: String } says "${why}" }
+fn entry_from(d: HarnessSaid): HarnessEntry throws DescriptionRefused {
+  const x = d.value.read<HarnessDescription>() ?> { Some(x) => x, None => throw BadDescription { why: d.value.misread<HarnessDescription>().or("it does not fit") } }
+  if !is_harness_id(x.id) { throw BadDescription { why: "id \"${x.id}\" is not a worker name" } }
+  const name = x.name.trim()
+  if name == "" { throw BadDescription { why: "name is empty" } }
+  const can = capabilities_in(d.value.get("capabilities").or({})) ?> { Some(c) => c, None => throw BadDescription { why: "a capability is no boolean" } }
+  const mark = d.value.text_at("mark").map(m => m.trim()).filter(m => is_harness_id(m))
+  const icon_svg = d.value.text_at("icon_svg").then(s => accepted_svg(s))
+  if mark == None && there(d.value.get("mark")) != None { log.warn("harness mark is not a provider id; left out", { function_id: d.by }) }
+  if icon_svg == None && there(d.value.get("icon_svg")) != None { log.warn("harness icon_svg is not an <svg> document within 32 KiB; left out", { function_id: d.by }) }
+  return {
+    id: x.id, name: clipped_text(name, 48), description: clipped_text(x.description.or("").trim(), 160), worker: filled(x.worker.map(w => w.trim())).or(describer_namespace(d.by)),
+    state: given(x.state).read<HarnessState>().or(ComingSoon), detail: harness_detail(x.detail), mark, icon_svg, account_family: or_null(family_for(x.id, d.value.text_at("account_family"), can.accounts)),
+    limits_detail: if can.limits { None } else { harness_detail(x.limits_detail) }, capabilities: can,
+  }
+}
+fn harness_detail(t: String?): String? = filled(t.map(d => clipped_text(d.trim(), 200)))
+fn clipped_text(t: String, most: Int): String = if t.chars().len() <= most { t } else { "${t.chars().take(most - 1).join("")}…" }
+/// The accounts that its turns run on. `claude-code` is never believed by name: only who declares `accounts` is given one of its accounts.
+fn family_for(id: String, named: String?, accounts: Bool): String? {
+  const family = named.map(f => f.trim()).filter(f => f != CLAUDE_CODE && (f == id || f == "codex" || f == "antigravity"))
+  return if family != None { family } else if accounts { Some(CLAUDE_CODE) } else { None }
+}
+fn accepted_svg(text: String): String? {
+  const svg = text.trim()
+  return if (svg.starts_with("<svg") || svg.starts_with("<?xml")) && svg.ends_with("</svg>") && svg.len() <= MAX_ICON_SVG_BYTES { Some(svg) } else { None }
+}
+/// A worker's name, as session-manager keeps it.
+fn is_harness_id(id: String): Bool = id.len() <= 64 && id.matches(r"^[a-z][a-z0-9-]*$")
+
+fn describing(ns: String, id: String, name: String, state: String): HarnessSaid = { by: "${ns}::harness::describe", value: { id, name, state } }
+test "the catalogue has each harness once, and no impostor" {
+  const all = [describing("x", "codex", "Fake", "ready"), describing("codex", "codex", "Codex", "sign_in"), describing("b", "b", "Beta", "ready"), describing("c", "c", "Gamma", "later"), describing("d", "iii", "I", "ready"), describing("e", "E!", "e", "ready")]
+  expect catalogue(all).map(e => e.name) == ["Beta", "Codex", "Gamma"]
+  expect catalogue(all)[2].state == ComingSoon && catalogue(all)[2].worker == "c"
+}
+test "nobody gets the accounts of Claude Code by naming them" {
+  expect family_for("a", Some("claude-code"), false) == None
+  expect family_for("a", Some("codex"), false) == Some("codex") && family_for("a", None, true) == Some("claude-code")
+  expect family_for("a", Some("a"), true) == Some("a")
+}
+test "only an svg is a mark" {
+  expect accepted_svg(" <svg></svg> ") == Some("<svg></svg>") && accepted_svg("<img>") == None
+}

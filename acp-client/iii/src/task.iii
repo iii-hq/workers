@@ -1,0 +1,97 @@
+// `acp-<agent>::task`: another agent hands this one a task. It goes through `harness::send`, so the harness owns its session, and
+// the end of its turn is written to the state scope `agent_tasks`, where who handed it over observes it.
+
+const TASK_SCOPE = "agent_tasks"
+const TASK_STOPPED = "The turn was stopped before it finished."
+const ICONS = ["agent", "code", "search", "terminal", "database", "test", "review", "docs", "design"]
+const COLORS = ["neutral", "blue", "purple", "teal", "green", "amber", "rose"]
+/// Only in memory: after a restart its outcome is never written.
+type Task = {
+  agent: String,
+  task: String,
+  parent: String?,
+  /// The id that the harness gives the message. Only the turn that has it is the task's.
+  entry_id: String,
+  turn_id: String?,
+}
+resource Tasks = memory<Task>() aside
+type TaskDisplay = {
+  /// Two or three words, such as `Test reviewer`; cut to 48 characters.
+  name: String??,
+  /// `agent`, `code`, `search`, `terminal`, `database`, `test`, `review`, `docs` or `design`; another one is dropped.
+  icon: String??,
+  /// `neutral`, `blue`, `purple`, `teal`, `green`, `amber` or `rose`; another one is dropped.
+  color: String??,
+}
+type TaskStarted = { session_id: String, started: Bool }
+
+fn task_about(e: Entry): String = "Delegate one task to ${e.name} through ACP and return its session id immediately: the sub-agent shape, it never parks the caller. The task runs as one turn of the ${harness_id(e)} harness in that session; pass `parent_session_id` to nest it under the session that delegated it, and `display.name` (two or three words) to name it for the person. To be notified when it ends: choose a session_id, observe state::on-changed with filters { \"input.scope\": { \"\$eq\": \"${TASK_SCOPE}\" }, \"input.key\": { \"\$eq\": session_id } } BEFORE calling, then pass that session_id here with the task. A session_id you leave out is minted, and that observer never fires. The event's new_value is the outcome: session_id, parent_session_id, agent, task, status (done or error), result (the agent's last reply), error. A child whose worker restarts writes no outcome: set lifecycle.expires_in_ms on the observer."
+/// The name that it was given, else the start of the first line of its task.
+fn task_display(given: TaskDisplay?, task: String): Json {
+  const first = task.split("\n").map(l => l.replace_match("^[\\s#*>`_-]+|[\\s#*>`_-]+$", x => "")).find(l => l != "").or(task)
+  const name = given.then(g => g.name.or(None)).map(n => n.trim()).filter(n => n != "").or(first)
+  const d: Json = { name: single_line(name, 48) }
+  return d.and_some("icon", given.then(g => g.icon.or(None)).filter(i => ICONS.contains(i)).map(i => text_json(i))).and_some("color", given.then(g => g.color.or(None)).filter(c => COLORS.contains(c)).map(c => text_json(c)))
+}
+fn give_task(
+  key: String,
+  /// The child's self-contained goal. It cannot see the caller's context, so name every resource it needs.
+  task: String,
+  /// The child's session. Choose it to observe the outcome before calling; minted when absent.
+  session_id: String??,
+  /// The delegating session, which the child is nested under.
+  parent_session_id: String??,
+  /// The folder the agent works in; else the session's, else the harness's default.
+  cwd: String??,
+  /// A model of this agent, as its harness lists them.
+  model: String??,
+  /// How the person sees a new child session, as `harness::spawn` takes it. Give it a name: without one it is named by the start of its task.
+  display: TaskDisplay??,
+  ..
+): TaskStarted throws NoAgent | Trouble {
+  const e = entry_for(key)
+  if task.trim() == "" { throw Trouble { why: "The task is empty." } }
+  // Chosen here and not by the harness: the turn starts inside the send, so the task must be known before it.
+  const session = session_id.or(None).or("s_${uuid().replace("-", "")}")
+  // New for each call, so that no send counts as a repeated one.
+  const once = "acp_task_${uuid().replace("-", "")}"
+  const entry_id = "e_idem_${once}"
+  if Tasks.get(session) != None { throw Trouble { why: "A task is already running in the session ${session}." } }
+  const parent = parent_session_id.or(None)
+  Tasks.set(session, { agent: harness_id(e), task, parent, entry_id, turn_id: None })
+  const shown_ = task_display(display.or(None), task)
+  const title = shown_.get("name").or("")
+  const under: Json = { title }
+  const session_: Json = parent ?> { Some(p) => under.and("metadata", { parent_session_id: p, spawned_by: "agent", subagent_display: shown_ }), None => under }
+  let input: Json = { harness: harness_id(e), session_id: session, message: task, idempotency_key: once, session: session_ }
+  input = input.and_some("model", model.or(None).map(m => text_json(m)))
+  cwd.or(None) ?> { Some(c) => { input = input.and("options", { metadata: { fs_scope: { root: c } } }) }, None => {} }
+  const failed = ask("harness::send", input, 30000) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  if failed != None && is_unbound(session, entry_id) {
+    // The same key again: a send that landed answers as a repeated one, so its turn keeps its outcome.
+    ask("harness::send", input, 30000) ?> {
+      Ok(_) => {}
+      Err(e) => { if is_unbound(session, entry_id) { Tasks.delete(session); throw Trouble { why: e.message } } }
+    }
+  }
+  return { session_id: session, started: true }
+}
+fn is_unbound(session: String, entry_id: String): Bool = Tasks.get(session).map(t => t.entry_id == entry_id && t.turn_id == None).or(false)
+/// The task that waits in a session runs as this turn when the turn has its message.
+fn bind_task(session: String, turn_id: String, entry_id: String) {
+  Tasks.get(session).filter(t => t.entry_id == entry_id && t.turn_id == None) ?> { Some(t) => Tasks.set(session, { ..t, turn_id: Some(turn_id) }), None => {} }
+}
+fn settle_task(session: String, turn_id: String, report: Json, reply: String) {
+  const t = Tasks.get(session).filter(t => t.turn_id == Some(turn_id)) ?> { Some(t) => t, None => { return } }
+  const status = words(report, "status").or("")
+  const error: Json = if status == "completed" { null } else if status == "cancelled" { TASK_STOPPED } else { report.get("reason").or(null) }
+  const result: Json = if reply == "" { null } else { reply }
+  const value: Json = { session_id: session, parent_session_id: t.parent, agent: t.agent, task: t.task, status: if status == "completed" { "done" } else { "error" }, result, error, updated_at_ms: now() }
+  ask("state::set", { scope: TASK_SCOPE, key: session, value }, 10000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: could not write the outcome of the task in ${session}: ${e.message}") }
+  // Only now, so that the session takes no new task before this outcome is written.
+  if Tasks.get(session).map(x => x.entry_id == t.entry_id).or(false) { Tasks.delete(session) }
+}
+test "how a task is shown" {
+  expect task_display(None, "\n## Fix it\nmore") == { name: "Fix it" }
+  expect task_display(Some({ name: Some(Some(" A ")), icon: Some(Some("code")), color: Some(Some("pink")) }), "x") == { name: "A", icon: "code" }
+}

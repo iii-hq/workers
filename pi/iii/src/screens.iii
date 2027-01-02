@@ -1,0 +1,17 @@
+// The page of the console: the terminal. Built from `ui/`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError { UnknownAsset "invocation_failed" { path: String } says "unknown ui asset: ${path}" }
+
+/// Console UI asset content (console plumbing).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String? } throws ScreenError metadata { internal: true, trace_hidden: true } {
+  return path ?> {
+    "pi/page.js" => { content: PAGE, content_type: "text/javascript" }
+    "pi/styles.css" => { content: STYLES, content_type: "text/css" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "script", path: "pi/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "pi/styles.css" } ~> ui_content

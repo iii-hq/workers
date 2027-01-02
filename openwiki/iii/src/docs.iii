@@ -1,0 +1,69 @@
+// The documentation that a project has already: how it is divided is the best hint for how its wiki should be.
+
+type DocsIndex = { source: String, count: Int, sections: String[] }
+/// An `llms.txt`: headings, and lists of links below them.
+fn sections_in(text: String): { count: Int, sections: String[] } {
+  let count = 0
+  let heading: String? = None
+  let found: String[] = []
+  for line in lines_in(text) {
+    line.find_match(r"^#{1,3}\s+(?<title>.+)$") ?> {
+      Some(m) => { heading = Some(m.title.replace_match(r"[#*`]", m => "").trim()); continue }
+      None => {}
+    }
+    if !line.matches(r"^\s*[-*]\s+\[[^\]]+\]\([^)\s]+") { continue }
+    count += 1
+    heading ?> { Some(h) => { found.push(h); heading = None }, None => {} }
+  }
+  return { count, sections: found }
+}
+/// The sites that a README links to, without those that are no documentation.
+fn origins_in(readme: String): String[] = readme.match_all(r"https?://[^\s)\]]+")
+  .flat_map(m => m.text.find_match(r"^(?<origin>https?://(?<host>[^/?#\s]+))") ?> {
+    Some(u) => if u.host.matches(r"(?i)github\.com|githubusercontent|shields\.io|npmjs\.com|badge|codecov|circleci") { [] } else { [u.origin.lower()] }
+    None => []
+  }).unique().take(4)
+
+fn docs_index(id: String, readme: String): DocsIndex? {
+  // Eight sites that do not answer would hold up the plan for minutes.
+  const until = uptime() + 45000
+  for origin in origins_in(readme) {
+    for p in ["/llms.txt", "/llms-full.txt"] {
+      const left = until - uptime()
+      if left <= 0 { return docs_folder(id) }
+      const text = fetched("${origin}${p}", int(min(15000, left)))
+      if !text.matches(r"\]\(https?:") { continue }
+      const found = sections_in(text)
+      if found.count >= 5 { return Some(DocsIndex { source: "${origin}${p}", count: found.count, sections: found.sections }) }
+    }
+  }
+  return docs_folder(id)
+}
+/// The worker `web` need not be there.
+fn fetched(url: String, within: Int): String {
+  const v: Json = call("web::fetch", { url, format: "markdown" }) with { timeout: within } ?> { Ok(v) => v, Err(_) => { return "" } }
+  const status = v.get("status").or(v.get("status_code").or(200)).int().or(200)
+  if status >= 400 { return "" }
+  return ["content", "body", "markdown", "text"].map(k => v.get(k).then(t => t.string())).compact().first().or("")
+}
+fn docs_folder(id: String): DocsIndex? {
+  const all = files_under(clone_of(id).at("docs"), "").filter(p => p.matches(r"(?i)\.mdx?$")).take(401)
+  if all.len() < 5 { return None }
+  return Some(DocsIndex { source: "docs/", count: all.len(), sections: all.map(p => if p.contains("/") { p.before("/") } else { "docs" }).unique() })
+}
+fn files_under(dir: File, under: String): String[] throws Never = (dir.list() ?> { Ok(l) => l, Err(_) => [] }).flat_map(f => (f.info() ?> { Ok(i) => i, Err(_) => None }) ?> {
+  Some(i) => if i.kind == Folder { files_under(f, "${under}${f.name()}/") } else if i.kind == Plain { ["${under}${f.name()}"] } else { [] }
+  None => []
+})
+fn hint_of(d: DocsIndex): String {
+  const pages = if d.count >= 260 { 48 } else if d.count >= 160 { 40 } else if d.count >= 90 { 34 } else if d.count >= 40 { 26 } else { 18 }
+  const names = d.sections.filter(s => s != "").take(12)
+  const mirror = if names.is_empty() { "" } else { "Major sections to mirror: ${names.join(", ")}.\n" }
+  return "\n\nOfficial documentation index discovered (${d.count} topics, source: ${d.source}).\nTreat this as the STRONGEST information-architecture signal. Preserve its major sections as top-level nav folders and give the wiki comparable breadth.\n${mirror}Target about ${pages} pages."
+}
+test "the index of the documentation" {
+  const text = "# Top\n## Guide\n- [One](https://a/1)\n- [Two](https://a/2)\n## Empty\n### *API*\n* [Three](https://a/3)"
+  expect sections_in(text) == { count: 3, sections: ["Guide", "API"] }
+  expect origins_in("see https://docs.a.dev/x and https://github.com/a/b (https://docs.a.dev/y)") == ["https://docs.a.dev"]
+  expect hint_of({ source: "docs/", count: 95, sections: ["a", "b"] }).contains("Major sections to mirror: a, b.\nTarget about 34 pages.")
+}

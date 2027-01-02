@@ -9,7 +9,7 @@ fn api_answer(method: String, endpoint: String, body: Json?): GhOutcome throws H
 fn hub(method: String, endpoint: String, body: Json? = None): Json throws HookFailure {
   const text = said_by_api(api_answer(method, endpoint, body), false).trim()
   if text == "" { return null }
-  return json_of(text) ?> { Some(j) => j, None => throw BadJson { why: "GitHub sent no JSON" } }
+  return text.json() ?> { Some(j) => j, None => throw BadJson { why: "GitHub sent no JSON" } }
 }
 type HeadAndBody = { head: String, body: String }
 fn head_and_body(text: String): HeadAndBody? = text.split_once("\r\n\r\n") ?> {
@@ -35,7 +35,7 @@ fn refusal(p: HeadAndBody): Int? {
   if status == 401 || status == 404 { return Some(status) }
   if status != 403 { return None }
   const headers = lines.skip(1).map(l => l.split_once(":")).compact().map(h => Header_ { name: h.before.lower(), value: h.after.trim() })
-  const said = json_of(p.body).then(j => text_at(j, "message")).or("").lower()
+  const said = p.body.json().then(j => text_at(j, "message")).or("").lower()
   if headers.any(h => h.name == "retry-after" || h.name == "x-ratelimit-remaining" && h.value == "0") || said.contains("rate limit") || said.contains("abuse") { return None }
   return if headers.any(h => h.name == "x-github-sso") || REFUSALS.any(r => said.starts_with(r)) { Some(status) } else { None }
 }
@@ -58,7 +58,7 @@ fn page_in(text: String, base: String, kind: PageKind): ApiPage throws HookFailu
     .filter(l => l.split(";").skip(1).any(part => part.trim() == "rel=\"next\""))
   if links.len() > 1 { throw bad_page(kind, "unsafe delivery pagination link") }
   const next = links.first() ?> { Some(l) => Some(next_endpoint(l.before(";").trim(), base, kind)), None => None }
-  const body = json_of(p.body) ?> { Some(j) => j, None => throw BadJson { why: "GitHub sent no JSON" } }
+  const body = p.body.json() ?> { Some(j) => j, None => throw BadJson { why: "GitHub sent no JSON" } }
   return body ?> { List(rows) => { rows, next }, _ => throw bad_page(kind, "invalid delivery list") }
 }
 /// Where the next page is. The token goes along, so a link that leads out of this very list is not followed: of a link only the

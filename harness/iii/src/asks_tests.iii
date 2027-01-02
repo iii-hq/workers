@@ -19,7 +19,7 @@ test "only low stakes may be left to the agent" {
   const by = AnswerBy { channel: Chat }
   expect reserved(a_card(a_question(false)), None, true, by).outcome == Some(EndDismissed)
   expect reserved({ ..a_card(a_question(false)), about: { class: Some(Security) } }, None, true, by) throws InvalidRequest
-  expect reserved({ ..a_card(a_question(false)), state: Answered }, None, true, by) throws InvalidRequest
+  expect reserved({ ..a_card(a_question(false)), state: WasAnswered }, None, true, by) throws InvalidRequest
 }
 test "what is stored of a card says what always stands there and leaves out the rest" {
   const stored = ask_json(a_card(stored_question({ ..a_question(false), multi_select: None, free_text: Some(true) })))

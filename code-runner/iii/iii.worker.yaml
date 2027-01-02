@@ -10,3 +10,4 @@ scripts:
   start: ./build/code-runner
 dependencies:
   configuration: "latest"
+  code-engine: "latest"

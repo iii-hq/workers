@@ -21,8 +21,8 @@ fn failure_body(e: Failure, error_id: String): Json = e.code ?> {
 }
 
 /// Runs one of them. None lets the request on, and else it is the answer.
-fn stopped_by(id: String, input: Json, within: Int): Json? {
-  const said: Json = call(id, input) with { timeout: within } ?> {
+fn stopped_by(id: String, input: Json, within: Int, trace: String, baggage: Map<String, String>): Json? {
+  const said: Json = call(id, input) with { timeout: within, trace, baggage } ?> {
     Ok(v) => v
     Err(e) if e.code == "TIMEOUT" => {
       log.error("Middleware timed out", { middleware_fn: id })

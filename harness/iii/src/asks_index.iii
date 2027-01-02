@@ -1,0 +1,230 @@
+// The index of what waits on a person: its changes, its counter, and who is told.
+
+/// An item of the Needs-you index appeared or changed (op set) or went (op clear): a card, a failed answer relay or a held approval that waits on a person. Ids and the index revision only: read harness::needs-you::list (filter on input.root_session_id). For UIs and infrastructure only: agents cannot observe it.
+export event on_needs_you as "on-needs-you"(item_id: String, root_session_id: String, op: NeedsYouOp, revision: Whole) for ()
+joins (id, _asked) => { refuse_spawning(id) }
+enum NeedsYouOp { ItemSet "set", ItemCleared "clear" }
+type NeedsYouChange = { item_id: String, root_session_id: String, op: NeedsYouOp, revision: Int }
+
+resource Items = memory<Item>() aside
+/// The trees of items, by item, from lookups that answered.
+resource ItemTrees = memory<Tree>() aside
+/// Approval items that a live event changed, by its generation: a comparison with the gate that started before leaves them alone.
+resource Touched = memory<Int>() aside
+/// Approvals resolved, by when: a created event that comes after its resolved one sets nothing.
+resource SettledItems = memory<Int>() aside
+/// `generation` counts live approval events. `reserved` is the mark to keep in the state, `written` the one that is there.
+type IndexCount = { revision: Int, generation: Int, reserved: Int, written: Int }
+resource IndexCounts = memory<IndexCount>() aside
+resource NoteRetries = memory<String>() aside
+
+fn index_count(): IndexCount = IndexCounts.get("") ?> {
+  Some(c) => c
+  None => {
+    const c: IndexCount = { revision: max(now(), 0), generation: 0, reserved: 0, written: 0 }
+    IndexCounts.set("", c)
+    c
+  }
+}
+/// One change, one revision, and the mark well ahead of it.
+fn next_revision(): Int {
+  const c = index_count()
+  const revision = c.revision + 1
+  IndexCounts.set("", { ..c, revision, reserved: if revision + REVISION_RESERVE / 2 > c.reserved { revision + REVISION_RESERVE } else { c.reserved } })
+  return revision
+}
+/// Sets the item, or clears it. What to tell: nothing when nothing changed. An item that moved to another tree is cleared for the root
+/// it left first, at the same revision.
+fn apply_item(id: String, item: Item?): NeedsYouChange[] {
+  const current = Items.get(id)
+  item ?> {
+    Some(i) => {
+      if current.map(c => { ..i, revision: c.revision } == c).or(false) { return [] }
+      const revision = next_revision()
+      Items.set(id, { ..i, revision: Whole(revision) })
+      const left = current.filter(c => c.root_session_id != i.root_session_id).map(c => NeedsYouChange { item_id: id, root_session_id: c.root_session_id, op: ItemCleared, revision })
+      return [left, Some(NeedsYouChange { item_id: id, root_session_id: i.root_session_id, op: ItemSet, revision })].compact()
+    }
+    None => {
+      ItemTrees.delete(id)
+      const gone = current ?> { Some(c) => c, None => return [] }
+      Items.delete(id)
+      return [{ item_id: id, root_session_id: gone.root_session_id, op: ItemCleared, revision: next_revision() }]
+    }
+  }
+}
+/// Whether something waits for the person in the tree of this root.
+fn waits(root: String): Bool = Items.keys().any(id => Items.get(id).map(i => i.root_session_id == root).or(false))
+fn all_items(): Item[] = Items.keys().map(id => Items.get(id)).compact().sorted_by(i => i.id).sorted_by(i => i.since_ms)
+
+/// Internal: what waits on a person across every session of this harness, for the apps' Needs-you counts, rows and notifications: open question cards (permission, question, trust, terminal, message), answers a worker's agent did not take (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or session_id; items are ordered by since_ms. A permission item's quick holds two harness::ask::answer call templates: the caller adds by before it calls. harness::on-needs-you says when to read it again.
+export fn needs_you_list as "needs-you::list"(
+  /// Only the items of this conversation tree.
+  root_session_id: String?,
+  /// Only the items of this session.
+  session_id: String?,
+  ..
+): {
+  items: Item[],
+  /// The index's counter: compare it with the `revision` of `harness::on-needs-you`.
+  revision: Whole,
+} metadata { internal: true } {
+  const chosen = all_items().filter(i => root_session_id.map(r => r == i.root_session_id).or(true) && session_id.map(s => s == i.session_id).or(true))
+  return { items: chosen, revision: Whole(index_count().revision) }
+}
+
+/// Tells each change, then keeps the mark when it moved. Words said aloud are given back before anybody can answer the card, and once
+/// for the whole conversation.
+fn announce_items(changes: NeedsYouChange[]) {
+  if changes.is_empty() { return }
+  let looked: String[] = []
+  for c in changes {
+    if c.op == ItemSet && !looked.contains(c.root_session_id) {
+      looked.push(c.root_session_id)
+      give_back_spoken(c.root_session_id)
+    }
+    on_needs_you(c.item_id, c.root_session_id, c.op, Whole(c.revision))
+  }
+  keep_revisions(0)
+}
+
+// ── the counter across restarts
+
+/// The mark in the state, 0 when there is none. One that can't be read is never taken for an absent one.
+fn kept_mark(): Int throws HarnessError = state_get(REVISION_SCOPE, REVISION_KEY).int_at("revision").filter(r => r >= 0).or(0)
+/// The mark to write once `kept`, the one in the state, is known: it covers what is reserved and `changes` more changes at once. None
+/// when the marks kept cover all that already.
+fn mark_to_keep(c: IndexCount, kept: Int, changes: Int): Int? {
+  const other = kept > c.written
+  const revision = if other { max(c.revision, kept + 1) } else { c.revision }
+  const written = if other { kept } else { c.written }
+  const reserved = if other { max(c.reserved, revision + REVISION_RESERVE) } else { c.reserved }
+  const needed = revision + changes
+  const mark = if needed > written { max(reserved, needed + REVISION_RESERVE) } else { reserved }
+  return if mark > written { Some(mark) } else { None }
+}
+/// Keeps a mark that covers the counter and `changes` more, never a lower one than is there. `false` when it could not: a batch must
+/// not be shown then, and the next change tries again.
+fn keep_revisions(changes: Int): Bool {
+  using t = turn("needs-you revision") then t.give()
+  if mark_to_keep(index_count(), 0, changes) == None { return true }
+  const kept = kept_mark() ?> {
+    Ok(k) => k
+    Err(e) => {
+      log.warn("needs-you: could not read the revision's high-water mark before keeping a new one", { error: e.message })
+      return false
+    }
+  }
+  const mark = mark_to_keep(index_count(), kept, changes) ?> { Some(m) => m, None => return true }
+  return state_set(REVISION_SCOPE, REVISION_KEY, { revision: mark }) ?> {
+    Ok(_) => {
+      const c = index_count()
+      IndexCounts.set("", {
+        ..c, revision: if kept > c.written { max(c.revision, kept + 1) } else { c.revision }, reserved: max(c.reserved, mark), written: max(c.written, mark),
+      })
+      true
+    }
+    Err(e) => {
+      log.warn("needs-you: could not keep the revision's high-water mark", { error: e.message })
+      false
+    }
+  }
+}
+/// For the start, before the index is served or changed: counts on past the mark of the run before. The harness does not start without.
+fn restore_revision_at_boot() throws HarnessError {
+  let wrong = "needs-you: could not keep the revision's high-water mark"
+  for tried in 1..BOOT_TRIES + 1 {
+    kept_mark() ?> {
+      Ok(kept) => {
+        const c = index_count()
+        const revision = max(c.revision, kept + 1)
+        IndexCounts.set("", { ..c, revision, written: max(c.written, kept), reserved: max(c.reserved, revision + REVISION_RESERVE) })
+        if keep_revisions(0) { return }
+      }
+      Err(e) => { wrong = e.message }
+    }
+    if tried < BOOT_TRIES {
+      log.warn("needs-you: could not restore the revision at boot; trying again", { attempt: tried, error: wrong })
+      sleep(BOOT_WAIT)
+    }
+  }
+  throw State { why: wrong }
+}
+
+// ── cards
+
+/// What the person calls the agent that an answer went to: its harness's name in the catalog, or the name that the session's last
+/// foreign turn recorded.
+fn agent_name(e: AskEntry): String? {
+  const namespace = e.deliver_to?
+  route_name(namespace) ?> { Some(n) => { return Some(n) }, None => {} }
+  const r = get_external(e.session_id) ?> { Ok(r) => r, Err(_) => { return None } }
+  return r.filter(x => x.namespace == namespace).map(x => x.name)
+}
+/// Brings the item of a card up to date after each write of the card. It reads the card again, one note of a card at a time, so the last
+/// note sees the last write. Never fails the write: a note that can't finish is made again later.
+fn note_ask(session_id: String, question_id: String) throws Never {
+  note_now(session_id, question_id, NOTE_RETRY_FIRST, false) ?> { Ok(_) => {}, Err(e) => log.warn("needs-you: a note failed", { error: e.message }) }
+}
+/// `strict`: fails for a card that it can't read, and does not try again by itself.
+fn note_now(session_id: String, question_id: String, wait: Int, strict: Bool) throws HarnessError {
+  const id = ask_item_id(session_id, question_id)
+  using t = turn("needs-you ${id}") then t.give()
+  const unfinished = project_ask(session_id, question_id, id) ?> {
+    Ok(u) => u
+    Err(e) => {
+      if strict { throw e }
+      log.warn("needs-you: could not read an ask entry; noting it again later", { session_id, question_id, error: e.message })
+      true
+    }
+  }
+  if !unfinished { NoteRetries.delete(id) } else if NoteRetries.get(id) == None {
+    const token = uuid()
+    NoteRetries.set(id, token)
+    note_later(id, token, session_id, question_id, wait) with { wait: false }
+  }
+}
+fn note_later(id: String, token: String, session_id: String, question_id: String, wait: Int) throws Never {
+  sleep(wait)
+  if NoteRetries.get(id) != Some(token) { return }
+  NoteRetries.delete(id)
+  note_now(session_id, question_id, min(wait * 2, NOTE_RETRY_MOST), false) ?> { Ok(_) => {}, Err(e) => log.warn("needs-you: a note failed", { error: e.message }) }
+}
+/// `true` when a lookup of the tree failed: the item waits under its own session meanwhile.
+fn project_ask(session_id: String, question_id: String, id: String): Bool throws HarnessError {
+  const entry = find_ask(session_id, question_id)
+  const agent = entry.filter(e => relay_has_failed(e)).then(e => agent_name(e))
+  const draft = entry.then(e => ask_draft(e, agent)) ?> {
+    Some(d) => d
+    None => {
+      announce_items(apply_item(id, None))
+      return false
+    }
+  }
+  const t = tree_for(id, session_id)
+  announce_items(apply_item(id, Some(placed_in(draft, t))))
+  return t.failed
+}
+/// The items of the cards from the store. Fails when a card can't be read, so that the start tries again and does not serve an index
+/// without it. How many cards wait.
+fn rebuild_asks(): Int throws HarnessError {
+  const waiting = all_asks().filter(e => ask_draft(e, None) != None)
+  const known = all_items().filter(i => !is_approval_id(i.id))
+  for e in waiting { note_now(e.session_id, e.question_id, NOTE_RETRY_FIRST, true) }
+  const there_ = waiting.map(e => ask_item_id(e.session_id, e.question_id)).set()
+  for i in known.filter(i => !there_.has(i.id)) {
+    i.ref.question_id ?> { Some(q) => { note_now(i.session_id, q, NOTE_RETRY_FIRST, true) }, None => {} }
+  }
+  log.info("needs-you: ask items rebuilt from the store", { items: waiting.len() })
+  return waiting.len()
+}
+fn rebuild_asks_at_boot(): Int throws HarnessError {
+  for tried in 1..BOOT_TRIES {
+    rebuild_asks() ?> {
+      Ok(n) => { return n }
+      Err(e) => log.warn("needs-you: could not rebuild the cards at boot; trying again", { attempt: tried, error: e.message })
+    }
+    sleep(BOOT_WAIT)
+  }
+  return rebuild_asks()
+}

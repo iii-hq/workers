@@ -4,8 +4,25 @@ fn kind(v: Json): String = v ?> { Null => "null", Bool(b) => "boolean", Text(t) 
 /// The texts of a list, or the one text.
 fn texts(j: Json): String[] = j ?> { Text(s) => [s], _ => j.items().map(x => x.string()).compact() }
 
+/// What is wrong, for who wants to mend it.
+enum Breach {
+  Other,
+  Missing { name: String },
+  Unknown { names: String[] },
+  NotListed { options: Json[] },
+  /// None, or more than one, of several schemas fits: what is wrong can't be said.
+  Unclear,
+}
+/// `at`: the path of `value` in the whole, as `/a/0`.
+type Misfit = { at: String, value: Json, why: String, breach: Breach }
+/// A place in what is checked.
+type Spot = { at: String, depth: Int }
+fn below(s: Spot, name: String): Spot = { at: "${s.at}/${name.replace("~", "~0").replace("/", "~1")}", depth: s.depth + 1 }
+fn deeper(s: Spot): Spot = { ..s, depth: s.depth + 1 }
+fn misfits_in(schema: Json, value: Json): Misfit[] = against(schema, schema, value, { at: "", depth: 0 })
+fn fits_schema(schema: Json, value: Json): Bool = misfits_in(schema, value).is_empty()
 /// At most ten reasons, none when it fits.
-fn misfits(schema: Json?, value: Json): String[] = schema.map(s => against(s, s, value, 0).take(10)).or([])
+fn misfits(schema: Json?, value: Json): String[] = schema.map(s => misfits_in(s, value).take(10).map(m => m.why)).or([])
 
 fn is_of_type(v: Json, type_: String): Bool = type_ == v.kind() || type_ == "integer" && v.int() != None && v.kind() == "number"
 fn plural(n: Int, one: String): String = if n == 1 { "${n} ${one}" } else { "${n} ${one}s" }
@@ -16,36 +33,38 @@ fn resolved(root: Json, s: Json): Json {
   for part in ref.after("#").split("/").skip(1) { at = at.get(part.replace("~1", "/").replace("~0", "~")) ?> { Some(v) => v, None => { return true } } }
   return at
 }
-fn against(root: Json, schema_: Json, v: Json, depth: Int): String[] throws Never {
+fn against(root: Json, schema_: Json, v: Json, spot: Spot): Misfit[] throws Never {
   const s = resolved(root, schema_)
-  if s == false { return ["False schema does not allow ${v.text()}"] }
-  if s.kind() != "object" || depth > 64 { return [] }
-  let why: String[] = []
+  if s == false { return [misfit(spot, v, "False schema does not allow ${v.text()}", Other)] }
+  if s.kind() != "object" || spot.depth > 64 { return [] }
+  let why: Misfit[] = []
   const types = s.get("type").map(t => t.texts()).or([])
   if !types.is_empty() && !types.any(t => v.is_of_type(t)) {
-    why.push("${v.text()} is not of type${if types.len() > 1 { "s" } else { "" }} ${types.map(t => quoted(t)).join(", ")}")
+    why.push(misfit(spot, v, "${v.text()} is not of type${if types.len() > 1 { "s" } else { "" }} ${types.map(t => quoted(t)).join(", ")}", Other))
   }
-  s.get("enum") ?> { Some(all) => { if !all.items().contains(v) { why.push("${v.text()} is not one of ${all.text()}") } }, None => {} }
-  s.get("const") ?> { Some(one) => { if one != v { why.push("${one.text()} was expected") } }, None => {} }
+  s.get("enum") ?> { Some(all) => { if !all.items().contains(v) { why.push(misfit(spot, v, "${v.text()} is not one of ${all.text()}", NotListed { options: all.items() })) } }, None => {} }
+  s.get("const") ?> { Some(one) => { if one != v { why.push(misfit(spot, v, "${one.text()} was expected", Other)) } }, None => {} }
   why = why.concat(v ?> {
-    Text(t) => text_misfits(s, t)
-    Int(n) => number_misfits(s, v, float(n))
-    Float(x) => number_misfits(s, v, x)
-    List(all) => list_misfits(root, s, v, all, depth)
-    Object(fields) => object_misfits(root, s, fields, depth)
+    Text(t) => plain_misfits(spot, v, text_misfits(s, t))
+    Int(n) => plain_misfits(spot, v, number_misfits(s, v, float(n)))
+    Float(x) => plain_misfits(spot, v, number_misfits(s, v, x))
+    List(all) => list_misfits(root, s, v, all, spot)
+    Object(fields) => object_misfits(root, s, fields, spot)
     _ => []
   })
-  for part in s.get("allOf").map(a => a.items()).or([]) { why = why.concat(against(root, part, v, depth + 1)) }
+  for part in s.get("allOf").map(a => a.items()).or([]) { why = why.concat(against(root, part, v, deeper(spot))) }
   const any = s.get("anyOf").map(a => a.items()).or([])
-  if !any.is_empty() && !any.any(a => against(root, a, v, depth + 1).is_empty()) { why.push("${v.text()} is not valid under any of the schemas listed in the 'anyOf' keyword") }
+  if !any.is_empty() && !any.any(a => against(root, a, v, deeper(spot)).is_empty()) { why.push(misfit(spot, v, "${v.text()} is not valid under any of the schemas listed in the 'anyOf' keyword", Unclear)) }
   const one = s.get("oneOf").map(a => a.items()).or([])
-  const fitting = one.count(a => against(root, a, v, depth + 1).is_empty())
-  if !one.is_empty() && fitting == 0 { why.push("${v.text()} is not valid under any of the schemas listed in the 'oneOf' keyword") }
-  if fitting > 1 { why.push("${v.text()} is valid under more than one of the schemas listed in the 'oneOf' keyword") }
+  const fitting = one.count(a => against(root, a, v, deeper(spot)).is_empty())
+  if !one.is_empty() && fitting == 0 { why.push(misfit(spot, v, "${v.text()} is not valid under any of the schemas listed in the 'oneOf' keyword", Unclear)) }
+  if fitting > 1 { why.push(misfit(spot, v, "${v.text()} is valid under more than one of the schemas listed in the 'oneOf' keyword", Unclear)) }
   const not_ = s.get("not")
-  if not_ != None && against(root, not_.or(null), v, depth + 1).is_empty() { why.push("${not_.or(null).text()} is not allowed for ${v.text()}") }
+  if not_ != None && against(root, not_.or(null), v, deeper(spot)).is_empty() { why.push(misfit(spot, v, "${not_.or(null).text()} is not allowed for ${v.text()}", Other)) }
   return why
 }
+fn misfit(s: Spot, value: Json, why: String, breach: Breach): Misfit = { at: s.at, value, why, breach }
+fn plain_misfits(s: Spot, value: Json, why: String[]): Misfit[] = why.map(w => misfit(s, value, w, Other))
 fn whole(s: Json, field: String): Int? = s.get(field).then(n => n.int())
 fn number(s: Json, field: String): Float? = s.get(field).then(n => n.float())
 fn text_misfits(s: Json, t: String): String[] {
@@ -64,42 +83,43 @@ fn number_misfits(s: Json, v: Json, x: Float): String[] = [
   s.number("exclusiveMaximum").filter(m => x >= m).map(m => "${v.text()} is greater than or equal to the maximum of ${m}"),
   s.number("multipleOf").filter(m => m > 0.0 && (x / m).round() != x / m).map(m => "${v.text()} is not a multiple of ${m}"),
 ].compact()
-fn list_misfits(root: Json, s: Json, v: Json, all: Json[], depth: Int): String[] throws Never {
-  let why = [
+fn list_misfits(root: Json, s: Json, v: Json, all: Json[], spot: Spot): Misfit[] throws Never {
+  const counts = [
     s.whole("minItems").filter(m => all.len() < m).map(m => "${v.text()} has less than ${plural(m, "item")}"),
     s.whole("maxItems").filter(m => all.len() > m).map(m => "${v.text()} has more than ${plural(m, "item")}"),
   ].compact()
-  if s.get("uniqueItems") == Some(true) && all.map(x => x.text()).unique().len() < all.len() { why.push("${v.text()} has non-unique elements") }
+  let why = plain_misfits(spot, v, counts)
+  if s.get("uniqueItems") == Some(true) && all.map(x => x.text()).unique().len() < all.len() { why.push(misfit(spot, v, "${v.text()} has non-unique elements", Other)) }
   const first = s.get("prefixItems").or(s.get("items").filter(i => i.is_list()).or([])).items()
-  for z in first.zip(all) { why = why.concat(against(root, z.left, z.right, depth + 1)) }
+  for z in first.zip(all).indexed() { why = why.concat(against(root, z.value.left, z.value.right, below(spot, "${z.index}"))) }
   s.get("items").filter(i => !i.is_list()) ?> {
-    Some(each) => { for x in all.skip(first.len()) { why = why.concat(against(root, each, x, depth + 1)) } }
+    Some(each) => { for x in all.skip(first.len()).indexed() { why = why.concat(against(root, each, x.value, below(spot, "${first.len() + x.index}"))) } }
     None => {}
   }
   return why
 }
-fn object_misfits(root: Json, s: Json, fields: Map<String, Json>, depth: Int): String[] throws Never {
+fn object_misfits(root: Json, s: Json, fields: Map<String, Json>, spot: Spot): Misfit[] throws Never {
   const all: Json = fields
   const known: Json = s.get("properties").or({})
   const patterns: Map<String, Json> = s.get("patternProperties").or(null) ?> { Object(p) => p, _ => map() }
-  let why: String[] = []
+  let why: Misfit[] = []
   for name in s.get("required").map(r => r.texts()).or([]) {
-    if all.get(name) == None { why.push("${quoted(name)} is a required property") }
+    if all.get(name) == None { why.push(misfit(spot, all, "${quoted(name)} is a required property", Missing { name })) }
   }
-  s.whole("minProperties").filter(m => fields.len() < m) ?> { Some(m) => { why.push("${all.text()} has less than ${m} ${if m == 1 { "property" } else { "properties" }}") }, None => {} }
-  s.whole("maxProperties").filter(m => fields.len() > m) ?> { Some(m) => { why.push("${all.text()} has more than ${m} ${if m == 1 { "property" } else { "properties" }}") }, None => {} }
+  s.whole("minProperties").filter(m => fields.len() < m) ?> { Some(m) => { why.push(misfit(spot, all, "${all.text()} has less than ${m} ${if m == 1 { "property" } else { "properties" }}", Other)) }, None => {} }
+  s.whole("maxProperties").filter(m => fields.len() > m) ?> { Some(m) => { why.push(misfit(spot, all, "${all.text()} has more than ${m} ${if m == 1 { "property" } else { "properties" }}", Other)) }, None => {} }
   let unknown: String[] = []
   for e in fields.entries() {
     const own = [known.get(e.key)].compact().concat(patterns.entries().filter(p => p.key.pattern().map(x => x.fits(e.key)).or(false)).map(p => p.value))
-    for o in own { why = why.concat(against(root, o, e.value, depth + 1)) }
+    for o in own { why = why.concat(against(root, o, e.value, below(spot, e.key))) }
     if !own.is_empty() { continue }
     s.get("additionalProperties") ?> {
-      Some(Bool(false)) => { unknown.push("'${e.key}'") }
-      Some(rest) => { why = why.concat(against(root, rest, e.value, depth + 1)) }
+      Some(Bool(false)) => { unknown.push(e.key) }
+      Some(rest) => { why = why.concat(against(root, rest, e.value, below(spot, e.key))) }
       None => {}
     }
   }
-  if !unknown.is_empty() { why.push("Additional properties are not allowed (${unknown.join(", ")} ${if unknown.len() == 1 { "was" } else { "were" }} unexpected)") }
+  if !unknown.is_empty() { why.push(misfit(spot, all, "Additional properties are not allowed (${unknown.map(u => "'${u}'").join(", ")} ${if unknown.len() == 1 { "was" } else { "were" }} unexpected)", Unknown { names: unknown })) }
   return why
 }
 
@@ -110,4 +130,5 @@ test "a value is held against its schema" {
   expect misfits(s, { n: 1.5, more: 1 }) == ["\"name\" is a required property", "1.5 is not of types \"integer\", \"null\"", "Additional properties are not allowed ('more' was unexpected)"]
   expect misfits({ oneOf: [{ type: "string" }, { type: "number" }] }, 3) == []
   expect misfits({ not: {} }, 3).len() == 1
+  expect misfits_in(s, { name: "x", n: 2, tags: ["a", "c"] }).map(m => m.at) == ["/tags/1"]
 }

@@ -21,15 +21,10 @@ type DeliverResult = {
 fn stopped(gate: String, note: String): DeliverResult = DeliverResult { delivered: false, gate: Some(gate), note: Some(note) }
 
 /// Internal target of every observer an agent created with harness::observe: evaluates the binding's conditions, projects the observed call's output into the target's payload, and dispatches it (a notification into the owner session, or a plain function call). Receives the Observed envelope from iii's delivery, or the payload as sent from a call through the observer (a source's deliver hook); never called directly.
-export fn observer_deliver as "observer::deliver"(
-  observer_id: String?, function_id: String?, input: Json?, output: Json?, caller: ObservedCaller?, metadata: Json?, ..
-): DeliverResult throws HarnessError metadata { internal: true } {
-  // A function can not take the whole of what it is sent yet, so what comes through the observer's source can not be read.
-  const id = observer_id ?> { Some(id) => id, None => throw Internal { why: "the iii edition of harness can not read a payload that was sent through an observer" } }
-  const sidecar = sidecar_binding()
-  if sidecar.map(s => s != id).or(false) { throw Internal { why: "the envelope names another observer than its binding" } }
-  const origin = Origin { function_id: function_id.or(""), worker_name: caller.then(c => c.worker_name), session: metadata.then(m => m.text_at("__harness_session")) }
-  return deliver_event(id, output.or(input.or(null)), Some(origin)) ?> {
+export fn observer_deliver as "observer::deliver"(all input: Json): DeliverResult throws HarnessError metadata { internal: true } {
+  const d = delivered(input, sidecar_binding())
+  const id = d.binding ?> { Some(id) => id, None => throw Internal { why: "a delivery names no binding" } }
+  return deliver_event(id, d.event, d.origin) ?> {
     Ok(r) => {
       if r.gate == Some("store") { report_again(id) }
       r
@@ -39,6 +34,18 @@ export fn observer_deliver as "observer::deliver"(
       throw e
     }
   }
+}
+/// The observed call as iii tells it, or, when a source sends through the observer, the bare event. Only the metadata of the call, which
+/// nobody who calls can forge, tells the second one's binding.
+type DeliverEnvelope = { observer_id: String, function_id: String, input: Json?, output: Json?, caller: ObservedCaller?, metadata: Json?, .. }
+type DeliveredCall = { binding: String?, event: Json, origin: Origin? }
+fn delivered(input: Json, sidecar: String?): DeliveredCall = input.read<DeliverEnvelope>().filter(e => sidecar.map(s => s == e.observer_id).or(true)) ?> {
+  Some(e) => {
+    binding: Some(e.observer_id), event: there(e.output).or(there(e.input).or(null)),
+    origin: Some({ function_id: e.function_id, worker_name: e.caller.then(c => c.worker_name), session: e.metadata.then(m => m.text_at("__harness_session")) }),
+  }
+  // The engine puts the host's connection into a bare event.
+  None => { binding: sidecar, event: if is_object(input) { input.without("_caller_worker_id") } else { input } }
 }
 /// The report of a child must arrive, and its event comes only once.
 fn report_again(id: String) { if is_report_id(id) { report_retry(id) with { wait: false } } }
@@ -389,4 +396,11 @@ fn condition_failure_text(b: Binding, why: String): String {
   const watch = source_text(b).map(s => " observing ${s}").or("")
   const waits = if is_active_observer(b) { " If that read shows every write the condition awaits has already landed, unobserve the new observer before answering: an active one-shot observer keeps this session parked." } else { "" }
   return "[notification] binding ${b.id}${label}${watch} fired but was NOT delivered: ${truncate_chars(why, 400)}. The binding stays active and every fire will keep skipping until the condition call succeeds. If the condition is misconfigured, unobserve it, observe again corrected, and then read the observed state once — events from before the new observer will never reach it.${waits}"
+}
+
+test "a delivery is an envelope of its own binding, or a bare event" {
+  const e: Json = { observer_id: "b", function_id: "f::g", output: 3, caller: { worker_name: "w" }, metadata: { __harness_session: "s" } }
+  expect delivered(e, Some("b")).event == 3 && delivered(e, None).binding == Some("b")
+  expect delivered(e, Some("b")).origin.then(o => o.session) == Some("s")
+  expect delivered(e, Some("other")).event == e && delivered(e, Some("other")).origin == None
 }

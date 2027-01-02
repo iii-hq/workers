@@ -1,0 +1,14 @@
+/// The settings are read, and the turns of a stopped worker are settled only then: a report lets the harness start the next message.
+fn start() { spawn boot() }
+fn boot() {
+  claim_scope() ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: could not claim the chats' options yet; their first use claims them: ${e.message}") }
+  read_settings_again()
+  settle_left()
+  recheck_until_done()
+}
+/// The rows keep the turns that run, for the sweep of the next start.
+fn stop() {
+  Now_.set("", { ..now_is(), ending: true })
+  for session in Lives.keys() { Lives.get(session) ?> { Some(l) => stop_live(l), None => {} } }
+  for line in Lines.keys() { stop_line(line) }
+}

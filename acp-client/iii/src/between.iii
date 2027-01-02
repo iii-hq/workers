@@ -1,0 +1,98 @@
+// Between turns. The process that a turn leaves stays up for the next one, and its agent may go on talking. What it says is
+// written, what it asks is answered as unseen, and it ends once it was idle for `idle_timeout_s`.
+
+const QUIET_MS = 2000
+const PASS_MS = 100
+const MOST_DECLINED = 3
+
+fn close_between(mut l: Live) {
+  put(mut l.writer, close_open(mut l.between))
+  flush(mut l.writer)
+  l.message_id = None
+}
+/// Hands the process to what reads between turns. `turn_` is the mapper of the turn that ended.
+fn park(live: Live, turn_: Mapper) {
+  let l = live
+  close_between(mut l)
+  l.between.compactions = l.between.compactions.merge(turn_.compactions)
+  // A call that still runs keeps the mapper that wrote its card.
+  if !has_running(l.between) {
+    const id = "${turn_.turn_id}_after"
+    l.between = { ..mapper(id), compactions: l.between.compactions }
+    l.writer = { ..writer(l.session_id, id, "${HARNESS_PREFIX}${l.key}"), model: l.writer.model }
+  }
+  l.parked += 1
+  l.last_heard = uptime()
+  l.last_word = uptime()
+  l.in_use_due = l.in_use_due && Lives.get(l.session_id).map(x => x.in_use_due).or(true)
+  Lives.set(l.session_id, l)
+  read_between(l.session_id, l.line, l.parked) with { wait: false }
+}
+fn read_between(session: String, line: String, parked: Int) { while pass_between(session, line, parked) { sleep(PASS_MS) } }
+/// One look at the process. False when it is gone, or when a later turn left it to another reader.
+fn pass_between(session: String, line: String, parked: Int): Bool {
+  using t = free_turn("acp run ${session}") then t.map(x => x.give())
+  // A turn has it.
+  if t == None { return true }
+  let l = Lives.get(session).filter(l => l.line == line && l.parked == parked) ?> { Some(l) => l, None => { return false } }
+  if speaks(line) == 2 { flush_line(line) }
+  for _ in 0..inbound_waits(line) {
+    const m = next_inbound(line) ?> { Some(m) => m, None => break }
+    // An idle agent tells its state too, which is no activity.
+    if !(m ?> { StateOf => true, _ => false }) { l.last_heard = uptime() }
+    heard_between(mut l, m, true)
+  }
+  if l.between.open != None && uptime() - l.last_word >= QUIET_MS { close_between(mut l) }
+  tick(mut l.writer)
+  if is_closed(line) { stop_live(l); return false }
+  if uptime() - l.last_heard >= settings_now().idle_ms {
+    if l.values.caps.close { const _closed = request(line, "session/close", { sessionId: l.acp }, 5000) }
+    stop_live(l)
+    return false
+  }
+  look_after(line)
+  Lives.set(session, l)
+  return true
+}
+/// One message while no turn reads it: here, and what a turn reads before its prompt. An option change goes to the chat's record
+/// only when it is the agent's own, and not the effect of what a turn sets.
+fn heard_between(mut l: Live, m: Inbound, agents_own: Bool) {
+  let u: Json = null
+  let session: String? = None
+  m ?> {
+    Request { id, method, params } => { answer_unseen(mut l, id, method, params); return }
+    Notification { method, params } => { if method != "session/update" { return }; session = words(params, "sessionId"); u = params.get("update").or(null) }
+    _ => { return }
+  }
+  let named = l.named
+  note_paths(mut named, session, u)
+  l.named = named
+  if session != Some(l.acp) { return }
+  const kind = words(u, "sessionUpdate").or("")
+  if kind == "usage_update" { l.values = took_update(l.values, u); return }
+  if ["config_option_update", "current_mode_update", "available_commands_update"].contains(kind) { options_moved(mut l, u, agents_own); return }
+  if kind == "session_info_update" { pass_name(l.session_id, u); return }
+  if kind == "agent_message_chunk" || kind == "agent_thought_chunk" {
+    const id = words(u, "messageId")
+    if id != None && id != l.message_id { put(mut l.writer, close_open(mut l.between)) }
+    if id != None || l.between.open == None { l.message_id = id }
+  }
+  put(mut l.writer, mapped(mut l.between, u))
+  l.last_word = uptime()
+}
+/// The chat's level allows a request as in a turn. What needs the person is answered as unseen, as no card can open.
+fn answer_unseen(mut l: Live, id: Json, method: String, params: Json) {
+  const is_permission = method != ELICITATION
+  const level = if l.limited { Off } else { allows_alone(l.session_id, l.key) }
+  const option = if is_permission { allowed(level, params, l.folder, l.named) } else { None }
+  let named = l.named
+  note_paths(mut named, words(params, "sessionId"), params.get("toolCall").or(null))
+  l.named = named
+  option ?> { Some(o) => { const _told = respond(l.line, id, selected(o)); return }, None => {} }
+  const _told = respond(l.line, id, unshown(method))
+  if !is_permission || l.declined == MOST_DECLINED { return }
+  l.declined += 1
+  const name = enabled(settings_now(), l.key).map(e => e.name).or(l.key)
+  const what = title_in(params).map(x => " to “${x}”").or("")
+  put(mut l.writer, [notice_write(l.between, "declined_${l.declined}", warning("permission_declined", "${name} asked for permission${what} while no turn ran, so it was cancelled."))])
+}

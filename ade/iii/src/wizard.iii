@@ -1,0 +1,245 @@
+// The setup wizard: whether it was done on this machine, which coding agents are here and signed in, and the examples that
+// the project ships. Of a sign-in only that it is there ever leaves its file.
+
+/// The project, as its compose file stands there.
+resource ProjectFolder = folder(env "III_COMPOSE_DIR", ".") read
+const WIZARD_FILE = "onboarding.json"
+const PROMPTS_FILE = "onboarding.yaml"
+const MOST_PROMPTS_FILE = 262144
+const TOOL_WITHIN = 3000
+const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "off"]
+
+export enum WizardStatus {
+  /// Never finished nor dismissed: the wizard opens on first load.
+  New "new"
+  Dismissed "dismissed"
+  Completed "completed"
+}
+type WizardState = {
+  status: WizardStatus,
+  /// Milliseconds since the epoch of the last write; 0 when never written.
+  updated_at: Int,
+  completed_at: Int?,
+  /// What the wizard set up, for the summary it shows when reopened.
+  summary: Json?,
+}
+fn wizard_turn(): Turn = turn("onboarding")
+fn wizard_state(): WizardState {
+  const fresh = WizardState { status: New, updated_at: 0, completed_at: None, summary: None }
+  const text = Data.at(WIZARD_FILE).read_text() ?> { Ok(t) => t, Err(_) => { return fresh } }
+  const base: Json = { status: "new", updated_at: 0 }
+  return json_in(text).then(v => v.over(base).read<WizardState>()) ?> { Some(s) => s, None => { log.warn("onboarding state is not valid JSON; treating setup as new"); fresh } }
+}
+fn says_no(v: String?): Bool = v.map(t => ["false", "0", "off", "no"].contains(t.trim().lower())).or(false)
+fn may_open(settings: Json?, from_env: String?): Bool = !says_no(from_env) && settings.then(s => s.get("onboarding")).then(o => o.get("auto_open")) != Some(false)
+
+/// Read whether the ADE setup wizard was finished or dismissed on this machine, and whether it may open by itself here.
+export fn wizard_get as "onboarding::get"(): {
+  status: WizardStatus,
+  /// Milliseconds since the epoch of the last write; 0 when never written.
+  updated_at: Int,
+  completed_at: Int?,
+  /// What the wizard set up, for the summary it shows when reopened.
+  summary: Json?,
+  /// Whether the wizard may open by itself on this ADE: `false` when the configuration's `onboarding.auto_open` or `III_CONSOLE_ONBOARDING_AUTO_OPEN` says so, or when the configuration could not be read. Opening it from the command palette is never affected.
+  auto_open: Bool,
+} metadata { internal: true } {
+  const s = wizard_state()
+  // Settings that nobody can read say nothing of the switch, so it stays closed.
+  const open = stored() ?> { Ok(v) => may_open(v, env("III_CONSOLE_ONBOARDING_AUTO_OPEN")), Err(e) => { log.warn("cannot read the ADE configuration; the setup wizard will not open by itself", { error: e.message }); false } }
+  return { status: s.status, updated_at: s.updated_at, completed_at: s.completed_at, summary: s.summary, auto_open: open }
+}
+/// Record that the ADE setup wizard was finished, dismissed, or reset.
+export fn wizard_set as "onboarding::set"(
+  status: WizardStatus,
+  /// Replaces the stored summary when present.
+  summary: Json?,
+): WizardState metadata { internal: true } {
+  using t = wizard_turn() then t.give()
+  const was = wizard_state()
+  const at = now()
+  // Who starts over forgets what the last run set up.
+  const kept = if status == WizardStatus::New { None } else { was.summary }
+  const s = WizardState { status, updated_at: at, completed_at: status ?> { Completed => Some(at), New => None, Dismissed => was.completed_at }, summary: if summary == None || summary == Some(null) { kept } else { summary } }
+  Data.make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("cannot create data_dir ${Data.path}: ${e.message}") }
+  Data.at(WIZARD_FILE).write_text(pretty(s)) ?> { Ok(_) => {}, Err(e) => throw refused("cannot move onboarding state into place: ${e.message}") }
+  return s
+}
+
+// ── the examples of the project
+
+/// One entry of a prompt's model priority list.
+type PromptModel = {
+  /// Router provider id (`claude-code`, `anthropic`).
+  provider: String,
+  /// The model id, bare or as the provider lists it (`claude-code/claude-sonnet-5-5`).
+  model: String,
+  /// An ADE thinking level; absent keeps the chat's default.
+  effort: String?,
+}
+/// An example prompt, as the wizard shows it.
+type ExamplePrompt = {
+  title: String,
+  description: String?,
+  /// Agent profile id the new chat selects.
+  agent: String,
+  /// The text prefilled in the composer; the user sends it.
+  prompt: String,
+  /// Model priority list: the first one this machine has wins.
+  models: PromptModel[],
+}
+type Examples = {
+  prompts: ExamplePrompt[],
+  /// Registry kits the wizard installs in the background when it opens (`<handle>/<name>`, optionally `@<version>`), in file order.
+  kits: String[],
+}
+enum BadExample { Bad { why: String } says "${why}" }
+
+/// Read the project's onboarding.yaml for the ADE setup wizard: the example prompts its last step offers (each one's text, agent profile and model priority list) and the registry kits it installs in the background when it opens. Both lists are empty when the file is missing or invalid.
+export fn wizard_prompts as "onboarding::prompts"(): Examples metadata { internal: true } {
+  const none = Examples { prompts: [], kits: [] }
+  const f = ProjectFolder.at(PROMPTS_FILE)
+  const size = f.info() ?> { Ok(Some(i)) => i.size, _ => { return none } }
+  if size > MOST_PROMPTS_FILE { log.warn("the example prompts file is too large; the setup wizard shows none", { path: f.path, bytes: size }); return none }
+  return f.read_text() ?> { Ok(t) => examples_in(t), Err(e) => { log.warn("cannot read the example prompts file", { path: f.path, error: e.message }); none } }
+}
+fn examples_in(text: String): Examples {
+  const v = yaml_in(text) ?> { Ok(v) => v, Err(e) => { log.warn("${PROMPTS_FILE} is not a valid onboarding file; the setup wizard shows no example prompts and installs no kits", { error: e.message }); return { prompts: [], kits: [] } } }
+  let prompts: ExamplePrompt[] = []
+  for e in v.get("prompts").or([]).items() {
+    if prompts.len() == 12 { log.warn("${PROMPTS_FILE} lists more than 12 prompts; the rest are skipped"); break }
+    example(e) ?> { Ok(p) => prompts.push(p), Err(e) => log.warn("skipping an example prompt in ${PROMPTS_FILE}", { reason: e.message }) }
+  }
+  const kits = v.get("kits").or([]).items().map(k => k.string().map(t => t.trim()).filter(t => is_kit(t))).compact().unique()
+  if kits.len() > 8 { log.warn("${PROMPTS_FILE} lists more than 8 kits; the rest are skipped") }
+  return { prompts, kits: kits.take(8) }
+}
+fn is_kit(id: String): Bool = id.matches(r"^[a-z0-9._-]{1,128}/[a-z0-9._-]{1,128}(@[^\s\x00-\x1f\x7f]{1,64})?$")
+fn one_line(v: Json, key: String): String? = text_field(v, key).map(t => one_spaced(t)).filter(t => t != "")
+fn within_(field_: String, t: String, most: Int): String throws BadExample { if t.char_count() > most { throw Bad { why: "its ${field_} is longer than ${most} characters" } }; return t }
+fn example(v: Json): ExamplePrompt throws BadExample {
+  const title = within_("title", one_line(v, "title") ?> { Some(t) => t, None => throw Bad { why: "it has no title" } }, 80)?
+  const description = one_line(v, "description")
+  within_("description", description.or(""), 280)?
+  const prompt = within_("prompt", text_field(v, "prompt").map(p => p.trim()).filter(p => p != "") ?> { Some(p) => p, None => throw Bad { why: "${quoted(title)} has no prompt" } }, 4000)?
+  const agent = one_line(v, "agent").or("default")
+  if !agent.matches("^[A-Za-z0-9._-]{1,128}$") { throw Bad { why: "${quoted(title)} names an invalid agent profile ${quoted(agent)}" } }
+  let models: PromptModel[] = []
+  for m in v.get("models").or([]).items().take(16) { prompt_model(m) ?> { Ok(m) => models.push(m), Err(e) => log.warn("skipping a model of an example prompt", { prompt: title, reason: e.message }) } }
+  return { title, description, agent, prompt, models }
+}
+fn prompt_model(v: Json): PromptModel throws BadExample {
+  const effort = text_field(v, "effort").map(e => e.trim()).filter(e => e != "" && e != "default").map(e => e.lower())
+  const provider = model_id(v, "provider")?
+  const model = model_id(v, "model")?
+  if effort.map(e => !EFFORTS.contains(e)).or(false) { throw Bad { why: "effort ${quoted(effort.or(""))} is not one of ${EFFORTS.join(", ")}" } }
+  return { provider, model, effort }
+}
+fn model_id(v: Json, field_: String): String throws BadExample {
+  const id = text_field(v, field_).or("").trim()
+  if id == "" { throw Bad { why: "it has no ${field_}" } }
+  if id.char_count() > 128 || id.matches(r"[\s\x00-\x1f\x7f]") { throw Bad { why: "${field_} ${quoted(id)} is not an id" } }
+  return id
+}
+
+// ── the coding agents of this machine
+
+/// What a program says and how it ended. Nobody else sees it: some of it is a sign-in.
+type Ran = { code: Int?, out: String }
+/// None when it could not run, or took too long.
+fn ran(program: String, all: String[], within: Int): Ran? = call("shell::program::run", { program, args: all, timeout_ms: within }) with { timeout: within + 5000 } ?> {
+  Ok(v) => if v.get("timed_out") == Some(true) { None } else { Some({ code: v.get("exit_code").then(c => c.int()), out: text_field(v, "stdout").or("") }) }
+  Err(e) => { log.debug("a program did not run", { program, error: e.message }); None }
+}
+fn ran_well(program: String, all: String[], within: Int): String? = ran(program, all, within).filter(r => r.code == Some(0)).map(r => r.out)
+
+type Tool = { id: String, name: String, binary: String, provider: String, folder: File, file: String, bins: String[] }
+type ToolScan = {
+  /// `claude-code` or `codex`.
+  id: String,
+  name: String,
+  /// The CLI was found on this host.
+  installed: Bool,
+  binary_path: String?,
+  /// First line of `<cli> --version`, when it answered in time.
+  version: String?,
+  /// A sign-in the matching provider worker can use exists on this host.
+  signed_in: Bool,
+  /// Where that sign-in lives, `~`-abbreviated (`~/.codex/auth.json`, `macOS Keychain`). Set whenever the file exists, signed in or not.
+  credentials_path: String?,
+  /// Why a credentials file that exists does not count as signed in.
+  sign_in_note: String?,
+  /// Registry worker that serves models from this sign-in.
+  provider_worker: String,
+}
+enum SignIn { Missing, SignedIn, Unusable { why: String } }
+
+/// Look for the Codex and Claude Code CLIs on the ADE host and whether each is signed in, for the setup wizard. Reports presence and paths only, never credentials.
+export fn wizard_scan as "onboarding::scan"(): { tools: ToolScan[] } metadata { internal: true } {
+  const claude = Tool { id: "claude-code", name: "Claude Code", binary: "claude", provider: "provider-claude-code", folder: tool_folder(ClaudeCode), file: ".credentials.json", bins: [".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin"] }
+  const codex = Tool { id: "codex", name: "Codex", binary: "codex", provider: "provider-openai-codex", folder: tool_folder(Codex), file: "auth.json", bins: [".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin"] }
+  return { tools: [scan(claude), scan(codex)] }
+}
+fn tool_folder(s: HistorySource): File = history_root(s) ?> { Ok(f) => f, Err(_) => Home.at(".") }
+fn scan(t: Tool): ToolScan {
+  const binary = find_binary(t)
+  const file = t.folder.at(t.file)
+  const found = local_login(t.id, file)
+  const in_keychain = found != SignedIn && t.id == "claude-code" && keychain_has_login()
+  return {
+    id: t.id, name: t.name, installed: binary != None, binary_path: binary.map(b => short_path(b)), version: binary.then(b => version_of(b)), signed_in: found == SignedIn || in_keychain,
+    credentials_path: if in_keychain { Some("macOS Keychain") } else if found == Missing { None } else { Some(short_path(file.path.replace("/./", "/"))) },
+    sign_in_note: found ?> { Unusable { why } if !in_keychain => Some(why), _ => None }, provider_worker: t.provider,
+  }
+}
+/// On the `PATH`, then where each usually is, then under Node's: a service starts with a short `PATH`.
+fn find_binary(t: Tool): String? {
+  const home = env("HOME").filter(h => h != "")
+  const nodes = Home.at(".nvm/versions/node").list() ?> { Ok(l) => l.reverse().map(f => "${f.path}/bin"), Err(_) => [] }
+  const own = home.map(h => t.bins.map(b => "${h}/${b}").concat(nodes)).or([])
+  const all = env("PATH").or("").split(":").filter(d => d != "").concat(own).concat(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"]).map(d => "${d}/${t.binary}")
+  const first_there = "for f in \"$@\"; do if [ -f \"$f\" ] && [ -x \"$f\" ]; then printf %s \"$f\"; exit 0; fi; done; exit 1"
+  return ran_well("sh", ["-c", first_there, "sh"].concat(all), TOOL_WITHIN).filter(p => p != "")
+}
+fn version_of(binary: String): String? = ran_well(binary, ["--version"], TOOL_WITHIN).then(o => o.lines().map(l => l.trim()).find(l => l != "")).map(l => l.chars().take(80).join(""))
+fn short_path(path: String): String = env("HOME").filter(h => h != "" && path.starts_with("${h}/")) ?> { Some(h) => "~/${path.slice(h.len() + 1, path.len())}", None => path }
+/// As the worker that uses the file looks at it, and nothing of it is kept.
+fn local_login(tool: String, f: File): SignIn {
+  const text = f.read_text() ?> { Ok(t) => t, Err(_) => { return Missing } }
+  return json_in(text) ?> { Some(v) => verdict(tool, v), None => Unusable { why: "the sign-in file is not valid JSON" } }
+}
+fn verdict(tool: String, v: Json): SignIn {
+  if tool == "codex" {
+    if text_field(v, "auth_mode") != Some("chatgpt") { return Unusable { why: "Codex is signed in with an API key, not a ChatGPT account" } }
+    return if v.get("tokens").then(t => text_field(t, "access_token")).or("") == "" { Unusable { why: "the Codex sign-in has no session token" } } else { SignedIn }
+  }
+  return if v.get("claudeAiOauth").then(o => text_field(o, "accessToken")).or("") == "" { Unusable { why: "the Claude Code sign-in has no subscription token" } } else { SignedIn }
+}
+/// On a Mac the login is in the Keychain, under the name of the person, or under any name when there is none.
+fn keychain_has_login(): Bool {
+  if ran_well("uname", ["-s"], TOOL_WITHIN).map(o => o.trim()) != Some("Darwin") { return false }
+  const user = [env("USER"), env("LOGNAME")].compact().find(u => u != "").filter(u => u.matches("^[A-Za-z0-9._-]+$")).or("claude-code-user")
+  return keychain_login(["-a", user]) ?> { Some(yes) => yes, None => keychain_login([]) == Some(true) }
+}
+/// None when there is no such item (44).
+fn keychain_login(who: String[]): Bool? {
+  const r = ran("security", ["find-generic-password", "-s", "Claude Code-credentials"].concat(who).concat(["-w"]), TOOL_WITHIN) ?> { Some(r) => r, None => { return Some(false) } }
+  if r.code == Some(44) { return None }
+  return Some(r.code == Some(0) && json_in(r.out).map(v => verdict("claude-code", v) == SignedIn).or(false))
+}
+
+test "the examples of a project" {
+  const e = examples_in("prompts:\n  - title: ' A  b '\n    prompt: |\n      do it\n    models:\n      - { provider: anthropic, model: m, effort: High }\n      - { provider: x y, model: m }\n  - title: no prompt\nkits: [a/b@1, nope, a/b@1]\n")
+  expect e.kits == ["a/b@1"] && e.prompts.len() == 1 && e.prompts[0].title == "A b" && e.prompts[0].prompt == "do it" && e.prompts[0].agent == "default"
+  expect e.prompts[0].models.map(m => m.effort) == [Some("high")]
+}
+test "what counts as a sign-in" {
+  expect verdict("codex", { auth_mode: "chatgpt", tokens: { access_token: "t" } }) == SignedIn && verdict("codex", { auth_mode: "apikey" }) != SignedIn
+  expect verdict("claude-code", { claudeAiOauth: { accessToken: "t" } }) == SignedIn && verdict("claude-code", { mcpOAuth: {} }) != SignedIn
+  expect may_open(None, None) && !may_open(Some({ onboarding: { auto_open: false } }), None) && !may_open(None, "Off")
+}
+test "setup that starts over forgets" {
+  expect wizard_set(Completed, Some({ a: 1 })).completed_at != None
+  expect wizard_set(Dismissed, None).summary == Some({ a: 1 })
+  expect wizard_set(New, None).summary == None && wizard_state().status == WizardStatus::New
+}

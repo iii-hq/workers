@@ -1,0 +1,14 @@
+// What the console shows of this worker: a page with its styles, built from `ui/`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+enum ScreenError { UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets" }
+
+/// Serve the harness worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } throws ScreenError metadata { internal: true } = path ?> {
+  "harness/page.js" => { content: PAGE, content_type: "text/javascript; charset=utf-8" }
+  "harness/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+  _ => throw UnknownAsset { path }
+}
+ade::ui::asset { kind: "style", path: "harness/styles.css" } ~> ui_content
+ade::ui::asset { kind: "script", path: "harness/page.js" } ~> ui_content

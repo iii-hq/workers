@@ -1,0 +1,10 @@
+// What the Cloud API told, for who observes it.
+
+/// One verified message, status or administrative event of Meta. Chat and sender ids are written as `cloud::chats::list` writes them.
+type CloudEvent = {
+  kind: String, business_account_id: String, phone_number_id: String, message_id: String, chat_id: String, sender_id: String?,
+  message_type: String?, text: String?, status: String?, timestamp_ms: Int, data: Json, event_id: String?, field: String?, event: String?,
+  group_id: String?, participant_id: String?,
+}
+/// Each verified, deduplicated Cloud API message, status or administrative event. Select events with filters on its input fields. Delivery is best effort; the archive is what stays.
+export event on_cloud as "cloud::on-events"(kind: String, business_account_id: String, phone_number_id: String, message_id: String, chat_id: String, sender_id: String?, message_type: String?, text: String?, status: String?, timestamp_ms: Int, data: Json, event_id: String?, field: String?, event: String?, group_id: String?, participant_id: String?)

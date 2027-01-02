@@ -54,7 +54,7 @@ fn call_api(r: Running, args: String[], body: String?, timeout_ms: U64?): ValueR
   if done.stdout_truncated { throw handler_error("github::api: response exceeded max_output_bytes and was truncated; narrow it with jq, paginate less, or raise the cap") }
   const text = done.stdout.trim()
   // `--jq` also prints a bare text.
-  return { value: if text == "" { null } else { json_of(text).or(text) } }
+  return { value: if text == "" { null } else { text.json().or(text) } }
 }
 
 type InfoResponse = {

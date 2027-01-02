@@ -1,0 +1,12 @@
+iii: v1
+name: whatsapp
+language: iii
+edition: 1
+license: Apache-2.0
+description: Linked WhatsApp devices and official Meta Cloud API messaging in one worker; no Node or browser runtime.
+tags: [whatsapp, messaging, native, groups, cloud-api]
+dependencies:
+  database: latest
+  configuration: latest
+  http: latest
+  tunnel: latest

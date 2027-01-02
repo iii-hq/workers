@@ -22,8 +22,11 @@ fn plain_info(f: File, kind: FileKind): FileInfo throws Unfit {
   if info.kind != kind || real != f.path { throw Unfit { why: "invalid bundle file" } }
   return info
 }
-/// A file with a second name can be changed by it. How many names a file has can not be seen in iii yet, so nothing is served.
-fn only_name(f: File) throws Unfit { throw Unfit { why: "restricted mode is not there yet in this iii version of mcp-server: it can not see whether ${f.name()} is a hard link; use the Rust worker" } }
+/// A file with a second name can be changed by it.
+fn only_name(f: File) throws Unfit {
+  const n = f.names() ?> { Ok(n) => n, Err(e) => throw Unfit { why: e.message } }
+  if n != 1 { throw Unfit { why: "invalid bundle file" } }
+}
 
 fn names_in(f: File): String[] throws Unfit = f.list() ?> { Ok(all) => all.map(x => x.name()).sorted(), Err(e) => throw Unfit { why: e.message } }
 fn folder_line(name: String, f: File): String throws Unfit = "D ${name} ${octal(plain_info(f, Folder)?.mode.mod(4096))}\n"

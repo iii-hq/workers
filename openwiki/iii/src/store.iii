@@ -1,0 +1,97 @@
+// The wikis in the worker `state`, and their clones in a folder. `state::list` answers with everything that a scope holds, so
+// the pages of a wiki have an index beside them, and only a wiki from before there was one is read as a whole.
+
+/// The clones. The shell worker runs git in there, so its `fs.host_roots` have to have it.
+resource Data = folder(env "OPENWIKI_DATA", "/tmp/openwiki-data")
+fn clone_of(id: String): File = Data.at("repos").at(id)
+
+const WIKIS = "openwiki:wikis"
+const STATUS = "openwiki:status"
+const OUTLINE = "openwiki:outline"
+const LOG = "openwiki:log"
+const INDEX = "openwiki:page-index"
+fn pages_scope(id: String): String = "openwiki:pages:${id}"
+
+fn state(what: String, input: Json): Json throws WikiError = call("state::${what}", input) ?> { Ok(v) => v, Err(e) => throw failed("state::${what}: ${e.message}") }
+/// What is there, when it is what it should be. Something else is as good as nothing.
+fn kept<T>(scope: String, key: String): T? throws WikiError {
+  const v = state("get", { scope, key })
+  return if v == null { None } else { v.read<T>() }
+}
+fn keep(scope: String, key: String, value: Json) throws WikiError { const done = state("set", { scope, key, value }) }
+fn all_in(scope: String): Json[] throws WikiError {
+  const v = state("list", { scope })
+  return v.get("values").or(v).items()
+}
+fn forget(scope: String, key: String) { state("delete", { scope, key }) ?> { Ok(_) => {}, Err(e) => log.debug("not deleted", { scope, key, error: e.message }) } }
+
+fn wiki(id: String): Wiki? throws WikiError = kept(WIKIS, id)
+fn need_wiki(id: String): Wiki throws WikiError = wiki(id)? ?> { Some(w) => w, None => throw NoWiki }
+fn save_wiki(w: Wiki) throws WikiError { keep(WIKIS, w.id, w) }
+fn all_wikis(): Wiki[] throws WikiError = all_in(WIKIS).flat_map(v => v.read<Wiki>() ?> { Some(w) => [w], None => [] }).sorted_by(w => w.updated_at.or("")).reverse()
+
+fn index_of_wiki(id: String): Entry[] throws WikiError {
+  const there: Entry[]? = kept(INDEX, id)
+  return there.or([])
+}
+fn hash_of(markdown: String): String = markdown.sha256().hex()
+fn pages_of(id: String): Entry[] throws WikiError {
+  const there = index_of_wiki(id)
+  if !there.is_empty() { return there }
+  const made = bodies(id).map(p => Entry { slug: p.slug, meta: p.meta, hash: hash_of(p.markdown) })
+  if !made.is_empty() { keep(INDEX, id, made) }
+  return made
+}
+fn bodies(id: String): Page[] throws WikiError = all_in(pages_scope(id)).flat_map(v => v.read<Page>() ?> { Some(p) => [p], None => [] })
+fn page_of(id: String, slug: String): Page? throws WikiError = kept(pages_scope(id), slug)
+fn save_page(id: String, slug: String, markdown: String, meta: PageMeta) throws WikiError {
+  keep(pages_scope(id), slug, Page { slug, markdown, meta })
+  // Many write at once, and each one changes the whole index.
+  using t = turn("index ${id}") then t.give()
+  const e = Entry { slug, meta, hash: hash_of(markdown) }
+  const there = index_of_wiki(id)
+  keep(INDEX, id, if there.any(x => x.slug == slug) { there.map(x => if x.slug == slug { e } else { x }) } else { there.concat([e]) })
+}
+/// Each thing goes as well as it can: a wiki whose pages can not be listed still leaves the list of wikis.
+fn delete_wiki(id: String) {
+  const there = index_of_wiki(id) ?> { Ok(all) => all.map(e => e.slug), Err(_) => [] }
+  const slugs = if there.is_empty() { bodies(id) ?> { Ok(all) => all.map(p => p.slug), Err(_) => [] } } else { there }
+  for s in slugs { forget(pages_scope(id), s) }
+  for scope in [INDEX, OUTLINE, STATUS, LOG, WIKIS] { forget(scope, id) }
+  remove_clone(id)
+}
+fn remove_clone(id: String) { clone_of(id).remove() ?> { Ok(_) => {}, Err(e) => log.debug("the clone stays", { id, error: e.message }) } }
+
+/// The pages that rest on one of these files.
+fn touched(pages: Entry[], changed: String[]): String[] =
+  pages.filter(e => e.meta.source_paths.or([]).concat(e.meta.citations.or([]).map(c => c.path)).any(p => changed.contains(p))).map(e => e.slug)
+/// One for all pages, whatever the order in which they were written.
+fn content_hash(id: String): String throws WikiError = index_of_wiki(id).map(e => "${e.slug}:${e.hash}").sorted().join("\n").sha256().hex()
+
+fn save_status(id: String, s: Status) throws WikiError { keep(STATUS, id, Status { ..s, updated_at: stamp() }) }
+fn status_of(id: String): Status throws WikiError {
+  const there: Status? = kept(STATUS, id)
+  return there.or(Status { phase: "unknown", progress: 0.0, updated_at: stamp() })
+}
+fn log_of(id: String): String[] throws WikiError {
+  const there: String[]? = kept(LOG, id)
+  return there.or([])
+}
+/// For who reads the state by hand. That it can not be written stops nothing.
+fn note(id: String, line: String) {
+  using t = turn("log ${id}") then t.give()
+  const at = stamp().replace_match(r"\.\d{3}Z$", m => "Z")
+  const before = log_of(id) ?> { Ok(l) => l, Err(_) => { return } }
+  const all = before.concat(["${at}  ${line}"])
+  keep(LOG, id, all.skip(max(0, all.len() - 500))) ?> { Ok(_) => {}, Err(e) => log.warn("the log of a wiki was not written", { id, error: e.message }) }
+}
+
+test "which pages a change touches" {
+  const pages = [
+    Entry { slug: "a", hash: "", meta: PageMeta { source_paths: ["src/a.ts"] } },
+    Entry { slug: "b", hash: "", meta: PageMeta { citations: [Citation { path: "src/b.ts" }] } },
+    Entry { slug: "c", hash: "", meta: PageMeta {} },
+  ]
+  expect touched(pages, ["src/b.ts", "src/x.ts"]) == ["b"]
+  expect touched(pages, []) == []
+}

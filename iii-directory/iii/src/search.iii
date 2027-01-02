@@ -1,0 +1,266 @@
+// `directory::search_functions`: which functions, skills and observers fit what an agent needs.
+
+const BATCH = 6
+const MOST_BATCHES = 3
+const MOST_FUNCTIONS = 12
+const MOST_WORKERS = 6
+const MOST_SIDE = 6
+const MOST_SIDE_TEXT = 300
+
+type FunctionCandidate = {
+  function_id: String,
+  /// First description sentence, capped at 160 bytes.
+  description: String,
+  /// Engine namespaces holding this id; pass one as `namespace` to read its contract or call it there.
+  namespaces: String[]?,
+  /// What it reads, changes and reaches, itself and through others. Absent: nobody knows.
+  touches: String?,
+}
+type SkillCandidate = {
+  /// Pass to `directory::skills::get { id }` to read the document.
+  id: String,
+  title: String,
+  /// First description sentence, capped at 160 bytes.
+  description: String,
+}
+type ObserverCandidate = {
+  /// The observer's id.
+  id: String,
+  /// The observed function (`cron::on-tick`, `harness::hook::on-pre-generate`, …).
+  function_id: String,
+  /// The function the observer runs; inspect it with `engine::functions::info`.
+  target: String,
+  /// The worker that created the observer.
+  worker_name: String?,
+  /// The observer's args (cron expression, route, hook priority, …).
+  args: Json,
+  /// The observer's filters.
+  filters: Json,
+  /// The engine namespace the observer is registered in.
+  namespace: String?,
+  /// The engine namespace of `target`.
+  target_namespace: String?,
+}
+type SearchWorker = {
+  /// The id prefix its functions share (`shell` in `shell::exec`); not an engine namespace.
+  worker: String,
+  functions: FunctionCandidate[],
+}
+type InstallCall = { function: String, payload: Json }
+type InstallableWorker = {
+  name: String,
+  version: String,
+  description: String,
+  /// Compact candidates only. If the remaining task needs these functions, reuse their IDs and fetch the required contracts through `engine::functions::info`.
+  functions: FunctionCandidate[],
+  /// The `compose::add` target and payload; agent-call callers add `description`.
+  install: InstallCall,
+}
+type SearchResult = {
+  guidance: String,
+  workers: SearchWorker[],
+  /// Matching workers from the private registry. Their functions are NOT callable until the worker is installed.
+  installable: InstallableWorker[]?,
+  /// Installed skill documents matching the capabilities. Read one with `directory::skills::get { id }` before acting on it.
+  skills: SkillCandidate[]?,
+  /// Observers matching the capabilities: what already runs a function on their events, schedules, or hooks.
+  observers: ObserverCandidate[]?,
+  /// The search mode that actually produced these results: `judge`, `hybrid` or `lexical`. It can be lower than the configured mode when a batch fell back (judge worker absent or failing, or no local model).
+  search_mode: FunctionSearchMode,
+  latency_ms: Float,
+}
+fn unless_empty<T>(all: T[]): T[]? = if all.is_empty() { None } else { Some(all) }
+
+/// What a model can do by itself is not searched for.
+fn needs_no_function(need: String): Bool {
+  const words = words_in(need)
+  return words.any(w => ["summarize", "summarise", "summary", "summarization"].contains(w)) && words.any(w => ["provided", "text", "content"].contains(w))
+}
+fn queries_of(needs: String[]): String[] = needs.map(n => at_most(n.trim(), MOST_QUERY)).filter(n => !needs_no_function(n))
+
+/// The documents that the judge sees for each need: all when they are few, and otherwise the best by words and meaning.
+fn lanes_of(queries: String[], entries: Entry[], dense: Hit[][]?, depth: Int): Lane[] {
+  if entries.len() <= depth { return queries.map(q => Lane { need: q, entries }) }
+  const index = index_of_words(entries)
+  const by_name = entries.key_by(e => e.name)
+  return range_of(queries.len()).map(i => {
+    const lexical = hits(index, queries[i]).map(h => Hit { id: h.id, score: h.score })
+    const best = dense.then(d => d.get(i)) ?> { Some(d) => fused(lexical, d), None => lexical }
+    Lane { need: queries[i], entries: best.map(h => by_name.get(h.id)).compact().take(depth) }
+  })
+}
+type Judge = { route: Route, until: Int }
+fn ask_as(j: Judge, corpus: Corpus, least: Float): Ask {
+  const question = config.function_search_judge_question
+  return { question, least: if question == Noul { least } else { config.function_search_judge_choice_min_probability }, corpus, until: j.until, route: j.route }
+}
+/// Functions by the judge. One with a small window mixes up near ones of a short list, and finds the right one in rounds.
+fn functions_judged(entries: Entry[], queries: String[], dense: Hit[][]?, j: Judge): Hit[][] throws JudgeError {
+  const plain = ask_as(j, OfFunctions, config.function_search_judge_min_relevance)
+  const a = if goes_in_rounds(plain) { Ask { ..plain, question: Tournament, least: config.function_search_judge_choice_min_probability } } else { plain }
+  let out = queries.map(q => exact(entries, q).map(id => [Hit { id, score: 1.0 }]).or([]))
+  const open = range_of(queries.len()).filter(i => out[i].is_empty())
+  const lanes = lanes_of(queries, entries, dense, if a.question == Tournament { entries.len() } else { SHORT_LIST })
+  const ranked = judged(open.map(i => lanes[i]), a)
+  for k in 0..open.len() { out[open[k]] = ranked[k] }
+  return out
+}
+fn goes_in_rounds(a: Ask): Bool = a.question == Tournament || a.question == Choice && is_small(a)
+
+type BatchFound = { ids: String[], installable: InstallableWorker[], mode: FunctionSearchMode }
+/// Six needs at most: what is installed, and beside it what the registry has.
+fn search_batch(needs: String[], copies: Entry[], all: Entry[], judge: Judge?): BatchFound {
+  const queries = queries_of(needs)
+  const more = spawn from_the_registry(queries, all, judge)
+  const here = installed(queries, copies, judge)
+  return { ids: here.ids, mode: here.mode, installable: more.join() }
+}
+fn installed(queries: String[], copies: Entry[], judge: Judge?): BatchFound {
+  const entries = copies.filter(e => !is_hidden_from_search(e.name)).sorted_by(e => e.name)
+  const workers = max(MOST_WORKERS, 2 * queries.len())
+  const lexical = by_words(index_of_words(entries), queries)
+  const dense = if is_warm(entries) { by_meaning(entries, queries) } else { None }
+  const ranked = judge.then(j => functions_judged(entries, queries, dense, j) ?> { Ok(r) => Some(r), Err(_) => None })
+  ranked ?> { Some(r) => { return { ids: of_few_workers(in_turns(r, MOST_FUNCTIONS), workers), installable: [], mode: Judge } }, None => {} }
+  const best = with_exact(entries, queries, with_meaning(lexical, dense))
+  return { ids: of_few_workers(in_turns(best.map(r => of_near_workers(r)), MOST_FUNCTIONS), workers), installable: [], mode: if dense == None { Lexical } else { Hybrid } }
+}
+fn higher(a: FunctionSearchMode, b: FunctionSearchMode): FunctionSearchMode = if a == Judge || b == Judge { Judge } else if a == Hybrid || b == Hybrid { Hybrid } else { Lexical }
+
+fn candidates_of(ids: String[], copies: Entry[], with_namespaces: Bool): SearchWorker[] {
+  const by_name = copies.key_by(e => e.name)
+  const all = ids.map(i => by_name.get(i)).compact().filter(e => worker_of(e.name) != None)
+  return all.group_by(e => worker_of(e.name).or("")).entries().map(g => SearchWorker {
+    worker: g.key,
+    functions: g.value.map(e => FunctionCandidate { function_id: e.name, description: first_sentence(e.description), namespaces: if with_namespaces { unless_empty(e.namespaces) } else { None }, touches: None }),
+  })
+}
+
+// ── what a session was told
+
+type Told = { mark: String, functions: String[], texts: String[] }
+/// By the session, which is only a name that the caller sends: a wrong one costs a repeated text and nothing more.
+resource Sessions = memory<Told>() aside
+resource SessionOrder = memory<String[]>() aside
+const MOST_SESSIONS = 1024
+fn told_to(session: String, mark: String): Told {
+  const before = Sessions.get(session) ?> {
+    Some(t) => t
+    None => {
+      let order = SessionOrder.get("").or([])
+      if order.len() >= MOST_SESSIONS { const oldest = order.remove(0); Sessions.delete(oldest); Hinted.delete(oldest) }
+      order.push(session)
+      SessionOrder.set("", order)
+      Told { mark: "", functions: [], texts: [] }
+    }
+  }
+  return if mark != "" && before.mark != mark { Told { mark, functions: [], texts: [] } } else { before }
+}
+type Split = { fresh: String[], repeated: String[] }
+/// What the session has not got yet, and what it has. When it has all of it, it gets all again: then its earlier result is gone.
+fn split_for(session: String, mark: String, ids: String[]): Split {
+  const told = told_to(session, mark)
+  const repeated = ids.filter(i => told.functions.contains(i))
+  const fresh = ids.filter(i => !told.functions.contains(i))
+  if fresh.is_empty() && !repeated.is_empty() { Sessions.set(session, Told { ..told, texts: [] }); return { fresh: repeated, repeated: [] } }
+  Sessions.set(session, Told { ..told, functions: told.functions.concat(fresh) })
+  return { fresh, repeated }
+}
+/// A result for one namespace can show another copy, so what it shows counts as not told.
+fn forget_shown(session: String, mark: String, ids: String[]) {
+  const told = told_to(session, mark)
+  Sessions.set(session, Told { ..told, functions: told.functions.filter(i => !ids.contains(i)) })
+}
+/// The whole text the first time, and its short form later.
+fn once(session: String?, name: String, whole: String, short: String): String {
+  const s = session ?> { Some(s) => s, None => { return whole } }
+  const told = told_to(s, "")
+  if told.texts.contains(name) { return short }
+  Sessions.set(s, Told { ..told, texts: told.texts.concat([name]) })
+  return whole
+}
+
+fn guidance_of(workers: SearchWorker[], split: Split, installable: Bool, only: String?, session: String?): String {
+  let out = if workers.is_empty() && split.repeated.is_empty() {
+    only ?> {
+      Some(ns) => "No function matching these capabilities is present in namespace `${ns}`. Search again without `namespace` to search every namespace.${if installable { " ${SAY_INSTALL_NOTE}" } else { "" }}"
+      None => if installable { SAY_INSTALL_GUIDANCE } else { SAY_REFINE_GUIDANCE }
+    }
+  } else {
+    const rules = once(session, "guidance", SAY_GUIDANCE, SAY_GUIDANCE_REPEAT)
+    const before = if split.repeated.is_empty() { "" } else { " Already provided earlier in this session (candidates unchanged — reuse the earlier result): ${split.repeated.join(", ")}." }
+    "${rules}${before}${if installable { " ${SAY_INSTALL_NOTE}" } else { "" }}"
+  }
+  if installable || split.fresh.concat(split.repeated).contains("compose::add") { out = "${out} ${once(session, "install_workflow", SAY_INSTALL_WORKFLOW, SAY_INSTALL_WORKFLOW_REPEAT)}" }
+  return out
+}
+
+/// Search available functions for the unmet external capabilities of a step (usually one to six, at most eighteen per call); returns compact function-id candidates grouped by worker, plus matching installed skill documents under `skills` and existing observers under `observers`.
+export fn search_functions as "search_functions"(
+  /// Non-empty capability searches derived from the goal and current execution state, usually one to six and at most eighteen per call (searched in batches of six). For one search at each decision point, include all unmet external capabilities once. Exclude intrinsic reasoning, summarization, planning, or formatting, and do not repeat needs already represented or satisfied. Requests to summarize provided text or content are ignored. Write every entry in English, translating non-English user requests while preserving proper names, URLs, and function IDs.
+  capabilities: String[],
+  /// Keep only functions present in this engine namespace; omit it to search every namespace.
+  namespace: String? = None,
+  ..
+): SearchResult throws DirectoryError {
+  if capabilities.is_empty() { throw refused("provide at least one capability") }
+  const needs = capabilities.take(BATCH * MOST_BATCHES)
+  const dropped = capabilities.skip(BATCH * MOST_BATCHES)
+  if needs.any(n => n.trim() == "") { throw refused("capabilities must not be blank") }
+  const started = uptime()
+  const all = catalog_now()
+  const partial = CatalogState.get("partial") == Some(true)
+  if all.is_empty() {
+    return { guidance: if CatalogState.get("failed") == Some(true) { SAY_FAILED_GUIDANCE } else { SAY_LOADING_GUIDANCE }, workers: [], installable: None, skills: None, observers: None, search_mode: Lexical, latency_ms: float(uptime() - started) }
+  }
+  const mark = Functions.get("").map(c => c.mark).or("")
+  const own = of_env(baggage("iii.own_namespace"))
+  const only = if own == None { None } else { trimmed(namespace) }
+  const copies = one_copy_each(all, only, own_namespace())
+  const judge = judge_route().map(route => Judge { route, until: started + int(config.function_search_judge_timeout_ms) })
+  const skills = spawn skills_found(needs, judge)
+  const observers = spawn observers_found(needs, judge)
+  const found = needs.chunks(BATCH).at_once(b => search_batch(b, copies, all, judge))
+  const s = skills.join()
+  const o = observers.join()
+  const ids = found.flat_map(f => f.ids).unique()
+  const installable = merged_installable(found.flat_map(f => f.installable))
+  const session = baggage("iii.session.id").filter(x => x != "")
+  const split = session ?> {
+    Some(x) if only == None => split_for(x, mark, ids)
+    Some(x) => { forget_shown(x, mark, ids); Split { fresh: ids, repeated: [] } }
+    None => Split { fresh: ids, repeated: [] }
+  }
+  const workers = with_touches(candidates_of(split.fresh, copies, own != None))
+  let guidance = guidance_of(workers, split, !installable.is_empty(), only, session)
+  own ?> { Some(n) if !workers.is_empty() => { guidance = "${guidance} Each candidate lists the `namespaces` that hold its id; your own namespace is `${n}`. Pass `namespace` to engine::functions::info and in agent_call to use a copy in another namespace, or omit it to use your own; read contracts once per namespace." }, _ => {} }
+  guidance = [if partial { Some(SAY_PARTIAL_NOTE) } else { None }, Some(guidance), Some(SAY_LANGUAGE_GUIDANCE), if s.rows.is_empty() { None } else { Some(SAY_SKILLS_NOTE) }, if o.rows.is_empty() { None } else { Some(SAY_OBSERVERS_NOTE) }].compact().join(" ")
+  if !dropped.is_empty() { guidance = "${guidance} Only the first ${BATCH * MOST_BATCHES} capabilities were searched; search again for: ${dropped.join(", ")}." }
+  return {
+    guidance, workers,
+    installable: unless_empty(installable),
+    skills: unless_empty(s.rows),
+    observers: unless_empty(if own == None { o.rows.map(r => ObserverCandidate { ..r, namespace: None, target_namespace: None }) } else { o.rows }),
+    search_mode: if s.judged || o.judged { Judge } else { found.map(f => f.mode).fold(Lexical, (a, b) => higher(a, b)) },
+    latency_ms: float(uptime() - started),
+  }
+}
+
+test "a session hears each thing once" {
+  expect split_for("s", "m", ["a::x", "a::y"]) == { fresh: ["a::x", "a::y"], repeated: [] }
+  expect split_for("s", "m", ["a::x", "b::z"]) == { fresh: ["b::z"], repeated: ["a::x"] }
+  expect once(Some("s"), "g", "long", "short") == "long" && once(Some("s"), "g", "long", "short") == "short"
+  expect split_for("s", "m", ["a::x"]) == { fresh: ["a::x"], repeated: [] } && once(Some("s"), "g", "long", "short") == "long"
+  expect split_for("s", "other", ["a::x", "b::z"]).repeated == []
+  expect once(None, "g", "long", "short") == "long"
+}
+test "what a model does by itself" {
+  expect queries_of(["summarize the provided text", " send an email ", "summary of sales"]) == ["send an email", "summary of sales"]
+}
+test "the whole way, by words alone" {
+  with config = { ..config, function_search_mode: Lexical, registry_search: false }
+  const all = [Entry { ..entry("email::send", "Send an email to somebody. At once.", ["to"]), namespaces: ["default"] }, Entry { ..entry("state::get", "Get a value."), namespaces: ["default"] }]
+  const r = installed(["send an email"], one_copy_each(all, None, "default"), None)
+  expect r.ids == ["email::send"] && r.mode == Lexical
+  expect candidates_of(r.ids, all, true) == [{ worker: "email", functions: [{ function_id: "email::send", description: "Send an email to somebody.", namespaces: Some(["default"]), touches: None }] }]
+}

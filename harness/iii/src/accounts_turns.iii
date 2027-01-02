@@ -1,0 +1,233 @@
+// Which conversations and sub-agents run on which account. It answers how many use an account, and whether the folder of
+// one can be deleted: a removal sees the turn, or the turn sees the removal.
+
+const FOREIGN_SCOPE = "harness_ext_turn"
+/// Whose turn a record is. A conversation that changed its harness may have one of each.
+enum TurnKind { OwnTurn "own", ForeignTurn "foreign" }
+/// What counts of a turn here.
+type AccountTurn = {
+  kind: TurnKind,
+  session_id: String,
+  /// Claude Code's account, or the one of `family`.
+  account: String?,
+  family: String?,
+  /// The provider, or the other harness.
+  ran_on: String?,
+  /// What a person sees. A sub-agent runs on the account of its parent, so only the conversation counts.
+  conversation: Bool,
+  /// Its agent may run now, or with its next step. None: the record can't be read here, and its agent goes on without us.
+  running: Bool?,
+  at_ms: Int,
+}
+
+fn strange_turn(kind: TurnKind, session_id: String, raw: Json): AccountTurn =
+  { kind, session_id, account: raw.text_at("account.id"), family: raw.text_at("account.family"), ran_on: None, conversation: false, running: None, at_ms: 0 }
+fn own_turn(r: TurnRecord): AccountTurn = {
+  kind: OwnTurn, session_id: r.session_id, account: r.account.map(a => a.id), family: r.account.then(a => a.family), ran_on: provider_named(r.options),
+  conversation: r.depth == 0, running: Some(!is_over(r.status) || awaits_step(r)), at_ms: r.updated_at,
+}
+fn provider_named(o: TurnOptions): String? = o.provider ?> { Some(p) => Some(p), None => o.model.split_once("/").map(s => s.before) }
+
+/// The fields of another harness's turn that count here.
+type ForeignSeen = {
+  session_id: String, turn_id: String, harness: String, status: TurnStatus, started_at: Int, last_report_at: Int?, ended_at: Int?, account: TurnAccount?,
+  parent_session_id: String?, ..
+}
+fn foreign_turn(session_id: String, row: Json): AccountTurn = row.read<ForeignSeen>() ?> {
+  Some(r) => {
+    kind: ForeignTurn, session_id: r.session_id, account: r.account.map(a => a.id), family: r.account.then(a => a.family), ran_on: Some(r.harness),
+    conversation: r.parent_session_id == None, running: Some(!is_over(r.status)),
+    at_ms: [r.started_at, r.last_report_at.or(r.started_at), r.ended_at.or(r.started_at)].max().or(r.started_at),
+  }
+  None => {
+    log.warn("skipping an unparseable ${FOREIGN_SCOPE} row", { session_id })
+    strange_turn(ForeignTurn, session_id, row)
+  }
+}
+
+// ── the book
+
+resource BookTurns = memory<AccountTurn>() aside
+/// The kinds of which every stored record is in the book.
+resource BookRead = memory<Bool>() aside
+/// Written or deleted while their kind was not read: what a reading under way has of them may be older.
+resource BookTouched = memory<Bool>() aside
+/// Written or deleted by a call that failed, and may have landed: since which moment.
+resource BookDoubted = memory<Int>() aside
+/// The accounts whose folder is being deleted, by how many calls, and of those the ones whose deletion got no answer.
+resource BookRemoving = memory<Int>() aside
+resource BookUnanswered = memory<Int>() aside
+/// When the last removal of an account was over, whatever came of it.
+resource BookRemoved = memory<Int>() aside
+resource BookMoment = memory<Int>() aside
+
+fn turn_key(kind: TurnKind, session_id: String): String = "${kind}:${session_id}"
+fn key_of(t: AccountTurn): String = turn_key(t.kind, t.session_id)
+fn is_read(kind: TurnKind): Bool = BookRead.get("${kind}") != None
+fn moment_now(): Int = BookMoment.get("").or(0)
+fn next_moment(): Int {
+  const at = moment_now() + 1
+  BookMoment.set("", at)
+  return at
+}
+fn touch(kind: TurnKind, session_id: String) { if !is_read(kind) { BookTouched.set(turn_key(kind, session_id), true) } }
+
+/// A record was written.
+fn note_turn(t: AccountTurn) {
+  touch(t.kind, t.session_id)
+  BookDoubted.delete(key_of(t))
+  BookTurns.set(key_of(t), t)
+}
+/// The record of a session was deleted.
+fn forget_turn(kind: TurnKind, session_id: String) {
+  touch(kind, session_id)
+  BookDoubted.delete(turn_key(kind, session_id))
+  BookTurns.delete(turn_key(kind, session_id))
+}
+/// A write or a deletion failed, and may have landed all the same: the stored record is read before it counts again.
+fn doubt_turn(kind: TurnKind, session_id: String) {
+  touch(kind, session_id)
+  BookDoubted.set(turn_key(kind, session_id), next_moment())
+}
+fn turn_noted(r: TurnRecord) { note_turn(own_turn(r)) }
+fn turn_in_doubt(session_id: String) { doubt_turn(OwnTurn, session_id) }
+fn turn_forgotten(session_id: String) { forget_turn(OwnTurn, session_id) }
+
+/// Every stored record of a kind was read.
+fn fill_book(kind: TurnKind, turns: AccountTurn[]) {
+  if is_read(kind) { return }
+  for key in BookTurns.keys().filter(k => k.starts_with("${kind}:") && BookTouched.get(k) == None) { BookTurns.delete(key) }
+  for t in turns { if BookTouched.get(key_of(t)) == None { BookTurns.set(key_of(t), t) } }
+  for key in BookTouched.keys().filter(k => k.starts_with("${kind}:")) { BookTouched.delete(key) }
+  BookRead.set("${kind}", true)
+}
+/// Every own turn of the store, for whoever listed them.
+fn own_turns_listed(l: TurnListing) { fill_book(OwnTurn, l.records.map(r => own_turn(r)).concat(l.strange.map(s => strange_turn(OwnTurn, s.session_id, s.raw)))) }
+
+/// Reads what is not known here: the kinds from before this process, and the turns in doubt.
+fn read_book() throws HarnessError {
+  if !is_read(OwnTurn) { own_turns_listed(list_turns()) }
+  if !is_read(ForeignTurn) {
+    const rows = state_list(FOREIGN_SCOPE).filter(r => r != null)
+    fill_book(ForeignTurn, rows.map(r => foreign_turn(r.text_at("session_id").or(""), r)))
+  }
+  settle_doubts(None)
+}
+fn settle_doubts(until: Int?) throws HarnessError {
+  for key in BookDoubted.keys() {
+    if until.map(u => now() > u).or(false) { throw HarnessError::State { why: "the turn records in doubt took too long" } }
+    const since = BookDoubted.get(key)
+    const session_id = key.after(":")
+    const kind = if key.starts_with("${TurnKind::OwnTurn}:") { TurnKind::OwnTurn } else { TurnKind::ForeignTurn }
+    const stored = if kind == OwnTurn { stored_own(session_id) } else { stored_foreign(session_id) }
+    if BookDoubted.get(key) == since && since != None {
+      stored ?> { Some(t) => note_turn(t), None => forget_turn(kind, session_id) }
+    }
+  }
+}
+fn stored_own(session_id: String): AccountTurn? throws HarnessError = read_listed(session_id)? ?> {
+  Gone => None
+  Known { record } => Some(own_turn(record))
+  Strange { raw } => Some(strange_turn(OwnTurn, session_id, raw))
+}
+fn stored_foreign(session_id: String): AccountTurn? throws HarnessError {
+  const row = state_get(FOREIGN_SCOPE, session_id)
+  return if row == null { None } else { Some(foreign_turn(session_id, row)) }
+}
+
+// ── how many use an account
+
+/// The conversations by what their last turn ran on: Claude Code's accounts, `<family>/<account>`, and the rest by provider or harness.
+type AccountCounts = { accounts: Map<String, Int>, families: Map<String, Int>, others: Map<String, Int> }
+/// A record in doubt that can't be read now counts as it was known.
+fn conversation_counts(): AccountCounts {
+  settle_doubts(Some(now() + OWNER_MS)) ?> {
+    Ok(_) => {}
+    Err(e) => log.debug("a turn record in doubt could not be read; counted as known", { error: e.message })
+  }
+  return counted(BookTurns.keys().map(k => BookTurns.get(k)).compact())
+}
+fn counted(turns: AccountTurn[]): AccountCounts {
+  let last: Map<String, AccountTurn> = map()
+  for t in turns.filter(t => t.conversation).sorted_by(t => key_of(t)) {
+    if last.get(t.session_id).map(l => t.at_ms > l.at_ms).or(true) { last.set(t.session_id, t) }
+  }
+  let accounts: Map<String, Int> = map()
+  let families: Map<String, Int> = map()
+  let others: Map<String, Int> = map()
+  for t in last.values() {
+    t.account ?> {
+      Some(a) => t.family ?> {
+        Some(f) => families.update("${f}/${a}", 0, n => n + 1)
+        None => accounts.update(a, 0, n => n + 1)
+      }
+      None => t.ran_on ?> { Some(r) => others.update(r, 0, n => n + 1), None => {} }
+    }
+  }
+  return { accounts, families, others }
+}
+fn on_account(c: AccountCounts, account: String): Int = c.accounts.get(account).or(0)
+fn on_family(c: AccountCounts, family: String, account: String): Int = c.families.get("${family}/${account}").or(0)
+/// On any of these providers and harnesses.
+fn on_any(c: AccountCounts, runs: String[]): Int = runs.unique().map(r => c.others.get(r).or(0)).sum()
+
+// ── holding an account while its folder goes
+
+/// Why the folder of an account can't go now.
+enum NotNow { StillRunning(Int), TurnsUnread(String) }
+/// Claude Code's own account. Only its folders are removed here.
+fn runs_there(t: AccountTurn, account: String): Bool = t.family == None && t.account == Some(account)
+
+/// Holds the account for the deletion of its folder, unless a turn runs on it. `release_account` lets go.
+fn reserve_account(account: String): NotNow? {
+  read_book() ?> { Ok(_) => {}, Err(e) => { return Some(TurnsUnread(e.message)) } }
+  if !is_read(OwnTurn) || !is_read(ForeignTurn) || !BookDoubted.keys().is_empty() { return Some(TurnsUnread("a turn was being written")) }
+  const turns = BookTurns.keys().map(k => BookTurns.get(k)).compact()
+  const running = turns.count(t => t.running == Some(true) && runs_there(t, account))
+  if running > 0 { return Some(StillRunning(running)) }
+  if turns.any(t => t.running == None && t.family == None && t.account.or(account) == account) {
+    return Some(TurnsUnread("another version of the harness wrote the last turn of one"))
+  }
+  BookRemoving.set(account, BookRemoving.get(account).or(0) + 1)
+  return None
+}
+/// `unanswered`: it was held beyond its call, with `hold_unanswered`.
+fn release_account(account: String, unanswered: Bool) {
+  one_less(BookRemoving.get(account)) ?> { Some(n) => BookRemoving.set(account, n), None => { BookRemoving.delete(account) } }
+  if unanswered { one_less(BookUnanswered.get(account)) ?> { Some(n) => BookUnanswered.set(account, n), None => { BookUnanswered.delete(account) } } }
+  BookRemoved.set(account, next_moment())
+}
+fn one_less(n: Int?): Int? = n.map(x => x - 1).filter(x => x > 0)
+/// Its deletion got no answer: it stays held until whoever deletes the folder is through.
+fn hold_unanswered(account: String) { BookUnanswered.set(account, BookUnanswered.get(account).or(0) + 1) }
+
+/// The removal of an account's folder, as a turn that got the account sees it. `Unanswered`: tmux was asked for it, and has not answered.
+enum Removal { Seen, Unanswered }
+/// Asked once the turn that would run there is written. `given`: `moment_now()` from before the accounts were read for the turn.
+fn removal_since(given: Int, account: String): Removal? {
+  if BookUnanswered.get(account) != None { return Some(Unanswered) }
+  if BookRemoving.get(account) != None || BookRemoved.get(account).or(0) > given { return Some(Seen) }
+  return None
+}
+
+test "an account with a turn on it is not given away, and a turn sees the removal" {
+  const t: AccountTurn = { kind: OwnTurn, session_id: "s1", account: Some("a"), family: None, ran_on: None, conversation: true, running: Some(true), at_ms: 5 }
+  BookRead.set("own", true)
+  BookRead.set("foreign", true)
+  note_turn(t)
+  expect reserve_account("a") == Some(StillRunning(1))
+  note_turn({ ..t, running: None, account: None })
+  expect reserve_account("a") == Some(TurnsUnread("another version of the harness wrote the last turn of one"))
+  note_turn({ ..t, running: Some(false) })
+  const given = moment_now()
+  expect reserve_account("a") == None && removal_since(given, "a") == Some(Seen) && removal_since(given, "b") == None
+  hold_unanswered("a")
+  expect removal_since(given, "a") == Some(Unanswered)
+  release_account("a", true)
+  expect removal_since(given, "a") == Some(Seen) && removal_since(moment_now(), "a") == None
+}
+test "a conversation counts where its last turn ran" {
+  const t: AccountTurn = { kind: OwnTurn, session_id: "s1", account: Some("a"), family: None, ran_on: Some("x"), conversation: true, running: Some(false), at_ms: 5 }
+  const c = counted([t, { ..t, kind: ForeignTurn, family: Some("codex"), at_ms: 9 }, { ..t, session_id: "s2", account: None }, { ..t, session_id: "s3", conversation: false }])
+  expect on_account(c, "a") == 0 && on_family(c, "codex", "a") == 1 && on_any(c, ["x", "x"]) == 1
+}

@@ -1,0 +1,167 @@
+// What pages a wiki has: from an agent, from one answer of a model, or from the files alone.
+
+const PLAN_ONCE = embed("text/plan-once.txt")
+const PAGE_ONCE = embed("text/page-once.txt")
+
+/// `session`: where the agent planned it, for the sessions of its pages.
+type Plan = { summary: String, items: Item[], navigation: Nav[], session: String? }
+
+fn plan_of_pages(summary: String, pages: Item[], navigation: Nav[], session: String?): Plan {
+  const nav = if navigation.is_empty() { [Nav { title: "Pages", children: pages.map(p => leaf(p)) }] } else { navigation }
+  return { summary, items: pages.map(p => Item { ..p, category: section_of(nav, p.slug).or("Pages") }), navigation: nav, session }
+}
+fn leaf(i: Item): Nav = Nav { title: i.title, slug: i.slug }
+fn plan_of_categories(summary: String, categories: Category[], items: Item[]): Plan {
+  const known = categories.map(c => c.id)
+  const nav = categories.map(c => Nav { title: if c.title == "" { c.id } else { c.title }, children: items.filter(i => i.category.or("") == c.id).map(i => leaf(i)) }).filter(n => !n.children.or([]).is_empty())
+  const rest = items.filter(i => !known.contains(i.category.or("")))
+  const all = if rest.is_empty() { nav } else { nav.concat([Nav { title: if categories.is_empty() { "Pages" } else { "Other" }, children: rest.map(i => leaf(i)) }]) }
+  return { summary, items: items.map(i => Item { ..i, category: section_of(all, i.slug).or(i.category.or("Pages")) }), navigation: all, session: None }
+}
+fn slugs_in(nav: Nav[]): String[] throws Never = nav.flat_map(n => (n.slug ?> { Some(s) => if s == "" { [] } else { [s] }, None => [] }).concat(slugs_in(n.children.or([]))))
+/// The title of the top section that a page is in. The last one that has it counts.
+fn section_of(nav: Nav[], slug: String): String? = nav.filter(n => slugs_in([n]).contains(slug)).last().map(n => n.title)
+/// Without the pages that nobody wrote, and the sections that are empty then.
+fn pruned(nav: Nav[], there: String[]): Nav[] throws Never = nav.flat_map(n => {
+  const own = n.slug.filter(s => there.contains(s))
+  const below = n.children.or([])
+  const kids = pruned(below, there)
+  return if !kids.is_empty() { [Nav { ..n, children: kids }] } else if own == None { [] } else if below.is_empty() { [n] } else { [Nav { title: n.title, slug: own }] }
+})
+fn group_of(e: Entry): String = e.meta.category.filter(c => c != "").or("Pages")
+/// When the writers were done and their lead never said how the pages belong together.
+fn nav_of_pages(pages: Entry[]): Nav[] {
+  return pages.map(e => group_of(e)).unique().map(c => Nav { title: c, children: pages.filter(p => group_of(p) == c).map(p => Nav { title: p.meta.title.or(p.slug), slug: p.slug }) })
+}
+
+type Drawn = { summary: String?, categories: Category[]?, outline: Json?, .. }
+/// A model gets the list of files and the documents, and answers once.
+fn plan_with_model(j: Job, files: Source[]): Plan throws WikiError {
+  const tree = files.take(200).map(f => "PRIORITY ${f.priority}  ${f.language}  ${f.size}b  ${f.path}").join("\n")
+  const ask = "Plan a wiki for the repository below. Return JSON with this exact shape:\n{\n  \"summary\": string,   // 2–4 sentences describing what the repo is\n  \"categories\": [ { \"id\": kebab-case, \"title\": string, \"description\": string } ],   // 3–7 categories\n  \"outline\": [ { \"slug\": kebab-case, \"title\": string, \"category\": category.id, \"source_paths\": [relPath,...], \"brief\": string } ]   // 6–12 items, each with ≥1 source_path drawn from the file tree\n}\n\nTypical categories: overview, architecture, api, workflows, data-model, integrations, operations, decisions.\nEnsure every outline item has category ∈ categories[].id.\n\n---\nREPO: ${j.repo} (${j.url})\n\nFILE TREE (priority desc):\n${tree}\n\nKEY DOCS:\n${key_docs(j.id, files)}"
+  const text = complete(j.model, PLAN_ONCE, ask, 4000, "medium").trim()
+  const bare = text.find_match(r"(?is)^```(?:json)?\s*\n?(?<inner>.*?)\n?```\s*$").map(m => m.inner.trim()).or(text)
+  const d = json_in(bare).then(v => v.read<Drawn>()) ?> { Some(d) => d, None => throw failed("Model returned invalid JSON: ${bare.take(200).replace_match(r"\s+", m => " ")}") }
+  const summary = d.summary.or("").trim()
+  const categories = d.categories.or([])
+  if summary == "" { throw failed("planWiki: missing summary") }
+  if categories.is_empty() { throw failed("planWiki: missing categories") }
+  const there = files.map(f => f.path).set()
+  const items = d.outline.or(null).items().flat_map(v => v.read<Item>() ?> { Some(i) => [Item { ..i, source_paths: i.source_paths.or([]).filter(p => there.has(p)) }], None => [] })
+    .filter(i => i.slug != "" && i.title != "" && categories.any(c => c.id == i.category.or("")) && !i.source_paths.or([]).is_empty())
+  if items.len() < 3 { throw failed("planWiki: only ${items.len()} valid outline items after validation (need ≥3)") }
+  return plan_of_categories(summary, categories, items)
+}
+fn key_docs(id: String, files: Source[]): String {
+  let all = ""
+  for f in files.filter(f => f.is_doc && f.priority >= 2) {
+    if all.len() >= 40000 { break }
+    const text = start_of(id, f.path, 8000) ?> { Ok(s) => s.content, Err(_) => { continue } }
+    all = "${all}### ${f.path}\n${text}\n".take(40000)
+  }
+  return all
+}
+
+fn titled(s: String): String = s.replace_match("[-_]", m => " ").replace_match(r"\b\w", m => m.text.upper()).trim()
+fn slug_of(s: String, otherwise: String): String {
+  const bare = s.lower().replace_match("[^a-z0-9]+", m => "-").replace_match("^-|-$", m => "").take(60)
+  return if bare == "" { otherwise } else { bare }
+}
+/// The first lines that say something, without headings, pictures and, where `marks` says so, notes.
+fn first_words(text: String, most: Int, skips: String[]): String {
+  let out: String[] = []
+  for raw in lines_in(text) {
+    const l = raw.trim()
+    if out.is_empty() && (l == "" || skips.any(s => l.starts_with(s))) { continue }
+    if l == "" || l.starts_with("#") { break }
+    out.push(l)
+    if out.join(" ").len() > most { break }
+  }
+  return out.join(" ").take(most)
+}
+const NO_TEXT = ["#", "!", "[!["]
+
+fn text_of(id: String, files: Source[], path: String): String = if files.any(f => f.path == path) { start_of(id, path, 12000) ?> { Ok(s) => s.content, Err(_) => "" } } else { "" }
+/// Without a model: an overview, a page for each large folder and each document, and the list of files.
+fn plan_from_files(j: Job, files: Source[]): Plan {
+  const there = files.map(f => f.path)
+  const readmes = ["README.md", "README.mdx"].filter(p => there.contains(p))
+  const has_package = there.contains("package.json")
+  const readme = first_words(readmes.first().map(p => text_of(j.id, files, p)).or(""), 400, NO_TEXT)
+  const about = json_in(text_of(j.id, files, "package.json")).then(v => v.get("description")).then(v => v.string()).or("")
+  const summary = if readme != "" { readme } else if about != "" { about } else { "Source-grounded wiki for ${j.repo}." }
+  const packages = if has_package { ["package.json"] } else { [] }
+  const sources = readmes.take(1).concat(packages)
+  let items = [Item { slug: "overview", title: "Overview", category: "overview", source_paths: if sources.is_empty() { there.take(1) } else { sources }, brief: "High-level summary of ${j.repo}." }]
+  if has_package { items.push(Item { slug: "getting-started", title: "Getting Started", category: "overview", source_paths: packages.concat(readmes), brief: "Install, scripts, and quick start." }) }
+  const inside = files.filter(f => f.priority > 0 && f.path.contains("/") && !f.path.before("/").contains("."))
+  const dirs = inside.map(f => f.path.before("/")).unique().map(d => { dir: d, files: inside.filter(f => f.path.before("/") == d) }).filter(d => d.files.len() >= 2).sorted_by(d => 0 - d.files.len())
+  for d in dirs.take(5) {
+    items.push(Item { slug: "dir-${slug_of(d.dir, "page")}", title: "${titled(d.dir)} Directory", category: "architecture", source_paths: d.files.take(12).map(f => f.path), brief: "Contents and role of the `${d.dir}/` directory." })
+  }
+  for f in files.filter(f => f.is_doc && !["README.md", "README.mdx"].contains(f.path)).take(6) {
+    items.push(Item { slug: "doc-${slug_of(f.path, "page")}", title: titled(name_in(f.path).replace_match(r"\.[^.]+$", m => "")), category: "docs", source_paths: [f.path], brief: "Repository documentation: ${f.path}." })
+  }
+  items.push(Item { slug: "file-reference", title: "File Reference", category: "reference", source_paths: there.take(30), brief: "Curated inventory of the most relevant files in the repository." })
+  return plan_of_categories(summary, [
+    Category { id: "overview", title: "Overview" }, Category { id: "architecture", title: "Architecture" },
+    Category { id: "reference", title: "Reference" }, Category { id: "docs", title: "Docs" },
+  ], items)
+}
+
+type Read = { path: String, content: String, truncated: Bool }
+fn sort_of(path: String): String = path.find_match(r"\.(?<ext>[A-Za-z0-9]+)$").map(m => m.ext.lower()).or("text")
+/// A model writes one page from the files that it is shown.
+fn write_with_model(j: Job, item: Item, around: Around, reads: Read[]): Written throws WikiError {
+  const files = reads.map(r => "\n### FILE: ${r.path}\n\n```${sort_of(r.path)}\n${r.content}${if r.truncated { "\n...[truncated]" } else { "" }}\n```").join("\n")
+  const ask = "Repository: ${j.repo} (${j.url})\nCategory: ${category_title(around.categories, item.category.or(""))}\nPage title: ${item.title}\nPage slug: ${item.slug}\nBrief: ${item.brief.or("")}\n\nSibling pages you may link to (slug — title):\n${siblings(around.items)}\n\nSOURCE FILES (verbatim, may be truncated):\n${files}"
+  const text = complete(j.model, PAGE_ONCE, ask, 3500, "low").trim()
+  const markdown = text.find_match(r"(?is)^```(?:markdown|md)?\s*\n(?<inner>.*?)\n```\s*$").map(m => m.inner.trim()).or(text)
+  if markdown == "" { throw failed("LLM returned empty markdown") }
+  return { markdown, meta: plain_meta(item, None) }
+}
+fn plain_meta(item: Item, generator: String?): PageMeta = PageMeta { title: item.title, slug: item.slug, category: item.category, source_paths: item.source_paths.or([]), last_updated: stamp(), confidence: "medium", status: "current", generator }
+
+/// Without a model: what the files say about themselves.
+fn write_from_files(j: Job, item: Item, around: Around, reads: Read[]): Written {
+  let out = ["# ${item.title}", "", "_Category: **${category_title(around.categories, item.category.or(""))}**  ·  Repo: [${j.repo}](${j.url})_", "", "## Overview", "", item.brief.filter(b => b != "").or("Notes on ${item.title.lower()} for ${j.repo}."), ""]
+  const about = reads.first().map(r => summary_in(r)).or("")
+  if about != "" { out = out.concat([about, ""]) }
+  out = out.concat(["## Key files", ""]).concat(reads.map(r => {
+    const line = first_line(r.content)
+    return if line == "" { "- `${r.path}`" } else { "- `${r.path}` — ${line}" }
+  })).concat([""])
+  const shown = reads.filter(r => r.content != "" && !r.path.matches(r"(?i)\.(png|jpg|jpeg|gif|webp|ico|pdf|zip|tar|gz|bin|wasm|woff2?|ttf|otf|mp[34]|mov|svg)$")).take(4)
+  if !shown.is_empty() { out = out.concat(["## Excerpts", ""]) }
+  for r in shown {
+    const lines = lines_in(r.content)
+    const body = if lines.len() <= 40 { r.content } else { "${lines.take(40).join("\n")}\n// ...[truncated]" }
+    out = out.concat(["### `${r.path}`", "", "```${sort_of(r.path)}", body, "```", ""])
+  }
+  const related = around.items.filter(i => i.slug != item.slug).take(6).map(i => "- [${i.title}](./${i.slug}.md)")
+  if !related.is_empty() { out = out.concat(["## Related pages", ""]).concat(related).concat([""]) }
+  out = out.concat(["## Sources", ""]).concat(item.source_paths.or([]).map(p => "- `${p}`")).concat(["", "_Generated heuristically (no LLM) at ${stamp()}._"])
+  return { markdown: out.join("\n"), meta: plain_meta(item, Some("heuristic")) }
+}
+fn first_line(text: String): String = lines_in(text).map(l => l.replace_match(r"^[\s#*/-]+", m => "").trim()).find(l => l != "" && !l.starts_with("```")).or("").take(120)
+/// The comment that a file starts with.
+fn summary_in(r: Read): String {
+  const block = r.content.find_match(r"(?s)^\s*/\*\*?(?<inner>.*?)\*/").map(m => lines_in(m.inner).map(l => l.replace_match(r"^\s*\*?\s?", m => "").trim()).filter(l => l != "").join(" ").trim()).or("")
+  if block.len() > 20 { return block.take(400) }
+  const doc = r.content.find_match("(?s)^\\s*\"\"\"(?<inner>.*?)\"\"\"").map(m => m.inner.trim()).or("")
+  if doc.len() > 20 { return doc.take(400) }
+  return if r.path.matches(r"(?i)\.mdx?$") { first_words(r.content, 400, NO_TEXT) } else { "" }
+}
+
+test "a plan in both shapes" {
+  const items = [Item { slug: "a", title: "A", category: "x" }, Item { slug: "b", title: "B", category: "?" }]
+  const p = plan_of_categories("s", [Category { id: "x", title: "X" }], items)
+  expect p.navigation.map(n => n.title) == ["X", "Other"] && p.items.map(i => i.category) == [Some("X"), Some("Other")]
+  const q = plan_of_pages("s", items, [], None)
+  expect q.navigation == [Nav { title: "Pages", children: [leaf(items[0]), leaf(items[1])] }] && q.items[1].category == Some("Pages")
+}
+test "pages that nobody wrote are not in the index" {
+  const nav = [Nav { title: "S", children: [Nav { title: "A", slug: "a" }, Nav { title: "B", slug: "b" }] }, Nav { title: "T", children: [Nav { title: "C", slug: "c" }] }]
+  expect slugs_in(nav) == ["a", "b", "c"]
+  expect pruned(nav, ["a"]) == [Nav { title: "S", children: [Nav { title: "A", slug: "a" }] }]
+}

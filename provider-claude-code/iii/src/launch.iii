@@ -1,0 +1,138 @@
+// Starting a background session, and ending and forgetting one.
+
+const LISTED_DELAYS = [300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000]
+const LISTED_MS = 60000
+enum Started { Started { id: String, session_id: String }, NotTrusted }
+enum StartFailed {
+  /// Nothing of it is left.
+  NotStarted { why: String } says "${why}"
+  /// The session may still be in the daemon's list.
+  Unnamed { id: String, why: String } says "${why}"
+}
+/// A new session in `cwd`, or the one of `resume` again. Flags (model, effort, settings) on a resume start a copy.
+fn start_session(h: Harness, cwd: String, resume: String?, flags: String[]): Started throws StartFailed {
+  const again = resume ?> { Some(u) => ["--resume", u], None => [] }
+  const r = claude(h, Some(cwd), ["--bg"].concat(again).concat(flags), 90000) ?> { Ok(r) => r, Err(e) => throw NotStarted { why: e.message } }
+  const out = all_out(r)
+  if out.contains("Workspace not trusted") { return NotTrusted }
+  const id = backgrounded_id(out) ?> { Some(i) => i, None => throw NotStarted { why: "claude --bg did not start a session${if r.exit_code == Some(0) { "" } else { " (failed)" }}: ${out.trim()}" } }
+  const session_id = listed(h, id) ?> { Ok(s) => s, Err(e) => {
+    const why = e.message
+    // Nobody can follow a session without its name, nor stop it later: nobody would own it.
+    abandon(h, id, cwd, why) ?> { None => throw NotStarted { why }, Some(w) => throw Unnamed { id, why: w } }
+  } }
+  return Started { id, session_id }
+}
+fn backgrounded_id(out: String): String? = out.find_match("backgrounded · (?<id>[0-9a-zA-Z_-]{4,})").map(m => m.id)
+/// The name of the session, which the daemon lists right away, else a moment later. One that it is just starting has a name for a
+/// second or so that `id` is not the start of, and that no transcript ever gets: it is asked again while it has no status.
+fn listed(h: Harness, id: String): String throws Trouble {
+  const until = uptime() + LISTED_MS
+  let failed: String? = None
+  let other: String? = None
+  for delay in LISTED_DELAYS {
+    const left = until - uptime()
+    if left <= 0 { break }
+    agent_rows(h, false, min(left, AGENTS_MS)) ?> {
+      Err(e) => { failed = Some(e.message) }
+      Ok(rows) => {
+        const row = background_rows(rows).find(r => r.id == id)
+        const name = row.then(r => r.sessionId)
+        if name.map(n => n.starts_with(id)).or(false) || (name != None && row.then(r => r.status) != None) { return name.or("") }
+        if name != None { other = name }
+      }
+    }
+    if uptime() + delay >= until { break }
+    sleep(delay)
+  }
+  if other != None { return other.or("") }
+  throw Trouble { why: if failed != None { "background session ${id} started but claude agents failed: ${failed.or("")}" } else { "background session ${id} started but claude agents does not list it" } }
+}
+/// Stops and forgets a session that has no name. None when nothing of it is left, else why it failed.
+fn abandon(h: Harness, id: String, cwd: String, why: String): String? {
+  const stopped = stop_session(h, id) ?> { Ok(_) => "", Err(e) => e.message }
+  if stopped != "" { return Some("${why}; stopping it failed too: ${stopped}") }
+  return rm_safely(h, id, cwd, None, None) ?> {
+    Ok(Removed) => None
+    Ok(NotListed) => { log.warn("the session started but not named is not listed as ended: it is left as it is", { id }); Some(why) }
+    Ok(Kept { why: w }) => { log.warn("the session started but not named is left in the daemon's list", { id, why: w }); Some(why) }
+    Err(e) => Some("${why}; stopping it failed too: ${e.message}")
+  }
+}
+fn stop_session(h: Harness, id: String): Unit throws Trouble {
+  const r = claude(h, None, ["stop", id], 30000)
+  if r.exit_code != Some(0) && !all_out(r).contains("not running") { throw Trouble { why: "claude stop ${id}: ${all_out(r).trim()}" } }
+}
+
+enum Forgot { Removed, NotListed, Kept { why: String } }
+/// Has the daemon forget an ended session of a conversation in `cwd`. `claude rm` also deletes the worktree that a session
+/// entered, so it only runs when everything that says where the session worked can be read and names this folder alone.
+fn rm_safely(h: Harness, id: String, cwd: String, ran_in: String?, transcript: String?): Forgot throws Trouble {
+  const rows = agent_rows(h, true, AGENTS_MS) ?> { Ok(r) => r, Err(e) => { return Kept { why: "the daemon could not say how it ended (${e.message})" } } }
+  const read = read_rows(rows, id)
+  if read.unreadable != None { return Kept { why: "the daemon could not say how it ended (${read.unreadable.or("")})" } }
+  const row = read.row ?> { Some(r) => r, None => { return NotListed } }
+  if running(row) { return Kept { why: "it still runs" } }
+  const dir = row.cwd ?> { Some(d) => d, None => { return Kept { why: "the daemon's row names no folder for it" } } }
+  if !same_dir(dir, cwd) { return Kept { why: "it started in ${dir}, not in the conversation's folder" } }
+  if ran_in.filter(d => !same_dir(d, cwd)) != None { return Kept { why: "it ran in ${ran_in.or("")}, not in the conversation's folder" } }
+  job_worktree(h, id, cwd) ?> {
+    Err(e) => { return Kept { why: e.message } }
+    Ok(Some(path)) => { return Kept { why: "it works in a worktree of its own (${path}), which claude rm would delete" } }
+    Ok(None) => {}
+  }
+  if transcript != None {
+    transcript_worktree(transcript.or("")) ?> {
+      Err(e) => { return Kept { why: e.message } }
+      Ok(Some(path)) => { return Kept { why: "its transcript says it works in a worktree of its own (${path})" } }
+      Ok(None) => {}
+    }
+  }
+  const r = claude(h, None, ["rm", id], 30000)
+  if r.exit_code != Some(0) { throw Trouble { why: "claude rm ${id}: ${all_out(r).trim()}" } }
+  return Removed
+}
+fn job_worktree(h: Harness, id: String, cwd: String): String? throws Trouble {
+  const file = "${h.config_dir}/jobs/${id}/state.json"
+  const text = read_text(file) ?> { Ok(t) => t, Err(e) => throw Trouble { why: "its job record ${file} could not be read (${e.message})" } }
+  const record = json_in(text) ?> { Some(r) => r, None => throw Trouble { why: "its job record ${file} is not JSON" } }
+  const dir = words(record, "cwd") ?> { Some(d) => d, None => throw Trouble { why: "its job record ${file} names no folder" } }
+  if !same_dir(dir, cwd) { throw Trouble { why: "its job record says it started in ${dir}, not in the conversation's folder" } }
+  const tree = record.get("worktreePath").or(null)
+  if tree == null { return None }
+  return tree.string() ?> { Some(p) => if p == "" { None } else { Some(p) }, None => throw Trouble { why: "its job record ${file} names a worktree it cannot read (${tree.text()})" } }
+}
+/// The lines on worktrees, and an end mark: without it something was cut off. The whole file has to be UTF-8.
+const WORKTREE_LINES = "[ -r \"$1\" ] || { echo 'no such file, or not readable' >&2; exit 2; }; iconv -f UTF-8 -t UTF-8 < \"$1\" >/dev/null || exit 3; grep -aF '\"worktree-state\"' < \"$1\"; [ $? -le 1 ] || exit 4; echo __end__"
+fn transcript_worktree(path: String): String? throws Trouble {
+  const r = run_program("/bin/sh", ["-c", WORKTREE_LINES, "sh", path], map(), None, 30000) ?> { Ok(r) => r, Err(e) => throw Trouble { why: "its transcript ${path} could not be read (${e.message})" } }
+  const lines = r.stdout.lines()
+  if r.exit_code != Some(0) || lines.last() != Some("__end__") { throw Trouble { why: "its transcript ${path} could not be read (${single_line(r.stderr, 300)})" } }
+  return last_worktree(lines)
+}
+fn last_worktree(lines: String[]): String? {
+  let last: String? = None
+  for l in lines {
+    const entry = json_in(l).or(null)
+    if is(entry, "type", "worktree-state") {
+      const session = entry.get("worktreeSession").or(null)
+      last = if session == null { None } else { Some(words(session, "worktreePath").or("a worktree")) }
+    }
+  }
+  return last
+}
+
+// ── which Claude Code this is
+
+fn version_of(h: Harness): String throws Trouble {
+  const r = claude(h, None, ["--version"], 20000)
+  if r.exit_code != Some(0) { throw Trouble { why: "claude --version failed: ${all_out(r).trim()}" } }
+  return all_out(r).trim().split(" ").get(0).or("").trim()
+}
+/// Whether it still offers what background sessions need.
+fn check_claude(h: Harness) throws Trouble {
+  const help = all_out(claude(h, None, ["--help"], 20000))
+  const missing = ["--bg", "attach <id", "logs <id", "stop|kill <id", "rm <id", "agents [options]"].filter(n => !help.contains(n))
+  if missing.len() > 0 { throw Trouble { why: "this Claude Code lacks what background sessions need: ${missing.join(", ")}" } }
+  agents(h, false) ?> { Ok(_) => {}, Err(e) => throw Trouble { why: "claude agents --json: ${e.message}" } }
+}

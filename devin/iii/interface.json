@@ -3,7 +3,7 @@
   "worker": "devin",
   "source": {
     "iii.worker.yaml": "sha256:f7c7f30fcc409f4a64c482243320a99a89262e1bc715487026811132b16d8564",
-    "src/agent.iii": "sha256:1f883e571da7828af3298a9e08e3726cc67da905378e7f812d97424013765a91",
+    "src/agent.iii": "sha256:a9a43c74fd45546c6cfe98154fba8c9b0d1232c149622bd812b041e5a5f4ebe0",
     "src/api.iii": "sha256:9f1e6a50d9d8ce79585e5385f81ed7b7c84568f6860c57351ab4ffcef849e612",
     "src/feeds.iii": "sha256:4cc5fecf9988f98aaf45c188ccb52b578c716bf27fe3bd5bf3ac3a8b703e9e24",
     "src/http.iii": "sha256:01ee2c686997107aa59b02732a00b8e6001b6cb11283c88602c722020007444e",
@@ -867,6 +867,7 @@
           "nobody says what `session::set-status` does",
           "nobody says what `session::update-message` does",
           "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
           "nobody says what `state::get` does",
@@ -943,40 +944,6 @@
           "name": "devin:Pieces",
           "place": {
             "memory": "Pieces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "devin:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "devin:Programs",
-          "place": {
-            "memory": "Programs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::write",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "devin:Stopped",
-          "place": {
-            "memory": "Stopped"
           },
           "evidence": "in code"
         },
@@ -1070,8 +1037,45 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "devin:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
-          "function": "shell::program::stop",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "devin:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "devin:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "devin:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
           "evidence": "in code"
         },
         {
@@ -1085,11 +1089,13 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "devin:Programs",
-          "place": {
-            "memory": "Programs"
-          },
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
           "evidence": "in code"
         },
         {
@@ -1129,6 +1135,14 @@
           "function": "shell::program::open",
           "from": {
             "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
             "grade": "unknown"
           }
         },
@@ -1910,6 +1924,7 @@
           "nobody says what `session::set-status` does",
           "nobody says what `session::update-message` does",
           "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
           "nobody says what `state::get` does",
@@ -1991,40 +2006,6 @@
           "name": "devin:Pieces",
           "place": {
             "memory": "Pieces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "devin:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "devin:Programs",
-          "place": {
-            "memory": "Programs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::write",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "devin:Stopped",
-          "place": {
-            "memory": "Stopped"
           },
           "evidence": "in code"
         },
@@ -2113,8 +2094,45 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "devin:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
-          "function": "shell::program::stop",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "devin:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "devin:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "devin:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
           "evidence": "in code"
         },
         {
@@ -2128,11 +2146,13 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "devin:Programs",
-          "place": {
-            "memory": "Programs"
-          },
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
           "evidence": "in code"
         },
         {
@@ -2172,6 +2192,14 @@
           "function": "shell::program::open",
           "from": {
             "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
             "grade": "unknown"
           }
         },

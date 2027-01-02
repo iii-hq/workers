@@ -1,0 +1,285 @@
+// The session and the first turn of a sub-agent. What can fail without writing comes first: a spawn that is refused leaves no session.
+
+/// `scope`: the folder it starts in, as the metadata has it. `confine`: the folders that a child must stay in, when its parent is kept so.
+type ChildPlan = { options: TurnOptions, dispatch_only: String[], display: Display?, task: Message, scope: Json?, confine: String[]?, held: Bool, depth: Int, skills_index: Bool, linkage: Json? }
+type PlacedChild = { id: String, reused: Bool }
+
+/// `link` and `parent` are there when a live turn starts it: then it gets no more than that turn has.
+fn seed_child(r: SpawnRequest, link: ParentLink?, parent: TurnRecord?, reuse_only: Bool): SpawnedChild throws HarnessError execution { in_order } {
+  const above = above_of(r, link)
+  r.session_id ?> { Some(id) => ensure_live(id), None => {} }
+  above ?> { Some(id) => ensure_live(id), None => {} }
+  const plan = child_plan(r, link, parent)
+  const placed = placed_child(r, link, plan, reuse_only)
+  const before = if placed.reused { get_turn(placed.id) } else { None }
+  const rooted = with_child_root(plan, r, parent, before)
+  // The folders that the parent was granted, or it could not reach them. One that ran before keeps its own.
+  if before == None { link ?> { Some(l) => copy_grants(l.session_id, placed.id), None => {} } }
+  const asked_ = wishes(r).skills
+  refuse_active_skills(before.map(b => !is_over(b.status)).or(false), asked_ != None)
+  const options = with_skills(rooted, before.map(b => b.options), asked_, plan.skills_index)
+  const entry_id = spawn_entry_id()
+  // A session that gets a message of its own sub-agent is no parent of itself: its end would fire what it observes, without end.
+  const shown = if link == None { r.parent_session_id.filter(p => p != placed.id) } else { None }
+  const name = plan.display.map(d => d.name).or(placed.id)
+  const added = child_report(link, parent, shown, placed.id, name, entry_id)
+  const d = Delivery {
+    channel: InvokedAgent, message: plan.task, entry_id: Some(entry_id), origin: Some({ spawn: true }), holds_lock: false, skills_explicit: asked_ != None, keyed: false, inherits_prompt: false,
+    lineage: { depth: plan.depth, parent: link, display_parent_session_id: shown, dispatch_only_functions: plan.dispatch_only },
+  }
+  const o = deliver(placed.id, options, d) ?> {
+    Ok(x) => x.outcome
+    Err(e) => {
+      take_back(added)
+      throw e
+    }
+  }
+  const joined_ = o.merged || o.queued
+  const misses = link == None && joined_ && made_by_us(added) && !reports_to(placed.id, shown)
+  if misses { take_back(added) }
+  if placed.reused && !joined_ && !o.deduplicated { rescope(placed.id, plan.scope) }
+  return { session_id: o.session_id, turn_id: o.turn_id, reused: placed.reused, report: if misses { Off } else { added.map(a => spawn_report(a)).or(Off) } }
+}
+fn above_of(r: SpawnRequest, link: ParentLink?): String? = link ?> { Some(l) => Some(l.session_id), None => r.parent_session_id }
+fn take_back(a: AddedReport?) { a ?> { Some(Made { b }) => roll_back_report(b), _ => {} } }
+fn made_by_us(a: AddedReport?): Bool = a ?> { Some(Made { b: _ }) => true, _ => false }
+/// A task that joined a running turn is reported to that turn's own parent.
+fn reports_to(child: String, shown: String?): Bool = get_turn_unhydrated(child) ?> {
+  Ok(t) => t.then(x => report_parent(x)) == shown
+  Err(e) => {
+    log.warn("could not read the running turn's parent; the spawn reports off", { child_session_id: child, error: e.message })
+    false
+  }
+}
+
+// ── what it will be
+
+fn child_plan(r: SpawnRequest, link: ParentLink?, parent: TurnRecord?): ChildPlan throws HarnessError execution { in_order } {
+  const w = wishes(r)
+  if r.agent != None && w.system_prompt != None {
+    throw InvalidRequest { why: "spawn `agent` supplies the child's system prompt; drop `options.system_prompt` or drop `agent` (with `agent` set, `system_prompt_strategy` is ignored: the profile's resolved prompt is the child's whole identity)" }
+  }
+  // Without one it goes on as its parent's profile, unless it brings a prompt.
+  const inherited = if r.agent == None && w.system_prompt == None { parent.then(p => p.options.agent).map(a => a.id) } else { None }
+  const may = child_functions(parent, w.functions, is_set(w.orchestrator))
+  const choice = chosen_profile(r.agent, inherited, may.policy)
+  const agent = choice.map(c => c.agent)
+  const functions = choice ?> { Some(c) => c.functions, None => may.policy }
+  const shown = display_with(r.display, agent)
+  const route = child_route(r, agent, parent)
+  const identity = if agent == None { effective_identity() } else { "" }
+  const task = message_of(r.task)
+  const words = if task.role == User { words_of(task.content) } else { "" }
+  const known = agent.map(a => a.contract_digests)
+  const seeded = seeded_for(child_contract_ids({ policy: functions, dispatch_only: may.dispatch_only }, words, known), functions, CHILD_SEED_SCOPE, None)
+  const held = parent.map(p => p.options.keeps_to_folder()).or(false)
+  const confine = confined_to(w.filesystem_root, link, parent, held)
+  const scope = child_scope(w.filesystem_root, parent, confine)
+  const turns = int(w.max_turns.or(config.default_max_turns))
+  const up = parent.map(p => p.options)
+  const reasoned = child_reasoning(w.thinking_level, up, agent, route.provider)
+  const own = TurnOptions {
+    model: route.model, provider: route.provider,
+    system_prompt: agent ?> { Some(a) => Some(a.prompt), None => resolved_system_prompt(w.system_prompt, w.system_prompt_strategy.or(Enrich), identity) },
+    max_turns: parent ?> { Some(p) => max(min(turns, max(p.options.max_turns - p.turn_count, 1)), 1), None => turns },
+    max_output_tokens: w.max_output_tokens ?> { Some(n) => Some(int(n)), None => up.then(o => o.max_output_tokens) },
+    // The whole tree charges one budget, and a child can't change it.
+    max_total_tokens: up.then(o => o.max_total_tokens), max_cost_usd: up.then(o => o.max_cost_usd),
+    budget_root_session_id: up.then(o => o.budget_root_session_id), budget_ledger: up.then(o => o.budget_ledger),
+    thinking_level: reasoned.thinking_level, provider_options: reasoned.provider_options,
+    output: w.output.or(FreeText), functions, metadata: scope, agent: agent.map(a => a.identity),
+    preloaded_contracts: if seeded.digests.is_empty() { known } else { Some(known.or(map()).merge(seeded.digests)) }, seeded_contracts: seeded.block, agent_extensions: [],
+    // The same person reads it. What they picked in the composer was for their own chat.
+    response_language: up.then(o => o.response_language),
+    max_validation_retries: int(w.max_validation_retries.or(config.max_validation_retries)), max_transient_resumes: int(config.max_transient_resumes),
+  }
+  const kept = up ?> { Some(o) => own.keep_to_folder_as(o), None => own }
+  const index = agent.map(a => a.skills_index).or(true)
+  const options = with_parents_extensions(kept, if inherited == None { [] } else { up.map(o => o.agent_extensions).or([]) }, index)
+  const depth = parent.map(p => p.depth + 1).or(0)
+  const display = if shown == None { named_by_task(words) } else { shown }
+  const project = above_of(r, link).then(id => project_of_session(id))
+  const about = child_metadata(link, r.parent_session_id, depth, display, judge_provider_now(), project).merge(scope.map(s => fields_of(s)).or(map())).merge(agent.map(a => one_field("agent_profile", agent_snapshot(a))).or(map()))
+  const linkage = if options.model == "" { about } else { about.merge(one_field("model", model_name_of(options.model, options.provider))) }
+  return { options, dispatch_only: may.dispatch_only, display, task, scope, confine, held, depth, skills_index: index, linkage: if linkage.is_empty() { None } else { Some(map_json(linkage)) } }
+}
+fn chosen_profile(named_: String?, inherited: String?, functions: FunctionPolicy?): AgentChoice? throws HarnessError {
+  named_ ?> { Some(id) => { return Some(resolve_agent(id, functions)) }, None => {} }
+  const id = inherited ?> { Some(id) => id, None => { return None } }
+  return resolve_agent(id, functions) ?> {
+    Ok(c) => Some(c)
+    Err(e) => throw InvalidRequest { why: "sub-agent inherits the parent turn's agent profile `${id}`, which no longer resolves: ${e.message}. Name `agent` explicitly, or give the child its own `options.system_prompt`." }
+  }
+}
+/// The profiles that the parent added to its own come along, after what the child has.
+fn with_parents_extensions(o: TurnOptions, ids: String[], index: Bool): TurnOptions throws HarnessError {
+  let next = o
+  for id in ids {
+    next = extended(next, id, index) ?> {
+      Ok(x) => x
+      Err(e) => throw InvalidRequest { why: "sub-agent inherits the profile `${id}` its parent turn added, which no longer resolves: ${e.message}. Name `agent` explicitly, or give the child its own `options.system_prompt`." }
+    }
+  }
+  return next
+}
+/// The parent's provider only comes with the parent's model: another provider would not know that model.
+fn child_route(r: SpawnRequest, agent: ResolvedAgent?, parent: TurnRecord?): ModelRoute throws HarnessError {
+  const own = agent.then(a => a.route)
+  const up = parent.map(p => p.options)
+  const model = own ?> { Some(x) => Some(x.model), None => if r.model == None { up.map(o => o.model) } else { r.model } }
+  const m = model ?> {
+    Some(m) => m
+    None => throw InvalidRequest { why: "spawn requires a model — only an IN-TURN spawn inherits its parent's; a parentless spawn (console, workflow, CLI) inherits nothing, so name `model` explicitly in that spawn payload" }
+  }
+  const asked_ = if r.provider != None { r.provider } else if own == None && r.model == None { up.then(o => o.provider) } else { None }
+  const named_ = own.then(x => x.provider)
+  return { model: m, provider: if named_ == None { asked_ } else { named_ } }
+}
+/// Its own effort, else its profile's, else its parent's. With its own one, the provider's own settings of the parent for it go.
+fn child_reasoning(asked_: ThinkingLevel?, up: TurnOptions?, agent: ResolvedAgent?, provider: String?): Reasoned {
+  const options = up.then(o => o.provider_options)
+  if asked_ != None { return { thinking_level: asked_, provider_options: options.map(all => all.map_values(v => if is_object(v) { v.without("thinking").without("reasoning_effort") } else { v })) } }
+  const from = Reasoned { thinking_level: up.then(o => o.thinking_level), provider_options: options }
+  return agent ?> { Some(a) => agent_reasoning(a, provider, from), None => from }
+}
+fn child_metadata(link: ParentLink?, above: String?, depth: Int, display: Display?, judge: String?, project: String?): Map<String, Json> {
+  let all: Map<String, Json> = map()
+  project.filter(p => p != "") ?> { Some(p) => all.set(PROJECT_KEY, p), None => {} }
+  judge ?> { Some(j) => all.set("judge_provider", j), None => {} }
+  link ?> {
+    Some(l) => {
+      all.set("parent_turn_id", l.turn_id)
+      all.set("function_call_id", l.function_call_id)
+    }
+    None => {}
+  }
+  const parent = link ?> { Some(l) => Some(l.session_id), None => above }
+  parent ?> {
+    Some(p) => {
+      all.set("parent_session_id", p)
+      all.set("depth", depth)
+      all.set("spawned_by", "agent")
+    }
+    None => {}
+  }
+  display ?> { Some(d) => all.set("subagent_display", some_display(d)), None => {} }
+  return all
+}
+fn one_field(key: String, v: Json): Map<String, Json> {
+  let m: Map<String, Json> = map()
+  m.set(key, v)
+  return m
+}
+fn map_json(m: Map<String, Json>): Json = m
+fn some_display(d: Display): Json {
+  const named_: Json = { name: d.name }
+  return named_.also("icon", d.icon).also("color", d.color)
+}
+
+// ── its folder
+
+/// None when it may be rooted anywhere. Where the boundary is the workspace, its parent writes only into its root and what it was granted.
+fn confined_to(root: String?, link: ParentLink?, parent: TurnRecord?, held: Bool): String[]? throws HarnessError {
+  const l = link ?> { Some(l) => l, None => { return None } }
+  const own = parent.then(p => p.options.filesystem_root())
+  if !(held || root != None && own != None) { return None }
+  if filesystem_boundary("shell::exec", parent.map(p => p.options)) != Workspace { return None }
+  return Some(granted_roots(l.session_id).concat(own ?> { Some(r) => [r], None => [] }))
+}
+fn child_scope(root: String?, parent: TurnRecord?, confine: String[]?): Json? throws HarnessError {
+  const r = root ?> { Some(r) => r, None => { return parent.then(p => p.options.filesystem_root()).map(x => scope_json(x)) } }
+  if !r.starts_with("/") { throw InvalidRequest { why: "spawn filesystem_root must be an absolute path, got ${given(r).text()}" } }
+  const allowed = confine.or([])
+  if confine != None && !is_within(r, allowed) {
+    throw InvalidRequest { why: "spawn filesystem_root ${given(r).text()} is outside this session's folder and grants (${allowed.join(", ")}); under the `workspace` filesystem boundary a child is rooted inside them — pick a folder there, or omit filesystem_root (a new child inherits the parent's root, a reused child keeps its own)" }
+  }
+  return Some(scope_json(r))
+}
+fn scope_json(root: String): Json = { fs_scope: { root } }
+/// One that gets another task keeps its own folder: it may have moved into a worktree of its own. It is still held as its parent is.
+fn with_child_root(plan: ChildPlan, r: SpawnRequest, parent: TurnRecord?, before: TurnRecord?): TurnOptions throws HarnessError {
+  const own = before.then(b => b.options.filesystem_root())
+  if wishes(r).filesystem_root != None || own == None { return plan.options }
+  const free = { ..plan.options, metadata: None }
+  const up = parent.filter(_ => plan.held) ?> { Some(p) => p, None => { return free } }
+  return { ..free, metadata: child_scope(own, Some(up), plan.confine) }.keep_to_folder_as(up.options)
+}
+/// Its project follows the folder once a turn really runs there.
+fn rescope(session_id: String, scope: Json?) {
+  const s = scope.map(x => fields_of(x)) ?> { Some(s) => s, None => return }
+  using t = turn(TOPOLOGY) then t.give()
+  const stored = session_metadata(session_id) ?> {
+    Ok(m) => m
+    Err(e) => {
+      log.warn("could not read the reused session's metadata to store the spawn's filesystem root", { child_session_id: session_id, error: e.message })
+      None
+    }
+  }
+  const m = stored.filter(x => s.entries().any(e => x.get(e.key) != Some(e.value))) ?> { Some(m) => m, None => return }
+  set_metadata(session_id, m.merge(s)) ?> { Ok(_) => {}, Err(e) => log.warn("could not store the spawn's filesystem root in the reused session's metadata", { child_session_id: session_id, error: e.message }) }
+}
+
+// ── its session
+
+fn placed_child(r: SpawnRequest, link: ParentLink?, plan: ChildPlan, reuse_only: Bool): PlacedChild throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  above_of(r, link) ?> {
+    Some(id) => {
+      ensure_live(id)
+      if !session_exists(id) { throw InvalidRequest { why: "spawn parent is absent" } }
+    }
+    None => {}
+  }
+  const title = plan.display.map(d => d.name)
+  const id = r.session_id ?> { Some(id) => id, None => { return { id: create_session("iii", title, plan.linkage, parent_kind(link)), reused: false } } }
+  ensure_live(id)
+  if reuse_only {
+    const s = session_summary(id)? ?> {
+      Some(s) => s
+      None => throw InvalidRequest { why: "spawn session_id `${id}` no longer exists: the turn is already at its max_children creation cap, so this call may reuse an existing session but cannot recreate one — retry after the session exists again" }
+    }
+    check_reused(id, metadata_of(s), s.harness, link)
+    return { id, reused: true }
+  }
+  const e = ensure_session(id, "iii", title, plan.linkage, parent_kind(link))
+  if !e.created {
+    check_reused(id, e.metadata, e.stored_harness, link)
+    log.info("harness::spawn reused an existing session — prior transcript and parent linkage retained", { child_session_id: id })
+  }
+  return { id, reused: !e.created }
+}
+fn check_reused(id: String, about: Map<String, Json>, harness: String?, link: ParentLink?) throws HarnessError {
+  ensure_writable(about, id)
+  harness.filter(h => h != "") ?> { Some(h) => check_session_harness(Some("iii"), id, h), None => {} }
+  link ?> { Some(l) => refuse_others_child(l.session_id, id, about), None => {} }
+}
+/// What a machine started never makes chats for people.
+fn parent_kind(link: ParentLink?): String? throws HarnessError = link ?> { Some(l) => session_summary(l.session_id).then(s => s.kind), None => None }
+
+/// It is there before the sub-agent starts, so no end is missed.
+fn child_report(link: ParentLink?, parent: TurnRecord?, shown: String?, child: String, name: String, entry_id: String): AddedReport? throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  link ?> {
+    Some(l) => {
+      ensure_live(l.session_id)
+      return Some(add_report(l, parent, child, name))
+    }
+    None => {}
+  }
+  const above = shown ?> { Some(s) => s, None => { return None } }
+  ensure_live(above)
+  if !takes_notification(above) { return None }
+  return Some(add_report({ session_id: above, turn_id: entry_id, function_call_id: child }, None, child, name))
+}
+/// A session of another harness, or one of iii with a turn that nobody stopped.
+fn takes_notification(session_id: String): Bool throws HarnessError {
+  const s = session_summary(session_id)? ?> { Some(s) => s, None => { return false } }
+  if s.harness.filter(h => h != "" && h != "iii") != None { return true }
+  return get_turn_unhydrated(session_id).map(t => t.status != Cancelled && !t.abort).or(false)
+}
+
+test "the metadata of a sub-agent" {
+  const m = child_metadata(Some({ session_id: "s", turn_id: "t", function_call_id: "c" }), None, 2, Some({ name: "N", icon: Some("code") }), None, Some("p_1"))
+  expect map_json(m) == { project_id: "p_1", parent_turn_id: "t", function_call_id: "c", parent_session_id: "s", depth: 2, spawned_by: "agent", subagent_display: { name: "N", icon: "code" } }
+  expect child_metadata(None, None, 0, None, None, None).is_empty()
+}

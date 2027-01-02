@@ -1,0 +1,21 @@
+/// PDF reading limits.
+config strict "PDF" metadata { ui_form: "pdf" } {
+  /// Largest PDF accepted, in bytes. Guards against a path or a base64 blob large enough to exhaust memory during parsing.
+  max_input_bytes: U64 = 268435456,
+  /// Default cap on the characters of extracted text or markdown returned in one response. A capped response still reports the true total, so the caller knows what it did not receive. Per-call `max_chars` overrides this; `0` means no cap.
+  max_chars: U64 = 40000,
+  /// Characters of leading content included as a preview alongside a capped or omitted body.
+  preview_chars: U64 = 600,
+  /// Largest number of positioned text items returned by `pdf::extract-items` in one response. A dense page carries thousands.
+  max_items: U64 = 5000,
+  /// Pages sampled when classifying a document. Sampling is what keeps classification at tens of milliseconds on a large file. `0` scans every page.
+  classify_sample_pages: U64 = 8,
+  /// Text-drawing operators a page needs before it counts as a text page.
+  min_text_ops_per_page: U64 = 3,
+  /// Share of sampled pages (0.0 to 1.0) that must look like text pages before the whole document is called text-based.
+  text_page_ratio_threshold: Share = 0.6,
+}
+/// Outside of 0 to 1 every document would be called the same.
+type Share = Float where it >= 0.0 && it <= 1.0
+
+fn start() { log.info("pdf worker ready", { max_input_bytes: config.max_input_bytes, max_chars: config.max_chars, classify_sample_pages: config.classify_sample_pages }) }

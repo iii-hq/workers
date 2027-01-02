@@ -1,0 +1,117 @@
+// Work of a session that is being deleted is refused: its own, and that of every session below it.
+
+const GUARD_SCOPE = "harness_deletion_guard"
+const DISPATCH_SCOPE = "harness_deletion_dispatch"
+const LIVE_FOR = 2000
+const MOST_LIVE = 4096
+
+/// A session that was found alive, for a moment. `epoch`: each write of a tombstone ends all of them.
+type Alive = { epoch: Int, at: Int }
+resource AliveNow = memory<Alive>() aside
+resource TombstoneEpoch = memory<Int>() aside
+fn tombstone_epoch(): Int = TombstoneEpoch.get("").or(0)
+/// After each write of a tombstone, also of one that failed: it may have landed.
+fn tombstones_changed() { TombstoneEpoch.set("", tombstone_epoch() + 1) }
+fn is_alive(session_id: String): Bool = AliveNow.get(session_id).map(a => a.epoch == tombstone_epoch() && uptime() - a.at < LIVE_FOR).or(false)
+/// `seen`: from before the first reading, so that a tombstone that came meanwhile counts.
+fn remember_alive(session_id: String, seen: Alive) {
+  if seen.epoch != tombstone_epoch() { return }
+  if AliveNow.keys().len() >= MOST_LIVE { for k in AliveNow.keys() { if !is_alive(k) { AliveNow.delete(k) } } }
+  if AliveNow.keys().len() >= MOST_LIVE { for k in AliveNow.keys() { AliveNow.delete(k) } }
+  AliveNow.set(session_id, seen)
+}
+
+fn refused_deletion(why: String): HarnessError = InvalidRequest { why }
+/// The deletion that a session, or one above it, belongs to. What can't be read is an error, and never "alive".
+fn guard_owner(session_id: String): String? throws HarnessError {
+  if is_alive(session_id) { return None }
+  const seen: Alive = { epoch: tombstone_epoch(), at: uptime() }
+  const owner = guard_owner_read(session_id)
+  if owner == None { remember_alive(session_id, seen) }
+  return owner
+}
+fn guard_owner_read(session_id: String): String? throws HarnessError {
+  let seen: String[] = []
+  let current: String? = Some(session_id)
+  while true {
+    const id = current ?> { Some(id) => id, None => { return None } }
+    if seen.contains(id) { throw refused_deletion("cyclic session ancestry; refusing lifecycle mutation") }
+    seen.push(id)
+    const guard = state_get(GUARD_SCOPE, id)
+    if guard != null { return guard.string() ?> { Some(owner) => Some(owner), None => throw refused_deletion("malformed deletion tombstone") } }
+    current = parent_session(id)
+  }
+}
+fn parent_session(id: String): String? throws HarnessError {
+  const metadata = session_metadata(id)
+  return metadata.then(m => m.get("parent_session_id")).then(p => p.string())
+}
+fn ensure_live(session_id: String) throws HarnessError {
+  const owner = guard_owner(session_id)
+  owner ?> { Some(o) => throw refused_deletion("session ${session_id} is tombstoned by ${o}"), None => {} }
+}
+/// Takes a free tombstone, or finds its own. Another's is never overwritten.
+fn claim_guard(session_id: String, owner: String) throws HarnessError {
+  const there_ = swap_guard(session_id, None, owner)
+  const current = there_ ?> { Some(c) => c, None => return }
+  if current.string() != Some(owner) { throw refused_deletion("overlapping deletion of ${session_id}: ${current.text()}") }
+}
+fn release_guard(session_id: String, owner: String) throws HarnessError {
+  swap_guard(session_id, Some(owner), null)
+}
+fn swap_guard(session_id: String, expected: Json?, next: Json): Json? throws HarnessError = cas_value(GUARD_SCOPE, session_id, expected, next) ?> {
+  Ok(there_) => {
+    tombstones_changed()
+    there_
+  }
+  Err(e) => {
+    tombstones_changed()
+    throw e
+  }
+}
+
+// ── a call that is on its way
+
+/// Written before a call goes out, and taken away once its answer is there.
+type DispatchTicket = { id: String, witness: Json }
+type DispatchWitness = { session_id: String, function_id: String, .. }
+/// The witness is written before the tombstone is looked for, and a deletion writes its tombstones before it looks for witnesses: so one of
+/// the two sees the other, without a lock.
+fn begin_dispatch(session_id: String, function_id: String): DispatchTicket throws HarnessError execution { in_order } {
+  const ticket: DispatchTicket = { id: uuid(), witness: { session_id, function_id } }
+  const there_ = cas_value(DISPATCH_SCOPE, ticket.id, None, ticket.witness)
+  there_ ?> { Some(c) => throw refused_deletion("dispatch witness ${ticket.id} already present: ${c.text()}"), None => {} }
+  return ensure_live(session_id) ?> {
+    Ok(_) => ticket
+    Err(refused) => {
+      end_dispatch(ticket) ?> {
+        Ok(_) => {}
+        Err(e) => log.warn("could not withdraw the witness of a refused dispatch", { session_id, function_id, error: e.message })
+      }
+      throw refused
+    }
+  }
+}
+fn end_dispatch(t: DispatchTicket) throws HarnessError {
+  const current = cas_value(DISPATCH_SCOPE, t.id, Some(t.witness), null)
+  current ?> {
+    Some(c) if c != null => throw refused_deletion("dispatch witness ${t.id} changed under its dispatch: ${c.text()}")
+    _ => {}
+  }
+  deletion_may_go_on()
+}
+
+// ── a deletion that waits
+
+resource WaitingDeletions = memory<Bool>() aside
+/// Something that a deletion may wait for is over: a turn ended, or a call was answered.
+fn deletion_may_go_on() { for bell in WaitingDeletions.keys() { ring(bell) } }
+
+test "a session found alive is not read again, until a tombstone is written" {
+  remember_alive("s", { epoch: tombstone_epoch(), at: uptime() })
+  expect is_alive("s")
+  tombstones_changed()
+  expect !is_alive("s")
+  remember_alive("s", { epoch: tombstone_epoch() - 1, at: uptime() })
+  expect !is_alive("s")
+}

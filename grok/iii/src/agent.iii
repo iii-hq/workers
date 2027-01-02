@@ -197,6 +197,12 @@ fn from_here(cwd: String): String? {
 
 /// Starts a program, gives it `input` and closes its input.
 fn run_program(run: String, program: String, args: String[], cwd: String, input: String): Reader throws ProgramTrouble {
+  const r = open_program(run, program, args, cwd, map())
+  const _told = tell_program(run, input, true)
+  return r
+}
+/// Starts a program to talk with: its input stays open until `tell_program` ends it.
+fn open_program(run: String, program: String, args: String[], cwd: String, more_env: Map<String, String>): Reader throws ProgramTrouble {
   offer(take_output, output_id(run), given: { run }, about: "Internal: takes what the program of one ${AGENT} run writes.", metadata: { internal: true, trace_hidden: true })
   let asked: Json = { program, args, output_function_id: output_id(run) }
   from_here(cwd) ?> {
@@ -206,15 +212,26 @@ fn run_program(run: String, program: String, args: String[], cwd: String, input:
     }
     None => {}
   }
+  if !more_env.is_empty() {
+    const more: Json = { env: more_env }
+    asked = more.over(asked)
+  }
   const answer = call("shell::program::open", asked) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: e.message } }
   const p = answer.read<Program>() ?> { Some(p) => p, None => throw NotStarted { why: "shell::program::open gave no program" } }
   Programs.set(run, p)
-  call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: input.bytes().base64(), end: true }) ?> {
-    Ok(_) => {}
-    Err(e) => log.debug("the program did not take its input", { run, error: e.message })
-  }
   if is_stopped(run) { end_program(p) }
   return { run, at: 0, lines: [], rest: "".bytes(), errors: "".bytes(), ending: None, heard_at: uptime() }
+}
+/// Writes to the input of the program of a run. False when it did not take it.
+fn tell_program(run: String, input: String, is_last: Bool): Bool {
+  const p = Programs.get(run) ?> { Some(p) => p, None => { return false } }
+  return call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: input.bytes().base64(), end: is_last }) ?> {
+    Ok(_) => true
+    Err(e) => {
+      log.debug("the program did not take its input", { run, error: e.message })
+      false
+    }
+  }
 }
 /// After the last look at a run, however it went.
 fn forget_program(run: String) {
@@ -262,10 +279,7 @@ fn hear(mut r: Reader) {
     Some(p) => p
     None => {
       const silent = uptime() - r.heard_at
-      // Whether the first piece is 0 or 1 is up to who runs the program.
-      if r.at == 0 && silent > 200 && Pieces.get(r.run, "1") != None {
-        r.at = 1
-      } else if silent > SILENCE {
+      if silent > SILENCE {
         r.heard_at = uptime()
         if is_gone(r.run) { r.ending = Some(Ending { exit_code: None, signal: None, lost: true }) }
       } else { sleep(LOOK) }
@@ -296,11 +310,11 @@ fn take_lines(mut r: Reader, data: Bytes) {
   r.rest = r.rest.concat(data.slice(from, data.len()))
 }
 
-/// A program of a worker that is not there any more ends without a word.
+/// After a long silence: whether nobody knows the program any more, or it is over and its last word was lost.
 fn is_gone(run: String): Bool {
   const p = Programs.get(run) ?> { Some(p) => p, None => { return true } }
-  return call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: "" }) with { timeout: 5000 } ?> {
-    Ok(_) => false
+  return call("shell::program::status", { program_id: p.program_id, access_key: p.access_key }) with { timeout: 5000 } ?> {
+    Ok(v) => v.get("running") == Some(false)
     Err(e) => e.code.lower().contains("not_found")
   }
 }
@@ -337,12 +351,12 @@ fn test_piece(at: Int, stream: String?, data: String) { take_output("r", at, str
 test "lines come whole and in their order, also when their pieces do not" {
   Live.set("s", "r")
   const out = Some("stdout")
-  test_piece(3, out, "\nlast")
-  test_piece(2, Some("stderr"), " oh no ")
-  test_piece(1, out, "one\r\ntw")
+  test_piece(2, out, "\nlast")
+  test_piece(1, Some("stderr"), " oh no ")
+  test_piece(0, out, "one\r\ntw")
   let r = test_reader()
   expect next_line(mut r) == Line("one")
-  test_piece(4, None, "")
+  test_piece(3, None, "")
   expect next_line(mut r) == Line("tw") && next_line(mut r) == Line("last") && next_line(mut r) == Over
   expect error_text(r) == "oh no" && ending_text(ending_of(mut r)) == "exit status: 3"
 }

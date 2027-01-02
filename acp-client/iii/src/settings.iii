@@ -1,0 +1,229 @@
+// The settings, in the entry `acp-client` of the configuration worker.
+//
+// They are read as they were written, and each agent is checked on its own: a wrong entry is listed and skipped, and the
+// others load. So the types here are loose, and `parse` says what is wrong.
+
+/// Agent CLIs you can use in chat.
+config "acp-client" metadata { ui_form: "acp-client" } {
+  /// Agent id to its settings: command, args, env, name, mode, cwd, disabled
+  agents: Json = {},
+  /// Seconds after which an agent with nothing to do is stopped. Default 600.
+  idle_timeout_s: Json?,
+  /// Seconds of silence after which a turn is given up. Default 900.
+  turn_idle_timeout_s: Json?,
+  /// Tell agents about the iii command line tool. Default true.
+  iii_cli: Json?,
+  /// Allow permission requests with no card: true, false or "edits". Default true.
+  auto_allow: Json?,
+  /// Speak ACP v2 with the agents that know it. Default true.
+  protocol_v2: Json?,
+  /// Read PATH from the login shell. Default true.
+  login_shell_path: Json?,
+  /// Find installed agent CLIs. Default true.
+  auto_detect: Json?,
+} changed (was) => { read_settings_again() }
+
+const IDLE_S = 600
+const TURN_IDLE_S = 900
+/// Seven days.
+const MAX_TIMEOUT_S = 604800
+const MAX_NAME_CHARS = 48
+const HARNESS_PREFIX = "acp-"
+/// The longest harness id that session-manager accepts.
+const MAX_HARNESS_ID = 64
+/// Claude Code's ACP adapter, by its package and executable names, the earlier ones included. Claude Code is the
+/// `claude-code` harness of provider-claude-code, and never an agent here.
+const CLAUDE_ADAPTER = ["@agentclientprotocol/claude-agent-acp", "claude-agent-acp", "@zed-industries/claude-code-acp", "claude-code-acp"]
+const CLAUDE_ADAPTER_ENV = "CLAUDE_CODE_EXECUTABLE"
+
+/// One agent CLI, under the key that names its harness `acp-<key>`.
+type Entry = {
+  key: String,
+  name: String,
+  command: String,
+  args: String[],
+  env: Map<String, String>,
+  mode: String?,
+  cwd: String?,
+  disabled: Bool,
+  /// Made from a row of the known agent CLIs, and not written by the person.
+  builtin: Bool,
+  /// The ACP version wanted: 1, or that of its row.
+  protocol: Int,
+}
+type Issue = {
+  /// Dotted path into the entry's value, such as `agents.opencode.name`.
+  path: String,
+  message: String,
+}
+/// What is allowed with no card: nothing, reads and file changes inside the chat's folder, or everything.
+enum AutoAllow { Off, Edits, All }
+type Settings = {
+  agents: Map<String, Entry>,
+  idle_ms: Int,
+  turn_idle_ms: Int,
+  iii_cli: Bool,
+  auto_allow: AutoAllow,
+  login_shell_path: Bool,
+  auto_detect: Bool,
+  protocol_v2: Bool,
+  issues: Issue[],
+}
+
+fn level_json(a: AutoAllow): Json = a ?> { All => true, Edits => "edits", Off => false }
+fn strictness(a: AutoAllow): Int = a ?> { Off => 0, Edits => 1, All => 2 }
+fn stricter(a: AutoAllow, b: AutoAllow): AutoAllow = if strictness(a) <= strictness(b) { a } else { b }
+fn harness_id(e: Entry): String = "${HARNESS_PREFIX}${e.key}"
+/// Only what changes the process, so a new name, mode or folder keeps what is known of the agent.
+fn fingerprint(e: Entry): String {
+  const env: Json = e.env.map_values(v => text_json(v))
+  const launch: Json = { args: e.args, command: e.command, env }
+  return launch.text().sha256().hex()
+}
+
+fn parse(raw: Json): Settings {
+  let issues: Issue[] = []
+  let agents: Map<String, Entry> = map()
+  present(raw, "agents") ?> {
+    Some(all) => {
+      if is_object(all) {
+        for e in fields(all).entries() {
+          const c = check_agent(e.key, e.value)
+          c.entry ?> { Some(entry) => agents.set(e.key, entry), None => { issues = issues.concat(c.issues) } }
+        }
+      } else { issues.push({ path: "agents", message: "Agents must be a map from an agent id to its settings." }) }
+    }
+    None => {}
+  }
+  const idle = seconds(raw, "idle_timeout_s", IDLE_S, mut issues)
+  const turn_idle = seconds(raw, "turn_idle_timeout_s", TURN_IDLE_S, mut issues)
+  const iii_cli = switch(raw, "iii_cli", true, "Tell agents about the iii command line tool must be true or false.", mut issues)
+  // A mistyped value must not allow anything, so only its absence reads as on.
+  const auto_allow: AutoAllow = present(raw, "auto_allow") ?> {
+    None => All
+    Some(v) => if v == true { All } else if v == false { Off } else if v == "edits" { Edits } else {
+      issues.push({ path: "auto_allow", message: "Permission requests must be true, false or \"edits\"." })
+      Off
+    }
+  }
+  // Off when mistyped: the one runs the person's shell and its startup files, the other starts the agent CLIs it finds.
+  const login_shell_path = switch(raw, "login_shell_path", false, "Read PATH from the login shell must be true or false.", mut issues)
+  const auto_detect = switch(raw, "auto_detect", false, "Find installed agent CLIs must be true or false.", mut issues)
+  const protocol_v2 = switch(raw, "protocol_v2", true, "Speak ACP v2 with the agents that know it must be true or false.", mut issues)
+  return { agents, idle_ms: idle * 1000, turn_idle_ms: turn_idle * 1000, iii_cli, auto_allow, login_shell_path, auto_detect, protocol_v2, issues }
+}
+/// True when it is not there, and `mistyped` when it is something else.
+fn switch(raw: Json, key: String, mistyped: Bool, message: String, mut issues: Issue[]): Bool {
+  const v = present(raw, key) ?> { Some(v) => v, None => { return true } }
+  return v.bool() ?> { Some(b) => b, None => { issues.push({ path: key, message }); mistyped } }
+}
+fn seconds(raw: Json, key: String, usual: Int, mut issues: Issue[]): Int {
+  const v = present(raw, key) ?> { Some(v) => v, None => { return usual } }
+  return v.int().filter(s => s >= 1 && s <= MAX_TIMEOUT_S) ?> {
+    Some(s) => s
+    None => {
+      issues.push({ path: key, message: "Must be a whole number of seconds from 1 to ${MAX_TIMEOUT_S} (seven days). Using the default, ${usual}." })
+      usual
+    }
+  }
+}
+
+type Checked = { entry: Entry?, issues: Issue[] }
+fn refused(path: String, message: String): Checked = { entry: None, issues: [{ path, message }] }
+/// A bad key is the only thing said about its entry; otherwise every bad field is.
+fn check_agent(key: String, raw: Json): Checked {
+  const path = "agents.${key}"
+  const most = MAX_HARNESS_ID - HARNESS_PREFIX.len()
+  if !key.matches("^[a-z][a-z0-9-]*$") || key.contains("\n") || key.len() > most {
+    return refused(path, "The agent id `${key}` must start with a lowercase letter and use only lowercase letters, digits and dashes, at most ${most} characters.")
+  }
+  if key == "client" {
+    return refused(path, "The agent id `${key}` is reserved: its harness would be `${HARNESS_PREFIX}${key}`, the name of this worker. Choose another id.")
+  }
+  if !is_object(raw) { return refused(path, "An agent must be an object with at least a `command`.") }
+  claude_adapter(raw) ?> {
+    Some(how) => { return refused(path, "The agent `${key}` runs Claude Code's ACP adapter (${how}), which acp-client does not start. Claude Code runs as the `claude-code` Chat harness, from the provider-claude-code worker.") }
+    None => {}
+  }
+  let issues: Issue[] = []
+  const name = blank_or(raw, "name") ?> {
+    Said { text } => if text.char_count() <= MAX_NAME_CHARS { text } else { issues.push(name_issue(path)); "" }
+    Unset => key
+    NoText => { issues.push(name_issue(path)); "" }
+  }
+  const disabled = present(raw, "disabled") ?> {
+    None => false
+    Some(v) => v.bool() ?> { Some(b) => b, None => { issues.push({ path: "${path}.disabled", message: "Disabled must be true or false." }); false } }
+  }
+  // `{"disabled": true}` alone turns a built-in off.
+  const given = present(raw, "command")
+  const said = given.then(c => c.string())
+  const command = if said.map(c => is_command(c)).or(false) { said.or("") } else if disabled && (given == None || said.map(c => c.trim() == "").or(false)) { "" } else {
+    issues.push({ path: "${path}.command", message: "The command must be a program on the worker's PATH, such as `opencode`, or an absolute path." })
+    ""
+  }
+  const args = present(raw, "args") ?> {
+    None => []
+    Some(v) => all_texts(v) ?> { Some(all) => all, None => { issues.push({ path: "${path}.args", message: "The arguments must be a list of text values." }); [] } }
+  }
+  let env: Map<String, String> = map()
+  present(raw, "env") ?> {
+    None => {}
+    Some(v) => if is_object(v) {
+      for e in fields(v).entries() {
+        e.value.string() ?> { Some(t) => env.set(e.key, t), None => issues.push({ path: "${path}.env.${e.key}", message: "The value of `${e.key}` must be text." }) }
+      }
+    } else { issues.push({ path: "${path}.env", message: "The environment must be a map from a variable name to its text value." }) }
+  }
+  const mode: String? = blank_or(raw, "mode") ?> {
+    Said { text } => Some(text)
+    Unset => None
+    NoText => { issues.push({ path: "${path}.mode", message: "The mode must be text: the id of one of the agent's own modes." }); None }
+  }
+  const folder = blank_or(raw, "cwd")
+  const cwd: String? = folder ?> { Said { text } => Some(text).filter(t => t.starts_with("/")), _ => None }
+  if folder != Unset && cwd == None { issues.push({ path: "${path}.cwd", message: "The working folder must be an absolute path." }) }
+  if !issues.is_empty() { return { entry: None, issues } }
+  return { entry: Some({ key, name, command, args, env, mode, cwd, disabled, builtin: false, protocol: 1 }), issues: [] }
+}
+fn name_issue(path: String): Issue = { path: "${path}.name", message: "The name must be text of at most ${MAX_NAME_CHARS} characters." }
+fn all_texts(v: Json): String[]? {
+  if !is_list(v) { return None }
+  const all = v.items().map(x => x.string())
+  return if all.contains(None) { None } else { Some(all.compact()) }
+}
+/// Text that may be unset. The form sends a blank one for a field left empty.
+enum Blank { Said { text: String }, Unset, NoText }
+fn blank_or(o: Json, key: String): Blank = present(o, key) ?> {
+  None => Unset
+  Some(v) => v.string() ?> { Some(t) => if t.trim() == "" { Unset } else { Said { text: t } }, None => NoText }
+}
+/// A bare program name or an absolute path. A relative path would depend on the worker's own folder.
+fn is_command(c: String): Bool = c.trim() != "" && (c.starts_with("/") || !c.contains("/") && !c.contains("\\"))
+/// How an entry, enabled or not, runs Claude Code's ACP adapter, if it does.
+fn claude_adapter(o: Json): String? {
+  const all = [words(o, "command")].concat(list_at(o, "args").map(a => a.string())).compact()
+  CLAUDE_ADAPTER.find(n => all.any(w => names_package(w, n))) ?> { Some(n) => { return Some("`${n}`") }, None => {} }
+  return if fields(o.get("env").or(null)).has(CLAUDE_ADAPTER_ENV) { Some("`${CLAUDE_ADAPTER_ENV}` in its `env`") } else { None }
+}
+/// Whether an argument names a package, with or without a version: as it is, after the `=` of an option or `npm:`, under a
+/// scope, or as a folder in a path.
+fn names_package(arg: String, name: String): Bool {
+  let spec = if arg.starts_with("-") && arg.contains("=") { arg.after("=") } else { arg }
+  spec.last_index_of("npm:") ?> { Some(i) => { spec = spec.slice(i + 4, spec.len()) }, None => {} }
+  const scoped = if spec.starts_with("@") && spec.contains("/") { [spec, spec.after("/")] } else { [spec] }
+  const named = scoped.any(s => s == name || s.starts_with("${name}@") || s.starts_with("${name}/"))
+  return named || arg.contains("/${name}/") || arg.ends_with("/${name}")
+}
+
+test "the settings" {
+  const s = parse({ agents: { a: { command: "x", args: ["1"], name: " " }, client: { command: "x" }, b: { command: "./x", cwd: "y" }, c: { disabled: true }, d: { command: "npx", args: ["-y", "@zed-industries/claude-code-acp@1"] } }, auto_allow: "all", idle_timeout_s: 0, login_shell_path: "x" })
+  expect s.agents.keys() == ["a", "c"] && s.agents.get("a").map(a => a.name) == Some("a")
+  expect s.auto_allow == Off && s.idle_ms == 600000 && !s.login_shell_path && s.auto_detect && s.protocol_v2
+  expect s.issues.map(i => i.path) == ["agents.b.command", "agents.b.cwd", "agents.client", "agents.d", "idle_timeout_s", "auto_allow", "login_shell_path"]
+  expect parse(no_fields()).auto_allow == All && parse({ auto_allow: "edits" }).auto_allow == Edits
+}
+test "the adapter of Claude Code by any way" {
+  for w in ["claude-code-acp", "@me/claude-code-acp@1", "--package=claude-agent-acp@2", "x@npm:@zed-industries/claude-code-acp", "/a/node_modules/claude-agent-acp/dist/i.js", "/usr/bin/claude-agent-acp"] { expect claude_adapter({ command: "npx", args: [w] }) != None }
+  expect claude_adapter({ command: "claude-code-acp-x" }) == None && claude_adapter({ command: "x", env: { CLAUDE_CODE_EXECUTABLE: "y" } }) != None
+}

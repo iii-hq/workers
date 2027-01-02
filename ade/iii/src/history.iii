@@ -1,0 +1,276 @@
+// Conversations that Codex and Claude Code keep on this machine, read as messages. Each is a file with a JSON record in a
+// line. Reasoning, pictures and subagents stay behind.
+
+resource CodexFolder = folder(env "CODEX_HOME", "data/ade/nowhere") read
+resource ClaudeFolder = folder(env "CLAUDE_CONFIG_DIR", "data/ade/nowhere") read
+
+export enum HistorySource { Codex "codex", ClaudeCode "claude-code" }
+enum HistoryError { NoHistory "invocation_failed" { why: String } says "${why}" }
+fn broken(why: String): HistoryError = NoHistory { why }
+
+type Conversation = {
+  id: String,
+  source: HistorySource,
+  title: String,
+  cwd: String?,
+  /// The folder a continued chat runs in. Claude Code: the folder the session was started in, which its history is filed under. Codex: the folder of the thread's latest settings, as `codex resume` picks it.
+  launch_cwd: String?,
+  created_at: Int,
+  updated_at: Int,
+  /// User and assistant turns that carry text: what the import calls messages.
+  message_count: Int,
+  /// Tool calls that came back with a recorded result.
+  command_count: Int,
+}
+/// A tool the source's agent called during a turn, as the source recorded it.
+type PastCall = {
+  /// The source's own call identity; the matching result echoes it.
+  id: String,
+  /// The source's own tool name (`Bash`, `Read`, `exec`, `apply_patch`, `server::tool`).
+  function_id: String,
+  /// The recorded arguments, verbatim.
+  arguments: Json,
+}
+type PastMessage = {
+  id: String,
+  /// `user`, `assistant`, or `function_result`.
+  role: String,
+  text: String,
+  timestamp: Int,
+  model: String?,
+  provider: String?,
+  native_stop_reason: String?,
+  /// The calls an assistant turn made, in order; empty for every other role.
+  calls: PastCall[],
+  /// On a `function_result`: the call it answers and the tool that ran.
+  call_id: String?,
+  function_id: String?,
+  /// On a `function_result`: whether the source recorded the call as failed.
+  is_error: Bool,
+}
+type Transcript = { conversation: Conversation, messages: PastMessage[], warnings: String[] }
+/// What was read of a file so far.
+type Reading = { id: String, out: PastMessage[], cwd: String?, launch_cwd: String?, title: String?, cut: Bool, folders: String[] }
+
+fn said_by(id: String, role: String, text: String, at: Int): PastMessage = { id, role, text, timestamp: at, model: None, provider: None, native_stop_reason: None, calls: [], call_id: None, function_id: None, is_error: false }
+fn is_turn(m: PastMessage): Bool = m.role != "function_result"
+fn time_of(v: Json): Int throws HistoryError {
+  const text = text_field(v, "timestamp") ?> { Some(t) => t, None => throw broken("Message timestamp is missing") }
+  return text.time() ?> { Some(t) => t, None => throw broken("Invalid message timestamp") }
+}
+fn words_in(content: Json?, kind: String): String {
+  const c = content.or(null)
+  return c.string().or(c.items().filter(b => text_field(b, "type") == Some(kind)).map(b => text_field(b, "text")).compact().join("\n"))
+}
+type Rows = { rows: Json[], cut: Bool }
+/// A last line that is still being written is left out.
+fn rows_in(b: Bytes): Rows throws HistoryError {
+  const text = b.text() ?> { Some(t) => t, None => throw broken("Invalid history: it is no text") }
+  let rows: Json[] = []
+  const lines = text.split("\n")
+  for l in lines.indexed() {
+    if l.value.trim() == "" { continue }
+    json_in(l.value) ?> {
+      Some(v) => rows.push(v)
+      None if l.index == lines.len() - 1 => { return { rows, cut: true } }
+      None => throw broken("Invalid history at line ${l.index + 1}")
+    }
+  }
+  return { rows, cut: false }
+}
+
+// ── Codex: each completed item is an event
+
+type Codex = { r: Reading, seen: Map<String, Bool>, plans: Map<String, { call: PastCall, at: Int }>, settings_cwd: String?, model: String?, provider: String?, has_meta: Bool }
+fn codex_history(id: String, b: Bytes): Reading throws HistoryError {
+  const all = rows_in(b)?
+  let c = Codex { r: { id, out: [], cwd: None, launch_cwd: None, title: None, cut: all.cut, folders: [] }, seen: map(), plans: map(), settings_cwd: None, model: None, provider: None, has_meta: false }
+  for row in all.rows {
+    const p = row.get("payload").or(null)
+    text_field(row, "type").or("") ?> {
+      "session_meta" => codex_start(mut c, p)?
+      "turn_context" => { c.model = text_field(p, "model") }
+      "response_item" => codex_plan(mut c, row, p)
+      "event_msg" => codex_event(mut c, p)?
+      _ => {}
+    }
+  }
+  if !c.has_meta { throw broken("Codex session metadata is missing") }
+  if !c.r.out.any(m => is_turn(m)) { throw broken("No supported Codex messages found; completed item events are required") }
+  c.r.launch_cwd = if c.settings_cwd == None { c.r.cwd } else { c.settings_cwd }
+  return c.r
+}
+fn codex_start(mut c: Codex, p: Json) throws HistoryError {
+  if text_field(p, "id") != Some(c.r.id) { throw broken("Session identity does not match its history file") }
+  if p.get("agent_path") != None { throw broken("Subagent histories are not supported in this import") }
+  c.r.cwd = text_field(p, "cwd")
+  c.provider = text_field(p, "model_provider")
+  c.has_meta = true
+}
+/// A plan is no completed item: its call is a record, and what came back is another one. They land together.
+fn codex_plan(mut c: Codex, row: Json, p: Json) {
+  const call_id = text_field(p, "call_id") ?> { Some(i) => i, None => { return } }
+  const at = text_field(row, "timestamp").then(t => t.time())
+  if text_field(p, "type") == Some("function_call") && text_field(p, "name") == Some("update_plan") {
+    const when = at ?> { Some(t) => t, None => { return } }
+    const raw = text_field(p, "arguments")
+    const arguments: Json = raw ?> { Some(t) => json_in(t).or(t), None => null }
+    c.plans.set(call_id, { call: { id: call_id, function_id: "update_plan", arguments }, at: when })
+  }
+  if text_field(p, "type") != Some("function_call_output") { return }
+  const plan = c.plans.get(call_id) ?> { Some(x) => x, None => { return } }
+  c.plans.delete(call_id)
+  if c.seen.has("${call_id}:call") { return }
+  c.seen.set("${call_id}:call", true)
+  const back = p.get("output").or(null)
+  add_pair(mut c, plan.call, back.string().or(if back == null { "" } else { back.text() }), false, plan.at, at.or(plan.at))
+}
+fn codex_event(mut c: Codex, p: Json) throws HistoryError {
+  const kind_ = text_field(p, "type")
+  if kind_ == Some("thread_rolled_back") { throw broken("Rewound Codex histories are not supported in this import") }
+  if kind_ == Some("thread_settings_applied") && text_field(p, "thread_id") == Some(c.r.id) {
+    p.get("thread_settings").then(s => text_field(s, "cwd")) ?> { Some(f) => { c.settings_cwd = Some(f) }, None => {} }
+  }
+  if kind_ != Some("item_completed") { return }
+  const item = p.get("item").or(null)
+  const kind = text_field(item, "type") ?> { Some(k) => k, None => { return } }
+  const id = text_field(item, "id") ?> { Some(i) => i, None => throw broken("Codex item ID is missing") }
+  const at = p.get("completed_at_ms").then(t => t.int()) ?> { Some(t) => t, None => throw broken("Codex item completion time is missing") }
+  const said_ = kind ?> { "UserMessage" => Some(words_in(item.get("content"), "text")), "AgentMessage" => Some(words_in(item.get("content"), "Text")), "Plan" => Some(text_field(item, "text").or("")), _ => None }
+  const text = said_ ?> { Some(t) => t, None => { return codex_work(mut c, p, kind, id, item, at)? } }
+  if text.trim() == "" { return }
+  if kind == "Plan" {
+    // A plan completes again with each revision, and the latest one is the plan.
+    c.r.out = c.r.out.filter(m => m.id != id)
+  } else {
+    if c.seen.has(id) { throw broken("The history repeats a completed message ID") }
+    c.seen.set(id, true)
+  }
+  c.r.out.push(PastMessage { ..said_by(id, if kind == "UserMessage" { "user" } else { "assistant" }, text, at), model: c.model, provider: c.provider })
+}
+fn codex_work(mut c: Codex, p: Json, kind: String, id: String, item: Json, at: Int) throws HistoryError {
+  const call = codex_call(kind, id, item) ?> { Some(x) => x, None => { return } }
+  if c.seen.has(id) { throw broken("The history repeats a completed item ID") }
+  c.seen.set(id, true)
+  const back = codex_result(kind, item)
+  add_pair(mut c, call, back.text, back.failed, p.get("started_at_ms").then(t => t.int()).or(at), at)
+}
+/// None for what the import does not carry, such as a look at a picture.
+fn codex_call(kind: String, id: String, item: Json): PastCall? = kind ?> {
+  "CommandExecution" => Some({ id, function_id: "exec", arguments: { command: script_of(item.get("command").or([]).items().map(a => a.string()).compact()), cwd: text_field(item, "cwd").map(d => if d.starts_with("file://") { d.slice(7, d.len()) } else { d }) } })
+  "FileChange" => Some({ id, function_id: "apply_patch", arguments: { changes: item.get("changes").or(null) } })
+  "McpToolCall" => Some({ id, function_id: "${text_field(item, "server").or("mcp")}::${text_field(item, "tool").or("tool")}", arguments: item.get("arguments").or(null) })
+  "WebSearch" => Some({ id, function_id: "web_search", arguments: { query: item.get("query").or(null) } })
+  _ => None
+}
+/// Codex runs a shell as `bash -lc <script>`, and the script is what matters.
+fn script_of(args: String[]): String = if args.len() == 3 && (args[1] == "-lc" || args[1] == "-c") { args[2] } else { args.join(" ") }
+fn codex_result(kind: String, item: Json): { text: String, failed: Bool } {
+  const failed = text_field(item, "status").map(s => s != "completed").or(false)
+  const streams = [text_field(item, "stdout"), text_field(item, "stderr")].compact().filter(s => s != "").join("\n")
+  return kind ?> {
+    "CommandExecution" => { text: text_field(item, "aggregated_output").or(streams), failed: failed || item.get("exit_code").then(c => c.int()).map(c => c != 0).or(false) }
+    "FileChange" => { text: streams, failed }
+    "McpToolCall" => { text: words_in(item.get("result").then(r => r.get("content")), "text"), failed: failed || item.get("result").then(r => r.get("isError")) == Some(true) }
+    _ => { text: "", failed }
+  }
+}
+/// The turn that made the call, and the result that answers it.
+fn add_pair(mut c: Codex, call: PastCall, back: String, failed: Bool, from: Int, to: Int) {
+  c.r.out.push(PastMessage { ..said_by("${call.id}:call", "assistant", "", from), model: c.model, provider: c.provider, calls: [call] })
+  c.r.out.push(PastMessage { ..said_by("${call.id}:result", "function_result", back, to), call_id: call.id, function_id: call.function_id, is_error: failed })
+}
+
+// ── Claude Code: each record names the one before it, so a rewound part is on a branch of its own
+
+/// `why`: this record can not be read, which only matters when it is on the branch.
+type Node = { parent: String?, out: PastMessage[], why: String? }
+fn claude_history(id: String, b: Bytes): Reading throws HistoryError {
+  const all = rows_in(b)?
+  let r = Reading { id, out: [], cwd: None, launch_cwd: None, title: None, cut: all.cut, folders: [] }
+  let nodes: Map<String, Node> = map()
+  let leaf: String? = None
+  let own_title: String? = None
+  for row in all.rows {
+    if row.get("isSidechain") == Some(true) { continue }
+    text_field(row, "cwd") ?> { Some(d) => { r.cwd = Some(d); if !r.folders.contains(d) { r.folders.push(d) } }, None => {} }
+    const kind = text_field(row, "type").or("")
+    if kind == "custom-title" { own_title = text_field(row, "customTitle") }
+    if kind == "ai-title" { r.title = text_field(row, "aiTitle") }
+    const entry = text_field(row, "uuid") ?> { Some(e) => e, None => continue }
+    if kind == "user" || kind == "assistant" { leaf = Some(entry) }
+    const parent = text_field(row, "parentUuid")
+    nodes.set(entry, claude_entry(row, entry, kind) ?> { Ok(out) => Node { parent, out, why: None }, Err(e) => Node { parent, out: [], why: e.message } })
+  }
+  if own_title != None { r.title = own_title }
+  r.out = named_results(with_siblings(branch(mut nodes, leaf)?, nodes))
+  if !r.out.any(m => is_turn(m)) { throw broken("No supported Claude Code messages found") }
+  return r
+}
+/// From the last record back to the first. What it takes is gone from `nodes`.
+fn branch(mut nodes: Map<String, Node>, leaf: String?): PastMessage[] throws HistoryError {
+  let back: PastMessage[][] = []
+  let seen: Map<String, Bool> = map()
+  let at = leaf
+  while true {
+    const id = at ?> { Some(i) => i, None => { return back.reverse().flat() } }
+    if seen.has(id) { throw broken("The history contains a parent cycle") }
+    seen.set(id, true)
+    const n = nodes.get(id) ?> { Some(n) => n, None => throw broken("The history has a missing parent message") }
+    nodes.delete(id)
+    n.why ?> { Some(why) => throw broken(why), None => {} }
+    back.push(n.out)
+    at = n.parent
+  }
+}
+/// Of calls that ran together, some results are on a branch beside this one: each goes right after its call.
+fn with_siblings(out: PastMessage[], beside: Map<String, Node>): PastMessage[] {
+  const answered = out.map(m => m.call_id).compact().set()
+  let results: Map<String, PastMessage> = map()
+  for m in beside.values().flat_map(n => n.out) { m.call_id ?> { Some(c) if !is_turn(m) && !answered.has(c) => { results.set(c, m) }, _ => {} } }
+  if results.is_empty() { return out }
+  return out.flat_map(m => [m].concat(m.calls.map(c => results.get(c.id)).compact()))
+}
+fn named_results(out: PastMessage[]): PastMessage[] {
+  let names: Map<String, String> = map()
+  for m in out { for c in m.calls { names.set(c.id, c.function_id) } }
+  return out.map(m => if is_turn(m) { m } else { PastMessage { ..m, function_id: m.call_id.then(c => names.get(c)).or("tool") } })
+}
+fn claude_entry(row: Json, entry: String, kind: String): PastMessage[] throws HistoryError {
+  if kind != "user" && kind != "assistant" || row.get("isMeta") == Some(true) || row.get("isCompactSummary") == Some(true) { return [] }
+  const message = row.get("message").or(null)
+  const content = message.get("content").or(null)
+  const at = time_of(row)?
+  const text = words_in(content, "text")
+  const blocks = content.items()
+  if kind == "assistant" {
+    const calls = blocks.filter(b => text_field(b, "type") == Some("tool_use")).map(b => PastCall { id: text_field(b, "id").or(""), function_id: text_field(b, "name").or("tool"), arguments: b.get("input").or(null) })
+    if text.trim() == "" && calls.is_empty() { return [] }
+    return [PastMessage { ..said_by(entry, kind, text, at), model: text_field(message, "model"), provider: "anthropic", native_stop_reason: text_field(message, "stop_reason"), calls }]
+  }
+  // What came back from calls is filed as the person's too.
+  const results = blocks.indexed().filter(b => text_field(b.value, "type") == Some("tool_result")).map(b => PastMessage { ..said_by("${entry}:${b.index}", "function_result", words_in(b.value.get("content"), "text"), at), call_id: text_field(b.value, "tool_use_id"), is_error: b.value.get("is_error") == Some(true) })
+  const own = own_words(text)
+  return if own.trim() == "" { results } else { results.concat([said_by(entry, kind, own, at)]) }
+}
+/// Commands that the person ran there are filed in tags. Only the command and what stands after it are their words.
+const COMMAND_TAG = r"^\s*<(?<tag>bash-input|bash-stdout|bash-stderr|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat)>"
+fn own_words(text: String): String {
+  const tag = text.find_match(COMMAND_TAG).map(m => m.tag).filter(t => text.contains("</${t}>")) ?> { Some(t) => t, None => { return text } }
+  return if tag.starts_with("command-") { "${tag_value(text, "command-name")} ${tag_value(text, "command-args")}".trim() } else { "" }
+}
+fn tag_value(text: String, tag: String): String = text.split_once("<${tag}>").then(p => p.after.split_once("</${tag}>")).map(p => p.before).or("")
+
+test "a Codex history" {
+  const rows = ["{\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"/a\",\"model_provider\":\"openai\"}}", "{\"type\":\"turn_context\",\"payload\":{\"model\":\"m\"}}", "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"completed_at_ms\":5,\"item\":{\"type\":\"UserMessage\",\"id\":\"1\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}}", "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"started_at_ms\":6,\"completed_at_ms\":7,\"item\":{\"type\":\"CommandExecution\",\"id\":\"2\",\"command\":[\"bash\",\"-lc\",\"ls\"],\"exit_code\":1,\"stdout\":\"o\",\"stderr\":\"e\"}}}"]
+  const r = codex_history("x", "${rows.join("\n")}\n{\"type".bytes())
+  expect r.cut && r.launch_cwd == Some("/a") && r.out.map(m => m.role) == ["user", "assistant", "function_result"]
+  expect r.out[1].calls[0].arguments.get("command") == Some("ls") && r.out[2].text == "o\ne" && r.out[2].is_error && r.out[1].model == Some("m")
+  expect codex_history("y", rows.join("\n").bytes()) throws NoHistory
+}
+fn claude_row(id: String, parent: String, kind: String, content: String): String = "{\"type\":\"${kind}\",\"uuid\":\"${id}\",\"parentUuid\":${parent},\"cwd\":\"/a\",\"timestamp\":\"2026-01-31T12:00:00Z\",\"message\":{\"content\":${content}}}"
+test "a Claude Code history follows its last branch" {
+  const rows = [claude_row("1", "null", "user", "\"first\""), claude_row("2", "\"1\"", "user", "\"rewound\""), claude_row("3", "\"1\"", "assistant", "[{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"Bash\",\"input\":{}}]"), claude_row("4", "\"1\"", "user", "[{\"type\":\"tool_result\",\"tool_use_id\":\"c\",\"content\":\"done\"}]"), claude_row("5", "\"3\"", "user", "\"<command-name>/x</command-name><command-args>y</command-args>\"")]
+  const r = claude_history("s", rows.join("\n").bytes())
+  expect r.out.map(m => m.text) == ["first", "", "done", "/x y"] && r.out[2].function_id == Some("Bash")
+}

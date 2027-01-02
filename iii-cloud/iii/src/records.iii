@@ -1,0 +1,127 @@
+// What this worker keeps: `state.json` in `data_dir`, with every section that the worker in Rust writes. A section that nothing
+// here reads yet stays as it was found.
+
+resource Data = folder(setting "data_dir", "data/iii-cloud")
+resource Records = memory<Map<String, Json>>() aside
+/// "original": the file could not be read nor set aside, so nothing is saved over it.
+resource Left = memory<Bool>() aside
+resource Revs = memory<Int>() aside
+
+enum ConnStatus { SignedOut "signed_out", Waiting "waiting", Connected "connected", Expired "expired", Failed "error" }
+enum SignInWith { Browser "browser", ApiKey "api_key" }
+type User = { id: String, email: String, name: String? }
+type TeamRole = { id: String, name: String, slug: String, role: String }
+type ApiKeyRef = { secret: String, team_id: String, environment_id: String }
+type Device = { user_code: String, verification_uri: String, expires_at: String }
+type CloudConnection = { status: ConnStatus, method: SignInWith?, cloud_url: String, user: User?, teams: TeamRole[], api_key: ApiKeyRef?, device: Device?, expires_at: String?, error: WorkerError? }
+fn signed_out(cloud_url: String): CloudConnection = { status: SignedOut, method: None, cloud_url, user: None, teams: [], api_key: None, device: None, expires_at: None, error: None }
+fn sign_in_failed(cloud_url: String, error: WorkerError): CloudConnection = { ...signed_out(cloud_url), status: Failed, error: Some(error) }
+
+/// Records this worker could not read when it started and set aside (`state.json` is kept whole in `file`).
+type StateReset = { at: String, sections: String[], file: String }
+enum EventKind { AgentKind "agent", ConnectionKind "connection", ProjectKind "project", CheckKind "check", RunKind "run", SecretKind "secret", DeployKind "deploy", AlertsKind "alerts", HandoffKind "handoff", ProductionKind "production" }
+
+/// Called after each iii-cloud record changes (connection, project, check, run, secret, deploy, agent, alerts, handoff), and when an agent may act on production or no longer may (production); returns the event. Takes no args; observe it with filters on input.kind and input.terminal. Only the iii-cloud worker calls it.
+export event on_change as "on-change"(
+  kind: EventKind,
+  /// The record's id (`current` for `connection` and `project`).
+  id: String,
+  /// A run or deploy finished, a secret resolved, the connection settled.
+  terminal: Bool,
+  /// One line, e.g. "deploy 7a1f3b2 failed at workers: OOMKilled".
+  summary: String,
+  /// Connection, Project, Check, Run, SecretRequest, Deploy, Alerts, HandoffRow or Production.
+  record: Json,
+  /// Grows with every event, across restarts (µs since the epoch, one more when two share it).
+  /// Events can arrive out of order: a page keeps a record's newest.
+  rev: Int,
+)
+fn next_rev(): Int {
+  using t = turn("rev") then t.give()
+  const rev = max(now() * 1000, Revs.get("last").or(0) + 1)
+  Revs.set("last", rev)
+  return rev
+}
+
+fn records(): Map<String, Json> = Records.get("all").or(map())
+fn record(section: String): Json? = records().get(section).filter(r => r != null)
+/// `null` empties a section.
+fn keep(change: (Map<String, Json>) => Map<String, Json>) {
+  using t = turn("records") then t.give()
+  const all = change(records())
+  Records.set("all", all)
+  save(all) ?> { Ok(_) => {}, Err(e) => log.warn("could not write state.json", { error: e.message }) }
+}
+fn save(all: Map<String, Json>) throws FileError {
+  if Left.get("original").or(false) { return }
+  Data.make_folder()
+  const next = Data.at("state.json.tmp")
+  const text: Json = all
+  next.write_text(text.pretty(), 384)
+  next.move(Data.at("state.json"))
+}
+fn with_section(all: Map<String, Json>, section: String, value: Json): Map<String, Json> {
+  let next = all
+  next.set(section, value)
+  return next
+}
+
+fn text_at(j: Json, key: String): String? = j.get(key).then(v => v.string())
+/// The sections of a file that this worker reads and can't.
+fn unread(all: Map<String, Json>): String[] = ["connection", "pending_device", "reset"].filter(s => all.get(s).filter(r => r != null).map(r => !is_readable(s, r)).or(false))
+fn is_readable(section: String, r: Json): Bool = section ?> {
+  "connection" => r.read<CloudConnection>() != None
+  "reset" => r.read<StateReset>() != None
+  _ => r.at(0).then(c => c.string()) != None && r.at(1).then(n => n.int()) != None
+}
+fn load_records() {
+  const file = Data.at("state.json")
+  if !file.exists() { return }
+  const found = file.read_text() ?> { Ok(t) => t.json(), Err(_) => None }
+  let all: Map<String, Json> = found ?> { Some(Object(all)) => all, _ => map() }
+  const bad = found ?> { Some(Object(_)) => unread(all), _ => ["everything"] }
+  for b in bad { all.delete(b) }
+  Records.set("all", all)
+  if bad.is_empty() { return }
+  const kept = set_aside(file)
+  if kept == None { Left.set("original", true) }
+  log.error("records set aside", { file: kept.or(""), sections: bad })
+  const reset: StateReset = { at: "${now().iso().before(".")}Z", sections: bad, file: kept.or("") }
+  keep(s => with_section(s, "reset", reset))
+}
+/// Where the whole file is now; None: it could not be kept, and stays where it is.
+fn set_aside(file: File): String? {
+  const stamp = "${now().iso().before(".").replace("-", "").replace(":", "")}Z"
+  for n in 1..100 {
+    const there = Data.at("state.json.bad-${stamp}${if n == 1 { "" } else { "-${n}" }}")
+    if there.exists() { continue }
+    return file.move(there) ?> { Ok(_) => Some(there.path), Err(_) => None }
+  }
+  return None
+}
+
+test "a section that can't be read is dropped, and only that one" {
+  let all: Map<String, Json> = map()
+  all.set("connection", { status: "flying" })
+  all.set("pending_device", ["code", 5])
+  all.set("checks", [{ id: "c" }])
+  expect unread(all) == ["connection"]
+}
+test "the records of the worker in Rust stay, and a record names only what it has" {
+  let all: Map<String, Json> = map()
+  all.set("handoffs", [{ id: "h" }])
+  Records.set("all", all)
+  set_connection(signed_out("https://cloud.iii.dev"))
+  expect record("handoffs") != None && connection().status == SignedOut
+  const j: Json = signed_out("https://cloud.iii.dev")
+  expect j.text() == "{\"status\":\"signed_out\",\"cloud_url\":\"https://cloud.iii.dev\",\"teams\":[]}"
+  load_records()
+  expect record("handoffs") != None && record("connection") != None
+}
+test "a file that is no JSON is set aside whole" {
+  Data.make_folder()
+  Data.at("state.json").write_text("{ broken")
+  load_records()
+  const reset = record("reset").then(r => r.read<StateReset>())
+  expect reset.map(r => r.sections) == Some(["everything"]) && reset.map(r => r.file.contains("state.json.bad-")) == Some(true)
+}

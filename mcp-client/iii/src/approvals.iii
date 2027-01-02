@@ -13,7 +13,7 @@ resource Pending = memory<String>() aside
 
 fn approvals_in(text: String): Map<String, String> {
   const none: Map<String, String> = map()
-  const v = json_in(text).filter(v => v.get("version") == Some(1)) ?> { Some(v) => v, None => { return none } }
+  const v = text.json().filter(v => v.get("version") == Some(1)) ?> { Some(v) => v, None => { return none } }
   const all = v.get("approved").then(a => fields(a)) ?> { Some(a) => a, None => { return none } }
   return if all.values().any(f => f.string() == None) { none } else { all.map_values(f => f.string().or("")) }
 }

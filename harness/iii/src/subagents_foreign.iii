@@ -1,0 +1,56 @@
+// A sub-agent that another harness runs. Who may start one is checked here in full. Starting it is NOT here yet: it needs the turns of
+// other harnesses (`ext_turn`), so a spawn that passes the checks fails with a clear error and leaves nothing behind.
+
+fn foreign_harness(r: SpawnRequest): String? = r.harness.map(h => h.trim()).filter(h => h != "" && h != "iii")
+fn iii_only_options(r: SpawnRequest): String[] {
+  const o = wishes(r)
+  return named_if("agent", r.agent != None).concat(named_if("options.system_prompt", o.system_prompt != None)).concat(named_if("options.system_prompt_strategy", o.system_prompt_strategy.or(Enrich) != Enrich))
+    .concat(named_if("options.max_turns", o.max_turns != None)).concat(named_if("options.max_output_tokens", o.max_output_tokens != None)).concat(named_if("options.output", o.output != None))
+    .concat(named_if("options.max_validation_retries", o.max_validation_retries != None)).concat(named_if("options.functions", o.functions != None)).concat(named_if("options.skills", o.skills != None))
+    .concat(named_if("options.orchestrator", is_set(o.orchestrator))).concat(named_if("options.max_children", o.max_children != None))
+}
+fn named_if(name: String, yes: Bool): String[] = if yes { [name] } else { [] }
+
+/// Before anything is read or written for it. Its agent works with the person's own permissions, so where the approval gate runs a
+/// person said yes to this very spawn; a parent that is held to its folder starts none; and neither does a turn that is being stopped.
+fn admit_foreign(parent: TurnRecord, r: SpawnRequest, harness: String, released_by_gate: Bool) throws HarnessError {
+  if !released_by_gate && approval_gate_bound() {
+    throw rejected("delegation_needs_approval", "A sub-agent in ${harness} runs with the person's own permissions there, and this engine's approval gate asks the person for each one, but this spawn reached the harness without their approval: the approval gate is older than this harness, or its hook does not cover this call. Tell the person; do not retry it.", { harness })
+  }
+  if parent.options.keeps_to_folder() {
+    throw rejected("session_held", "This chat is held to its folder and to what it was opened with, and a sub-agent in ${harness} would be held to neither. Drop `harness` to start an iii sub-agent, or open a new chat to change things.", { harness })
+  }
+  if parent.abort || is_fired(parent.turn_id) { throw rejected("parent_stopping", "Your turn is stopping: no sub-agent starts now.", { turn_id: parent.turn_id }) }
+  r.session_id ?> {
+    Some(id) if !id.matches("^[A-Za-z0-9_-]{1,128}$") => throw rejected("invalid_session_id", "spawn session_id ${given(id).text()} is not a session id: use letters, digits, _ and - (at most 128), or the session_id an earlier spawn answered.", { session_id: id })
+    _ => {}
+  }
+  refuse_typed(message_of(r.task), harness)
+}
+/// A terminal reads the start of a message as a command, and a control character as a key.
+fn refuse_typed(task: Message, harness: String) throws HarnessError {
+  const text = task.content.map(b => text_in(b)).compact().filter(t => t != "").join("\n")
+  const first = text.trim_start().chars().first().or("")
+  if COMMAND_PREFIXES.contains(first) {
+    throw rejected("task_command_prefix", "A task for a sub-agent in ${harness} cannot start with '${first}': its terminal reads a leading ! / & or # as a command, not as your message. Start the task with a word.", { harness, prefix: first })
+  }
+  const control = text.match_all(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x{9f}]").first().map(m => "U+00${hex_byte(text.byte(m.end - 1))}") ?> { Some(c) => c, None => return }
+  throw rejected("task_control_character", "A task for a sub-agent in ${harness} cannot hold the control character ${control}: its terminal would read it as a key. Send plain text.", { harness, character: control })
+}
+fn hex_byte(n: Int): String = "${"0123456789ABCDEF".chars()[n / 16]}${"0123456789ABCDEF".chars()[n % 16]}"
+
+fn spawn_foreign(r: SpawnRequest, harness: String, link: ParentLink, parent: TurnRecord, reuse_only: Bool): SpawnedChild throws HarnessError {
+  const refused = iii_only_options(r)
+  if !refused.is_empty() {
+    throw rejected("iii_only_options", "A sub-agent in ${harness} runs that harness's own agent; it takes only task, display, model, provider, session_id, options.thinking_level and options.filesystem_root. Drop ${refused.join(", ")}: they configure an iii sub-agent.", { harness, options: refused })
+  }
+  log.warn("a sub-agent in another harness was asked for", { parent: link.session_id, harness, depth: parent.depth, reuse_only })
+  throw Internal { why: "a sub-agent in ${harness} can't start: turns of other harnesses are not converted yet" }
+}
+
+test "a task is no command and holds no key" {
+  const a = refuse_typed(user_text(" !rm"), "h") ?> { Ok(_) => None, Err(e) => Some(e.message.contains("cannot start with '!'")) }
+  const b = refuse_typed(user_text("a\u{1b}b"), "h") ?> { Ok(_) => None, Err(e) => Some(e.message.contains("U+001B")) }
+  const c = refuse_typed(user_text("a\n\tb"), "h") ?> { Ok(_) => None, Err(_) => Some(true) }
+  expect a == Some(true) && b == Some(true) && c == None
+}

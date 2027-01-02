@@ -1,0 +1,277 @@
+// A send to the harness's own loop: everything that the turn needs is settled and checked, then the message goes in.
+
+/// What the steps of one send know.
+type Starting = {
+  request: SendRequest,
+  by: SentBy,
+  /// The metadata of a session that was there already.
+  about: Map<String, Json>?,
+  prev: TurnRecord?,
+  side_chat: SideChatSend?,
+  is_side_chat: Bool,
+  voice: SpokenMessage?,
+  agent: ResolvedAgent?,
+}
+fn start_turn(r: SendRequest, by: SentBy): StartOutcome throws HarnessError execution { in_order } {
+  const o = opts(r)
+  if o.budget_ledger != None { require_ledger_caller("options.budget_ledger", by.channel == Direct) }
+  const about = writable_metadata(r)
+  if o.require_existing_session.or(false) && about == None { throw InvalidRequest { why: "require_existing_session needs an existing session_id" } }
+  const side_chat = prepared_side_chat(r, about, by.holds_lock)
+  const own = side_chat.map(s => s.request).or(r)
+  const prev = last_turn(own.session_id)
+  const before = known_send(own.idempotency_key, prev)
+  before ?> {
+    Some(first) => {
+      refuse_other_session(first, own.session_id)
+      return sent_before(first)
+    }
+    None => {}
+  }
+  refuse_active_skills(is_active(prev), opts(own).skills != None)
+  const s = Starting {
+    request: own, by, about, prev, side_chat, voice: counted_voice(own, side_chat != None),
+    is_side_chat: about.map(a => a.has("side_chat_question")).or(own.session.then(i => i.metadata).then(m => m.get("side_chat_question")) != None),
+  }
+  refuse_early(s)
+  return start_settled(s)
+}
+fn is_active(t: TurnRecord?): Bool = t.map(r => !is_over(r.status)).or(false)
+fn last_turn(session_id: String?): TurnRecord? throws HarnessError = session_id ?> { Some(id) => get_turn(id), None => None }
+fn writable_metadata(r: SendRequest): Map<String, Json>? throws HarnessError execution { in_order } {
+  r.session_id ?> { Some(id) => ensure_live(id), None => {} }
+  refuse_read_only(r.session.then(s => s.metadata).map(m => fields_of(m)), r.session_id.or("new session"))
+  const id = r.session_id ?> { Some(id) => id, None => { return None } }
+  const about = session_metadata(id)
+  refuse_read_only(about, id)
+  return about
+}
+fn prepared_side_chat(r: SendRequest, about: Map<String, Json>?, holds_lock: Bool): SideChatSend? throws HarnessError {
+  const id = r.session_id ?> { Some(id) => id, None => { return None } }
+  return about ?> { Some(a) => prepare_side_chat(id, a, r, holds_lock), None => None }
+}
+/// The send with this key, noted or known to the turn that took it.
+fn known_send(key: String?, t: TurnRecord?): IdemRecord? throws HarnessError {
+  const k = key ?> { Some(k) => k, None => { return None } }
+  const noted = get_idem(k)
+  if noted != None { return noted }
+  const taken_ = t.then(r => r.took(idem_user_entry_id(k)))
+  taken_ ?> { Some(s) => note_sends([s]), None => {} }
+  return taken_
+}
+/// Outside a side chat only the wish to get the words back counts.
+fn counted_voice(r: SendRequest, in_side_chat: Bool): SpokenMessage? =
+  opts(r).voice.then(v => if in_side_chat { Some(v) } else if v.returnable.or(false) { Some(SpokenMessage { returnable: Some(true) }) } else { None })
+fn refuse_early(s: Starting) throws HarnessError {
+  const r = s.request
+  if s.voice.then(v => v.settles).or(false) && r.idempotency_key == None {
+    throw InvalidRequest { why: "options.voice.settles needs an idempotency_key: settling names the message" }
+  }
+  r.session_id ?> { Some(id) => refuse_waiting(id, s.voice), None => {} }
+  if s.prev == None && s.about.map(a => a.has("external_source")).or(false) {
+    const needs = "harness::send starting an existing session with no prior turn requires an explicit"
+    if r.model.map(m => m.trim()).or("") == "" { throw InvalidRequest { why: "${needs} `model`" } }
+    if opts(r).metadata.then(m => m.text_at("fs_scope.root")).map(p => p.trim()).or("") == "" { throw InvalidRequest { why: "${needs} `options.metadata.fs_scope.root`" } }
+  }
+}
+
+fn start_settled(s: Starting): StartOutcome throws HarnessError execution { in_order } {
+  const r = s.request
+  const sent = within_profile(sent_functions(r, s.prev.then(p => p.options.functions)), r, s.prev)
+  const functions = if s.is_side_chat { within_side_chat(sent) } else { sent }
+  if s.is_side_chat { narrow_running(s, functions) }
+  const chosen = chosen_agent(r, s.prev, functions)
+  const own = Starting { ..s, agent: chosen.map(c => c.agent) }
+  const routed_ = routed_options(own, chosen ?> { Some(c) => c.functions, None => functions })
+  refuse_held(own, routed_)
+  ask_from_now(own, routed_)
+  const reasoned = reasoned_options(own, prompted_options(own, routed_))
+  const message = message_of(r.message)
+  const skilled = with_skills(reasoned.options, s.prev.map(p => p.options), opts(r).skills, own.agent.map(a => a.skills_index).or(true))
+  const placed = placed_session(own, with_settings(own, skilled, message))
+  stamp_project(own, placed)
+  const entry_id = r.idempotency_key.map(k => idem_user_entry_id(k))
+  const done = deliver(placed.session_id, placed.options, {
+    channel: s.by.channel, continuation_entry_id: opts(r).continuation_entry_id, message, entry_id, lineage: no_lineage(), holds_lock: s.by.holds_lock,
+    skills_explicit: opts(r).skills != None, written_at: s.by.written_at, keyed: r.idempotency_key != None, inherits_prompt: inherits_prompt(s),
+    budget_ledger: opts(r).budget_ledger.map(l => l.id), voice: s.voice,
+  })
+  r.idempotency_key ?> {
+    Some(k) => put_idem(k, idem_of(placed.session_id, done.outcome.turn_id, done.entry_id, message, s.by.written_at != None && s.voice == None)) ?> { _ => {} }
+    None => {}
+  }
+  s.side_chat ?> { Some(c) => side_chat_sent(placed.session_id, c.prepared), None => {} }
+  return { ..done.outcome, reasoning: reasoned.resolved }
+}
+fn inherits_prompt(s: Starting): Bool = s.prev != None && omits_prompt(opts(s.request))
+
+// ── the policy of a turn that runs
+
+enum PolicyChange {
+  /// Of a side chat: what the send names, else what the turn has, and never more than a side chat may.
+  Narrowed { named: FunctionPolicy?, is_named: Bool },
+  /// What a person lets the conversation ask about counts at once.
+  AsksNow { next: TurnOptions },
+}
+fn policy_after(c: PolicyChange, running: FunctionPolicy?): FunctionPolicy? = c ?> {
+  Narrowed { named, is_named } => within_side_chat(if is_named { named } else { running })
+  AsksNow { next } => next.keep_asking_as(running).functions
+}
+fn change_running_policy(session_id: String, holds_lock: Bool, c: PolicyChange) throws HarnessError {
+  if holds_lock {
+    change_policy(session_id, c)
+    return
+  }
+  using t = turn(session_id) then t.give()
+  change_policy(session_id, c)
+}
+fn change_policy(session_id: String, c: PolicyChange) throws HarnessError execution { in_order } {
+  const found = get_turn_unhydrated(session_id)
+  const running = found.filter(t => !is_over(t.status)) ?> { Some(t) => t, None => { return } }
+  const functions = policy_after(c, running.options.functions)
+  if functions == running.options.functions { return }
+  put_turn({ ..running, options: { ..running.options, functions }, functions_acknowledged: None, updated_at: now() })
+}
+fn narrow_running(s: Starting, functions: FunctionPolicy?) throws HarnessError {
+  const is_named = opts(s.request).functions != None
+  s.prev.filter(p => !is_over(p.status) && (is_named || p.options.functions != functions)) ?> {
+    Some(p) => change_running_policy(p.session_id, s.by.holds_lock, Narrowed { named: functions, is_named })
+    None => {}
+  }
+}
+fn ask_from_now(s: Starting, o: TurnOptions) throws HarnessError {
+  s.prev.filter(p => !is_over(p.status) && o.functions.map(f => f.asks()).or(false) && p.options.functions != o.functions) ?> {
+    Some(p) => change_running_policy(p.session_id, s.by.holds_lock, AsksNow { next: o.stay_held_as(p.options) })
+    None => {}
+  }
+}
+
+// ── its options
+
+fn chosen_agent(r: SendRequest, prev: TurnRecord?, functions: FunctionPolicy?): AgentChoice? throws HarnessError {
+  const id = opts(r).agent ?> { Some(id) => id, None => { return None } }
+  if prev != None {
+    throw InvalidRequest { why: "`options.agent` applies only when starting a session; later sends inherit the frozen identity — start a new session to use a different agent profile" }
+  }
+  if !omits_prompt(opts(r)) {
+    throw InvalidRequest { why: "`options.agent` selects an agent profile that supplies the system prompt; drop `system_prompt` / `system_prompt_strategy` or drop `agent`" }
+  }
+  return Some(resolve_agent(id, functions))
+}
+fn routed_options(s: Starting, functions: FunctionPolicy?): TurnOptions throws HarnessError {
+  const r = s.request
+  const agent = s.agent.then(a => a.route)
+  const defaults = if agent == None && r.model == None && s.prev == None { r.provider.then(p => provider_defaults(p)) } else { None }
+  const route = model_route(agent, r, s.prev.map(p => p.options), defaults.then(d => d.default_model))
+  const built = { ..built_options(r, route, s.agent, if s.agent == None { effective_identity() } else { "" }), functions }
+  const effort = if s.prev == None && built.thinking_level == None && !names_native_reasoning(built.provider_options) { default_thinking(built, defaults) } else { built.thinking_level }
+  return { ..built, thinking_level: effort }
+}
+fn refuse_held(s: Starting, o: TurnOptions) throws HarnessError {
+  s.prev ?> {
+    Some(p) => refuse_wrong_folder(p, o)
+    None => {
+      const id = s.request.session_id.filter(_ => o.filesystem_root() != None) ?> { Some(id) => id, None => { return } }
+      const copied = hold_of_a_copy(id)
+      copied ?> { Some(h) => refuse_leaving(h, o), None => {} }
+    }
+  }
+}
+fn prompted_options(s: Starting, o: TurnOptions): TurnOptions {
+  const asked_ = if opts(s.request).parallel == Some(true) { with_parallel_request(o) } else { o }
+  const spoken = s.voice ?> { Some(v) => voice_marked(asked_, v, s.request.idempotency_key.map(k => idem_user_entry_id(k))), None => asked_ }
+  return s.prev ?> {
+    Some(p) if inherits_prompt(s) => { ..spoken.with_identity_of(p.options), skills_prompt: p.options.skills_prompt }
+    None if spoken.filesystem_root() != None && !chat_settings().folder_preload.is_empty() => with_folder_contracts(spoken, preload_model(spoken.model, model_lookup(spoken.provider, spoken.model)))
+    _ => spoken
+  }
+}
+type ReasonedOptions = { options: TurnOptions, resolved: ResolvedReasoning? }
+fn reasoned_options(s: Starting, o: TurnOptions): ReasonedOptions throws HarnessError {
+  const sent = opts(s.request)
+  const own = s.prev.filter(_ => omits_reasoning(sent)) ?> { Some(p) => o.with_reasoning_of(p.options), None => o }
+  if sent.reasoning == None { return { options: own } }
+  if sent.thinking_level != None || names_native_reasoning(sent.provider_options) {
+    throw InvalidRequest { why: "options.reasoning names the effort itself; send it without thinking_level or a provider_options reasoning_effort" }
+  }
+  const m = model_info(own.provider, own.model) ?> { Some(m) => m, None => throw InvalidRequest { why: "options.reasoning: no catalog row for model ${own.model}" } }
+  const resolved = lowest_reasoning(m)
+  const clean = if sent.provider_options == None { { ..own, provider_options: None } } else { own }
+  return { options: with_reasoning(clean, own.provider.or(m.provider), resolved), resolved: Some(resolved) }
+}
+/// What the person set for the session: the language of the answers and the composer's choices.
+fn with_settings(s: Starting, o: TurnOptions, m: Message): TurnOptions {
+  const about = if s.about != None { s.about } else { s.request.session.then(i => i.metadata).filter(j => is_object(j)).map(j => fields_of(j)) }
+  const stored = about.then(a => language_in(a))
+  const before = s.prev.then(p => p.options.response_language)
+  const language = if stored != None { stored } else if before != None { before } else { detected_language(m) }
+  return { ..o, response_language: language, composer_args: about.then(a => composer_args_in(a, o.agent.map(x => x.id))) }
+}
+
+// ── its session
+
+type Placed = { session_id: String, options: TurnOptions, metadata: Map<String, Json>? }
+/// The session is there when this is over, and its budget too. Nobody deletes the tree meanwhile.
+fn placed_session(s: Starting, o: TurnOptions): Placed throws HarnessError execution { in_order } {
+  const r = s.request
+  const mirror = route_mirror(o, s.prev.map(p => p.options), s.is_side_chat)
+  const metadata = first_metadata(s, o, mirror)
+  using t = turn(TOPOLOGY) then t.give()
+  metadata.then(m => m.get("parent_session_id")).then(p => p.string()) ?> { Some(parent) => ensure_live(parent), None => {} }
+  r.session_id ?> { Some(id) => ensure_live(id), None => {} }
+  const session_id = stored_session(s, o, mirror, metadata)
+  return { session_id, options: prepare_root(session_id, o, s.prev, opts(r).budget_ledger), metadata }
+}
+fn first_metadata(s: Starting, o: TurnOptions, mirror: Map<String, Json>): Map<String, Json>? {
+  const sent = s.request.session.then(i => i.metadata).filter(j => is_object(j)).map(j => fields_of(j))
+  let all = mirror.merge(sent.or(map()))
+  s.agent ?> { Some(a) => all.set("agent_profile", agent_snapshot(a)), None => {} }
+  o.response_language ?> { Some(l) => all.set(LANGUAGE_KEY, language_metadata(l)), None => {} }
+  return if all.is_empty() { sent } else { Some(all) }
+}
+fn stored_session(s: Starting, o: TurnOptions, mirror: Map<String, Json>, metadata: Map<String, Json>?): String throws HarnessError execution { in_order } {
+  const r = s.request
+  const title = r.session.then(i => i.title)
+  const kind = r.session.then(i => i.kind)
+  const about: Json? = metadata.map(m => object_of(m))
+  const id = r.session_id ?> { Some(id) => id, None => { return create_session("iii", title, about, kind) } }
+  if opts(r).require_existing_session.or(false) { return id }
+  const e = ensure_session(id, "iii", title, about, kind)
+  check_session_harness(r.harness, id, e.harness)
+  mend_metadata(id, s, o, mirror, e.metadata)
+  return id
+}
+fn object_of(m: Map<String, Json>): Json = m
+/// What a session that was there lacks, or has differently. Only an agent profile that can't be written stops the send.
+fn mend_metadata(id: String, s: Starting, o: TurnOptions, mirror: Map<String, Json>, stored: Map<String, Json>) throws HarnessError {
+  let next = mirror.merge(stored)
+  const profile = s.agent.map(a => agent_snapshot(a)).filter(p => stored.get("agent_profile") != Some(p))
+  profile ?> { Some(p) => next.set("agent_profile", p), None => {} }
+  o.response_language ?> { Some(l) => next.set(LANGUAGE_KEY, language_metadata(l)), None => {} }
+  if next == stored { return }
+  set_metadata(id, next) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      if profile != None { throw e }
+      log.warn("could not store the response language, folder or model in session metadata", { session_id: id, error: e.message })
+    }
+  }
+}
+fn stamp_project(s: Starting, p: Placed) {
+  const roots = [
+    p.options.filesystem_root(),
+    s.prev.then(t => t.options.filesystem_root()),
+    s.about.then(a => a.get(FS_SCOPE)).then(f => f.text_at("root")),
+    if s.prev == None { default_root() } else { None },
+  ]
+  stamp_on_send(p.session_id, if s.about != None { s.about } else { p.metadata }, roots.compact().first())
+}
+
+test "a policy change of a running turn" {
+  const wide = FunctionPolicy { allow: Some(["a::*", "web::fetch"]) }
+  const o = TurnOptions { model: "m", max_turns: 1, output: FreeText, agent_extensions: [], max_validation_retries: 2, max_transient_resumes: 3, functions: Some({ ask: Some(["x::y"]) }) }
+  const asks_now = policy_after(AsksNow { next: o }, Some(wide))
+  expect asks_now.map(p => p.asked()) == Some(["x::y"])
+  const all: FunctionPolicy? = None
+  expect policy_after(Narrowed { named: all, is_named: true }, Some(wide)) == None
+}

@@ -1,0 +1,82 @@
+// Ranking texts by their meaning, with the vectors of `provider::minilm::embed`. That model is a worker of its own. Without it,
+// or while it fails, the words alone rank.
+
+/// Vectors of texts, which are the same for the same text.
+resource Vectors = memory<Float[]>() aside
+const MOST_VECTORS = 4096
+const EMBED_BATCH = 512
+const EMBED_WITHIN = 3000
+const WARM_WITHIN = 120000
+/// The model is not asked again for a while after a failure.
+resource ModelPause = memory<Int>() aside
+const MODEL_PAUSE = 30000
+/// A ranking whose best entry is further away than this tells nothing.
+const LEAST_NEAR = 0.3
+
+fn model_wanted(): Bool = config.function_search_mode != Lexical && ModelPause.get("").map(until => uptime() >= until).or(true)
+fn embedded(texts: String[], within: Int): Float[][]? {
+  const v = call("provider::minilm::embed", { input: texts }) with { timeout: within } ?> {
+    Ok(v) => v
+    Err(e) => { ModelPause.set("", uptime() + MODEL_PAUSE); log.debug("semantic model unavailable", { error: e.message }); return None }
+  }
+  const all = v.get("embeddings").then(e => e.read<Float[][]>())?
+  return if all.len() == texts.len() && all.all(x => x.len() == all[0].len() && x.len() > 0 && x.all(n => n.is_finite())) { Some(all) } else { None }
+}
+fn vectors_of(texts: String[], within: Int): Float[][]? {
+  const until = uptime() + within
+  const missing = texts.filter(t => Vectors.get(t) == None).unique()
+  let fresh: Map<String, Float[]> = map()
+  for some in missing.chunks(EMBED_BATCH) {
+    const got = embedded(some, max(until - uptime(), 1))?
+    for i in 0..some.len() { fresh.set(some[i], got[i]) }
+  }
+  const out = texts.map(t => fresh.get(t) ?> { Some(v) => Some(v), None => Vectors.get(t) })
+  if Vectors.len() + fresh.len() > MOST_VECTORS { for k in Vectors.keys() { Vectors.delete(k) } }
+  for f in fresh.entries() { Vectors.set(f.key, f.value) }
+  return if out.any(v => v == None) { None } else { Some(out.compact()) }
+}
+/// Both have the length 1, so this is how near they are.
+fn nearness(a: Float[], b: Float[]): Float {
+  let sum = 0.0
+  for i in 0..min(a.len(), b.len()) { sum += a[i] * b[i] }
+  return sum
+}
+/// Every entry for each query, the nearest first. None without the model.
+fn by_meaning(entries: Entry[], queries: String[]): Hit[][]? {
+  if !model_wanted() || queries.is_empty() { return None }
+  if entries.is_empty() { return Some(no_hits(queries.len())) }
+  const own = vectors_of(entries.map(e => text_to_find(e)), EMBED_WITHIN)?
+  const asked = embedded(queries, EMBED_WITHIN)?
+  return Some(asked.map(q => range_of(entries.len()).map(i => Hit { id: entries[i].name, score: nearness(q, own[i]) }).sorted_by(h => h.id).sorted_by(h => 0.0 - h.score)))
+}
+fn no_hits(n: Int): Hit[][] {
+  let out: Hit[][] = []
+  for _ in 0..n { out.push([]) }
+  return out
+}
+fn range_of(n: Int): Int[] {
+  let out: Int[] = []
+  for i in 0..n { out.push(i) }
+  return out
+}
+/// The catalog's vectors take long the first time, so they are made before anybody searches. Until then the words rank.
+fn warm_up() { if model_wanted() { vectors_of(catalog_now().map(e => text_to_find(e)), WARM_WITHIN) } }
+fn is_warm(entries: Entry[]): Bool = entries.all(e => Vectors.get(text_to_find(e)) != None)
+
+fn is_telling(dense: Hit[]): Bool = dense.first().map(h => h.score >= LEAST_NEAR).or(false)
+/// The words, and the meaning where it tells something.
+fn with_meaning(lexical: Hit[][], dense: Hit[][]?): Hit[][] {
+  const d = dense ?> { Some(d) if d.len() == lexical.len() => d, _ => { return lexical } }
+  return range_of(lexical.len()).map(i => if is_telling(d[i]) { fused(lexical[i], d[i]) } else { lexical[i] })
+}
+/// Who names a function gets that one.
+fn with_exact(entries: Entry[], queries: String[], rankings: Hit[][]): Hit[][] =
+  range_of(rankings.len()).map(i => exact(entries, queries[i]) ?> { Some(id) => [Hit { id, score: 0.0 }], None => rankings[i] })
+fn exact(entries: Entry[], query: String): String? = entries.find(e => e.name == query.trim()).map(e => e.name)
+
+test "without a model the words rank" {
+  const words = [[Hit { id: "a", score: 1.0 }]]
+  expect with_meaning(words, None) == words && with_meaning(words, Some([[Hit { id: "b", score: 0.1 }]])) == words
+  expect with_meaning(words, Some([[Hit { id: "b", score: 0.5 }]]))[0].map(h => h.id) == ["a", "b"]
+  expect with_exact([entry("a::x", "")], [" a::x ", "other"], [[], words[0]]) == [[Hit { id: "a::x", score: 0.0 }], words[0]]
+}

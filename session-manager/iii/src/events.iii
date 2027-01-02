@@ -91,27 +91,27 @@ type MetaUpdated = { session_id: String, title: String, description: String, met
 type Deleted = { session_id: String, timestamp: Int, .. }
 
 fn tell_created(e: Created, about: Map<String, Json>?) {
-  on_created(e.session_id, e.title, e.description, e.status, e.forked_from, e.harness, e.created_at, about)
+  on_created(e.session_id, e.title, e.description, e.status, e.forked_from, e.harness, e.created_at, about) with { baggage: { "iii.tag.hidden": "session events" } }
   store_on_events("session::on-created", e, about)
 }
 fn tell_added(e: Added, about: Map<String, Json>?) {
-  on_message_added(e.session_id, e.entry_id, Some(e.parent_id.or(None)), e.message, e.custom, e.origin, e.timestamp, about)
+  on_message_added(e.session_id, e.entry_id, Some(e.parent_id.or(None)), e.message, e.custom, e.origin, e.timestamp, about) with { baggage: { "iii.tag.hidden": "session events" } }
   store_on_events("session::on-message-added", e, about)
 }
 fn tell_updated(e: Updated, about: Map<String, Json>?) {
-  on_message_updated(e.session_id, e.entry_id, e.message, e.revision, e.origin, e.timestamp, about)
+  on_message_updated(e.session_id, e.entry_id, e.message, e.revision, e.origin, e.timestamp, about) with { baggage: { "iii.tag.hidden": "session events" } }
   store_on_events("session::on-message-updated", e, about)
 }
 fn tell_status(e: StatusChanged, about: Map<String, Json>?) {
-  on_status_changed(e.session_id, e.status, e.previous_status, e.status_reason, e.timestamp, about)
+  on_status_changed(e.session_id, e.status, e.previous_status, e.status_reason, e.timestamp, about) with { baggage: { "iii.tag.hidden": "session events" } }
   store_on_events("session::on-status-changed", e, about)
 }
 fn tell_meta(e: MetaUpdated, about: Map<String, Json>?) {
-  on_meta_updated(e.session_id, e.title, e.description, e.metadata, e.harness, e.timestamp, about)
+  on_meta_updated(e.session_id, e.title, e.description, e.metadata, e.harness, e.timestamp, about) with { baggage: { "iii.tag.hidden": "session events" } }
   store_on_events("session::on-meta-updated", e, about)
 }
 fn tell_deleted(e: Deleted, about: Map<String, Json>?) {
-  on_deleted(e.session_id, e.timestamp, about)
+  on_deleted(e.session_id, e.timestamp, about) with { baggage: { "iii.tag.hidden": "session events" } }
   store_on_events("session::on-deleted", e, about)
 }
 

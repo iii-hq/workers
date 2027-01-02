@@ -1,0 +1,5057 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "cursor",
+  "source": {
+    "iii.worker.yaml": "sha256:d1a40fc2548cce287cb836c791c2a55e36c2d46deead9c6bc8a5af366d26689e",
+    "src/acp.iii": "sha256:114d0d7c94af2adb0a67ca1dff31da9f8909554c5fb6e3da5cae1eb8e5536ed9",
+    "src/bridge.iii": "sha256:7b11e5a58996c9816a6dc7bfc9f8c8c772cf7bd9e6f1d72e0de172c31e7af5b1",
+    "src/cloud.iii": "sha256:9c3cce1236bcf24fc3292df636947d3a09f8badc7a4e3958968c0dfd2254aca3",
+    "src/control.iii": "sha256:4a7dee8e3dadb63cc5e8ae9ed9c6d31f37b01ecd74a76b502051b65b9ff6ca42",
+    "src/feeds.iii": "sha256:0d37e2ac12d8e2321410f42a8a30781d9b211d0646887820bfed51274504fde6",
+    "src/gather.iii": "sha256:b91b3a36d38700af2adb304b7b669a82cde5652767a06700d5608812bf395844",
+    "src/http.iii": "sha256:72b1fb3b3ea5cd007b8a23b72e387ae84d97abec3ff3e868ca6456d1fbd9c946",
+    "src/program.iii": "sha256:c04f6be4aa062ae5cf4f90316f95e5fbdc405372501c8df16e3547313b81bd83",
+    "src/provider.iii": "sha256:24be8f7b726deff32bbdef7f83aff79e1cbf4d4add84ac63e96074f1f07f22ce",
+    "src/run.iii": "sha256:6c6b6bbffc1bcbdcf92658d91f13e7f4bcc641f968273d61bc9b010af0974503",
+    "src/session.iii": "sha256:5d92834422e06cb858f4642a56a92cbd8a5d16547f1aad0949e1d2d8f236600d",
+    "src/settings.iii": "sha256:5026d95a350059ea53f540f80eda022f0e954180a358a1f4f40670baf55fb2fc",
+    "icon.svg": "sha256:5df0006187e93d577ed923077294c144931f5ade1e1be03fe41596c912b972cb"
+  },
+  "functions": [
+    {
+      "id": "cursor::auth::status",
+      "description": "Check whether the official Cursor Agent CLI can reuse an existing cursor-agent login. Account details and credentials are never returned.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "auth_status input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "authenticated": {
+            "type": "boolean"
+          },
+          "status": {
+            "title": "LoginState",
+            "type": "string",
+            "enum": [
+              "authenticated",
+              "partial",
+              "unauthenticated",
+              "unavailable"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "login_command": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "authenticated",
+          "status",
+          "login_command"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_AGENT_BIN",
+          "place": {
+            "variable": "CURSOR_AGENT_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::models::list",
+      "description": "List the current account-scoped Cursor model catalog. Select sdk-bridge for the cloud/API-key catalog.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "title": "Backend",
+            "type": "string",
+            "enum": [
+              "cli-acp",
+              "sdk-bridge"
+            ]
+          }
+        },
+        "required": [],
+        "title": "models_list input",
+        "x-iii-args": [
+          "backend"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "display_name": {
+                        "type": "string"
+                      },
+                      "values": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "value": {
+                              "type": "string"
+                            },
+                            "display_name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "value",
+                            "display_name"
+                          ],
+                          "title": "ParameterValue"
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "display_name",
+                      "values"
+                    ],
+                    "title": "Parameter"
+                  }
+                },
+                "variants": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "params": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "value"
+                          ],
+                          "title": "Chosen"
+                        }
+                      },
+                      "display_name": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      },
+                      "is_default": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "params",
+                      "display_name",
+                      "description",
+                      "is_default"
+                    ],
+                    "title": "Variant"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "display_name",
+                "description",
+                "parameters",
+                "variants"
+              ],
+              "title": "CursorModel"
+            }
+          }
+        },
+        "required": [
+          "models"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "`Loopback` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_AGENT_BIN",
+          "place": {
+            "variable": "CURSOR_AGENT_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_SDK_BRIDGE_BIN",
+          "place": {
+            "variable": "CURSOR_SDK_BRIDGE_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Loopback",
+          "place": {
+            "protocol": "tcp",
+            "host": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::on-agent-event",
+      "description": "Normalized AgentEvent frames of one Cursor session. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The stable `cursor-...` id of a replayed frame, otherwise `<session_id>-<epoch>-<seq:08>`."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session_id, epoch) from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "`<process uuid>-<generation uuid>`."
+          },
+          "source": {
+            "type": "string",
+            "description": "The agent: `cursor`."
+          },
+          "event": {
+            "description": "The AgentEvent frame, or the raw Cursor ACP / Bridge frame."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ],
+        "title": "on_agent_event input",
+        "x-iii-args": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The stable `cursor-...` id of a replayed frame, otherwise `<session_id>-<epoch>-<seq:08>`."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session_id, epoch) from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "`<process uuid>-<generation uuid>`."
+          },
+          "source": {
+            "type": "string",
+            "description": "The agent: `cursor`."
+          },
+          "event": {
+            "description": "The AgentEvent frame, or the raw Cursor ACP / Bridge frame."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "FeedSession",
+            "x-iii-rule": "it.char_count() >= 1 && it.char_count() <= 512",
+            "description": "The session whose frames this observer receives."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "observer_args": true
+    },
+    {
+      "id": "cursor::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::on-raw-event",
+      "description": "Raw Cursor ACP / SDK Bridge frames of one session, unchanged. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The stable `cursor-...` id of a replayed frame, otherwise `<session_id>-<epoch>-<seq:08>`."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session_id, epoch) from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "`<process uuid>-<generation uuid>`."
+          },
+          "source": {
+            "type": "string",
+            "description": "The agent: `cursor`."
+          },
+          "event": {
+            "description": "The AgentEvent frame, or the raw Cursor ACP / Bridge frame."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ],
+        "title": "on_raw_event input",
+        "x-iii-args": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The stable `cursor-...` id of a replayed frame, otherwise `<session_id>-<epoch>-<seq:08>`."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session_id, epoch) from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "`<process uuid>-<generation uuid>`."
+          },
+          "source": {
+            "type": "string",
+            "description": "The agent: `cursor`."
+          },
+          "event": {
+            "description": "The AgentEvent frame, or the raw Cursor ACP / Bridge frame."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "FeedSession",
+            "x-iii-rule": "it.char_count() >= 1 && it.char_count() <= 512",
+            "description": "The session whose frames this observer receives."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "observer_args": true
+    },
+    {
+      "id": "cursor::on_router_ready",
+      "description": null,
+      "request": null,
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `router::models::reconcile` does",
+          "nobody says what `router::provider::register` does",
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Token",
+          "place": {
+            "memory": "Token"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Token",
+          "place": {
+            "memory": "Token"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::models::reconcile",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_AGENT_BIN",
+          "place": {
+            "variable": "CURSOR_AGENT_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "router::models::reconcile",
+          "from": {
+            "function": "router::models::reconcile",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::provider::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::run",
+      "description": "Run one Cursor coding-agent turn and wait for its terminal result. Local runs default to the login-backed Cursor CLI ACP; cloud runs use the separately installed sdk.v1 Bridge. The ACP-compatible shape requires cwd and model.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "runtime": {
+            "title": "Runtime",
+            "type": "string",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "description": "`local` needs `cwd` and `model`, and `cloud` a repository for a new session. Without it, this is the ACP-compatible shape."
+          },
+          "session_id": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "content": {}
+              },
+              "required": [
+                "role",
+                "content"
+              ],
+              "title": "Message"
+            }
+          },
+          "name": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "cwd": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "model": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "title": "Positive",
+            "minimum": 1,
+            "x-iii-rule": "it > 0"
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "title": "NotEmpty",
+                  "x-iii-rule": "it != \"\""
+                },
+                "starting_ref": {
+                  "type": "string"
+                },
+                "pr_url": {
+                  "type": "string",
+                  "title": "WebAddress",
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:.+",
+                  "x-iii-rule": "it.matches(\"^[A-Za-z][A-Za-z0-9+.-]*:.+\")"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "title": "Repository"
+            }
+          },
+          "work_on_current_branch": {
+            "type": "boolean"
+          },
+          "auto_create_pr": {
+            "type": "boolean"
+          },
+          "provider": {
+            "title": "OnlyCursor",
+            "type": "string",
+            "enum": [
+              "cursor"
+            ],
+            "description": "Only in the ACP-compatible shape."
+          },
+          "system_prompt": {
+            "type": "string",
+            "description": "Only in the ACP-compatible shape: it comes before the prompt."
+          }
+        },
+        "required": [],
+        "title": "run input",
+        "x-iii-args": [
+          "runtime",
+          "session_id",
+          "prompt",
+          "messages",
+          "name",
+          "cwd",
+          "model",
+          "tools",
+          "timeout_ms",
+          "repositories",
+          "work_on_current_branch",
+          "auto_create_pr",
+          "provider",
+          "system_prompt"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stop_reason": {
+            "title": "StopReason",
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "end",
+              "length",
+              "aborted",
+              "error"
+            ]
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "usage": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              },
+              "cache_read_tokens": {
+                "type": "integer"
+              },
+              "cache_write_tokens": {
+                "type": "integer"
+              },
+              "total_tokens": {
+                "type": "integer"
+              },
+              "reasoning_tokens": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "input_tokens",
+              "output_tokens",
+              "cache_read_tokens",
+              "cache_write_tokens",
+              "total_tokens"
+            ],
+            "title": "TokenUsage"
+          },
+          "cost": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "raw_cost_cents": {
+                "type": "number"
+              },
+              "charged_cents": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "raw_cost_cents",
+              "charged_cents"
+            ],
+            "title": "Cost"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "recovery_required": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_details": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "transport_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sdk_error_code": {},
+              "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "retry_after_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_limit": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "limit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "remaining": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reset_epoch_seconds": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [],
+                "title": "Rate"
+              }
+            },
+            "required": [
+              "sdk_error_code"
+            ],
+            "title": "ErrorDetails"
+          }
+        },
+        "required": [
+          "session_id",
+          "result",
+          "status",
+          "is_error",
+          "busy",
+          "recovery_required"
+        ],
+        "title": "RunAnswer"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::compare-and-set` does",
+          "nobody says what `state::get` does",
+          "`Loopback` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Process",
+          "place": {
+            "memory": "Process"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Process",
+          "place": {
+            "memory": "Process"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Observers",
+          "place": {
+            "memory": "Observers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cursor::on-agent-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Tickets",
+          "place": {
+            "memory": "Tickets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Tickets",
+          "place": {
+            "memory": "Tickets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cursor::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_SDK_BRIDGE_BIN",
+          "place": {
+            "variable": "CURSOR_SDK_BRIDGE_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_AGENT_BIN",
+          "place": {
+            "variable": "CURSOR_AGENT_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Loopback",
+          "place": {
+            "protocol": "tcp",
+            "host": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::compare-and-set",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::sessions::list",
+      "description": "List durable iii-to-Cursor session mappings owned by this worker.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "sessions_list input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "agent_id": {
+                  "type": "string"
+                },
+                "runtime": {
+                  "title": "Runtime",
+                  "type": "string",
+                  "enum": [
+                    "local",
+                    "cloud"
+                  ]
+                },
+                "backend": {
+                  "title": "Backend",
+                  "type": "string",
+                  "enum": [
+                    "cli-acp",
+                    "sdk-bridge"
+                  ]
+                },
+                "workspace": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "model": {
+                  "type": "string"
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "repositories": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "url": {
+                        "type": "string",
+                        "title": "NotEmpty",
+                        "x-iii-rule": "it != \"\""
+                      },
+                      "starting_ref": {
+                        "type": "string"
+                      },
+                      "pr_url": {
+                        "type": "string",
+                        "title": "WebAddress",
+                        "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:.+",
+                        "x-iii-rule": "it.matches(\"^[A-Za-z][A-Za-z0-9+.-]*:.+\")"
+                      }
+                    },
+                    "required": [
+                      "url"
+                    ],
+                    "title": "Repository"
+                  }
+                },
+                "work_on_current_branch": {
+                  "type": "boolean"
+                },
+                "auto_create_pr": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "title": "Status",
+                  "type": "string",
+                  "enum": [
+                    "working",
+                    "done",
+                    "error",
+                    "cancelled",
+                    "recovery-required"
+                  ]
+                },
+                "agent_created": {
+                  "type": "boolean"
+                },
+                "turns": {
+                  "type": "integer"
+                },
+                "active_turn": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "active_run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "last_run_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "create_idempotency_key": {
+                  "type": "string"
+                },
+                "send_idempotency_key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "send_started": {
+                  "type": "boolean"
+                },
+                "cancel_requested": {
+                  "type": "boolean"
+                },
+                "claim_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "claim_started_at_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "pending_prompt_sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "usage": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "input_tokens": {
+                      "type": "integer"
+                    },
+                    "output_tokens": {
+                      "type": "integer"
+                    },
+                    "cache_read_tokens": {
+                      "type": "integer"
+                    },
+                    "cache_write_tokens": {
+                      "type": "integer"
+                    },
+                    "total_tokens": {
+                      "type": "integer"
+                    },
+                    "reasoning_tokens": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_tokens",
+                    "cache_write_tokens",
+                    "total_tokens"
+                  ],
+                  "title": "TokenUsage"
+                },
+                "cost": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "raw_cost_cents": {
+                      "type": "number"
+                    },
+                    "charged_cents": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "raw_cost_cents",
+                    "charged_cents"
+                  ],
+                  "title": "Cost"
+                },
+                "updated_at_ms": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "session_id",
+                "agent_id",
+                "runtime",
+                "workspace",
+                "model",
+                "tools",
+                "repositories",
+                "work_on_current_branch",
+                "auto_create_pr",
+                "status",
+                "agent_created",
+                "turns",
+                "create_idempotency_key",
+                "send_started",
+                "cancel_requested",
+                "updated_at_ms"
+              ],
+              "title": "SessionRecord"
+            }
+          }
+        },
+        "required": [
+          "sessions"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::list",
+          "from": {
+            "function": "state::list",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::start",
+      "description": "Start a Cursor agent turn and return immediately. Observe cursor::on-agent-event with args { session_id } for progress frames.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "runtime": {
+            "title": "Runtime",
+            "type": "string",
+            "enum": [
+              "local",
+              "cloud"
+            ]
+          },
+          "session_id": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "content": {}
+              },
+              "required": [
+                "role",
+                "content"
+              ],
+              "title": "Message"
+            }
+          },
+          "name": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "cwd": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "model": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "title": "Positive",
+            "minimum": 1,
+            "x-iii-rule": "it > 0"
+          },
+          "repositories": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "title": "NotEmpty",
+                  "x-iii-rule": "it != \"\""
+                },
+                "starting_ref": {
+                  "type": "string"
+                },
+                "pr_url": {
+                  "type": "string",
+                  "title": "WebAddress",
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:.+",
+                  "x-iii-rule": "it.matches(\"^[A-Za-z][A-Za-z0-9+.-]*:.+\")"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "title": "Repository"
+            }
+          },
+          "work_on_current_branch": {
+            "type": "boolean"
+          },
+          "auto_create_pr": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "runtime"
+        ],
+        "title": "start_turn input",
+        "x-iii-args": [
+          "runtime",
+          "session_id",
+          "prompt",
+          "messages",
+          "name",
+          "cwd",
+          "model",
+          "tools",
+          "timeout_ms",
+          "repositories",
+          "work_on_current_branch",
+          "auto_create_pr"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "started"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::compare-and-set` does",
+          "nobody says what `state::get` does",
+          "`Loopback` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Tickets",
+          "place": {
+            "memory": "Tickets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Tickets",
+          "place": {
+            "memory": "Tickets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Tickets",
+          "place": {
+            "memory": "Tickets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Process",
+          "place": {
+            "memory": "Process"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Process",
+          "place": {
+            "memory": "Process"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Observers",
+          "place": {
+            "memory": "Observers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cursor::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cursor::on-agent-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_SDK_BRIDGE_BIN",
+          "place": {
+            "variable": "CURSOR_SDK_BRIDGE_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_AGENT_BIN",
+          "place": {
+            "variable": "CURSOR_AGENT_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Loopback",
+          "place": {
+            "protocol": "tcp",
+            "host": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::compare-and-set",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::status",
+      "description": "Check the status of a Cursor session (local ACP or Bridge).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "status input",
+        "x-iii-args": [
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "record": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              },
+              "runtime": {
+                "title": "Runtime",
+                "type": "string",
+                "enum": [
+                  "local",
+                  "cloud"
+                ]
+              },
+              "backend": {
+                "title": "Backend",
+                "type": "string",
+                "enum": [
+                  "cli-acp",
+                  "sdk-bridge"
+                ]
+              },
+              "workspace": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "repositories": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "title": "NotEmpty",
+                      "x-iii-rule": "it != \"\""
+                    },
+                    "starting_ref": {
+                      "type": "string"
+                    },
+                    "pr_url": {
+                      "type": "string",
+                      "title": "WebAddress",
+                      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:.+",
+                      "x-iii-rule": "it.matches(\"^[A-Za-z][A-Za-z0-9+.-]*:.+\")"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "title": "Repository"
+                }
+              },
+              "work_on_current_branch": {
+                "type": "boolean"
+              },
+              "auto_create_pr": {
+                "type": "boolean"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string",
+                "enum": [
+                  "working",
+                  "done",
+                  "error",
+                  "cancelled",
+                  "recovery-required"
+                ]
+              },
+              "agent_created": {
+                "type": "boolean"
+              },
+              "turns": {
+                "type": "integer"
+              },
+              "active_turn": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "active_run_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_run_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "create_idempotency_key": {
+                "type": "string"
+              },
+              "send_idempotency_key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "send_started": {
+                "type": "boolean"
+              },
+              "cancel_requested": {
+                "type": "boolean"
+              },
+              "claim_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "claim_started_at_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pending_prompt_sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "usage": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "input_tokens": {
+                    "type": "integer"
+                  },
+                  "output_tokens": {
+                    "type": "integer"
+                  },
+                  "cache_read_tokens": {
+                    "type": "integer"
+                  },
+                  "cache_write_tokens": {
+                    "type": "integer"
+                  },
+                  "total_tokens": {
+                    "type": "integer"
+                  },
+                  "reasoning_tokens": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_tokens",
+                  "output_tokens",
+                  "cache_read_tokens",
+                  "cache_write_tokens",
+                  "total_tokens"
+                ],
+                "title": "TokenUsage"
+              },
+              "cost": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "raw_cost_cents": {
+                    "type": "number"
+                  },
+                  "charged_cents": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "raw_cost_cents",
+                  "charged_cents"
+                ],
+                "title": "Cost"
+              },
+              "updated_at_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session_id",
+              "agent_id",
+              "runtime",
+              "workspace",
+              "model",
+              "tools",
+              "repositories",
+              "work_on_current_branch",
+              "auto_create_pr",
+              "status",
+              "agent_created",
+              "turns",
+              "create_idempotency_key",
+              "send_started",
+              "cancel_requested",
+              "updated_at_ms"
+            ],
+            "title": "SessionRecord"
+          },
+          "agent": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "created_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_modified": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runtime": {
+                "title": "Runtime",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "local",
+                  "cloud"
+                ]
+              },
+              "cwd": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repositories": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "metadata": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "agent_id",
+              "name",
+              "summary",
+              "status",
+              "archived",
+              "repositories",
+              "metadata"
+            ],
+            "title": "AgentInfo"
+          },
+          "run": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "agent_id": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "result": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "duration_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "usage": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "input_tokens": {
+                    "type": "integer"
+                  },
+                  "output_tokens": {
+                    "type": "integer"
+                  },
+                  "cache_read_tokens": {
+                    "type": "integer"
+                  },
+                  "cache_write_tokens": {
+                    "type": "integer"
+                  },
+                  "total_tokens": {
+                    "type": "integer"
+                  },
+                  "reasoning_tokens": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_tokens",
+                  "output_tokens",
+                  "cache_read_tokens",
+                  "cache_write_tokens",
+                  "total_tokens"
+                ],
+                "title": "TokenUsage"
+              }
+            },
+            "required": [
+              "run_id",
+              "agent_id",
+              "status",
+              "result",
+              "model"
+            ],
+            "title": "RunSnapshot"
+          },
+          "remote_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "live"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `state::get` does",
+          "`Loopback` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_SDK_BRIDGE_BIN",
+          "place": {
+            "variable": "CURSOR_SDK_BRIDGE_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Loopback",
+          "place": {
+            "protocol": "tcp",
+            "host": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::stop",
+      "description": "Stop the active Cursor run for a session.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "stop_turn input",
+        "x-iii-args": [
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "stopped"
+        ],
+        "title": "StopAnswer"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::compare-and-set` does",
+          "nobody says what `state::get` does",
+          "`Loopback` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_SDK_BRIDGE_BIN",
+          "place": {
+            "variable": "CURSOR_SDK_BRIDGE_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Process",
+          "place": {
+            "memory": "Process"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Process",
+          "place": {
+            "memory": "Process"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Observers",
+          "place": {
+            "memory": "Observers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cursor::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cursor::on-agent-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Loopback",
+          "place": {
+            "protocol": "tcp",
+            "host": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::compare-and-set",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "cursor::usage",
+      "description": "Read token usage and billed cost for a cloud Cursor session.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          },
+          "run_id": {
+            "type": "string",
+            "title": "NotEmpty",
+            "x-iii-rule": "it != \"\""
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "usage input",
+        "x-iii-args": [
+          "session_id",
+          "run_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "usage": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "input_tokens": {
+                    "type": "integer"
+                  },
+                  "output_tokens": {
+                    "type": "integer"
+                  },
+                  "cache_read_tokens": {
+                    "type": "integer"
+                  },
+                  "cache_write_tokens": {
+                    "type": "integer"
+                  },
+                  "total_tokens": {
+                    "type": "integer"
+                  },
+                  "reasoning_tokens": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_tokens",
+                  "output_tokens",
+                  "cache_read_tokens",
+                  "cache_write_tokens",
+                  "total_tokens"
+                ],
+                "title": "TokenUsage"
+              },
+              "cost": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "raw_cost_cents": {
+                    "type": "number"
+                  },
+                  "charged_cents": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "raw_cost_cents",
+                  "charged_cents"
+                ],
+                "title": "Cost"
+              },
+              "runs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "run_id": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "input_tokens": {
+                          "type": "integer"
+                        },
+                        "output_tokens": {
+                          "type": "integer"
+                        },
+                        "cache_read_tokens": {
+                          "type": "integer"
+                        },
+                        "cache_write_tokens": {
+                          "type": "integer"
+                        },
+                        "total_tokens": {
+                          "type": "integer"
+                        },
+                        "reasoning_tokens": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_tokens",
+                        "cache_write_tokens",
+                        "total_tokens"
+                      ],
+                      "title": "TokenUsage"
+                    },
+                    "cost": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "raw_cost_cents": {
+                          "type": "number"
+                        },
+                        "charged_cents": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "raw_cost_cents",
+                        "charged_cents"
+                      ],
+                      "title": "Cost"
+                    }
+                  },
+                  "required": [
+                    "run_id",
+                    "usage"
+                  ],
+                  "title": "RunUsage"
+                }
+              }
+            },
+            "required": [
+              "runs"
+            ],
+            "title": "AgentUsage"
+          }
+        },
+        "required": [
+          "session_id",
+          "agent_id",
+          "usage"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `state::compare-and-set` does",
+          "nobody says what `state::get` does",
+          "`Loopback` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_SDK_BRIDGE_BIN",
+          "place": {
+            "variable": "CURSOR_SDK_BRIDGE_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Loopback",
+          "place": {
+            "protocol": "tcp",
+            "host": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::compare-and-set",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "sdk_error_code": {},
+                  "message": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "number"
+                  },
+                  "rate_limit": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "remaining": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "reset_epoch_seconds": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [],
+                    "title": "Rate"
+                  }
+                },
+                "required": [],
+                "title": "SdkDetail"
+              }
+            },
+            "required": [
+              "code",
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "cursor:Loopback",
+      "place": {
+        "protocol": "tcp",
+        "host": "*"
+      },
+      "access": "all"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Token",
+          "place": {
+            "memory": "Token"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Token",
+          "place": {
+            "memory": "Token"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::models::reconcile",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:env.CURSOR_AGENT_BIN",
+          "place": {
+            "variable": "CURSOR_AGENT_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "cursor:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "router::models::reconcile",
+          "from": {
+            "function": "router::models::reconcile",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::provider::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `router::models::reconcile` does",
+          "nobody says what `router::provider::register` does",
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      }
+    },
+    "stop": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "cursor:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "cursor:Writings",
+          "place": {
+            "memory": "Writings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "cursor:Writings",
+          "place": {
+            "memory": "Writings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::compare-and-set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::compare-and-set",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::compare-and-set` does",
+          "nobody says what `state::get` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated",
+    "router::on-ready"
+  ]
+}

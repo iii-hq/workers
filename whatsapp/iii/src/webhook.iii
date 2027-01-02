@@ -1,0 +1,286 @@
+// What Meta tells: messages, what became of ours, and changes of the account. Nothing counts before its signature does.
+
+const MOST_BODY = 3145728
+const AT_ONCE = 8
+/// How many deliveries are worked on at this moment.
+resource Busy = memory<Int>() aside
+
+type WebAnswer = { status_code: Int, headers: Map<String, String>, body: String }
+fn web_answer(status_code: Int, body: String): WebAnswer {
+  let headers: Map<String, String> = map()
+  headers.set("content-type", "text/plain; charset=utf-8")
+  return { status_code, headers, body }
+}
+/// Answers Meta's check of the webhook address. The request carries the verify token.
+export fn verify_webhook as "cloud::webhook::verify"(query_params: Map<String, String>, ..): WebAnswer execution { unobservable } metadata { internal: true, trace_hidden: true } = verified(running().cloud, query_params)
+fn verified(c: Cloud, q: Map<String, String>): WebAnswer {
+  if !c.enabled || c.verify_token.trim() == "" { return web_answer(503, "Webhook verification is not configured") }
+  const token = q.get("hub.verify_token").or("")
+  if q.get("hub.mode") != Some("subscribe") || token.len() > 16384 || !token.bytes().same(c.verify_token.bytes()) { return web_answer(403, "Invalid verification token or mode") }
+  const challenge = q.get("hub.challenge").or("")
+  return if challenge == "" || challenge.len() > 4096 { web_answer(400, "Missing or invalid verification challenge") } else { web_answer(200, challenge) }
+}
+fn header_in(headers: Map<String, String>, name: String): String = headers.entries().find(e => e.key.lower() == name).map(e => e.value).or("")
+fn signature_in(headers: Map<String, String>): Bytes? = header_in(headers, "x-hub-signature-256").find_match("^sha256=(?<hex>[0-9a-fA-F]{64})$").then(m => m.hex.lower().from_hex())
+
+fn is_signed(secret: String, body: Bytes, signature: Bytes): Bool = body.hmac(secret.bytes()).same(signature)
+
+/// Takes one delivery of Meta's. It is answered when it is in the archive, and not before.
+export fn receive_webhook as "cloud::webhook::receive"(headers: Map<String, String>, request_body: Stream<String>, ..): WebAnswer metadata { internal: true, trace_hidden: true } {
+  if !takes_deliveries() { return web_answer(503, "Webhook delivery is not configured") }
+  if Busy.get("").or(0) >= AT_ONCE { return web_answer(503, "Webhook delivery is busy; retry later") }
+  Busy.set("", Busy.get("").or(0) + 1)
+  using _ = Busy.get("") then Busy.set("", Busy.get("").or(1) - 1)
+  const r = running()
+  if !r.cloud.enabled || r.cloud.app_secret.trim() == "" { return web_answer(503, "Webhook delivery is not configured") }
+  const signature = signature_in(headers) ?> { Some(s) => s, None => { return web_answer(403, "Invalid signature") } }
+  if header_in(headers, "content-length").int().or(0) > MOST_BODY { return web_answer(413, "Payload too large") }
+  let parts: String[] = []
+  let size = 0
+  for p in request_body {
+    size += p.len()
+    if size > MOST_BODY { return web_answer(413, "Payload too large") }
+    parts.push(p)
+  }
+  const body = parts.join("").bytes()
+  if !is_signed(r.cloud.app_secret, body, signature) { return web_answer(403, "Invalid signature") }
+  const d = delivery_in(r.cloud, body) ?> { Ok(d) => d, Err(_) => { return web_answer(400, "Invalid webhook delivery") } }
+  if d.messages.len() + d.receipts.len() + d.events.len() == 0 { return web_answer(200, "Accepted") }
+  const fresh = keep_delivery(r, d) ?> { Ok(f) => f, Err(_) => { return web_answer(503, "Unable to store delivery; retry later") } }
+  tell(r.cloud, fresh) with { wait: false }
+  return web_answer(200, "Accepted")
+}
+fn keep_delivery(r: Running, d: Delivery): CloudEvent[] throws WaError {
+  const within = Running { ..r, operation_timeout_secs: min(r.operation_timeout_secs, 8) }
+  return keep_cloud(cloud_box(within), r.max_inbox_messages, d.messages, d.receipts, d.events)
+}
+/// An event of an account that is no longer the configured one is for nobody.
+fn tell(c: Cloud, events: CloudEvent[]) {
+  for e in events {
+    if running().cloud != c { return }
+    on_cloud(e.kind, e.business_account_id, e.phone_number_id, e.message_id, e.chat_id, e.sender_id, e.message_type, e.text, e.status, e.timestamp_ms, e.data, e.event_id, e.field, e.event, e.group_id, e.participant_id)
+  }
+}
+
+// ── what is in a delivery
+
+type Delivery = { messages: Message[], receipts: Receipt[], events: CloudEvent[] }
+enum NotMeta { NotMeta { why: String } says "${why}" }
+fn wrong(why: String): NotMeta = NotMeta { why }
+fn object_in(v: Json?): Json throws NotMeta = v.filter(x => is_object(x)) ?> { Some(o) => o, None => throw wrong("invalid webhook object") }
+fn all_in(v: Json?): Json[] throws NotMeta = v ?> { Some(List(all)) => all, _ => throw wrong("Cloud API returned an invalid collection") }
+fn need(v: Json, name: String): String throws NotMeta = told(Some(text_at(v, name))) ?> { Some(t) => t, None => throw wrong("missing webhook field") }
+fn who_in(raw: String): String throws NotMeta = recipient(raw) ?> { Ok(id) => id, Err(e) => throw wrong(e.message) }
+/// The number, or the user id where Meta tells no number.
+fn identity(v: Json, phone: String, user: String): String throws NotMeta = who_in(need(v, if v.get(phone).filter(x => x != null) == None { user } else { phone }))
+fn message_id_in(v: Json): String throws NotMeta {
+  const id = need(v, "id")
+  if id.len() > 512 || has_control(id) { throw wrong("invalid message ID") }
+  return id
+}
+fn moment_in(v: Json): Int throws NotMeta = text_at(v, "timestamp").int().filter(s => s >= 0 && s <= 9223372036854775) ?> { Some(s) => s * 1000, None => throw wrong("invalid timestamp") }
+
+fn delivery_in(c: Cloud, body: Bytes): Delivery throws NotMeta {
+  const v = body.text().then(t => json_in(t)) ?> { Some(v) => v, None => throw wrong("no JSON") }
+  if text_at(v, "object") != "whatsapp_business_account" { throw wrong("unexpected webhook object") }
+  let d = Delivery { messages: [], receipts: [], events: [] }
+  for raw in all_in(v.get("entry")) {
+    const entry = object_in(Some(raw))
+    if need(entry, "id") != c.business_account_id { continue }
+    for raw_change in all_in(entry.get("changes")) {
+      const change = object_in(Some(raw_change))
+      const field = need(change, "field")
+      const more = if field == "messages" { talk_in(c, object_in(change.get("value"))) } else { Delivery { messages: [], receipts: [], events: account_events(c, entry, object_in(change.get("value")), field) } }
+      d = { messages: d.messages.concat(more.messages), receipts: d.receipts.concat(more.receipts), events: d.events.concat(more.events) }
+      if d.events.len() > 1000 { throw wrong("delivery exceeds event limit") }
+    }
+  }
+  return d
+}
+fn talk_in(c: Cloud, v: Json): Delivery throws NotMeta {
+  const nothing = Delivery { messages: [], receipts: [], events: [] }
+  if need(v.get("metadata").or({}), "phone_number_id") != c.phone_number_id { return nothing }
+  if text_at(v, "messaging_product") != "whatsapp" { throw wrong("unexpected messaging product") }
+  const names = names_in(v)
+  let d = nothing
+  if v.get("messages") != None {
+    for m in all_in(v.get("messages")) {
+      const one = incoming(c, object_in(Some(m)), names)
+      d.messages.push(one.message)
+      d.events.push(one.event)
+    }
+  }
+  if v.get("statuses") != None {
+    for s in all_in(v.get("statuses")) {
+      const one = status_in(c, object_in(Some(s)))? ?> { Some(o) => o, None => continue }
+      one.receipt ?> { Some(r) => d.receipts.push(r), None => {} }
+      d.events.push(one.event)
+    }
+  }
+  return d
+}
+fn names_in(v: Json): Map<String, String> throws NotMeta {
+  let names: Map<String, String> = map()
+  if v.get("contacts") == None { return names }
+  for raw in all_in(v.get("contacts")) {
+    const contact = object_in(Some(raw))
+    const name = contact.get("profile").then(p => p.get("name")).then(n => n.string()) ?> { Some(n) => n, None => continue }
+    for f in ["wa_id", "user_id"] { recipient(text_at(contact, f)) ?> { Ok(id) => names.set(id, clipped(name, 512)), Err(_) => {} } }
+  }
+  return names
+}
+fn event_of(c: Cloud, kind: String, message_id: String, chat_id: String, timestamp_ms: Int, data: Json): CloudEvent = {
+  kind, business_account_id: c.business_account_id, phone_number_id: c.phone_number_id, message_id, chat_id, sender_id: None, message_type: None, text: None, status: None, timestamp_ms, data,
+  event_id: None, field: Some("messages"), event: None, group_id: None, participant_id: None,
+}
+/// One that is too long for an event goes without its content. It is in the archive.
+fn bounded_event(e: CloudEvent): CloudEvent = if e.data.bytes() + said(e.text).len() <= 64000 { e } else { CloudEvent { ..e, data: { content_omitted: true }, text: e.text.map(t => clipped(t, 8192)) } }
+
+fn incoming(c: Cloud, m: Json, names: Map<String, String>): { message: Message, event: CloudEvent } throws NotMeta {
+  const sender = identity(m, "from", "from_user_id")
+  const id = message_id_in(m)
+  const at = moment_in(m)
+  const p = preview(m)
+  const type_ = text_at(m, "type")
+  if !type_.matches("^[a-z][a-z0-9_]{0,63}$") { throw wrong("invalid message type") }
+  const group = text_at(m, "group_id")
+  if group != "" && !is_group_id(group) { throw wrong("invalid group identifier") }
+  const chat = if group == "" { sender } else { "group:${group}" }
+  const message_ = Message { sequence: 0, message_id: id, chat_id: "cloud:${chat}", sender_id: sender, sender_name: names.get(sender), from_me: false, timestamp_ms: at, kind: p.kind, text: p.text, source: "live", status: None }
+  const event = CloudEvent { ..event_of(c, "message.received", id, chat, at, m), group_id: told(Some(group)), sender_id: Some(sender), message_type: Some(type_), text: told(Some(p.text)) }
+  return { message: message_, event: bounded_event(event) }
+}
+fn status_in(c: Cloud, s: Json): { receipt: Receipt?, event: CloudEvent }? throws NotMeta {
+  const state = need(s, "status")
+  if status_rank(state) == 0 { return None }
+  const in_group_ = text_at(s, "recipient_type") == "group"
+  const group = if in_group_ { text_at(s, "recipient_id") } else { "" }
+  if in_group_ && !is_group_id(group) { throw wrong("invalid group identifier") }
+  const member = if in_group_ { told(Some(text_at(s, "recipient_participant_id"))).or(text_at(s, "participant_recipient_id")) } else { "" }
+  const participant = if member == "" { "" } else { who_in(member) }
+  const chat = if in_group_ { "group:${group}" } else { identity(s, "recipient_id", "recipient_user_id") }
+  const id = message_id_in(s)
+  const at = moment_in(s)
+  // That one member has read it says nothing of the group.
+  const receipt = if participant == "" { Some(Receipt { message_id: id, chat_id: "cloud:${chat}", status: state, sent_at_ms: if state == "sent" { Some(at) } else { None } }) } else { None }
+  const event = CloudEvent { ..event_of(c, "message.status", id, chat, at, s), group_id: told(Some(group)), participant_id: told(Some(participant)), status: Some(state) }
+  return Some({ receipt, event: bounded_event(event) })
+}
+/// How the archive shows a message.
+fn preview(m: Json): { kind: String, text: String } throws NotMeta {
+  const kind = need(m, "type")
+  const part = m.get(kind).filter(p => is_object(p)).or({})
+  const shown = kind ?> {
+    "text" => part.get("body").then(b => b.string()) ?> { Some(text) => { kind: "text", text }, None => throw wrong("missing message text") }
+    "image" | "video" | "audio" | "document" | "sticker" => {
+      const caption = object_in(m.get(kind)).get("caption") ?> { None => "", Some(Text(t)) => t, Some(_) => throw wrong("invalid caption") }
+      { kind, text: caption }
+    }
+    "button" => { kind: "text", text: told(Some(text_at(part, "text"))).or("Button reply") }
+    "interactive" => {
+      const title = told(Some(text_at(part.get("button_reply").or({}), "title"))).or(text_at(part.get("list_reply").or({}), "title"))
+      { kind: "text", text: told(Some(title)).or("Interactive reply") }
+    }
+    "reaction" => { kind, text: told(Some(text_at(part, "emoji"))).or("Reaction removed") }
+    "location" => { kind, text: told(Some(text_at(part, "name"))).or("Location") }
+    "contacts" => { kind: "contact", text: "Shared contact" }
+    "system" => { kind, text: "Account update" }
+    _ => { kind: "unknown", text: "Unsupported message" }
+  }
+  return { kind: shown.kind, text: clipped(shown.text, 16384) }
+}
+
+// ── where Meta reaches it
+
+/// The raw body is a stream, and only an observer at the top of a file can give one. Its path cannot depend on the settings, so
+/// deliveries arrive only under the usual name of the settings.
+http::on-request { method: "POST", path: "/webhooks/whatsapp-cloud/whatsapp", public_webhook: true } ~> whatsapp::cloud::webhook::receive
+fn takes_deliveries(): Bool = webhook_path() == "/webhooks/whatsapp-cloud/whatsapp"
+fn open_routes() {
+  observe("whatsapp-webhook-verify", "http::on-request", to: verify_webhook, args: { method: "GET", path: webhook_path(), public_webhook: true })
+  if !takes_deliveries() { log.error("no Meta webhook deliveries reach this worker: its settings have a name of their own", { path: webhook_path() }) }
+}
+
+// ── changes of the account
+
+/// Each group and each call of one is an event of its own.
+fn account_events(c: Cloud, entry: Json, v: Json, field: String): CloudEvent[] throws NotMeta {
+  const key = if field.starts_with("group_") { "groups" } else if field == "calls" { "calls" } else { "" }
+  const items = if key == "" { None } else { v.get(key).filter(x => x != null) }
+  if items == None { return account_event(c, entry, v, field)?.map(e => [e]).or([]) }
+  const all = all_in(items)
+  if all.len() > 1000 { throw wrong("invalid administrative event collection") }
+  let out: CloudEvent[] = []
+  for i in all {
+    let one: Map<String, Json> = map()
+    one.set(key, [i])
+    const only: Json = one
+    account_event(c, entry, only.over(v), field)? ?> { Some(e) => out.push(e), None => {} }
+  }
+  return out
+}
+/// Whoever it does not name stays empty: an event of the whole account is not one of this number.
+fn account_event(c: Cloud, entry: Json, v: Json, field: String): CloudEvent? throws NotMeta {
+  if !field.matches("^[a-z][a-z0-9_]{0,63}$") { throw wrong("invalid webhook field") }
+  const phone = told(Some(text_at(v.get("metadata").or({}), "phone_number_id"))).or(text_at(v, "phone_number_id"))
+  if phone != "" && phone != c.phone_number_id { return None }
+  const entry_time = entry.get("time").or(null)
+  const seconds = (entry_time ?> { Text(t) => t.int(), Int(n) => Some(n), _ => None }).filter(n => n >= 0 && n < 9000000000000).or(0)
+  // With the time of the entry, so that the same state told at another moment is another event.
+  const all: Json = [c.business_account_id, phone, field, entry_time, v]
+  const items = ["groups", "calls"].map(k => v.get(k).or([]).items()).find(i => i.len() == 1)
+  const item = items.map(i => i[0]).or({})
+  if !is_object(item) { throw wrong("invalid administrative event") }
+  const group = text_at(item, "group_id")
+  if group != "" && !is_group_id(group) { throw wrong("invalid Cloud group ID") }
+  const name = told(Some(text_at(item, "event"))).or(told(Some(text_at(item, "type"))).or(text_at(v, "event")))
+  const at = text_at(item, "timestamp").int().filter(n => n >= 0 && n < 9000000000000).or(seconds) * 1000
+  return Some(bounded_event({
+    kind: "webhook.received", business_account_id: c.business_account_id, phone_number_id: phone, message_id: "", chat_id: "", sender_id: None, message_type: None, text: None, status: None, timestamp_ms: at, data: clean(c, v),
+    event_id: Some("${all}".sha256().hex()), field: Some(field), event: if name.len() > 128 { None } else { told(Some(name)) }, group_id: told(Some(group)), participant_id: None,
+  }))
+}
+
+fn sample_delivery(field: String, value: Json): Bytes {
+  const v: Json = { object: "whatsapp_business_account", entry: [{ id: "10", time: 5, changes: [{ field, value }] }] }
+  return "${v}".bytes()
+}
+test "a message and what became of ours" {
+  const c = sample_cloud()
+  const v: Json = { messaging_product: "whatsapp", metadata: { phone_number_id: "20" }, contacts: [{ wa_id: "15551234567", profile: { name: "Ann" } }], messages: [{ from: "15551234567", id: "wamid.1", timestamp: "100", type: "text", text: { body: "Hi" } }], statuses: [{ id: "wamid.2", status: "sent", timestamp: "101", recipient_id: "15551234567" }, { id: "wamid.3", status: "new", timestamp: "1", recipient_id: "1" }] }
+  const d = delivery_in(c, sample_delivery("messages", v))
+  expect d.messages.len() == 1 && d.messages[0].sender_name == Some("Ann") && d.messages[0].chat_id == "cloud:+15551234567" && d.messages[0].timestamp_ms == 100000
+  expect d.receipts == [Receipt { message_id: "wamid.2", chat_id: "cloud:+15551234567", status: "sent", sent_at_ms: Some(101000) }]
+  expect d.events.map(e => e.kind) == ["message.received", "message.status"]
+  expect delivery_in(Cloud { ..c, phone_number_id: "21" }, sample_delivery("messages", v)).events.len() == 0
+  expect delivery_in(c, "{}".bytes()) throws NotMeta
+}
+test "changes of the account" {
+  const c = sample_cloud()
+  const d = delivery_in(c, sample_delivery("group_lifecycle_update", { groups: [{ group_id: "A1", type: "group_create", timestamp: "7" }, { group_id: "B2" }], access_token: "x" }))
+  expect d.events.len() == 2 && d.events[0].event == Some("group_create") && d.events[0].timestamp_ms == 7000 && d.events[1].timestamp_ms == 5000
+  expect d.events[0].event_id != d.events[1].event_id && d.events[0].data.get("access_token") == None && d.events[0].phone_number_id == ""
+}
+test "who may verify the webhook" {
+  const c = sample_cloud()
+  let q: Map<String, String> = map()
+  q.set("hub.mode", "subscribe")
+  q.set("hub.verify_token", "short")
+  q.set("hub.challenge", "42")
+  expect verified(c, q).body == "42" && verified(c, q).status_code == 200
+  q.set("hub.verify_token", "shorT")
+  expect verified(c, q).status_code == 403
+  expect verified(Cloud { ..c, enabled: false }, q).status_code == 503
+}
+test "an address for each name of settings" {
+  expect webhook_path().starts_with("/webhooks/whatsapp-cloud/") && "a b/~1".url_encode() == "a%20b%2F~1"
+}
+test "only Meta's own signature counts" {
+  const text = "The quick brown fox jumps over the lazy dog".bytes()
+  let headers: Map<String, String> = map()
+  headers.set("X-Hub-Signature-256", "sha256=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+  const signature = signature_in(headers).or("".bytes())
+  expect is_signed("key", text, signature) && !is_signed("kex", text, signature) && !is_signed("key", "".bytes(), signature) && !is_signed("key", text, "".bytes())
+  headers.set("X-Hub-Signature-256", "sha256=f7bc")
+  expect signature_in(headers) == None
+}

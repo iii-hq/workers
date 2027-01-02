@@ -1,0 +1,417 @@
+// Gets a browser for a machine that has none, into the cache of this worker and nowhere else. `curl`, `unzip` and `tar`
+// do the work, as programs of the `shell` worker. Each job has its own names until the last step, which takes the place of
+// what was there at once. So two workers with one cache never mix their files.
+
+enum Phase {
+  /// Reading the Chrome for Testing manifest.
+  Resolving "resolving"
+  /// Streaming the zip; `bytes_done`/`bytes_total` are download bytes.
+  Downloading "downloading"
+  /// Unpacking; `bytes_done`/`bytes_total` are unpacked bytes.
+  Extracting "extracting"
+  /// Running the new binary with `--version`.
+  Verifying "verifying"
+  /// Installed; `path` and `version` are set.
+  Done "done"
+  /// Stopped; `error` (and maybe `hint`) say why.
+  GaveUp "failed"
+}
+/// `browser::on-chromium-install-progress` — one install job moved: a new phase, or about 1 % more bytes (at most every 250 ms). Also the `job` field of `browser::chromium::status`.
+type InstallProgress = {
+  job_id: String,
+  phase: Phase,
+  /// Chrome for Testing version being installed, once known.
+  version: String?,
+  /// Bytes downloaded (downloading) or unpacked (extracting) so far.
+  bytes_done: Int,
+  /// Total for `bytes_done`, when known.
+  bytes_total: Int?,
+  /// The installed binary (done).
+  path: String?,
+  /// What went wrong (failed).
+  error: String?,
+  /// How to fix it, when known (failed) — e.g. the system packages a Linux machine is missing.
+  hint: String?,
+  timestamp: Int,
+}
+/// The last job of this worker, running or over.
+resource Jobs = memory<InstallProgress>() aside
+enum InstallError { Stopped { why: String, hint: String? } says "${why}" }
+fn stopped(why: String): InstallError = Stopped { why, hint: None }
+
+const MANIFEST = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
+const ABOUT_MB = 200
+const DOWNLOAD_TIME = 1800000
+const UNPACK_TIME = 600000
+const FIRST_START = 60000
+const LOOK_EVERY = 500
+
+// ── this machine
+
+type Machine = { os: String, arch: String }
+fn machine(): Machine {
+  const said = said_by("uname", ["-sm"]).or("").trim().split(" ")
+  const os = said.get(0).or("") ?> { "Linux" => "linux", "Darwin" => "macos", o => o.lower() }
+  const arch = said.get(1).or("") ?> { "arm64" => "aarch64", "amd64" => "x86_64", a => a }
+  return { os, arch }
+}
+fn chrome_platform(m: Machine): String? = "${m.os} ${m.arch}" ?> {
+  "linux x86_64" => Some("linux64"), "linux aarch64" => Some("linux-arm64"), "macos aarch64" => Some("mac-arm64"), "macos x86_64" => Some("mac-x64"), _ => None
+}
+fn chrome_program(platform: String): String {
+  const all = LINUX_LAYOUTS.concat(MAC_LAYOUTS)
+  return all.find(p => p.starts_with("chrome-${platform}/")).or("")
+}
+fn no_build(m: Machine): String {
+  const how = if m.os == "linux" { "install Chromium from your distribution (for example `sudo apt install chromium`)" } else { "install Google Chrome or Chromium yourself" }
+  return "Chrome for Testing has no build for ${m.os}/${m.arch}; ${how}, and if it is not found, point the worker config `executable` at it"
+}
+
+// ── the functions
+
+/// Whether `browser::chromium::install` can download a Chromium here.
+type InstallSupport = {
+  /// A Chrome for Testing build exists for this platform.
+  supported: Bool,
+  /// Chrome for Testing platform: `linux64`, `linux-arm64`, `mac-arm64`, `mac-x64`, or `win64`.
+  platform: String?,
+  /// Where the download is kept (`III_BROWSER_CACHE_DIR`, else `${XDG_CACHE_HOME:-~/.cache}/iii/browser`, plus `/chrome`).
+  dir: String,
+  /// Roughly how big the download is.
+  approx_download_mb: Int,
+  /// Why there is no download here (unsupported platforms).
+  reason: String?,
+}
+enum ProviderState {
+  /// Set, and no launch has asked it yet.
+  Unasked "unasked"
+  /// Asking the provider what to launch.
+  Asking "asking"
+  /// Downloading or checking the build it named.
+  Installing "installing"
+  /// The build is installed; the launch follows.
+  Ready "ready"
+  /// The browser runs the provider's build.
+  Launched "launched"
+  /// Not used (`code` says why); the launch used the browser's own Chromium.
+  NotUsed "failed"
+}
+/// The provider's part in the latest launch.
+type ProviderStatus = {
+  /// The worker `chromium_provider` names.
+  worker: String,
+  state: ProviderState,
+  /// The build the provider named, once it answered.
+  build: String?,
+  /// The installed executable of that build.
+  path: String?,
+  /// Why it was not used (failed): `provider_unavailable`, `provider_not_named_worker`, `provider_not_configured`, `provider_unsupported_platform`, `provider_refused`, `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`, `install_pending` (still downloading after two minutes), `launch_failed` or `settings_changed` (the browser's settings changed while the provider was asked).
+  code: String?,
+  /// The same in words, the browser's own.
+  detail: String?,
+  /// For `launch_failed`: the build's exit status, when it exited.
+  exit_code: Int?,
+  timestamp: Int,
+}
+
+/// Whether this machine has a Chromium the worker can launch: the binary, its version, where it came from (config, $CHROME, a system install, the copy browser::chromium::install downloaded, or a Playwright/Puppeteer cache), every place searched, whether a download is available here, and the latest install job. Read-only; never starts a browser.
+export fn chromium_status as "chromium::status"(): {
+  /// A Chromium the worker can launch exists.
+  found: Bool,
+  /// The binary sessions launch.
+  path: String?,
+  /// `<binary> --version`, first line.
+  version: String?,
+  /// Where it came from: `configured`, `env`, `system`, `managed` (the download), `playwright`, or `puppeteer`.
+  source: Source?,
+  /// False when sessions launch this Chromium with `--no-sandbox` (a cache copy on a Linux that blocks the user-namespace sandbox).
+  sandboxed: Bool?,
+  /// The configured interactive engine (`chromium`, `lightpanda`, or `obscura`). Scrapling's browser tiers use Chromium either way.
+  engine: String,
+  /// The places looked, in order.
+  searched: String[],
+  install: InstallSupport,
+  /// This worker's latest install job, running or finished.
+  job: InstallProgress?,
+  /// The `chromium_provider` worker's part in the latest launch, when one is set: whether its build runs, or why the browser's own Chromium was launched instead. `path` above stays the browser's own Chromium.
+  provider: ProviderStatus?,
+} {
+  const found = find_chromium()
+  const m = machine()
+  const platform = chrome_platform(m)
+  return {
+    found: found != None, path: found.map(f => f.path), version: found.then(f => version_of(Chromium, f.path)), source: found.map(f => f.source),
+    sandboxed: found.map(f => !(is_cache_copy(f.source) && sandbox_blocked())), engine: engine_name(config.engine), searched: searched(m.os == "macos"),
+    install: { supported: platform != None, platform, dir: install_dir(), approx_download_mb: ABOUT_MB, reason: if platform == None { Some(no_build(m)) } else { None } },
+    job: Jobs.get(""),
+    provider: config.chromium_provider.map(c => ProviderStatus { worker: c.worker, state: Unasked, build: None, path: None, code: None, detail: None, exit_code: None, timestamp: now() }),
+  }
+}
+fn searched(mac: Bool): String[] {
+  if config.executable != "" { return ["config `executable`: ${config.executable}"] }
+  const system = if mac { MAC_PLACES.concat(["${given_env("HOME").or("")}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]) } else { LINUX_PLACES }
+  let out = ["$CHROME", "PATH: ${PATH_NAMES.join(", ")}"].concat(system)
+  out.push("${install_dir()}/${CURRENT_FILE}")
+  playwright_dir(mac) ?> { Some(d) => { out.push("${d}/chromium-*") }, None => {} }
+  return out.concat(["${puppeteer_dir()}/chrome/*"])
+}
+
+enum InstallStatus {
+  /// A new background job started; follow `job_id`.
+  Started "started"
+  /// A job was already running; `job_id` is that job.
+  Running "running"
+  /// Nothing to do: a Chromium is already found (`path`, `version`).
+  AlreadyInstalled "already-installed"
+}
+/// Download Chromium (Chrome for Testing, Stable, about 200 MB) into the worker's cache (~/.cache/iii/browser/chrome) for a machine with no Chrome or Chromium. Returns at once with a job_id; progress arrives as calls of browser::on-chromium-install-progress (observe it) and in browser::chromium::status. A Chrome installed on the system still takes precedence. Does nothing when a Chromium is already found, unless force=true.
+export fn install_chromium as "chromium::install"(
+  /// Download even when a Chromium is already found (a system one, or the same version already downloaded).
+  force: Bool = false,
+): {
+  /// The install job; its progress arrives as calls of `browser::on-chromium-install-progress` and in `browser::chromium::status` (`job`). Absent for `already-installed`.
+  job_id: String?,
+  status: InstallStatus,
+  path: String?,
+  version: String?,
+} throws BrowserError {
+  const m = machine()
+  const platform = chrome_platform(m) ?> { Some(p) => p, None => throw failed("chromium_install_unsupported: ${no_build(m)}") }
+  if !force {
+    find_chromium() ?> { Some(f) => return { job_id: None, status: AlreadyInstalled, path: Some(f.path), version: version_of(Chromium, f.path) }, None => {} }
+  }
+  Jobs.get("") ?> { Some(j) if j.phase != Done && j.phase != GaveUp => return { job_id: Some(j.job_id), status: Running, path: None, version: None }, _ => {} }
+  const id = "chromium-${new_launch().take(12)}"
+  Jobs.set("", { job_id: id, phase: Resolving, version: None, bytes_done: 0, bytes_total: None, path: None, error: None, hint: None, timestamp: now() })
+  run_install(platform, force) with { wait: false }
+  return { job_id: Some(id), status: Started, path: None, version: None }
+}
+
+// ── the job
+
+fn change_job(f: (InstallProgress) => InstallProgress) { Jobs.get("") ?> { Some(j) => { Jobs.set("", { ..f(j), timestamp: now() }) }, None => {} } }
+fn tell_job() { Jobs.get("") ?> { Some(j) => { on_chromium_install_progress(j.job_id, j.phase, j.version, j.bytes_done, j.bytes_total, j.path, j.error, j.hint, j.timestamp) }, None => {} } }
+fn enter_phase(phase: Phase) {
+  change_job(j => { ..j, phase, bytes_done: 0, bytes_total: None })
+  tell_job()
+}
+fn run_install(platform: String, force: Bool) {
+  tell_job()
+  const job = Jobs.get("").map(j => j.job_id).or("")
+  const staging = "${install_dir()}/.staging-${job}"
+  const zip = "${install_dir()}/.${job}.zip.partial"
+  const done = installed_chrome(platform, force, staging, zip)  ?> {
+    Ok(path) => {
+      change_job(j => { ..j, path: Some(path) })
+      enter_phase(Done)
+      log.info("chromium installed", { path })
+      true
+    }
+    Err(Stopped { why, hint }) => {
+      log.warn("chromium install failed", { error: why })
+      change_job(j => { ..j, error: Some(why), hint })
+      enter_phase(GaveUp)
+      false
+    }
+  }
+  const _gone = said_by("rm", ["-rf", staging, zip], 60000)
+  log.debug("the install job is over", { job, done })
+}
+fn installed_chrome(platform: String, force: Bool, staging: String, zip: String): String throws InstallError {
+  const dir = install_dir()
+  const program = chrome_program(platform)
+  if said_by("mkdir", ["-p", staging]) == None { throw stopped("cannot create ${dir}") }
+  const pick = chrome_pick(read_manifest(env("III_BROWSER_CFT_MANIFEST_URL").filter(u => u != "").or(MANIFEST)), platform)
+  change_job(j => { ..j, version: Some(pick.version) })
+  if !force {
+    const there = said_by("cat", ["${dir}/${CURRENT_FILE}"]).then(t => t.json()).then(j => j.read<Installed>()).filter(i => i.version == pick.version).then(i => installed_path(i)).map(p => "${dir}/${p}")
+    there.then(p => runs(["file", "managed", p])) ?> { Some(f) => return f.path, None => {} }
+  }
+  enter_phase(Downloading)
+  get_file(pick.url, zip, true, "download")
+  enter_phase(Extracting)
+  const mac = platform.starts_with("mac-")
+  // `ditto` keeps the links and the signature of an app.
+  if mac { do_step("/usr/bin/ditto", ["-x", "-k", zip, staging], UNPACK_TIME, "unpacking failed") } else {
+    do_step("unzip", ["-q", "-o", zip, "-d", staging], UNPACK_TIME, "unpacking failed")
+    keep_links_inside(staging)
+  }
+  enter_phase(Verifying)
+  check_chrome(staging, program)
+  const record: Json = { version: pick.version, platform, executable: program, installed_at: now() }
+  if said_by("/bin/sh", ["-c", embed("sh/put_in_place.sh"), "put", "${dir}/${pick.version}", staging, "${dir}/${CURRENT_FILE}", record.text()], 60000) == None { throw stopped("cannot move Chromium into ${dir}/${pick.version}") }
+  return "${dir}/${pick.version}/${program}"
+}
+fn keep_links_inside(folder: String) throws InstallError {
+  const out = said_by("/bin/sh", ["-c", embed("sh/links_inside.sh"), "links", folder], 60000) ?> { Some(o) => o.trim(), None => throw stopped("cannot read ${folder}") }
+  if out != "" { throw stopped("refusing a link that leaves the archive or leads nowhere: ${out.split("\n")[0]}") }
+}
+/// The Stable build of the whole browser for this platform.
+fn chrome_pick(manifest: String, platform: String): { version: String, url: String } throws InstallError {
+  const j = manifest.json() ?> { Some(j) => j, None => throw stopped("the Chrome for Testing manifest is not what we expect") }
+  const stable = j.get("channels").then(c => c.get("Stable")) ?> { Some(s) => s, None => throw stopped("the Chrome for Testing manifest has no Stable channel") }
+  const version = words(stable, "version")
+  if !version.matches(r"^[0-9][0-9.]*$") { throw stopped("the Chrome for Testing manifest names an odd version '${version}'") }
+  const all = list_in(stable.get("downloads").or({}), "chrome")
+  const url = all.find(d => words(d, "platform") == platform).map(d => words(d, "url")) ?> { Some(u) => u, None => throw stopped("Chrome for Testing has no ${platform} build of Stable") }
+  if !url.starts_with("https://") { throw stopped("refusing a non-https Chrome for Testing download: ${url}") }
+  return { version, url }
+}
+fn check_chrome(staging: String, program: String) throws InstallError {
+  const exe = "${staging}/${program}"
+  if said_by("test", ["-x", exe]) == None { throw stopped("the download did not contain a runnable Chromium at ${exe}") }
+  const r = ran(exe, ["--version"], FIRST_START) ?> { Some(r) => r, None => throw stopped("the new Chromium did not answer `--version` within ${FIRST_START / 1000} s") }
+  if r.code == Some(0) && r.out.trim() != "" { return }
+  const missing = missing_libraries(r.err)
+  const needs = said_by("cat", ["${staging}/${program.split("/")[0]}/deb.deps"])
+  const first = r.err.trim().split("\n")[0]
+  const how = if missing.len() > 0 { "this machine is missing ${missing.join(", ")}" } else { "" }
+  const why = if how != "" { "the new Chromium does not start: ${how}" } else { "the new Chromium does not start (exit status: ${r.code.map(c => "${c}").or("none")})${if first == "" { "" } else { ": ${first}" }}" }
+  throw Stopped { why, hint: library_hint(missing, needs.or("")) }
+}
+/// What the loader of Linux could not find.
+fn missing_libraries(err: String): String[] = err.split("\n").flat_map(l => l.find_match(r"error while loading shared libraries: (?<lib>[^:]+)") ?> { Some(m) => [m.lib.trim()], None => [] }).unique()
+/// The packages in the `deb.deps` of a build: a line for each, and the first when one of several will do.
+fn packages(deps: String): String[] = deps.split("\n").flat_map(l => l.find_match(r"^\s*(?<name>[A-Za-z0-9+.:-]+)\s*(\(|\||$)") ?> { Some(m) => [m.name], None => [] }).unique()
+fn library_hint(missing: String[], deps: String): String? {
+  if missing.len() == 0 { return None }
+  const all = packages(deps)
+  if all.len() == 0 { return Some("Install your distribution's Chromium dependencies (on Debian/Ubuntu, `sudo apt install chromium` pulls them in, or run `npx playwright install-deps chromium`), then try again.") }
+  return Some("Chromium needs system libraries this machine does not have. On Debian/Ubuntu, install them with `sudo apt-get install -y ${all.join(" ")}` (or install `chromium` from your distribution instead), then try again.")
+}
+
+// ── steps of the shell worker
+
+type Answered = { code: Int?, out: String, err: String }
+/// One command with all that it says, or None when it did not run to its end.
+fn ran(command: String, args: String[], within: Int): Answered? {
+  const a: Json = call("shell::exec", { command, args, timeout_ms: within }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(_) => return None }
+  return Some({ code: a.get("exit_code").then(c => c.int()), out: words(a, "stdout"), err: words(a, "stderr") })
+}
+/// A program that can take minutes, and has to end well.
+fn do_step(program: String, args: String[], within: Int, what: String) throws InstallError {
+  const launch = new_launch()
+  const p = open_program(launch, program, args) ?> { Ok(p) => p, Err(e) => throw stopped("${what}: ${e.message}") }
+  await_exit(launch, within)
+  end_step(launch, p, within, what)
+}
+fn end_step(launch: String, p: Program, within: Int, what: String) throws InstallError {
+  const how = Endings.get(launch)
+  const words = said(launch).trim()
+  if how == None { end_program(launch, p) } else { forget_launch(launch) }
+  Endings.delete(launch)
+  how ?> {
+    Some("exit status: 0") => {}
+    Some(h) => throw stopped("${what}: ${if words == "" { h } else { words }}")
+    None => throw stopped("${what}: it took longer than ${within / 60000} min")
+  }
+}
+const CURL = ["-fsSL", "-A", "iii-browser-worker", "--connect-timeout", "30", "--max-redirs", "10"]
+fn read_manifest(url: String): String throws InstallError {
+  const r = ran("curl", CURL.concat(["--proto", "=http,https", "--max-time", "30", "--", url]), 35000) ?> { Some(r) => r, None => throw stopped("cannot reach Chrome for Testing (${url}): curl did not run") }
+  if r.code != Some(0) { throw stopped("cannot reach Chrome for Testing (${url}): ${r.err.trim()}") }
+  return r.out
+}
+/// Loads a file, and stops when nothing comes for a minute. `of_job`: the job of Chromium tells how far it is.
+fn get_file(url: String, to: String, of_job: Bool, what: String) throws InstallError {
+  const schemes = if of_job { "=https" } else { "=http,https" }
+  const own = CURL.concat(["--proto", schemes, "--proto-redir", schemes])
+  const total = if of_job { size_of(url, own) } else { None }
+  const launch = new_launch()
+  const p = open_program(launch, "curl", own.concat(["--speed-limit", "1", "--speed-time", "60", "-o", to, "--", url])) ?> { Ok(p) => p, Err(e) => throw stopped("${what} failed: ${e.message}") }
+  const end = uptime() + DOWNLOAD_TIME
+  while Endings.get(launch) == None && uptime() < end {
+    await_exit(launch, LOOK_EVERY)
+    if of_job { note_bytes(file_size(to), total) }
+  }
+  end_step(launch, p, DOWNLOAD_TIME, "${what} failed")
+  const size = file_size(to)
+  total ?> { Some(t) if size != t => throw stopped("${what} incomplete: got ${size} of ${t} bytes"), _ => {} }
+}
+fn size_of(url: String, own: String[]): Int? {
+  const head = ran("curl", own.concat(["-I", "--max-time", "30", "--", url]), 35000)?
+  return head.out.split("\n").reverse().find(l => l.lower().starts_with("content-length:")).then(l => l.after(":").trim().int()).filter(n => n > 0)
+}
+fn file_size(path: String): Int = said_by("/bin/sh", ["-c", "wc -c < \"$1\"", "size", path]).then(s => s.trim().int()).or(0)
+/// Told when about one hundredth more is there, or a megabyte when nobody knows how much comes.
+fn note_bytes(done: Int, total: Int?) {
+  const j = Jobs.get("") ?> { Some(j) => j, None => return }
+  const step = total ?> { Some(t) => max(t / 100, 1), None => 1048576 }
+  if done - j.bytes_done < step { return }
+  change_job(j => { ..j, bytes_done: done, bytes_total: total })
+  tell_job()
+}
+
+// ── Obscura
+
+type Asset = { name: String, sha256: String }
+fn obscura_asset(m: Machine): Asset? = "${m.os} ${m.arch}" ?> {
+  "linux x86_64" => Some({ name: "obscura-x86_64-linux.tar.gz", sha256: "f651a7f478affbc386d2b1a64b8583893b7d81760fb00de7b1ce75a7f8c244ec" })
+  "linux aarch64" => Some({ name: "obscura-aarch64-linux.tar.gz", sha256: "8992da970524571f6d41973b66f0f868098db78078e9268118e2d903608a905f" })
+  "macos x86_64" => Some({ name: "obscura-x86_64-macos.tar.gz", sha256: "f17d82c2f1389126e327f9eaf4b7952499fd28cf0e3000814eee025462323dbe" })
+  "macos aarch64" => Some({ name: "obscura-aarch64-macos.tar.gz", sha256: "399c1359e164a15818af3fc7b4d6831b2ad1ee9b43151e60f30881db96b03736" })
+  _ => None
+}
+enum ObscuraInstallStatus {
+  /// Downloaded, checked against its pinned digest, and unpacked now.
+  Installed "installed"
+  /// Nothing to do: the pinned version was already in the cache.
+  AlreadyInstalled "already-installed"
+}
+/// Download the pinned Obscura release (about 70 MB) into the worker's cache (~/.cache/iii/browser/obscura) for `engine: obscura`, refusing an archive whose sha256 does not match. Waits until installed (pass a timeout_ms of a few minutes). The worker also runs this on its own the first time an Obscura browser launches with no binary found; an `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when the pinned version is already installed, unless force=true.
+export fn install_obscura as "obscura::install"(
+  /// Download again even when the pinned version is already installed.
+  force: Bool = false,
+): {
+  status: ObscuraInstallStatus,
+  /// The installed binary.
+  path: String,
+  /// Its `--version` line, e.g. `obscura 0.2.8`.
+  version: String,
+} throws BrowserError = get_obscura(force) ?> {
+  Ok(d) => { status: if d.loaded { Installed } else { AlreadyInstalled }, path: d.path, version: d.version }
+  Err(e) => throw failed("obscura install failed: ${e.message}")
+}
+fn without_slash(url: String): String = if url.ends_with("/") { without_slash(url.slice(0, url.len() - 1)) } else { url }
+type GotObscura = { path: String, version: String, loaded: Bool }
+fn get_obscura(force: Bool): GotObscura throws InstallError {
+  const m = machine()
+  const asset = obscura_asset(m) ?> { Some(a) => a, None => throw stopped("Obscura ships no build for ${m.os}/${m.arch}") }
+  using t = turn("install obscura") then t.give()
+  const path = "${obscura_dir()}/${OBSCURA}/obscura"
+  if !force && said_by("test", ["-x", path]) != None { return { path, version: OBSCURA, loaded: false } }
+  const id = new_launch().take(12)
+  const staging = "${obscura_dir()}/.staging-${id}"
+  const archive = "${obscura_dir()}/.${id}.partial"
+  using _s = id then { const _gone = said_by("rm", ["-rf", staging, archive], 60000) }
+  if said_by("mkdir", ["-p", staging]) == None { throw stopped("cannot create ${obscura_dir()}") }
+  const base = env("III_BROWSER_OBSCURA_BASE_URL").filter(u => u != "").or("https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA}")
+  get_file("${without_slash(base)}/${asset.name}", archive, false, "Obscura download")
+  const digest = said_by("/bin/sh", ["-c", "sha256sum \"$1\" 2>/dev/null || shasum -a 256 \"$1\"", "digest", archive], 60000).or("").split(" ")[0]
+  if digest != asset.sha256 { throw stopped("the Obscura download does not match its pinned digest (got sha256 ${digest}, expected ${asset.sha256}); refusing it") }
+  do_step("tar", ["-xzf", archive, "-C", staging], UNPACK_TIME, "unpacking Obscura failed")
+  const root = said_by("/bin/sh", ["-c", embed("sh/archive_root.sh"), "root", staging, "obscura"]).map(r => r.trim()).filter(r => r != "").or(staging)
+  const exe = "${root}/obscura"
+  if said_by("test", ["-x", exe]) == None { throw stopped("the Obscura archive did not contain a runnable binary at ${exe}") }
+  const r = ran(exe, ["--version"], FIRST_START) ?> { Some(r) => r, None => throw stopped("the new Obscura did not answer `--version`") }
+  const version = r.out.trim().split("\n")[0]
+  if r.code != Some(0) || version == "" { throw stopped("the new Obscura does not start (exit status: ${r.code.map(c => "${c}").or("none")}): ${r.err.trim()}") }
+  if said_by("/bin/sh", ["-c", embed("sh/put_in_place.sh"), "put", "${obscura_dir()}/${OBSCURA}", root], 60000) == None { throw stopped("cannot move Obscura into ${obscura_dir()}/${OBSCURA}") }
+  log.info("obscura installed", { path, version })
+  return { path, version, loaded: true }
+}
+
+test "the build to install comes from Stable, over https" {
+
+  const good = "{\"channels\":{\"Stable\":{\"version\":\"1.2.3\",\"downloads\":{\"chrome\":[{\"platform\":\"linux64\",\"url\":\"https://a/b.zip\"}]}}}}"
+  expect chrome_pick(good, "linux64") == { version: "1.2.3", url: "https://a/b.zip" }
+  expect chrome_pick(good, "mac-x64") throws Stopped
+  expect chrome_pick(good.replace("https:", "http:"), "linux64") throws Stopped
+  expect chrome_pick(good.replace("1.2.3", "../x"), "linux64") throws Stopped
+}
+test "what a machine without its libraries hears" {
+  expect missing_libraries("chrome: error while loading shared libraries: libnss3.so: cannot open") == ["libnss3.so"]
+  expect packages("libnss3 (>= 2:3.26)\nlibasound2 | libasound2t64\n\n") == ["libnss3", "libasound2"]
+  expect library_hint([], "") == None
+  expect chrome_program("linux-arm64") == "chrome-linux-arm64/chrome"
+}

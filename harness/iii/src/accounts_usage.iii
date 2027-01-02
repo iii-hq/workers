@@ -1,0 +1,304 @@
+// What each Claude Code account used in its week, by project: the Chat's tokens from a ledger, and what tmux measured outside of it.
+
+/// A document for each account, project and UTC day, `<day>:<account>:<project>`.
+const USAGE_LEDGER_SCOPE = "harness_account_usage"
+/// Where a document goes that can't be read, as `<key>@<ms>`: it is not counted over from zero.
+const USAGE_UNREADABLE_SCOPE = "harness_account_usage_unreadable"
+const LEDGER_DAYS = 35
+const HOUR_MS = 3600000
+const DAY_MS = 86400000
+const WEEK_MS = 604800000
+/// After the model of tokens that were billed on its card for long prompts.
+const LONG_PROMPT = "#long"
+
+type Tokens = { input: Int, output: Int, cache_read: Int, cache_write: Int }
+fn no_tokens(): Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 }
+fn +(a: Tokens, b: Tokens): Tokens = { input: a.input + b.input, output: a.output + b.output, cache_read: a.cache_read + b.cache_read, cache_write: a.cache_write + b.cache_write }
+type TokensRead = { input: Int?, output: Int?, cache_read: Int?, cache_write: Int?, .. }
+fn tokens_of(t: TokensRead): Tokens = { input: t.input.or(0), output: t.output.or(0), cache_read: t.cache_read.or(0), cache_write: t.cache_write.or(0) }
+type ModelTokens = Map<String, Tokens>
+/// `day`: since 1970. `hours`: the hour (UTC), then the model. By hours, so that a week that begins in the middle of a day is cut close to it.
+type LedgerDay = { account: String, project_id: String?, day: Int, hours: Map<String, Map<String, TokensRead>>?, .. }
+
+fn usage_key(day: Int, account: String, project_id: String?): String = "${day}:${account}:${project_id.or("none")}"
+fn with_tokens(all: ModelTokens, model: String, t: Tokens): ModelTokens {
+  let next = all
+  next.set(model, next.get(model).or(no_tokens()) + t)
+  return next
+}
+
+/// The Anthropic id of a model: without a namespace, a `[1m]` and a date.
+fn anthropic_model(model: String): String = model.split("/").last().or(model).before("[").trim().replace_match(r"(.)-\d{8}$", m => m.text.take(m.text.len() - 9))
+fn ledger_model(model: String, t: Tokens): String {
+  const id = anthropic_model(model)
+  return long_prompt_card(id) ?> {
+    Some(c) if t.input + t.cache_read + t.cache_write > c.over => "${id}${LONG_PROMPT}"
+    _ => id
+  }
+}
+
+resource LedgerPruned = memory<Int>() aside
+/// Counts a generation under the account and project of its turn. What goes wrong here never fails a turn.
+fn record_usage(r: TurnRecord, m: Message) {
+  const account = r.account ?> { Some(a) => a, None => return }
+  const t: Tokens = m.usage.map(u => Tokens { input: u.input.or(0), output: u.output.or(0), cache_read: u.cache_read.or(0), cache_write: u.cache_write.or(0) }).or(no_tokens())
+  if t == no_tokens() { return }
+  const at = now()
+  const day = at / DAY_MS
+  count_tokens_in(account, day, (at % DAY_MS) / HOUR_MS, m.model.filter(x => x != "").or(r.options.model), t) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("account usage not recorded", { session_id: r.session_id, error: e.message })
+  }
+  if LedgerPruned.get("") != Some(day) {
+    LedgerPruned.set("", day)
+    load_usage(at) ?> { Ok(_) => {}, Err(_) => {} }
+  }
+}
+fn count_tokens_in(account: TurnAccount, day: Int, hour: Int, model: String, t: Tokens) throws HarnessError {
+  const key = usage_key(day, account.id, account.project_id)
+  using l = turn("account_usage:${key}") then l.give()
+  const stored = state_get(USAGE_LEDGER_SCOPE, key)
+  const fresh: LedgerDay = { account: account.id, project_id: account.project_id, day }
+  const d = if stored == null { fresh } else {
+    stored.read<LedgerDay>() ?> {
+      Some(d) => d
+      None => {
+        const aside = "${key}@${now()}"
+        state_set(USAGE_UNREADABLE_SCOPE, aside, stored)
+        log.warn("unreadable account usage moved aside", { key, aside })
+        fresh
+      }
+    }
+  }
+  let hours = d.hours.or(map())
+  let models = hours.get("${hour}").or(map())
+  const id = ledger_model(model, t)
+  const sum = models.get(id).map(x => tokens_of(x)).or(no_tokens()) + t
+  models.set(id, { input: sum.input, output: sum.output, cache_read: sum.cache_read, cache_write: sum.cache_write })
+  hours.set("${hour}", models)
+  state_set(USAGE_LEDGER_SCOPE, key, { ..d, hours: Some(hours) })
+}
+/// The documents, after deleting the old ones. One that can't be read stays where it is.
+fn load_usage(at: Int): LedgerDay[] throws HarnessError {
+  const days = state_list(USAGE_LEDGER_SCOPE).map(row => {
+    const d = row.read<LedgerDay>()
+    if d == None { log.warn("unreadable account usage skipped", { error: row.misread<LedgerDay>() }) }
+    return d
+  }).compact()
+  const split = days.partition(d => d.day >= at / DAY_MS - (LEDGER_DAYS - 1))
+  for d in split.no {
+    const key = usage_key(d.day, d.account, d.project_id)
+    state_delete(USAGE_LEDGER_SCOPE, key) ?> { Ok(_) => {}, Err(e) => log.warn("stale account usage not deleted", { error: e.message, key }) }
+  }
+  return split.yes
+}
+/// What the Chat used on an account since then, by project (`""`: none) and model. An hour that the start falls into counts whole.
+fn chat_tokens(ledger: LedgerDay[], account: String, since: Int): Map<String, ModelTokens> {
+  let out: Map<String, ModelTokens> = map()
+  for d in ledger.filter(d => d.account == account) {
+    for h in d.hours.or(map()).entries().filter(h => d.day * DAY_MS + (h.key.int().or(0) + 1) * HOUR_MS > since) {
+      let models = out.get(d.project_id.or("")).or(map())
+      for m in h.value.entries() { models = with_tokens(models, m.key, tokens_of(m.value)) }
+      out.set(d.project_id.or(""), models)
+    }
+  }
+  return out
+}
+
+// ── prices: US dollars for a million tokens
+
+type Price = { input: Float, output: Float, cache_read: Float, cache_write: Float }
+fn price(input: Float, output: Float, cache_read: Float): Price = { input, output, cache_read, cache_write: input * 1.25 }
+fn price_listed(p: Pricing): Price? = p.input.map(i => { input: i, output: p.output.or(i * 5.0), cache_read: p.cache_read.or(i * 0.1), cache_write: p.cache_write.or(i * 1.25) })
+fn cost(p: Price, t: Tokens): Float = (float(t.input) * p.input + float(t.output) * p.output + float(t.cache_read) * p.cache_read + float(t.cache_write) * p.cache_write) / 1000000.0
+/// The list prices of the Anthropic API, for when the router lists no `anthropic/<model>`.
+fn list_price(model: String): Price? = model ?> {
+  "claude-opus-5-5" => Some(price(4.0, 20.0, 0.20))
+  "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-opus-4-5" => Some(price(5.0, 25.0, 0.50))
+  "claude-opus-4-1" | "claude-opus-4" => Some(price(15.0, 75.0, 1.50))
+  "claude-sonnet-5" | "claude-sonnet-5-5" => Some(price(2.0, 10.0, 0.20))
+  "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4" => Some(price(3.0, 15.0, 0.30))
+  "claude-haiku-4-5" => Some(price(1.0, 5.0, 0.10))
+  "claude-haiku-5-5" => Some(price(0.10, 0.50, 0.01))
+  "claude-fable-5-1" | "claude-mythos-5-1" => Some(price(10.0, 50.0, 0.25))
+  "claude-fable-5" | "claude-mythos-5" => Some(price(10.0, 50.0, 1.0))
+  _ => None
+}
+const LISTED_MODELS = [
+  "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5", "claude-opus-4-1", "claude-opus-4",
+  "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-sonnet-4", "claude-haiku-5-5", "claude-haiku-4-5",
+  "claude-fable-5-1", "claude-fable-5", "claude-mythos-5",
+]
+/// A model with a second card once the prompt of a generation has more tokens than `over`.
+type LongCard = { over: Int, price: Price }
+fn long_prompt_card(model: String): LongCard? = if model == "claude-haiku-5-5" { Some({ over: 100000, price: price(0.50, 2.50, 0.05) }) } else { None }
+/// For a model that no family is known of: most turns run on the newest Sonnet.
+const DEFAULT_PRICE_MODEL = "claude-sonnet-5-5"
+resource DefaultPriced = memory<Bool>() aside
+
+type ModelVersion = { family: String, version: Float }
+/// `claude-opus-4-8` is `opus`, 4.08.
+fn model_version(model: String): ModelVersion? {
+  if !model.starts_with("claude-") { return None }
+  const parts = model.after("claude-").split("-")
+  const family = parts.first().filter(f => f != "")?
+  const major = parts.get(1).then(n => n.int())?
+  return Some({ family, version: float(major) + float(parts.get(2).then(n => n.int()).or(0)) / 100.0 })
+}
+type NearPrice = { gap: Float, version: Float, price: Price }
+/// The same family and the closest version, the newer one of two.
+fn nearest_price(model: String, known: Map<String, Price>): Price? {
+  const v = model_version(model)?
+  let best: NearPrice? = None
+  for e in known.entries() {
+    const o = model_version(e.key) ?> { Some(o) if o.family == v.family => o, _ => continue }
+    const gap = abs(o.version - v.version)
+    if best.map(b => gap < b.gap || gap == b.gap && o.version > b.version).or(true) { best = Some({ gap, version: o.version, price: e.value }) }
+  }
+  return best.map(b => b.price)
+}
+fn catalog_price(model: String): Price? = ask_optional("router::models::get", { id: model, provider: "anthropic" }, 5000) ?> {
+  Got { value } => value.get("model").then(m => m.read<Model>()).then(m => m.pricing).then(p => price_listed(p))
+  _ => None
+}
+fn price_book(models: String[]): Map<String, Price> {
+  const bases = models.map(m => m.before(LONG_PROMPT)).unique()
+  const listed = bases.map(m => catalog_price(m))
+  let known: Map<String, Price> = map()
+  for m in LISTED_MODELS { list_price(m) ?> { Some(p) => known.set(m, p), None => {} } }
+  for x in bases.zip(listed) { x.right ?> { Some(p) => known.set(x.left, p), None => {} } }
+  return priced(models, known)
+}
+fn priced(models: String[], known: Map<String, Price>): Map<String, Price> {
+  let book: Map<String, Price> = map()
+  for key in models {
+    const model = key.before(LONG_PROMPT)
+    const long = if key.ends_with(LONG_PROMPT) { long_prompt_card(model).map(c => c.price) } else { None }
+    book.set(key, long ?> { Some(p) => p, None => known.get(model) ?> { Some(p) => p, None => nearest_price(model, known) ?> { Some(p) => p, None => default_price(model, known) } } })
+  }
+  return book
+}
+fn default_price(model: String, known: Map<String, Price>): Price {
+  if DefaultPriced.get(model) == None {
+    DefaultPriced.set(model, true)
+    log.warn("a model with no family to price it by counts at the default price", { model, priced_as: DEFAULT_PRICE_MODEL })
+  }
+  return known.get(DEFAULT_PRICE_MODEL).or(price(2.0, 10.0, 0.20))
+}
+fn priced_tokens(models: ModelTokens, book: Map<String, Price>): Float = models.entries().map(e => book.get(e.key).map(p => cost(p, e.value)).or(0.0)).fold(0.0, (sum, c) => sum + c)
+
+// ── the week, split
+
+/// One account's week.
+type AccountSplit = {
+  /// The tmux account id.
+  account: String,
+  /// How much of the week is used, 0 to 100 (tmux's reading).
+  week_percent: Float,
+  /// When the week starts again, in unix milliseconds.
+  resets_at_ms: Int?,
+  /// tmux measured the usage outside the Chat. When it could not, there is no `outside` segment and the Chat's segments split the week alone.
+  outside_measured: Bool,
+  /// They add up to `week_percent`; none when nothing was spent.
+  segments: SplitSegment[],
+}
+/// A share of the week.
+enum SplitSegment by "kind" {
+  InProject "project" { project_id: String, name: String, color: String, percent: Float },
+  InNoProject "no_project" { percent: Float },
+  Outside "outside" { percent: Float },
+}
+type Week = { start: Int, resets_at_ms: Int?, percent: Float }
+/// A week that began again after tmux read it has used nothing yet.
+fn week_of(limit: TmuxLimit?, at: Int): Week = limit ?> {
+  Some(l) if is_set(l.reset_since_read) => { start: l.resets_at_ms.or(at), resets_at_ms: l.resets_at_ms.map(r => r + WEEK_MS), percent: 0.0 }
+  Some(l) => { start: l.resets_at_ms.or(at) - WEEK_MS, resets_at_ms: l.resets_at_ms, percent: within_percent(l.used_percent.or(0.0)) }
+  None => { start: at - WEEK_MS, percent: 0.0 }
+}
+fn within_percent(p: Float): Float = if p < 0.0 { 0.0 } else if p > 100.0 { 100.0 } else { p }
+type ProjectCost = { project: Project, cost: Float }
+/// Projects by cost and then by name, then no project, then the outside.
+fn segments_of(percent: Float, projects: ProjectCost[], no_project: Float, outside: Float?): SplitSegment[] {
+  if percent <= 0.0 { return [] }
+  const total = projects.fold(0.0, (sum, p) => sum + p.cost) + no_project + outside.or(0.0)
+  if total <= 0.0 { return if outside != None { [Outside { percent }] } else { [] } }
+  let out = projects.filter(p => p.cost > 0.0).sorted_by(p => p.project.name).sorted_by(p => 0.0 - p.cost).map(p =>
+    SplitSegment::InProject { project_id: p.project.id, name: p.project.name, color: p.project.color, percent: percent * p.cost / total })
+  if no_project > 0.0 { out.push(InNoProject { percent: percent * no_project / total }) }
+  if outside.or(0.0) > 0.0 { out.push(Outside { percent: percent * outside.or(0.0) / total }) }
+  return out
+}
+type OutsideRow = { model: String, input: Int?, output: Int?, cache_read: Int?, cache_write: Int?, .. }
+type OutsideReading = { by_model: OutsideRow[]?, .. }
+fn outside_tokens(r: OutsideReading): ModelTokens {
+  let all: ModelTokens = map()
+  for x in r.by_model.or([]) {
+    all = with_tokens(all, anthropic_model(x.model), { input: x.input.or(0), output: x.output.or(0), cache_read: x.cache_read.or(0), cache_write: x.cache_write.or(0) })
+  }
+  return all
+}
+/// None when tmux could not say.
+fn outside_since(account: String, since: Int): ModelTokens? = ask_optional("tmux::usage::claude_outside", { account, since_ms: max(since, 0) }, 30000) ?> {
+  Got { value } => value.read<OutsideReading>() ?> {
+    Some(r) => Some(outside_tokens(r))
+    None => {
+      log.warn("tmux::usage::claude_outside answered an unknown shape", { account })
+      None
+    }
+  }
+  Missing => None
+  Trouble { why } => {
+    log.warn("tmux::usage::claude_outside failed", { account, error: why })
+    None
+  }
+}
+
+/// Each tmux Claude Code account's weekly usage split by project (chat-projects D28, D133): the Chat's tokens from the harness's ledger and the tokens tmux measured outside the Chat, both priced at the Anthropic API list price, share the account's weekly percentage. `[]` with no tmux worker.
+export fn account_split as "metrics::account-split"(): AccountSplit[] throws HarnessError metadata { internal: true } {
+  const usage = ask_optional("tmux::usage::read", {}, TMUX_WITHIN) ?> {
+    Got { value } => value
+    Missing => { return [] }
+    Trouble { why } => throw rejected("tmux_unavailable", "The accounts' usage could not be read from tmux. Try again in a moment.", { detail: why })
+  }
+  const claude = usage.get("claude").or(null)
+  const read = claude.read<TmuxClaude>() ?> { Some(c) => c, None => throw HarnessError::Dependency { why: "tmux::usage::read: ${claude.misread<TmuxClaude>().or("")}" } }
+  const at = now()
+  const ledger = load_usage(at)
+  const projects = projects_document() ?> {
+    Ok(d) => d.projects
+    Err(e) => {
+      log.warn("projects unreadable; the split shows no project", { error: e.message })
+      []
+    }
+  }
+  const weeks = read.accounts.or([]).map(a => {
+    const week = week_of(a.usage.then(u => u.week), at)
+    return { account: a.id, week, chat: chat_tokens(ledger, a.id, week.start), outside: outside_since(a.id, week.start) }
+  })
+  const book = price_book(weeks.flat_map(w => w.chat.values().concat([w.outside.or(map())]).flat_map(m => m.keys())).unique())
+  return weeks.map(w => {
+    const known = w.chat.entries().map(e => projects.find(p => p.id == e.key).map(p => ProjectCost { project: p, cost: priced_tokens(e.value, book) })).compact()
+    const rest = w.chat.entries().filter(e => !projects.any(p => p.id == e.key)).fold(0.0, (sum, e) => sum + priced_tokens(e.value, book))
+    return {
+      account: w.account, week_percent: w.week.percent, resets_at_ms: w.week.resets_at_ms, outside_measured: w.outside != None,
+      segments: segments_of(w.week.percent, known, rest, w.outside.map(m => priced_tokens(m, book))),
+    }
+  })
+}
+
+test "a model is priced by its card, its nearest relative, or the default" {
+  expect anthropic_model("claude-code/claude-opus-4-8-20260101[1m]") == "claude-opus-4-8"
+  let known: Map<String, Price> = map()
+  for m in LISTED_MODELS { known.set(m, list_price(m)?) }
+  const book = priced(["claude-opus-4-9", "claude-haiku-5-5#long", "gpt"], known)
+  expect book.get("claude-opus-4-9") == list_price("claude-opus-4-8") && book.get("claude-haiku-5-5#long").map(p => p.input) == Some(0.5)
+  expect book.get("gpt") == list_price("claude-sonnet-5-5")
+  expect ledger_model("claude-haiku-5-5", { input: 100001, output: 0, cache_read: 0, cache_write: 0 }) == "claude-haiku-5-5#long"
+}
+test "the week is split by what was spent" {
+  const s = segments_of(50.0, [{ project: some_project("a", []), cost: 1.0 }, { project: some_project("b", []), cost: 2.0 }], 1.0, Some(1.0))
+  expect s.len() == 4 && s.first() == Some(SplitSegment::InProject { project_id: "b", name: "b", color: "blue", percent: 20.0 })
+  expect segments_of(50.0, [], 0.0, Some(0.0)) == [Outside { percent: 50.0 }] && segments_of(50.0, [], 0.0, None) == []
+  const reset = week_of(Some({ used_percent: Some(80.0), resets_at_ms: Some(1000), reset_since_read: Some(true) }), 5000)
+  expect reset.start == 1000 && reset.percent == 0.0 && reset.resets_at_ms == Some(1000 + WEEK_MS)
+}

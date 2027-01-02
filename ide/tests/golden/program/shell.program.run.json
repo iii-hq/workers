@@ -1,0 +1,110 @@
+{
+  "description": "Worker-to-worker: run a program to its end and answer like shell::exec, for a call whose environment, input or output carries a secret: nobody can observe it. Errors are those of shell::exec.",
+  "function_id": "shell::program::run",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "args": {
+        "default": [],
+        "description": "Arguments, in order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "cwd": {
+        "default": null,
+        "description": "Working directory; jail-confined like shell::fs::* paths (S215 on escape), must be an existing directory.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "env": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": null,
+        "description": "Environment values on top of what this worker forwards; exec-hijacking keys (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "program": {
+        "description": "Program name (PATH-resolved) or path to an executable.",
+        "type": "string"
+      },
+      "stdin": {
+        "default": null,
+        "description": "Text for the program's standard input, then EOF; omit to leave it at /dev/null.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "timeout_ms": {
+        "default": null,
+        "description": "Timeout in milliseconds, capped at the configured max; negative or fractional values fall back to the default.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "program"
+    ],
+    "title": "RunRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "duration_ms": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "exit_code": {
+        "format": "int32",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "output_open": {
+        "description": "True when the command exited while a process it left running still held its output. Each stream is then read until it closes, has been quiet for about a second, or is still being written at timeout_ms (and for at least a second after the exit, so a command that exits just before timeout_ms is read up to a second past it). The call returns when both reads have stopped. A stream holds what was written to it until its own read stopped: one that went quiet first misses what came later, and later output of that process is not captured. A process that must stay up belongs in shell::exec_bg. Host target only: a sandbox target does not report it (always false).",
+        "type": "boolean"
+      },
+      "stderr": {
+        "type": "string"
+      },
+      "stderr_truncated": {
+        "type": "boolean"
+      },
+      "stdout": {
+        "type": "string"
+      },
+      "stdout_truncated": {
+        "type": "boolean"
+      },
+      "timed_out": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "duration_ms",
+      "output_open",
+      "stderr",
+      "stderr_truncated",
+      "stdout",
+      "stdout_truncated",
+      "timed_out"
+    ],
+    "title": "ExecResponse",
+    "type": "object"
+  }
+}

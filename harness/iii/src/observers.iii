@@ -56,7 +56,7 @@ fn refuse(why: String): HarnessError = InvalidRequest { why }
 fn must_not(why: String?) throws HarnessError { why ?> { Some(w) => throw refuse(w), None => {} } }
 
 /// Observe a function for the harness session named in `session_id` (required outside a turn: an existing session of this harness). Each time the function runs, omit `target` to notify that session with what it returned (a session another harness runs gets it as a new turn there), or name a non-harness `target.function_id` to call with it. Pass the function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer without it expires after 10 minutes with a notice. The session's last turn policy, or `default_functions` when it ran none, decides what may be observed and called. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.
-export fn observe(
+export fn observe_call as "observe"(
   /// The session to observe for, an existing session of this harness. Required: there is no calling turn to take it from.
   session_id: String?,
   /// The function to observe: `state::on-changed`, `cron::on-tick`, `harness::on-timer`, `database::on-row-changed`, or any other function. What it returns is the event.
@@ -94,7 +94,7 @@ export fn observe(
   return observe_for(session.id, { function_id, namespace, args: args.there(), filters: filters.there(), label, action, once, target, conditions, lifecycle }, policy)
 }
 /// Remove an observer the session named in `session_id` (required outside a turn) created; `id` is the observer_id harness::observe returned.
-export fn unobserve(
+export fn unobserve_call as "unobserve"(
   /// The session that created the observer. Required: there is no calling turn to take it from.
   session_id: String?, id: String, ..
 ): UnobserveResponse throws HarnessError {
@@ -199,7 +199,7 @@ fn make_observer(session_id: String, req: ObserveRequest, m: Making): { binding:
   schedule_deadline(draft)
   observe_binding(draft)
   const b = attach_observer_id(draft, again: false) ?> {
-    Ok(Attached { binding }) => binding
+    Ok(NowAttached { binding }) => binding
     Ok(Gone) => {
       dispose_observer(draft.id)
       draft
@@ -412,7 +412,7 @@ fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPoli
   hook_args_misread(given_args) ?> { Some(why) => throw refuse("invalid post-turn hook args: ${why}"), None => {} }
   const sessions = own_sessions(session_id, given_args.items_at("sessions").map(s => s.string()).compact())
   const id = uuid()
-  observe_validator(session_id, Observation { id, source: SourceSpec { function_id: ON_POST_TURN_FN, args: Some(given_args.and("sessions", sessions)) }, target: validator, metadata: null, capture: [] })
+  observe_validator(session_id, id, validator)
   const standing = readiness(id, OBSERVE_READY_WAIT_MS)
   if standing.state == Unobservable || standing.state == Disposed {
     Validators.delete(id)
@@ -421,12 +421,12 @@ fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPoli
   }
   return { observer_id: id, once: false, note: Some("post-turn validator bound to THIS session only (${session_id}); unobserve it with this id when the goal is met.") }
 }
-fn observe_validator(session_id: String, o: Observation) throws HarnessError {
+/// The function that checks belongs to another worker, and `observe(..)` of the language only takes one of this worker. So it can't be made yet.
+fn observe_validator(session_id: String, id: String, validator: String) throws HarnessError {
   using t = turn(TOPOLOGY) then t.give()
   ensure_live(session_id)
-  Validators.set(o.id, session_id)
-  Handles.set(o.id, Handle { id: o.id, state: StillPending, code: "", message: "" })
-  engine_observe(o) ?> { Ok(_) => {}, Err(e) => observer_changed(o.id, Unobservable, "NOT_OBSERVABLE", e.message) }
+  Validators.set(id, session_id)
+  Handles.set(id, Handle { id, state: Unobservable, code: "NOT_OBSERVABLE", message: "the iii edition of harness can not make ${validator} an observer of a turn yet" })
 }
 /// Takes away those that a session still has; gives how many.
 fn dispose_validators_of(session_id: String): Int {

@@ -1,0 +1,133 @@
+// Programs and files on the machine where the agents run: the one of the `shell` functions, whichever this worker is on.
+// Nobody can observe these calls, as an environment may hold a key.
+
+const SHELL_TRY_MS = 5000
+const SHELL_LONG_MS = 20000
+type Ran = { stdout: String, stderr: String, exit_code: Int? }
+
+fn run_program(program: String, args: String[], env: Map<String, String>, within: Int): Ran throws Trouble {
+  const vars: Json = env.map_values(v => text_json(v))
+  const r = ask("shell::program::run", { program, args, env: vars, timeout_ms: within }, within + 15000)
+  return { stdout: words(r, "stdout").or(""), stderr: words(r, "stderr").or(""), exit_code: r.get("exit_code").then(c => c.int()) }
+}
+fn script(text: String, args: String[], env: Map<String, String>, within: Int): String throws Trouble {
+  const r = run_program("/bin/sh", ["-c", text, "sh"].concat(args), env, within)
+  if r.exit_code != Some(0) { throw Trouble { why: if r.exit_code == None { "timed out" } else { "exit code ${r.exit_code.or(0)}" } } }
+  return r.stdout
+}
+
+/// What the host says of itself: its PATH, home folder, login shell and system.
+type Host = { path: String, home: String, shell: String, mac: Bool }
+/// The PATH that the login shell printed last, and whether it is being read.
+type PathRead = { host: Host?, from_shell: String, started: Bool }
+resource Paths = memory<PathRead>() aside
+fn path_read(): PathRead = Paths.get("").or({ host: None, from_shell: "", started: false })
+const HOST_SCRIPT = "printf '%s\\n%s\\n%s\\n%s\\n' \"$PATH\" \"$HOME\" \"$SHELL\" \"$(uname -s)\""
+fn host(): Host throws Trouble {
+  path_read().host ?> { Some(h) => { return h }, None => {} }
+  const l = script(HOST_SCRIPT, [], map(), 15000).split("\n")
+  const mac = l.get(3) == Some("Darwin")
+  const usual = if mac { "/bin/zsh" } else { "/bin/bash" }
+  const h = Host { path: l.get(0).or(""), home: l.get(1).or(""), shell: l.get(2).filter(s => s.starts_with("/")).or(usual), mac }
+  Paths.set("", { ..path_read(), host: h })
+  return h
+}
+const START_MARK = "__III_ACP_PATH_START__"
+const END_MARK = "__III_ACP_PATH_END__"
+/// The PATH of the login shell, started with the same few variables as an agent. Nothing else that it prints is kept.
+fn shell_path(h: Host): String throws Trouble {
+  const command = "echo ${START_MARK}; printenv PATH; echo ${END_MARK}"
+  const out = run_login(h, command, SHELL_TRY_MS) ?> { Ok(o) => o, Err(_) => run_login(h, command, SHELL_LONG_MS) }
+  return between_marks(out) ?> { Some(p) => p, None => throw Trouble { why: "printed no PATH" } }
+}
+fn run_login(h: Host, command: String, within: Int): String throws Trouble {
+  let env: Map<String, String> = map()
+  env.set("III_ACP_PATH", h.path)
+  const r = run_program("/bin/sh", ["-c", CLEAN, "sh", h.shell, "-ilc", command], env, within)
+  // The code of the shell says nothing, as its startup files may fail. What it printed counts once the end mark is there.
+  if !r.stdout.contains("${END_MARK}\n") { throw Trouble { why: if r.exit_code == None { "timed out" } else { "printed no PATH" } } }
+  return r.stdout
+}
+fn between_marks(out: String): String? {
+  const at = out.last_index_of(START_MARK)?
+  const l = out.slice(at + START_MARK.len(), out.len()).split("\n").map(l => l.replace_match("\\r$", m => ""))
+  return if l.len() >= 3 && l[0] == "" && l[2] == END_MARK && !l[1].contains("\u{fffd}") { Some(l[1]) } else { None }
+}
+
+/// The only variables that an agent takes over from the host. What else one needs goes in the `env` of its entry.
+const KEPT = "HOME LOGNAME SHELL TERM USER LANG LC_ALL LC_CTYPE TMPDIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS"
+/// Takes every other variable away, and becomes the program. Its PATH comes as `III_ACP_PATH`, and the names that are given as
+/// `III_ACP_KEEP`. The exit code 127 with this line says that there is no such program.
+const NO_COMMAND = "__iii_acp_no_command__"
+const CLEAN = "k=\" ${KEPT} $III_ACP_KEEP \"; p=$III_ACP_PATH; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$k\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; if [ -n \"$p\" ]; then PATH=$p; export PATH; else unset PATH; fi; unset k p n; command -v \"$1\" >/dev/null 2>&1 || { echo ${NO_COMMAND} >&2; exit 127; }; exec \"$@\""
+
+/// Folders in the order in which a command is looked up: the worker's as they are, and of the others only whole paths.
+fn one_path(first: String, more: String[]): String {
+  let all = if first == "" { [] } else { first.split(":") }
+  for d in more.filter(d => d.starts_with("/")) { if !all.any(a => no_slash(a) == no_slash(d)) { all.push(d) } }
+  return all.join(":")
+}
+fn no_slash(d: String): String = d.replace_match("/+$", m => "")
+/// The folders where install scripts put CLIs, when they belong to root or the person and nobody else may write there.
+const USABLE = "me=$(stat -L -c %u -- \"$HOME\" 2>/dev/null || stat -L -f %u -- \"$HOME\" 2>/dev/null); for d in \"$@\"; do [ -d \"$d\" ] || continue; s=$(stat -L -c '%u %a' -- \"$d\" 2>/dev/null || stat -L -f '%u %Lp' -- \"$d\"); u=\${s%% *}; m=\${s##* }; [ \"$u\" = 0 ] || [ \"$u\" = \"$me\" ] || continue; [ $(( 0$m & 022 )) = 0 ] && printf '%s\\n' \"$d\"; done; exit 0"
+fn usual_folders(h: Host): String[] throws Trouble {
+  const brew = if h.mac { "/opt/homebrew/bin" } else { "/home/linuxbrew/.linuxbrew/bin" }
+  const own = if h.home.starts_with("/") { ["${h.home}/.local/bin", "${h.home}/.opencode/bin"] } else { [] }
+  return script(USABLE, [brew, "/usr/local/bin"].concat(own), map(), 15000).lines().filter(l => l != "")
+}
+/// The PATH of the agents: the host's own, what its login shell adds, and the usual folders.
+fn agents_path(login_shell: Bool): String throws Trouble {
+  const h = host()
+  const from_shell = if login_shell { path_read().from_shell.split(":") } else { [] }
+  return one_path(h.path, from_shell.concat(usual_folders(h)))
+}
+/// A built-in's starts with the folder of its program, so that it finds its own `node` first.
+fn path_for(e: Entry, login_shell: Bool): String throws Trouble {
+  const all = agents_path(login_shell)
+  return if e.builtin && folder_of(e.command) != "" { one_path(folder_of(e.command), all.split(":")) } else { all }
+}
+
+/// For each name the first program in a whole path: the name, the path, the file behind it, and its length and time.
+const FIND = "IFS=:; set -f; for n in \"$@\"; do f=; case $n in /*) [ -e \"$n\" ] && f=$n ;; *) for d in $III_ACP_PATH; do case $d in /*) if [ -f \"$d/$n\" ] && [ -x \"$d/$n\" ]; then f=$d/$n; break; fi ;; esac; done ;; esac; [ -n \"$f\" ] && printf '%s\\t%s\\t%s\\t%s\\n' \"$n\" \"$f\" \"$(readlink -f -- \"$f\")\" \"$(stat -L -c '%s %Y' -- \"$f\" 2>/dev/null || stat -L -f '%z %m' -- \"$f\")\"; done; exit 0"
+fn find_programs(names: String[], path: String): Map<String, Place> throws Trouble {
+  let env: Map<String, String> = map()
+  env.set("III_ACP_PATH", path)
+  let out: Map<String, Place> = map()
+  for l in script(FIND, names, env, 5000).lines() {
+    const p = l.split("\t")
+    if p.len() == 4 { out.set(p[0], { path: p[1], canonical: if p[2] == "" { p[1] } else { p[2] }, stamp: p[3] }) }
+  }
+  return out
+}
+/// Whether the shell of an agent finds `iii`. Relative folders count from the one it works in.
+const HAS_III = "cd -- \"$1\" && PATH=$III_ACP_PATH && command -v iii >/dev/null && exit 0; exit 1"
+fn finds_iii(e: Entry, path: String, folder: String): Bool {
+  let env: Map<String, String> = map()
+  env.set("III_ACP_PATH", e.env.get("PATH").or(path))
+  return run_program("/bin/sh", ["-c", HAS_III, "sh", folder], env, 5000) ?> { Ok(r) => r.exit_code == Some(0), Err(_) => false }
+}
+/// A folder by its real path and which one it is, as a name can lead to another one later.
+type Folder = { path: String, id: String }
+const REAL_FOLDER = "cd -P -- \"$1\" 2>/dev/null || exit 3; pwd; stat -L -c '%d:%i' . 2>/dev/null || stat -L -f '%d:%i' ."
+fn real_folder(path: String): Folder? throws Trouble {
+  const r = run_program("/bin/sh", ["-c", REAL_FOLDER, "sh", path], map(), 15000)
+  if r.exit_code == Some(3) { return None }
+  const l = r.stdout.split("\n")
+  if r.exit_code != Some(0) || l.len() < 2 { throw Trouble { why: "the folder ${path} could not be looked at" } }
+  return Some({ path: l[0], id: l[1] })
+}
+const TEMP_PREFIX = "iii-acp-client-"
+fn temp_folder(): String throws Trouble {
+  const out = script("mktemp -d \"\${TMPDIR:-/tmp}/${TEMP_PREFIX}XXXXXX\"", [], map(), 15000).trim()
+  return if out.starts_with("/") { out } else { throw Trouble { why: "could not make a temporary folder" } }
+}
+/// Only a folder that `temp_folder` made.
+fn drop_temp(path: String) {
+  if !base_name(path).starts_with(TEMP_PREFIX) { return }
+  script("rm -rf -- \"$1\"", [path], map(), 15000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: a temporary folder is left: ${e.message}") }
+}
+
+test "the PATH" {
+  expect one_path("/a:b:", ["/c", "x", "/a/"]) == "/a:b::/c"
+  expect between_marks("hi${START_MARK}\n/a:/b\r\n${END_MARK}\n") == Some("/a:/b") && between_marks("${START_MARK}\n/a\nx\n") == None
+}

@@ -4,6 +4,8 @@ The `tailscale` worker written in iii: 49 functions of this node and of the tail
 
 ## What differs
 
+- The `tailscale` command runs in the `shell` worker, in calls that nobody can observe, with its limits: an answer that is longer
+  than it keeps is an error. It has not run with a real `tailscale` yet.
 - `tailscale::serve::add` refuses a target such as `http://127.0.0.1:80@example.com/`. The Rust worker looks at what stands before
   the first `:` and lets it through, and it leads to `example.com`.
 - A Console address in a short form of an IP, such as `http://0x7f.1:3114`, is refused. The Rust worker reads it as `127.0.0.1`.
@@ -19,7 +21,4 @@ The `tailscale` worker written in iii: 49 functions of this node and of the tail
 
 ## What is not there
 
-- Running the `tailscale` command. Until iii can run another program, each function that needs it fails with `could not start
-  Tailscale CLI: ..`, and `tailscale::status` answers `installed: false` with that text in `error`. All that is done with the
-  command and with its answers is written. The `tailscale::devices::*` functions do not need it.
 - `--config <file>`, which seeds the settings, and `--manifest`.

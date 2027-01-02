@@ -188,21 +188,18 @@ export event on_message as "on-message"(
 ) joins (id, asked) => {
   if asked.topic.trim() == "" { throw InvalidArgs { why: "topic is required for a queue::on-message observer" } }
   if Subscribers.get(id) != None { throw IdConflict { id } }
-  can_deliver()
   subscribe(Subscriber { id, topic: asked.topic, key: key_of(id, asked.group), rules: rules_for(asked.queue_config, asked.max_retries, asked.backoff_ms) })
 } leaves (id, asked) => {
   unsubscribe(id)
 } metadata { title: "A message arrived on a topic" }
 
-/// Stands for what iii can not say yet: that one observer is called, with the message as the whole input, and what its target
-/// answers comes back. Without it nobody may subscribe, or he would wait for messages that never come. See the gaps file.
-fn can_deliver(): Unit throws QueueError {
-  throw handler_error("queue::on-message takes no observers yet: this worker can not call one observer and hear its answer. Messages are stored and wait")
-}
-fn deliver_through(observer: String, message: Json): Json throws QueueError {
-  can_deliver()
-  return message
-}
+/// The code is the one of the target, or `OBSERVER_NOT_ACTIVE`.
+enum NotDelivered { NotDelivered { given: String, why: String } says "${why}" }
+const ANSWERS_WITHIN = 1800000
+/// The message as the whole input of the target of one observer, and what it answers. The engine ends the call after its
+/// `observers.activation_timeout_ms`, and a message that the filters do not take is done without one.
+fn deliver_through(observer: String, message: Json): Json throws NotDelivered =
+  call("queue::on-message", message) with { through: observer, timeout: ANSWERS_WITHIN } ?> { Ok(answer) => answer, Err(e) => throw NotDelivered { given: e.code, why: e.message } }
 
 test "the topic of a queue" {
   expect topic_of("a::b::observer:x::@y") == "a::b"

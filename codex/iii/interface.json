@@ -3,7 +3,7 @@
   "worker": "codex",
   "source": {
     "iii.worker.yaml": "sha256:509731c12639b04de2327158adcdec09da5b9df9691d64a154076810ca84766a",
-    "src/agent.iii": "sha256:1f883e571da7828af3298a9e08e3726cc67da905378e7f812d97424013765a91",
+    "src/agent.iii": "sha256:a9a43c74fd45546c6cfe98154fba8c9b0d1232c149622bd812b041e5a5f4ebe0",
     "src/args.iii": "sha256:41dd6817a8a1765158668fcc1a35ee90bf968308909c4a323862d10b52efbe09",
     "src/events.iii": "sha256:7d968032ad993a32606e13da983ce9a9ce41d13f5de6f8ecc076412f7b92deae",
     "src/feeds.iii": "sha256:f16b580abd6e8059d4bb2093090bec071bc11a7291fd1eb47913bab41c70a9fe",
@@ -456,6 +456,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
           "nobody says what `state::get` does",
@@ -544,40 +545,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "codex:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "codex:Programs",
-          "place": {
-            "memory": "Programs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::write",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "codex:Stopped",
-          "place": {
-            "memory": "Stopped"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
@@ -628,13 +595,32 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "shell::program::stop",
+          "kind": "read",
+          "name": "codex:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "codex::on-raw-event",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "codex:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "codex:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
           "evidence": "in code"
         },
         {
@@ -643,6 +629,26 @@
           "place": {
             "memory": "Programs"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "codex::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
           "evidence": "in code"
         },
         {
@@ -670,6 +676,14 @@
           "function": "shell::program::open",
           "from": {
             "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
             "grade": "unknown"
           }
         },
@@ -955,6 +969,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::status` does",
           "nobody says what `shell::program::stop` does",
           "nobody says what `shell::program::write` does",
           "nobody says what `state::get` does",
@@ -1049,40 +1064,6 @@
         },
         {
           "kind": "read",
-          "name": "codex:env.PWD",
-          "place": {
-            "variable": "PWD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "codex:Programs",
-          "place": {
-            "memory": "Programs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::program::write",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "codex:Stopped",
-          "place": {
-            "memory": "Stopped"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "codex:Frames",
           "place": {
             "memory": "Frames"
@@ -1127,13 +1108,32 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "shell::program::stop",
+          "kind": "read",
+          "name": "codex:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "codex::on-raw-event",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "codex:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "codex:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
           "evidence": "in code"
         },
         {
@@ -1142,6 +1142,26 @@
           "place": {
             "memory": "Programs"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "codex::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
           "evidence": "in code"
         },
         {
@@ -1169,6 +1189,14 @@
           "function": "shell::program::open",
           "from": {
             "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
             "grade": "unknown"
           }
         },

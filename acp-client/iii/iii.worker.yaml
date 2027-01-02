@@ -1,0 +1,19 @@
+iii: v1
+name: acp-client
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [acp, agents, harness, cli]
+description: ACP client. Launches Agent Client Protocol agent CLIs (OpenCode, Antigravity and others) on the host and makes each one a Chat harness, acp-<agent>, with its own models, sign-in state and conversations, and shows its agents' tool calls as Chat cards in the console.
+scripts:
+  build: iiic build .
+  start: ./build/acp-client
+dependencies:
+  configuration: "latest"
+  state: "latest"
+  session-manager: "1.4.0"
+  harness: "latest"
+  # shell::program runs the agents, shell::exec looks for them.
+  ide: "latest"
+  # The page this worker injects.
+  ade: "latest"

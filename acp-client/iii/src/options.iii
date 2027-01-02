@@ -1,0 +1,291 @@
+// The options that a person picks for one chat: the agent's mode and the rest. They are kept in a scope of state that only this
+// worker can write, as they decide whether the chat asks, and in memory.
+
+const OPTION_SCOPE = "acp_client_options"
+const MOVED = "This chat runs in another harness now."
+const NOT_DURABLE = "NOT_DURABLE"
+type ChatRecord = {
+  session_id: String,
+  agent: String,
+  rev: Int,
+  /// A text, or true or false for a switch.
+  values: Map<String, Json>,
+  /// Picks that the agent's session has not taken yet.
+  waiting: String[],
+  /// The permission options that a person picked: the chat asks while there is one.
+  picks: String[],
+}
+/// A change that was refused and that state may still hold, and what goes back in its place.
+type Refused = { value: Json, before: Json }
+resource Chats = memory<ChatRecord>() aside
+resource Unsettled = memory<Refused[]>() aside
+/// The highest `rev` that a write of a chat tried, taken or refused.
+resource Tried = memory<Int>() aside
+
+fn empty_record(session: String, key: String): ChatRecord = { session_id: session, agent: key, rev: 0, values: map(), waiting: [], picks: [] }
+fn record_json(r: ChatRecord): Json {
+  const values: Json = r.values
+  const j: Json = { session_id: r.session_id, agent: r.agent, rev: r.rev, values, waiting: r.waiting.sorted(), picks: r.picks.sorted() }
+  return j
+}
+fn record_of(v: Json): ChatRecord? {
+  const values = v.get("values").filter(x => is_object(x))?
+  if fields(values).values().any(x => option_value(Some(x)) == None) { return None }
+  return Some({ session_id: words(v, "session_id")?, agent: words(v, "agent")?, rev: v.get("rev").then(r => r.int())?, values: fields(values), waiting: list_at(v, "waiting").map(x => x.string()).compact(), picks: list_at(v, "picks").map(x => x.string()).compact() })
+}
+fn with_id(ids: String[], id: String): String[] = if ids.contains(id) { ids } else { ids.concat([id]) }
+
+// ── the scope that is this worker's alone
+
+fn claim_scope(): Unit throws Trouble {
+  using t = turn("acp claim") then t.give()
+  ask("state::claim-namespace", { functions_prefix: "acp-client", scopes: [OPTION_SCOPE] }, 10000) ?> { Ok(_) => {}, Err(e) => throw Trouble { why: "state::claim-namespace: ${e.message}" } }
+}
+/// State may have started after this worker, or lost the claim: then this claims, and calls once more.
+fn private(accessor: String, input: Json): Json throws Trouble {
+  const id = "acp-client::state::${accessor}"
+  const first = ask(id, input, 10000) ?> {
+    Ok(v) => { return v }
+    Err(e) => e.message
+  }
+  if !["not found", "function_not_found", "INVALID_SCOPE"].any(c => first.contains(c)) { throw Trouble { why: first } }
+  claim_scope()
+  return ask(id, input, 10000)
+}
+/// On the disk when this answers: a pick that is lost in a crash could stop a chat from asking.
+fn private_set(key: String, value: Json): Unit throws Trouble {
+  let input: Json = { scope: OPTION_SCOPE, key, value, durable: true }
+  for _ in 0..3 {
+    const a = private("compare-and-set", input)
+    if a.get("swapped") == Some(true) {
+      if a.get("durable") == Some(true) { return }
+      throw Trouble { why: "${NOT_DURABLE}: the state worker did not store ${OPTION_SCOPE} ${key} at once; update the state worker" }
+    }
+    input = input.and("expected", a.get("current").or(null))
+  }
+  throw Trouble { why: "${OPTION_SCOPE} ${key} changed on every write" }
+}
+/// Puts back what was there, where a refused write may have left its value.
+fn put_back(key: String, r: Refused): Unit throws Trouble {
+  private("compare-and-set", { scope: OPTION_SCOPE, key, expected: r.value, value: r.before, durable: true })
+}
+fn put_back_soon(key: String, r: Refused): Unit throws Trouble {
+  for wait in [0, 100] { sleep(wait); put_back(key, r) ?> { Ok(_) => { return }, Err(_) => {} } }
+  sleep(400)
+  put_back(key, r)
+}
+
+// ── the record of a chat
+
+/// Reads what is stored into memory, once.
+fn load_options(session: String): Unit throws Trouble {
+  if Chats.get(session) != None { return }
+  const stored = private("get", { scope: OPTION_SCOPE, key: session })
+  if Chats.get(session) != None { return }
+  const r = record_of(stored)
+  if r == None && stored != null { log.warn("acp-client: ignoring an unreadable options record of ${session}") }
+  Chats.set(session, r.or(empty_record("", "")))
+}
+/// From memory. Another agent's counts as none, but `rev` goes on, so that no window sees it go back.
+fn chat_record(session: String, key: String): ChatRecord {
+  const r = Chats.get(session)
+  return r.filter(r => r.agent == key).or({ ..empty_record(session, key), rev: r.map(r => r.rev).or(0) })
+}
+fn options_rev(session: String): Int throws Trouble {
+  load_options(session)
+  return Chats.get(session).map(r => r.rev).or(0)
+}
+/// Above every one that was tried.
+fn next_rev(session: String, rev: Int): Int {
+  const next = max(rev, Tried.get(session).or(0)) + 1
+  Tried.set(session, next)
+  return next
+}
+/// A draft runs in no harness yet.
+fn runs_elsewhere(key: String, session: String): Bool throws Trouble {
+  const chat = ask("session::get", { session_id: session }, 10000) ?> { Ok(c) => c, Err(e) => throw Trouble { why: "Could not read which harness this chat runs in: ${e.message}" } }
+  const harness = words(chat.get("meta").or(null), "harness").or("")
+  return harness != "" && harness != "${HARNESS_PREFIX}${key}"
+}
+fn write_options(key: String, session: String, change: (ChatRecord) => ChatRecord): ChatRecord {
+  using t = turn("acp options ${session}") then t.give()
+  if session == "" { throw Trouble { why: "The session_id is empty." } }
+  load_options(session)
+  // A late write of the agent that the chat left must not drop the picks that make it ask.
+  if runs_elsewhere(key, session) { throw Trouble { why: MOVED } }
+  const now_ = chat_record(session, key)
+  const r = change({ ..now_, rev: next_rev(session, now_.rev) })
+  store_held(r)
+  return r
+}
+/// State first, then memory. The caller holds the chat's turn.
+fn store_held(r: ChatRecord): Unit throws Trouble {
+  const id = r.session_id
+  const value = record_json(r)
+  const e = private_set(id, value) ?> {
+    Ok(_) => { Chats.set(id, r); Unsettled.delete(id); return }
+    Err(e) => e.message
+  }
+  // State may have changed the record and only failed to put it on the disk. What the chat had goes back, or a restart brings
+  // the change that this refuses.
+  const refused: Refused = { value, before: record_json({ ..Chats.get(id).or(empty_record(id, "")), session_id: id }) }
+  const sure = e.contains("FLUSH_ERROR") || e.contains(NOT_DURABLE)
+  const back = if sure { put_back_soon(id, refused) ?> { Ok(_) => true, Err(_) => false } } else { false }
+  if !back {
+    log.warn("acp-client: the stored options of ${id} may not be as before; they are put back when the chat is next used")
+    const all = Unsettled.get(id).or([])
+    if !all.contains(refused) { Unsettled.set(id, all.concat([refused])) }
+  }
+  throw Trouble { why: "Could not save the chat's options: ${e}" }
+}
+/// The chat is used again: puts back what could not be put back when it was refused. One try each, and the first to fail ends it.
+fn settle_options(session: String) {
+  if Unsettled.get(session) == None { return }
+  settle_held(session)
+}
+fn settle_held(session: String) {
+  using t = turn("acp options ${session}") then t.give()
+  let left = Unsettled.get(session) ?> { Some(all) => all, None => { return } }
+  while !left.is_empty() {
+    put_back(session, left[0]) ?> {
+      Ok(_) => { left = left.skip(1) }
+      Err(e) => { log.warn("acp-client: the options of ${session} could not be put back yet: ${e.message}"); break }
+    }
+  }
+  if left.is_empty() { Unsettled.delete(session) } else { Unsettled.set(session, left) }
+}
+
+// ── what windows see
+
+fn option_row(o: ChatOption, value: Json?): Json {
+  let r: Json = { id: o.id, name: o.name, type: if o.choices == None { "boolean" } else { "select" }, permission: o.permission, value: value.or(null) }
+  r = r.and_some("description", o.description.map(d => text_json(d)))
+  const choices = o.choices ?> { Some(c) => c, None => { return r } }
+  const values: Json[] = choices.map(c => choice_json(c))
+  const all: Json = values
+  return r.and("values", all)
+}
+fn choice_json(c: Choice): Json {
+  const j: Json = { value: c.value, name: c.name }
+  return j.and_some("description", c.description.map(d => text_json(d)))
+}
+fn view_of(e: Entry, k: Known?, r: ChatRecord, level: AutoAllow): Json {
+  const mode = k.then(k => mode_id(k))
+  let rows: Json[] = []
+  for o in k.map(k => chat_options(k)).or([]) {
+    const preset = if Some(o.id) == mode { e.mode.map(m => text_json(m)) } else { None }
+    rows.push(option_row(o, r.values.get(o.id) ?> { Some(v) => Some(v), None => preset ?> { Some(p) => Some(p), None => o.current } }))
+  }
+  // `auto_allow` is true for a level that allows any request alone, as an older ADE reads it.
+  return { rev: r.rev, options: rows, chosen: !r.values.is_empty() || !r.picks.is_empty(), asks: !r.picks.is_empty(), auto_allow: level != Off, auto_allow_level: level_json(level) }
+}
+fn tell_changed(e: Entry, r: ChatRecord): Json {
+  const view = view_of(e, Knowns.get(e.key), r, settings_now().auto_allow)
+  const id = "${harness_id(e)}::harness::options::on-changed"
+  call(id, view.and("session_id", r.session_id)) with { wait: false }
+  return view
+}
+
+/// The chat's session id; without it, the settings' defaults.
+fn options_get(key: String, session_id: String??, ..): Json throws Trouble | NoAgent {
+  const e = entry_of(key)
+  const session = session_id.or(None).filter(s => s != "") ?> { Some(s) => s, None => { return view_of(e, Knowns.get(key), empty_record("", ""), settings_now().auto_allow) } }
+  settle_options(session)
+  load_options(session)
+  return view_of(e, Knowns.get(key), chat_record(session, key), settings_now().auto_allow)
+}
+fn options_set(
+  key: String,
+  session_id: String,
+  /// The id of an option the view lists.
+  id: String,
+  /// One of the option's values; true or false for a switch.
+  value: Json,
+  ..
+): Json throws Trouble | NoAgent {
+  const e = entry_of(key)
+  const o = Knowns.get(key).map(k => chat_options(k)).or([]).find(o => o.id == id) ?> { Some(o) => o, None => throw Trouble { why: "${e.name} has no option \"${id}\"." } }
+  if !offers(o, value) {
+    if o.choices == None { throw Trouble { why: "${e.name}'s ${o.name} is on or off: send true or false." } }
+    throw Trouble { why: "${e.name}'s ${o.name} has no value ${value.text()}. It offers: ${offered(o).join(", ")}." }
+  }
+  const r = write_options(key, session_id, r => picked(r, o, value))
+  return tell_changed(e, r)
+}
+fn picked(r: ChatRecord, o: ChatOption, value: Json): ChatRecord {
+  let values = r.values
+  values.set(o.id, value)
+  return { ..r, values, waiting: with_id(r.waiting, o.id), picks: if o.permission { with_id(r.picks, o.id) } else { r.picks } }
+}
+/// The row stays, so that `rev` goes on. A value that is dropped waits for the next turn, as a pick does.
+fn options_reset(key: String, session_id: String, ..): Json throws Trouble | NoAgent {
+  const e = entry_of(key)
+  return tell_changed(e, write_options(key, session_id, r => ChatRecord { ..r, values: map(), waiting: r.values.keys().fold(r.waiting, (all, id) => with_id(all, id)), picks: [] }))
+}
+fn options_changed(key: String, session_id: String, ..): {} = {}
+
+// ── what turns do with it
+
+/// The level that this chat follows: that of the settings, or none once a mode was picked in it.
+fn allows_alone(session: String, key: String): AutoAllow = if chat_record(session, key).picks.is_empty() { settings_now().auto_allow } else { Off }
+fn was_taken(read: ChatRecord, r: ChatRecord, id: String): Bool = read.waiting.contains(id) && r.values.get(id) == read.values.get(id)
+/// A turn applied `read`: what it read waits no longer, unless another change came since.
+fn options_applied(session: String, key: String, read: ChatRecord) {
+  const r = chat_record(session, key)
+  if !r.waiting.any(id => was_taken(read, r, id)) { return }
+  write_options(key, session, r => ChatRecord { ..r, waiting: r.waiting.filter(id => !was_taken(read, r, id)) }) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("acp-client: could not store that the agent took a pick of ${session}: ${e.message}")
+  }
+}
+type Moved = { id: String, now: Json }
+/// What the agent changed by itself goes to the record. A pick that waits stays, and so does the entry's own mode, which the
+/// worker set.
+fn keeps_move(e: Entry, r: ChatRecord, m: Moved): Bool {
+  const worker = !r.values.has(m.id) && Some(m.id) == Knowns.get(e.key).then(k => mode_id(k)) && Some(m.now) == e.mode.map(x => text_json(x))
+  return r.values.get(m.id) != Some(m.now) && !r.waiting.contains(m.id) && !worker
+}
+fn moved_of(before: ChatOption[], o: ChatOption): Moved? {
+  const was = before.find(b => b.id == o.id)?
+  return o.current.filter(c => was.current != Some(c)).map(now => Moved { id: o.id, now })
+}
+fn with_moves(e: Entry, r: ChatRecord, all: Moved[]): ChatRecord {
+  let values = r.values
+  for m in all { if keeps_move(e, r, m) { values.set(m.id, m.now) } }
+  return { ..r, values }
+}
+fn options_reported(session: String, key: String, before: ChatOption[], after: ChatOption[]) {
+  const moved = after.map(o => moved_of(before, o)).compact()
+  const e = enabled(settings_now(), key) ?> { Some(e) => e, None => { return } }
+  const r = chat_record(session, key)
+  if !moved.any(m => keeps_move(e, r, m)) { return }
+  write_options(key, session, r => with_moves(e, r, moved)) ?> {
+    Ok(r) => { const _view = tell_changed(e, r) }
+    Err(why) => log.warn("acp-client: could not store an option that the agent of ${session} changed: ${why.message}")
+  }
+}
+/// Empties the record and tells the windows. What the chat picked since the release began stays.
+fn release_options(session: String, key: String, rev: Int): Unit throws Trouble {
+  const left = emptied(session, key, rev)
+  const r = left ?> { Some(r) => r, None => { return } }
+  enabled(settings_now(), r.agent) ?> { Some(e) => { const _view = tell_changed(e, r) }, None => {} }
+}
+fn emptied(session: String, key: String, rev: Int): ChatRecord? throws Trouble {
+  using t = turn("acp options ${session}") then t.give()
+  load_options(session)
+  const r = Chats.get(session).filter(r => r.agent != "" && r.rev == rev) ?> { Some(r) => r, None => { return None } }
+  const elsewhere = runs_elsewhere(key, session) ?> { Ok(b) => b, Err(_) => r.agent != key }
+  if elsewhere { return None }
+  const out: ChatRecord = { ..empty_record(session, r.agent), rev: next_rev(session, r.rev) }
+  store_held(out)
+  return Some(out)
+}
+
+test "a pick makes the chat ask" {
+  const o: ChatOption = { id: "mode", name: "Mode", description: None, choices: Some([{ value: "a", name: "A", description: None }]), permission: true, current: None }
+  const r = picked(empty_record("s", "k"), o, "a")
+  expect r.picks == ["mode"] && r.waiting == ["mode"] && record_of(record_json(r)) == Some(r)
+  expect moved_of([{ ..o, current: Some("a") }], { ..o, current: Some("b") }) == Some({ id: "mode", now: "b" })
+  Chats.set("s", r)
+  expect chat_record("s", "other").values.is_empty() && allows_alone("s", "k") == Off
+}

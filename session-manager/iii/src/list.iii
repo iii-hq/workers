@@ -94,7 +94,7 @@ export fn list(
 }
 fn covers(have: Map<String, Json>?, want: Map<String, Json>): Bool = want.entries().all(w => have.then(h => h.get(w.key)) == Some(w.value))
 fn after_cursor(places: Place[], raw: String, by: ListOrder): Int throws SessionError {
-  const c = json_in(cursor_text(raw)).then(j => j.read<ListCursor>()) ?> { Some(c) => c, None => throw InvalidCursor { why: "cursor payload is malformed" } }
+  const c = cursor_text(raw).json().then(j => j.read<ListCursor>()) ?> { Some(c) => c, None => throw InvalidCursor { why: "cursor payload is malformed" } }
   if c.o != order_name(by) { throw InvalidCursor { why: "cursor was issued for order ${c.o} but the request asks for ${order_name(by)}" } }
   const last = Place { k: c.k, u: c.u.or(0), id: c.id }
   return places.count(p => p == last || (if by == CreatedAsc { before_place(p, last) } else { before_place(last, p) }))

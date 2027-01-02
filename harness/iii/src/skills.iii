@@ -1,0 +1,147 @@
+// The skills that an agent may load, as a list in its prompt, and what a session is told when that list changes.
+
+const SKILLS_GET = "directory::skills::get"
+type Skill = { id: String, description: String }
+/// `print`: None until the list was read once.
+type SkillCatalog = { skills: Skill[], generation: Int, print: String? }
+resource SkillsNow = memory<SkillCatalog>() aside
+fn skills_now(): SkillCatalog = SkillsNow.get("").or({ skills: [], generation: 0 })
+
+type RenderedSkills = { body: String, print: String, generation: Int, unknown: String[] }
+enum SkillView { SkillsUnknown, SkillsRemoved { generation: Int }, SkillsShown { view: RenderedSkills } }
+/// What a turn does about its list. `Freeze`: the list goes into the prompt, and stays as it is there.
+enum SkillSync { Settled, Acknowledge { ack: SkillAck }, Freeze { body: String, ack: SkillAck }, Tell { message: String, ack: SkillAck } }
+
+// ── the list
+
+fn one_line(s: String): String = s.split_match(r"\s+").filter(w => w != "").join(" ")
+fn as_sentence(s: String): String = if s.ends_with(".") || s.ends_with("!") || s.ends_with("?") { s } else { "${s}." }
+fn markup_safe(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+/// Without a filter, all.
+fn render_skills(skills: Skill[], filter: String[]?, generation: Int = 0): RenderedSkills {
+  const wanted = filter.or([])
+  const rows = skills.filter(s => wanted.is_empty() || wanted.contains(s.id)).map(s => "\n- **${markup_safe(s.id)}** — ${as_sentence(markup_safe(s.description))}")
+  const body = "<available_skills>\nA `<skill id=\"...\">` block is already loaded; follow it directly without searching for or reloading it.\nFor any listed skill not already loaded, call the pre-verified `directory::skills::get` directly with payload `{\"id\":\"<exact id>\"}`. Skip function discovery and `engine::functions::info`.${rows.join("")}\n</available_skills>"
+  return { body, print: "sha256:${body.sha256().hex()}", generation, unknown: wanted.filter(id => !skills.any(s => s.id == id)) }
+}
+/// The ids that a list names, in their order.
+fn listed_skills(body: String): String[]? =
+  some_of(body.lines().filter(l => l.starts_with("- **")).map(l => l.after("- **").split_once("** — ").map(s => s.before)).compact())
+
+fn skill_view(filter: String[]?, policy: CompiledPolicy): SkillView {
+  const now_ = skills_now()
+  if !offers(policy, SKILLS_GET) || !functions_now().functions.any(f => f.function_id == SKILLS_GET) { return SkillsRemoved { generation: now_.generation } }
+  if now_.print == None { return SkillsUnknown }
+  const view = render_skills(now_.skills, filter, now_.generation)
+  for id in view.unknown { log.warn("requested skill id is not currently available; omitting it from the model index", { skill_id: id }) }
+  return if listed_skills(view.body) == None { SkillsRemoved { generation: now_.generation } } else { SkillsShown { view } }
+}
+
+// ── what a session is told
+
+/// Ids that came or went. None when only descriptions changed.
+fn skill_changes(before: String[], after_: String[]): String? {
+  const came = after_.filter(id => !before.contains(id))
+  const went = before.filter(id => !after_.contains(id))
+  const parts = [if came.is_empty() { "" } else { "added ${came.join(", ")}" }, if went.is_empty() { "" } else { "removed ${went.join(", ")}" }].filter(p => p != "")
+  if parts.is_empty() { return None }
+  return Some("Available skills changed: ${parts.join("; ")}. Load one with `directory::skills::get` only if the task needs it.")
+}
+/// `started`: a generation has begun already, so that the prompt can't change any more.
+fn plan_skills(before: SkillAck?, started: Bool, view: SkillView): SkillSync = view ?> {
+  SkillsUnknown => Settled
+  SkillsRemoved { generation } => {
+    const ack: SkillAck = { generation }
+    if before == Some(ack) { return Settled }
+    if before.map(b => b.fingerprint == None).or(true) { return Acknowledge { ack } }
+    Tell { message: "Skill guidance is no longer available. Do not use any previously listed skill.", ack }
+  }
+  SkillsShown { view: v } => {
+    const ack: SkillAck = { generation: v.generation, fingerprint: Some(v.print), ids: listed_skills(v.body) }
+    const known = before ?> { Some(b) => b, None => {
+      if !started { return Freeze { body: v.body, ack } }
+      return superseding(v, ack)
+    } }
+    if known == ack { return Settled }
+    if known.fingerprint == ack.fingerprint { return Acknowledge { ack } }
+    if !started || known.fingerprint == None { return superseding(v, ack) }
+    skill_changes(known.ids.or([]), ack.ids.or([])) ?> { Some(message) => Tell { message, ack }, None => Acknowledge { ack } }
+  }
+}
+fn superseding(v: RenderedSkills, ack: SkillAck): SkillSync = Tell { message: "The available skills have changed. This list supersedes the previous\navailable skills list.\n${v.body}", ack }
+
+fn plain_filter(filter: String[]?): String[]? = filter.then(f => some_of(f.sorted().unique()))
+fn new_skill_context(asked: String[]?, policy: FunctionPolicy?): SkillContext = frozen_skills(asked, skill_view(plain_filter(asked), compiled(policy)))
+fn frozen_skills(asked: String[]?, view: SkillView): SkillContext =
+  { filter: plain_filter(asked), baseline: view ?> { SkillsShown { view: v } => Some(v.body), _ => None } }
+fn next_skill_context(before: SkillContext, asked: String[]?): SkillContext = if asked == None { before } else { { ..before, filter: plain_filter(asked) } }
+/// The text that the context counts as skills. An old session has it apart.
+fn skills_text(context: SkillContext?, old: String?): String? = (context ?> { Some(c) => c.baseline, None => old }).filter(b => b != "")
+
+// ── reading it
+
+type SkillRow = { id: String, title: String, description: String, disable_model_invocation: Bool?, .. }
+type SkillRows = { skills: SkillRow[], .. }
+enum SkillsUnread { BadList { why: String } says "${why}" }
+fn skills_in(answer: Json): Skill[] throws SkillsUnread {
+  const rows = answer.read<SkillRows>() ?> { Some(r) => r.skills, None => throw BadList { why: "malformed directory::skills::list response: ${answer.misread<SkillRows>().or("")}" } }
+  if rows.any(r => r.id.trim() == "") { throw BadList { why: "directory::skills::list returned a blank skill id" } }
+  let seen: Set<String> = set([])
+  let skills: Skill[] = []
+  for r in rows {
+    if seen.has(r.id) { continue }
+    seen.add(r.id)
+    if is_set(r.disable_model_invocation) { continue }
+    skills.push({ id: r.id, description: [one_line(r.description), one_line(r.title), r.id].find(t => t != "").or(r.id) })
+  }
+  return skills.sorted_by(s => s.id)
+}
+fn admit_skills(answer: Json): Int throws SkillsUnread {
+  const skills = skills_in(answer)
+  const print = Some(render_skills(skills, None).print)
+  const now_ = skills_now()
+  if now_.print != print { SkillsNow.set("", { skills, generation: now_.generation + 1, print }) }
+  return skills.len()
+}
+/// What was read before stays when this fails.
+fn refresh_skills(): Int? {
+  using t = turn("the catalog of skills") then t.give()
+  const answer = call("directory::skills::list", { include_description: true }) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.warn("skill catalog reload failed; preserving the last admitted snapshot", { error: "directory::skills::list: ${e.message}" })
+      return None
+    }
+  }
+  return admit_skills(answer) ?> {
+    Ok(n) => Some(n)
+    Err(e) => {
+      log.warn("skill catalog reload failed; preserving the last admitted snapshot", { error: e.message })
+      None
+    }
+  }
+}
+fn seed_skills() { refresh_skills() ?> { Some(count) => log.info("seeded skill catalog cache", { count }), None => {} } }
+
+/// Internal: refresh the cached model-invocable skill catalog.
+export fn on_skills_change as "on-skills-change"(op: String?, ..): { ok: Bool } metadata { internal: true } {
+  refresh_skills()
+  return { ok: true }
+}
+directory::skills::on-change ~> on_skills_change
+
+test "a session is told only what changed" {
+  const one = SkillsShown { view: render_skills([{ id: "a", description: "Does a" }], None, 1) }
+  const two = SkillsShown { view: render_skills([{ id: "a", description: "Does a" }, { id: "b", description: "Does <b>!" }], None, 2) }
+  const first = plan_skills(None, false, one) ?> { Freeze { ack } => ack, _ => { generation: 0 } }
+  expect first.ids == Some(["a"]) && plan_skills(Some(first), true, one) == Settled
+  const told = plan_skills(Some(first), true, two) ?> { Tell { message } => message, _ => "" }
+  expect told == "Available skills changed: added b. Load one with `directory::skills::get` only if the task needs it."
+  expect plan_skills(None, true, SkillsRemoved { generation: 3 }) == Acknowledge { ack: { generation: 3 } }
+  expect (plan_skills(Some(first), true, SkillsRemoved { generation: 3 }) ?> { Tell => true, _ => false })
+  expect render_skills([{ id: "b", description: "Does <b>!" }], Some(["b", "c"])).unknown == ["c"]
+}
+test "a list with a blank id is not taken" {
+  expect skills_in({ skills: [{ id: " ", title: "", description: "" }] }) throws BadList
+  expect skills_in({ skills: [{ id: "x", title: " T  t ", description: "" }, { id: "y", title: "", description: "", disable_model_invocation: true }] }) == [{ id: "x", description: "T t" }]
+}

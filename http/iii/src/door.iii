@@ -196,9 +196,23 @@ fn inbound(a: Asked, body: Bytes?, public: Bool): Inbound {
   let headers: Map<String, String> = map()
   // A value that is no plain text is none that a function could rely on.
   for h in a.headers { if h.value.matches(r"^[\x20-\x7e\t]*$") { headers.set(h.name, h.value) } }
-  const json = body.then(b => b.text()).then(t => json_in(t)).or(null)
-  const trace = headers.get("traceparent").then(t => t.find_match(r"^[0-9a-f]{2}-(?<id>[0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$")).map(m => m.id).or("")
-  return { method: a.method, path: a.path, query_params: query_of(a), headers, json, body, public, trace }
+  const json = body.then(b => b.text()).then(t => t.json()).or(null)
+  const trace = headers.get("traceparent").filter(t => t.matches(r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")).or("")
+  return { method: a.method, path: a.path, query_params: query_of(a), headers, json, body, public, trace, baggage: baggage_in(headers.get("baggage").or("")) }
+}
+/// The entries of a `baggage` header (W3C): `a=b,c=d;with=properties`.
+fn baggage_in(text: String): Map<String, String> {
+  let out: Map<String, String> = map()
+  for entry in text.split(",") {
+    const pair = entry.before(";").split_once("=") ?> { Some(p) => p, None => { continue } }
+    const value = pair.after.trim()
+    if pair.before.trim() != "" { out.set(pair.before.trim(), value.replace_match("(?:%[0-9A-Fa-f]{2})+", m => m.text.replace("%", "").from_hex().then(b => b.text()).or(m.text))) }
+  }
+  return out
+}
+test "the baggage of a request" {
+  const all = baggage_in("a=b%20c, d = e ;x=1,broken,=f")
+  expect all.len() == 2 && all.get("a") == Some("b c") && all.get("d") == Some("e")
 }
 /// The answer as its target writes it. What is between two parts of it may take as long as a whole request.
 fn pass_on(c: Connection, a: Asked, status: Int, headers: Header[], first: Bytes?, s: Socket): Bool {

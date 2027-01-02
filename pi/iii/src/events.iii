@@ -1,0 +1,120 @@
+// What pi says of its turn, and what an observer of `pi::on-agent-event` sees of it:
+//   message_end of the assistant   message_complete
+//   tool_execution_start, _end     function_execution_start, _end
+
+type Usage = { input_tokens: Float, output_tokens: Float, cache_read_tokens: Float?, cache_write_tokens: Float? }
+type Started = { function_id: String, at: Int }
+/// A turn as far as its events went.
+type Turned = {
+  /// The functions that run, by the id of their call.
+  calls: Map<String, Started>,
+  /// The messages of the turn, in their order.
+  said: Json[],
+  function_results: Json[],
+  /// The model that answered. pi chooses one when nobody named one.
+  model: String,
+  usage: Usage?,
+  result: String,
+  stop_reason: String,
+  is_error: Bool,
+}
+fn new_turn(model: String, usage: Usage?): Turned = { calls: map(), said: [], function_results: [], model, usage, result: "", stop_reason: "end", is_error: false }
+
+/// One event further: the frames to tell, in their order.
+fn step(mut t: Turned, e: Json): Json[] = words(e, "type") ?> {
+  "message_end" => said(mut t, e.get("message").or(null))
+  "tool_execution_start" => started(mut t, e)
+  "tool_execution_end" => ended(mut t, e)
+  _ => []
+}
+fn said(mut t: Turned, message: Json): Json[] {
+  if words(message, "role") != "assistant" { return [] }
+  const content = said_content(message.get("content").or(null))
+  const model = words(message, "model")
+  if model != "" { t.model = model }
+  const m = assistant_message(content, t.model, t.usage, "end", words(message, "provider"))
+  t.said.push(m)
+  const text = content.filter(b => words(b, "type") == "text").map(b => words(b, "text")).join("")
+  if text != "" { t.result = text }
+  return [{ type: "message_complete", message: m }]
+}
+fn started(mut t: Turned, e: Json): Json[] {
+  const id = words(e, "toolCallId")
+  const function_id = function_of(e.get("toolName").then(n => n.string()).or("unknown"))
+  t.calls.set("call ${id}", { function_id, at: now() })
+  return [{ type: "function_execution_start", function_call_id: id, function_id, args: e.get("args").filter(a => a != null).or({}) }]
+}
+fn ended(mut t: Turned, e: Json): Json[] {
+  const id = words(e, "toolCallId")
+  const begun = t.calls.get("call ${id}")
+  const function_id = begun.map(b => b.function_id).or_else(() => function_of(e.get("toolName").then(n => n.string()).or("unknown")))
+  const content = result_content(e.get("result").or(null))
+  const is_error = e.get("isError") == Some(true)
+  const r = function_result(id, function_id, content, is_error)
+  t.said.push(r)
+  t.function_results.push(r)
+  return [result_frame(id, function_id, content, is_error, begun)]
+}
+fn result_frame(id: String, function_id: String, content: Json, is_error: Bool, begun: Started?): Json =
+  { type: "function_execution_end", function_call_id: id, function_id, result: { content, details: null }, is_error, duration_ms: begun.map(b => now() - b.at).or(0) }
+fn function_result(id: String, function_id: String, content: Json, is_error: Bool): Json = { role: "function_result", function_call_id: id, function_id, content, details: null, is_error, timestamp: now() }
+/// `agent` is who worked, `provider` who served the model.
+fn assistant_message(content: Json, model: String, usage: Usage?, stop_reason: String, provider: String): Json = { role: "assistant", content, stop_reason, error_message: null, usage: Some(usage), model, agent: AGENT, provider, timestamp: now() }
+
+/// The same name for a function of a headless turn and of the terminal. A name with `__` keeps its server.
+fn function_of(tool: String): String {
+  if tool == "" { return "pi::tool" }
+  const own = if tool.starts_with("mcp__") { tool.slice(5, tool.len()) } else { tool }
+  return if tool.contains("__") { own.replace("__", "::") } else { "pi::${tool}" }
+}
+fn said_content(content: Json): Json[] = content ?> {
+  Text(s) => text_block("text", s)
+  List(blocks) => blocks.flat_map(b => b ?> {
+    Text(s) => text_block("text", s)
+    block => words(block, "type") ?> {
+      "text" => text_block("text", words(block, "text"))
+      "thinking" | "reasoning" => text_block("thinking", block.get("thinking").filter(x => x != null).or(block.get("reasoning").or(null)).string().or(""))
+      _ => []
+    }
+  })
+  _ => []
+}
+fn text_block(kind: String, text: String): Json[] = if text == "" { [] } else { [{ type: kind, text }] }
+fn result_content(result: Json): Json = result ?> {
+  Text(s) => [{ type: "text", text: s }]
+  List(blocks) => blocks.map(b => if words(b, "type") == "text" { words(b, "text") } else { b.text() }).map(text => { type: "text", text })
+  other => [{ type: "text", text: other.text() }]
+}
+/// The tokens in the words of pi.
+fn usage_of(tokens: Json): Usage? = tokens ?> {
+  Object(_) => Some({ input_tokens: number(tokens, "input"), output_tokens: number(tokens, "output"), cache_read_tokens: Some(number(tokens, "cacheRead")), cache_write_tokens: Some(number(tokens, "cacheWrite")) })
+  _ => None
+}
+fn number(j: Json, field: String): Float = j.get(field).then(n => n.read<Float>()).or(0.0)
+
+fn played(events: Json[]): { turn: Turned, frames: Json[] } {
+  let turn = new_turn("", None)
+  let frames: Json[] = []
+  for e in events { frames = frames.concat(step(mut turn, e)) }
+  return { turn, frames }
+}
+test "the names of functions" {
+  expect function_of("bash") == "pi::bash" && function_of("mcp__github__create_issue") == "github::create_issue" && function_of("shell__fs__ls") == "shell::fs::ls" && function_of("") == "pi::tool"
+}
+test "a whole turn" {
+  const { turn: t, frames } = played([
+    { type: "agent_start" },
+    { type: "message_end", message: { role: "user", content: "hi" } },
+    { type: "tool_execution_start", toolCallId: "c", toolName: "bash", args: { command: "ls" } },
+    { type: "tool_execution_end", toolCallId: "c", toolName: "bash", result: { content: [] }, isError: true },
+    { type: "message_end", message: { role: "assistant", model: "m-1", provider: "anthropic", content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "do" }, { type: "text", text: "ne" }, { type: "toolCall" }] } },
+  ])
+  expect frames.map(f => words(f, "type")) == ["function_execution_start", "function_execution_end", "message_complete"]
+  expect t.result == "done" && t.model == "m-1" && t.said.len() == 2 && t.function_results.len() == 1
+  const m = frames[2].get("message").or(null)
+  expect words(m, "provider") == "anthropic" && words(m, "agent") == "pi" && m.get("content") == Some([{ type: "thinking", text: "hmm" }, { type: "text", text: "do" }, { type: "text", text: "ne" }])
+  expect frames[1].get("is_error") == Some(true) && frames[1].get("result") == Some({ content: [{ type: "text", text: "{\"content\":[]}" }], details: null })
+}
+test "what a function gives" {
+  expect result_content(null) == [{ type: "text", text: "null" }] && result_content(["a", { type: "text", text: "b" }]) == [{ type: "text", text: "\"a\"" }, { type: "text", text: "b" }]
+}

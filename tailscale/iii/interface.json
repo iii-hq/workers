@@ -2,21 +2,20 @@
   "schema": "iii.fx/1",
   "worker": "tailscale",
   "source": {
-    "iii.worker.yaml": "sha256:8bfb7896e74a679a2fb161de75006b694b3a11fad7ce7b36a0dbc35220271e90",
+    "iii.worker.yaml": "sha256:cf98757f8a0e46ca1896776280c946482c0d0a37236ddf09b0958d5fcf0d0843",
     "src/account.iii": "sha256:ca56a831d91a8db4a031614c19d993877584b7f39d7253d9293007aa3d7aa238",
-    "src/api.iii": "sha256:feffffd63350a61b607568abeb34228b084d58a20b3be06172ce1505a081db2d",
-    "src/cli.iii": "sha256:6bbdd1156490316ab96e07872ed0a6a8b08e67ead2945708c93e874b8f99e0bd",
+    "src/api.iii": "sha256:2dd5ab883bfd76a3415879705c396f446a83235da6d33608365b01508827e8b5",
+    "src/cli.iii": "sha256:78670a9c3da77b9dad674d2ab59cdee8a84a8ce9def2ff7eb12af210a634babb",
     "src/devices.iii": "sha256:da93061efba056f04e96c580473c8917a57e0ebc717062c739aca18fe9730f97",
     "src/files.iii": "sha256:3bb9deeba7c710b8c467a05418d684eef0976ab9d13f6fa27af0a057e5a881c7",
     "src/http.iii": "sha256:0d053b95c4ca079a5d870f1431c3db40c8a76fbb4ea40865217a95914384a299",
-    "src/json.iii": "sha256:481b0952d818c6c89caa43567ef8ba910f53e25639300d44a5f938f71cf09944",
     "src/network.iii": "sha256:4d10fcb6be26edf9dd002777f199324617d10df2c3dac790bc31ce5574f21cdc",
     "src/node.iii": "sha256:c239b362c49b0ba229e6a999fd0eb6b3ba2c064f17b8faedd8f6c4fd5836453b",
     "src/qr.iii": "sha256:156ded8d708c6f386af85af72860e601d09ce4bbae024d7318353dfd7b2e0572",
     "src/screens.iii": "sha256:187216f8585817a112b72949cf215b42d4f575ef73900b17cdf26960fc97eb3e",
     "src/settings.iii": "sha256:cba175233eb35e6cbcf5ae1ddae153e5404d99d4b0d638035781aa1ad336d203",
     "src/share.iii": "sha256:21e1e04674632f7cd6db92c7e6e735f65a550dc6d567b7608ec27d2048dd1746",
-    "src/tokens.iii": "sha256:478d94e13606d7c89bde9b8767c9612726f32405434c053f88349ad3b0930a21",
+    "src/tokens.iii": "sha256:1a7b5473bf153e90a636ed5352ac3d18a457856ed3a5e1d076f51bf9ebf43c5f",
     "dist/page.js": "sha256:08afe858a628f5420eb57735e692a0814e0d1ab832915851b790fbf2fd4d2f9a",
     "dist/styles.css": "sha256:96e7dc2059f95f73be0876779f93e3d1876d1bec8192bb0b80eae1a2549b6f21"
   },
@@ -83,10 +82,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -114,12 +115,25 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "tailscale:env.III_TAILSCALE_API_LOOPBACK",
           "place": {
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -210,10 +224,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -241,12 +257,25 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "tailscale:env.III_TAILSCALE_API_LOOPBACK",
           "place": {
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -309,12 +338,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -346,6 +382,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -427,12 +471,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -464,6 +515,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -585,10 +644,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -616,12 +677,25 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "tailscale:env.III_TAILSCALE_API_LOOPBACK",
           "place": {
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -707,12 +781,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -744,6 +825,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -4970,12 +5059,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5007,6 +5103,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5075,12 +5179,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5112,6 +5223,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5215,12 +5334,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5252,6 +5378,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5321,12 +5455,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5358,6 +5499,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5442,12 +5591,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5479,6 +5635,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5557,12 +5721,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5594,6 +5765,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5746,12 +5925,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5783,6 +5969,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -5945,12 +6139,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -5982,6 +6183,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6034,12 +6243,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6071,6 +6287,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6148,13 +6372,19 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `shell::program::run` does",
           "`Disk` is every file of the machine"
         ],
-        "varies": false
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6194,6 +6424,14 @@
             "folder": "/"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6269,13 +6507,19 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `shell::program::run` does",
           "`Disk` is every file of the machine"
         ],
-        "varies": false
+        "varies": true
       },
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6315,6 +6559,14 @@
             "folder": "/"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6378,12 +6630,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6415,6 +6674,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6475,12 +6742,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6512,6 +6786,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6577,12 +6859,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6614,6 +6903,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6674,12 +6971,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6711,6 +7015,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6764,12 +7076,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6801,6 +7120,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -6847,12 +7174,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -6884,6 +7218,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -7017,12 +7359,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -7054,6 +7403,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -7266,12 +7623,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -7303,6 +7667,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -7410,12 +7782,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -7447,6 +7826,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -7597,12 +7984,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -7634,6 +8028,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -7851,12 +8253,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -7888,6 +8297,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -8028,10 +8445,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -8059,12 +8478,25 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "tailscale:env.III_TAILSCALE_API_LOOPBACK",
           "place": {
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -8158,12 +8590,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -8195,6 +8634,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -8353,7 +8800,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `ade::status` does"
+          "nobody says what `ade::status` does",
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -8386,6 +8834,11 @@
         },
         {
           "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "ade::status",
           "evidence": "in code"
         },
@@ -8402,6 +8855,14 @@
           "function": "ade::status",
           "from": {
             "function": "ade::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -8504,10 +8965,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -8535,12 +8998,25 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "tailscale:env.III_TAILSCALE_API_LOOPBACK",
           "place": {
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -8675,7 +9151,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `ade::status` does"
+          "nobody says what `ade::status` does",
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -8708,6 +9185,11 @@
         },
         {
           "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "ade::status",
           "evidence": "in code"
         },
@@ -8724,6 +9206,14 @@
           "function": "ade::status",
           "from": {
             "function": "ade::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -8884,7 +9374,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `ade::status` does"
+          "nobody says what `ade::status` does",
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -8917,6 +9408,11 @@
         },
         {
           "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "ade::status",
           "evidence": "in code"
         },
@@ -8933,6 +9429,14 @@
           "function": "ade::status",
           "from": {
             "function": "ade::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -9130,10 +9634,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -9161,12 +9667,25 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "tailscale:env.III_TAILSCALE_API_LOOPBACK",
           "place": {
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -9264,12 +9783,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -9301,6 +9827,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -9374,12 +9908,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -9411,6 +9952,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [
@@ -9525,12 +10074,19 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `shell::program::run` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
         {
           "kind": "read",
           "name": "tailscale:Iii_config",
@@ -9562,6 +10118,14 @@
             "variable": "III_TAILSCALE_API_LOOPBACK"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
         }
       ],
       "error_codes": [

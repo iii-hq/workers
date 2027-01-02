@@ -1,0 +1,267 @@
+// The chat projects: named, coloured groups of folders, in one JSON file.
+
+const PROJECT_COLORS = ["blue", "purple", "teal", "green", "amber", "rose", "peach", "periwinkle", "coral", "matcha", "orchid", "titanium"]
+const MOST_PROJECT_NAME = 40
+const MOST_PROJECT_FOLDERS = 20
+/// `metadata.project_id` of a conversation that is kept out of every project on purpose: nothing stamps it again.
+const NO_PROJECT = "none"
+const PROJECT_KEY = "project_id"
+const PROJECTS_TURN = "the projects"
+
+type Project = {
+  /// `prj_` + a ULID, made by the server.
+  id: String,
+  /// 1-40 characters, trimmed, unique on the engine without regard to case.
+  name: String,
+  /// One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.
+  color: String,
+  /// 1-20 absolute, normalised folders on the engine's computer.
+  folders: String[],
+  /// The project's Claude Code account; `{mode: "global"}` until somebody pins one. Kept whole, whatever fields it carries.
+  account: Json,
+  /// Its account in every other family that pins it, by family id, as `account`. Absent while it follows each one's default account.
+  accounts: Json?,
+  /// The project's autocompact setting; `{mode: "inherit"}` until somebody sets one. Kept whole, whatever fields it carries.
+  autocompact: Json,
+  /// Whether the project's Claude Code conversations skip permission prompts: `{mode: "inherit"}` (the default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`. A stored value that this harness can't read counts, and lists, as off.
+  skip_permissions: Json,
+  created_at_ms: Int,
+  updated_at_ms: Int,
+  ..
+}
+/// The stored document. `projects` are kept as they are, with what a later harness wrote into them.
+type ProjectsDocument = { revision: Int, projects: Project[], raw: Json }
+/// What a write did. `added`: the folders that the project did not have.
+type ProjectWritten = { revision: Int, project: Project, projects: Project[], added: String[], changed: Bool }
+
+// ── which project a folder belongs to
+
+fn folder_holds(folder: String, path: String): Bool = if folder == "/" { path.starts_with("/") } else { path == folder || path.starts_with("${folder}/") }
+type OwnerFolder = { project: Project, folder: String }
+/// The project whose folder is the longest that holds the path.
+fn project_and_folder(path: String, projects: Project[]): OwnerFolder? {
+  const at = if path.starts_with("/") && path.replace("/", "") == "" { "/" } else { path.replace_match(r"/+$", m => "") }
+  let found: OwnerFolder? = None
+  for p in projects {
+    for f in p.folders.filter(f => folder_holds(f, at)) {
+      if found.map(x => f.len() >= x.folder.len()).or(true) { found = Some({ project: p, folder: f }) }
+    }
+  }
+  return found
+}
+fn project_of_path(path: String, projects: Project[]): Project? = project_and_folder(path, projects).map(o => o.project)
+
+// ── what a project may hold
+
+fn home_folder(): String? = env("HOME").filter(h => h != "")
+/// Absolute, with `~` as the home folder, `.` and `..` worked out, and no slash at its end.
+fn normal_folder(raw: String): String throws HarnessError {
+  const asked = raw.trim()
+  const no = rejected("folder_not_absolute", "${asked} is not an absolute path", { folder: asked })
+  const path = if asked == "~" || asked.starts_with("~/") {
+    home_folder() ?> { Some(h) => "${h.replace_match(r"/+$", m => "")}${asked.slice(1, asked.len())}", None => throw no }
+  } else { asked }
+  if !path.starts_with("/") { throw no }
+  let parts: String[] = []
+  for part in path.split("/") {
+    part ?> { "" | "." => {}, ".." => { parts.pop() }, _ => parts.push(part) }
+  }
+  return "/${parts.join("/")}"
+}
+fn normal_folders(raw: String[]): String[] throws HarnessError {
+  let folders: String[] = []
+  for r in raw {
+    const f = normal_folder(r)
+    if !folders.contains(f) { folders.push(f) }
+  }
+  if folders.is_empty() { throw rejected("no_folders", "Add at least one folder") }
+  if folders.len() > MOST_PROJECT_FOLDERS { throw rejected("too_many_folders", "A project has at most ${MOST_PROJECT_FOLDERS} folders", { max: MOST_PROJECT_FOLDERS }) }
+  return folders
+}
+fn normal_name(raw: String): String throws HarnessError {
+  const name = raw.trim()
+  if name == "" { throw rejected("bad_name", "Name is required") }
+  if name.char_count() > MOST_PROJECT_NAME { throw rejected("bad_name", "A project name has at most ${MOST_PROJECT_NAME} characters") }
+  return name
+}
+fn known_color(raw: String): String throws HarnessError {
+  const color = raw.trim()
+  if PROJECT_COLORS.contains(color) { return color }
+  throw rejected("bad_color", "${quoted(color)} is not a project colour; use one of ${PROJECT_COLORS.join(", ")}", { colors: PROJECT_COLORS })
+}
+/// `{mode: "global"}`, or `{mode: "pinned", account_id}`. Whether the account is there is for the turn to find out: it can go after the pin.
+fn checked_account(account: Json): Json throws HarnessError {
+  const no = rejected("invalid_account", "Choose the global account, or one account to pin the project to.", { account })
+  return account.text_at("mode") ?> {
+    Some("global") => { mode: "global" }
+    Some("pinned") => filled(account.text_at("account_id")) ?> { Some(id) => { mode: "pinned", account_id: id }, None => throw no }
+    _ => throw no
+  }
+}
+fn checked_accounts(accounts: Map<String, Json>): Map<String, Json> throws HarnessError {
+  let checked: Map<String, Json> = map()
+  for e in accounts.entries() {
+    if e.key == CLAUDE_CODE || !is_family_id(e.key) {
+      throw rejected("invalid_account", "`accounts` goes by account family; Claude Code's account is `account`.", { family: e.key })
+    }
+    checked.set(e.key, checked_account(e.value))
+  }
+  return checked
+}
+fn is_global(account: Json): Bool = account == { mode: "global" }
+/// Following the default account is having none.
+fn with_accounts(stored: Json?, patch: Map<String, Json>): Json? {
+  let all = fields_of(stored.or(null))
+  for e in patch.entries() {
+    if is_global(e.value) { all.delete(e.key) } else { all.set(e.key, e.value) }
+  }
+  if all.is_empty() { return None }
+  const j: Json = all
+  return Some(j)
+}
+fn expect_free_name(name: String, others: Project[]) throws HarnessError {
+  others.find(p => p.name.lower() == name.lower()) ?> {
+    Some(p) => throw rejected("name_taken", "A project named “${p.name}” already exists", { project_id: p.id, project_name: p.name })
+    None => {}
+  }
+}
+fn expect_free_folders(folders: String[], others: Project[]) throws HarnessError {
+  for folder in folders {
+    others.find(p => p.folders.contains(folder)) ?> {
+      Some(p) => throw rejected("folder_taken", "${with_tilde(folder)} is already in “${p.name}”", { folder, project_id: p.id, project_name: p.name })
+      None => {}
+    }
+  }
+}
+fn with_tilde(folder: String): String = home_folder().map(h => h.replace_match(r"/+$", m => "")).filter(h => h != "" && folder_holds(h, folder)) ?> {
+  Some(h) => "~${folder.slice(h.len(), folder.len())}"
+  None => folder
+}
+fn no_such_project(id: String): HarnessError = rejected("not_found", "no project ${id}", { project_id: id })
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+/// 48 bits of milliseconds, then 80 by chance, in Crockford's base 32. They sort by when they were made.
+fn ulid(at: Int): String {
+  let time = ""
+  let left = at
+  for _ in 0..10 {
+    time = "${CROCKFORD.slice(left % 32, left % 32 + 1)}${time}"
+    left = left / 32
+  }
+  const chance = uuid().replace("-", "").sha256()
+  return "${time}${(0..16).map(i => chance_letter(chance.hex(), i)).join("")}"
+}
+fn chance_letter(hex: String, i: Int): String {
+  const n = hex.slice(i * 2, i * 2 + 2).int_of(16).or(0) % 32
+  return CROCKFORD.slice(n, n + 1)
+}
+
+// ── the store
+
+fn project_store(why: String): HarnessError = ProjectStore { why }
+fn projects_path(): String throws HarnessError = document_path(config.projects_file_path, "projects_file_path") ?> {
+  Ok(p) => p
+  Err(e) => throw project_store(e.message)
+}
+/// What a record from before a field was there is read as.
+fn project_defaults(): Json = { account: { mode: "global" }, autocompact: { mode: "inherit" }, skip_permissions: { mode: "inherit" } }
+/// No file, and a catalogue of folders that was not moved yet, is an empty store.
+fn load_projects(path: String): ProjectsDocument throws HarnessError {
+  const empty: ProjectsDocument = { revision: 0, projects: [], raw: { version: 2, revision: 0, projects: [] } }
+  const text = read_document(path) ?> { Ok(Some(t)) => t, Ok(None) => { return empty }, Err(e) => throw project_store("read ${path}: ${e.message}") }
+  const raw = text.json() ?> { Some(j) => j, None => throw project_store("parse ${path}: it is no JSON") }
+  if is_old_catalog(raw) { return empty }
+  const version = raw.int_at("version") ?> { Some(v) => v, None => throw project_store("parse ${path}: missing field `version`") }
+  let projects: Project[] = []
+  for stored in raw.items_at("projects") {
+    const p = stored.over(project_defaults())
+    p.read<Project>() ?> { Some(x) => projects.push(x), None => throw project_store("parse ${path}: ${p.misread<Project>().or("it does not fit")}") }
+  }
+  if version != 2 { throw project_store("unsupported projects store version ${version} in ${path}; expected 2") }
+  return { revision: raw.int_at("revision").or(0), projects, raw }
+}
+fn projects_document(): ProjectsDocument throws HarnessError {
+  const path = projects_path()
+  using t = turn(PROJECTS_TURN) then t.give()
+  return load_projects(path)
+}
+/// Every project as it was stored, with the fields of this one changed, or without it.
+fn store_projects(path: String, before: ProjectsDocument, change: Project?, gone: String?) throws HarnessError {
+  let rows: Json[] = []
+  for stored in before.raw.items_at("projects") {
+    const id = stored.text_at("id")
+    if gone != None && id == gone { continue }
+    rows.push(change.filter(c => Some(c.id) == id) ?> { Some(c) => over_stored(c, stored), None => stored.over(project_defaults()) })
+  }
+  change ?> { Some(c) => { if !before.projects.any(p => p.id == c.id) { rows.push(c) } }, None => {} }
+  write_document(path, before.raw.and("version", 2).and("revision", before.revision + 1).and("projects", rows)) ?> {
+    Ok(_) => {}
+    Err(e) => throw project_store("write ${path}: ${e.message}")
+  }
+}
+/// `accounts` that are gone must not come back from the stored record.
+fn over_stored(p: Project, stored: Json): Json {
+  const fields: Json = p
+  return fields.over(stored.without("accounts"))
+}
+
+type NewProject = { name: String, color: String, folders: String[], account: Json?, autocompact: Json?, skip_permissions: Json? }
+fn add_project(n: NewProject): ProjectWritten throws HarnessError {
+  const name = normal_name(n.name)
+  const color = known_color(n.color)
+  const folders = normal_folders(n.folders)
+  const account = there(n.account) ?> { Some(a) => checked_account(a), None => { mode: "global" } }
+  const autocompact = there(n.autocompact) ?> { Some(a) => autocompact_override(a), None => { mode: "inherit" } }
+  const skip_permissions = there(n.skip_permissions) ?> { Some(s) => checked_skipping(s), None => { mode: "inherit" } }
+  const path = projects_path()
+  using t = turn(PROJECTS_TURN) then t.give()
+  const before = load_projects(path)
+  expect_free_name(name, before.projects)
+  expect_free_folders(folders, before.projects)
+  const at = now()
+  const project: Project = { id: "prj_${ulid(at)}", name, color, folders, account, autocompact, skip_permissions, created_at_ms: at, updated_at_ms: at }
+  store_projects(path, before, Some(project), None)
+  return { revision: before.revision + 1, project, projects: before.projects.concat([project]), added: folders, changed: true }
+}
+
+/// What a change sets; what is None stays.
+type ProjectPatch = { name: String?, color: String?, folders: String[]?, account: Json?, accounts: Map<String, Json>?, autocompact: Json?, skip_permissions: Json? }
+fn change_project(id: String, asked: ProjectPatch): ProjectWritten throws HarnessError {
+  const c = checked_patch(asked)
+  const path = projects_path()
+  using t = turn(PROJECTS_TURN) then t.give()
+  const before = load_projects(path)
+  const old = before.projects.find(p => p.id == id) ?> { Some(p) => p, None => throw no_such_project(id) }
+  const others = before.projects.filter(p => p.id != id)
+  c.name ?> { Some(n) => expect_free_name(n, others), None => {} }
+  c.folders ?> { Some(f) => expect_free_folders(f, others), None => {} }
+  const next: Project = {
+    ..old, name: c.name.or(old.name), color: c.color.or(old.color), folders: c.folders.or(old.folders), account: c.account.or(old.account),
+    accounts: c.accounts ?> { Some(a) => with_accounts(old.accounts, a), None => old.accounts },
+    autocompact: c.autocompact.or(old.autocompact), skip_permissions: c.skip_permissions.or(old.skip_permissions),
+  }
+  const added = next.folders.filter(f => !old.folders.contains(f))
+  if next == old { return { revision: before.revision, project: old, projects: before.projects, added, changed: false } }
+  const project = { ..next, updated_at_ms: max(now(), old.updated_at_ms) }
+  store_projects(path, before, Some(project), None)
+  return { revision: before.revision + 1, project, projects: before.projects.map(p => if p.id == id { project } else { p }), added, changed: true }
+}
+fn checked_patch(p: ProjectPatch): ProjectPatch throws HarnessError {
+  const name = p.name ?> { Some(n) => Some(normal_name(n)), None => None }
+  const color = p.color ?> { Some(c) => Some(known_color(c)), None => None }
+  const folders = p.folders ?> { Some(f) => Some(normal_folders(f)), None => None }
+  const account = there(p.account) ?> { Some(a) => Some(checked_account(a)), None => None }
+  const accounts = p.accounts ?> { Some(a) => Some(checked_accounts(a)), None => None }
+  const autocompact = there(p.autocompact) ?> { Some(a) => Some(autocompact_override(a)), None => None }
+  const skip_permissions = there(p.skip_permissions) ?> { Some(s) => Some(checked_skipping(s)), None => None }
+  return { name, color, folders, account, accounts, autocompact, skip_permissions }
+}
+/// The revision after it.
+fn drop_project(id: String): Int throws HarnessError {
+  const path = projects_path()
+  using t = turn(PROJECTS_TURN) then t.give()
+  const before = load_projects(path)
+  if !before.projects.any(p => p.id == id) { throw no_such_project(id) }
+  store_projects(path, before, None, Some(id))
+  return before.revision + 1
+}

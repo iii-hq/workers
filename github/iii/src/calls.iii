@@ -71,7 +71,7 @@ fn json_from(id: String, o: GhOutcome): Json throws GhError {
   if o.stdout_truncated { throw handler_error("${id}: gh output exceeded max_output_bytes and was truncated; lower --limit, raise the cap, or use github::exec") }
   const text = o.stdout.trim()
   if text == "" { return null }
-  return json_of(text) ?> { Some(j) => j, None => throw handler_error("${id}: unexpected non-JSON gh output: ${chars_of(text, 200)}") }
+  return text.json() ?> { Some(j) => j, None => throw handler_error("${id}: unexpected non-JSON gh output: ${chars_of(text, 200)}") }
 }
 
 test "what a command that writes says" {

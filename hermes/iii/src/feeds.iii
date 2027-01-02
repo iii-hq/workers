@@ -1,0 +1,39 @@
+/// Normalized AgentEvent frames of one Hermes session (turn_end, agent_end). Args {session_id}; event {session_id, event_id, seq, epoch, source, event}. Ephemeral: order by (epoch, seq), dedup by event_id.
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`: dedup key.
+  event_id: String,
+  /// Contiguous per (feed, session, epoch), from 0.
+  seq: Int,
+  /// Per-process uuid; a restart starts a new epoch.
+  epoch: String,
+  /// The producing worker.
+  source: String,
+  /// The frame, unchanged.
+  event: Json,
+) for (
+  /// Only this session's frames are delivered.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("hermes::on-agent-event", id) }
+leaves (id, asked) => { let_go("hermes::on-agent-event", id) }
+
+/// Raw Hermes frames of one session: the run `result` frame and inbound gateway deliveries. Args {session_id}; event {session_id, event_id, seq, epoch, source, event}. Ephemeral: order by (epoch, seq), dedup by event_id.
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`: dedup key.
+  event_id: String,
+  /// Contiguous per (feed, session, epoch), from 0.
+  seq: Int,
+  /// Per-process uuid; a restart starts a new epoch.
+  epoch: String,
+  /// The producing worker.
+  source: String,
+  /// The frame, unchanged.
+  event: Json,
+) for (
+  /// Only this session's frames are delivered.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("hermes::on-raw-event", id) }
+leaves (id, asked) => { let_go("hermes::on-raw-event", id) }

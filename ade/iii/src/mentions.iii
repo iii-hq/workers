@@ -1,0 +1,95 @@
+// `@trace(id="..")` in a chat: the menu of the composer, the pill with its card, and one line for the agent. The traces are
+// the engine's, which says nothing of itself in a function's metadata, so the worker with their page does.
+
+const TRACES_WITHIN = 5000
+type MentionItem = { id: String, label: String, hint: String?, description: String?, color: String? }
+type MentionField = { label: String, value: String, tone: String? }
+type MentionOpen = { page: String, context: Json? }
+type MentionView = {
+  id: String, label: String, hint: String?, description: String?, icon: String?, color: String?,
+  fields: MentionField[], open: MentionOpen?, summary: String?, data: Json?, updated_at: String?,
+}
+type SearchContext = { session_id: String?, working_dir: String?, .. }
+/// A row of `engine::traces::list`. An older engine leaves some of it out.
+type Trace = { id: String, label: String, status: String, from: Int?, to: Int?, service: String?, function: String?, session: String?, spans: Int, errors: Int, raw: Json }
+
+/// Search recent engine traces for the chat @trace mention menu, by span name or trace id; newest first.
+export fn trace_search as "mentions::trace::search"(query: String = "", limit: Int?, context: SearchContext?): { items: MentionItem[] } metadata { internal: true, trace_hidden: true } {
+  const most = max(1, min(limit.or(8), 50))
+  return { items: traces(trace_query(query.trim(), most)).take(most).map(t => MentionItem { id: t.id, label: t.label, hint: t.id.take(8), description: trace_line(t), color: trace_color(t) }) }
+}
+/// Resolve a @trace(id=…) chat mention to its pill, preview card and agent summary; null for an unknown trace. Declares the trace mention provider.
+export fn trace_get as "mentions::trace::get"(id: String): MentionView? metadata {
+  internal: true,
+  trace_hidden: true,
+  mention: { v: 1, name: "trace", label: "Traces", description: "An engine trace, by trace id; its span tree reads through engine::traces::tree", icon: "trace", color: "teal", search: "ade::mentions::trace::search", details: { function_id: "engine::traces::tree", id_field: "trace_id" } },
+} {
+  const wanted = id.trim()
+  if wanted == "" { return None }
+  return traces({ trace_id: wanted, limit: 1, offset: 0, include_internal: true }).find(t => t.id == wanted).map(t => trace_view(t))
+}
+/// An engine that keeps no traces has none to mention.
+fn traces(query: Json): Trace[] throws AgentError {
+  const v = call("engine::traces::list", query) with { timeout: TRACES_WITHIN } ?> {
+    Ok(v) => v
+    Err(e) if e.message.lower().matches("memory exporter (is )?not enabled") => { return [] }
+    Err(e) => throw refused("could not list engine traces: ${told(e.code, e.message)}")
+  }
+  return v.get("traces").or([]).items().map(t => trace_in(t)).compact()
+}
+/// Internal traces stay out, as on the page of the traces, except for who knows the id.
+fn trace_query(query: String, limit: Int): Json {
+  const all: Json = { limit, offset: 0, sort_by: "start_time", sort_order: "desc", include_internal: false }
+  const by: Json = if query.matches("^[0-9a-fA-F]{16,}$") { { trace_id: query.lower(), include_internal: true } } else if query != "" { { name: query, search_all_spans: true } } else { {} }
+  return by.over(all)
+}
+fn trace_in(v: Json): Trace? {
+  const id = text_field(v, "trace_id")?
+  const function = text_field(v, "function_id").filter(f => f != "")
+  const named = text_field(v, "name").filter(n => n.trim() != "")
+  return Some({
+    id, label: named.or(function.or("trace")), status: text_field(v, "status").filter(s => s != "").or("unset"), from: millis(v, "start_time_unix_nano"), to: millis(v, "end_time_unix_nano"),
+    service: text_field(v, "service_name").filter(s => s != ""), function, session: v.get("trace_tags").then(t => text_field(t, "iii.session.name")).filter(s => s != ""),
+    spans: v.get("span_count").then(n => n.int()).or(0), errors: v.get("error_count").then(n => n.int()).or(0), raw: v,
+  })
+}
+/// Nanoseconds come as a number, or as a text so that no browser loses the last digits.
+fn millis(v: Json, key: String): Int? {
+  const n = v.get(key)?
+  const ns = n.int() ?> { Some(i) => Some(i), None => n.string().then(t => t.trim().int()) }
+  return ns.filter(i => i >= 0).map(i => i / 1000000)
+}
+fn lasted(t: Trace): String {
+  const from = t.from ?> { Some(f) => f, None => { return if t.status == "pending" { "running" } else { "unknown duration" } } }
+  return t.to ?> { Some(to) => duration(max(to - from, 0)), None => if t.status == "pending" { "running" } else { "unknown duration" } }
+}
+fn duration(ms: Int): String = if ms < 1000 { "${ms} ms" } else if ms < 60000 { "${fixed(float(ms) / 1000.0, 1)} s" } else { "${ms / 60000}m ${two(ms / 1000 % 60)}s" }
+fn span_count(t: Trace): String = if t.spans == 1 { "1 span" } else { "${t.spans} spans" }
+fn trace_color(t: Trace): String = t.status ?> { "error" => "rose", "pending" => "amber", _ => if t.errors > 0 { "rose" } else { "teal" } }
+fn trace_line(t: Trace): String = [t.status, lasted(t), span_count(t)].concat(one_or_none(t.service)).join(" · ")
+fn one_or_none(s: String?): String[] = s ?> { Some(s) => [s], None => [] }
+fn fact(label: String, value: String, tone: String? = None): MentionField = { label, value, tone }
+fn facts(label: String, value: String?): MentionField[] = one_or_none(value).map(v => fact(label, v))
+fn trace_view(t: Trace): MentionView {
+  const tone = t.status ?> { "error" => "danger", "pending" => "info", "ok" => "success", _ => "neutral" }
+  const started = t.from.map(f => f.iso())
+  const fields = [fact("Status", t.status, tone), fact("Duration", lasted(t)), fact("Spans", "${t.spans}")].concat(if t.errors > 0 { [fact("Errors", "${t.errors}", "danger")] } else { [] })
+  return {
+    id: t.id, label: t.label, hint: t.id.take(8), description: trace_line(t), icon: "trace", color: trace_color(t),
+    fields: fields.concat(facts("Service", t.service)).concat(facts("Function", t.function)).concat(facts("Session", t.session)).concat(facts("Started", started)),
+    open: MentionOpen { page: "traces", context: { trace_id: t.id } }, summary: trace_summary(t, started), data: t.raw,
+    updated_at: (if t.to == None { t.from } else { t.to }).map(f => f.iso()),
+  }
+}
+fn trace_summary(t: Trace, started: String?): String {
+  const errors = if t.errors > 0 { " (${t.errors} with errors)" } else { "" }
+  const more = one_or_none(t.service.map(s => "service: ${s}")).concat(one_or_none(t.session.map(s => "session: ${quoted(s)}"))).concat(one_or_none(started.map(s => "started ${s}")))
+  return ["Trace ${t.id} ${quoted(t.label)}", "status: ${t.status}", lasted(t), "${span_count(t)}${errors}"].concat(more).join(" · ")
+}
+
+test "a trace in one line" {
+  const t = trace_in({ trace_id: "abcdef0123456789", name: "POST /x", start_time_unix_nano: "1700000000000000000", end_time_unix_nano: 1700000001500000000, status: "error", service_name: "http", span_count: 3, error_count: 1, trace_tags: { "iii.session.name": "My chat" } })?
+  expect trace_summary(t, None) == "Trace abcdef0123456789 \"POST /x\" · status: error · 1.5 s · 3 spans (1 with errors) · service: http · session: \"My chat\""
+  expect [duration(999), duration(61000)] == ["999 ms", "1m 01s"]
+  expect trace_query("ABCDEF0123456789", 8).get("trace_id") == Some("abcdef0123456789") && trace_query("abc", 8).get("name") == Some("abc")
+}

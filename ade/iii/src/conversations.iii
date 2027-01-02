@@ -1,0 +1,230 @@
+// Conversations of other agents in the ADE: a look at what is on this machine, a copy of one as a new chat, and a chat that
+// goes on with the agent's own session.
+
+const HISTORY_PAGE = 25
+/// How many files one page may read, whether they fit or not. A search that finds little would read all of them in one call.
+const HISTORY_SCAN = 100
+const PREVIEW_MOST = 50
+const APPEND_BATCH = 200
+const CHAT_WITHIN = 30000
+/// An agent that writes its earlier messages into the chat takes longer.
+const ADOPT_WITHIN = 180000
+
+// ── the files
+
+fn history_root(s: HistorySource): File throws HistoryError {
+  const own = s ?> { Codex => env("CODEX_HOME"), ClaudeCode => env("CLAUDE_CONFIG_DIR") }
+  if own.filter(o => o != "") != None { return s ?> { Codex => CodexFolder.at("."), ClaudeCode => ClaudeFolder.at(".") } }
+  if env("HOME") == None { throw broken("User home directory is unavailable") }
+  return Home.at(s ?> { Codex => ".codex", ClaudeCode => ".claude" })
+}
+fn shown_root(f: File): String = f.path.replace_match(r"/\.$", m => "")
+type HistoryFile = { file: File, changed: Int }
+/// Links are never followed: one could lead to another person's files.
+fn json_files(folder: File, depth: Int): HistoryFile[] throws Never {
+  if folder.info() ?> { Ok(Some(i)) => i.kind != FileKind::Folder, _ => true } { return [] }
+  let all: HistoryFile[] = []
+  for f in folder.list() ?> { Ok(l) => l, Err(_) => [] } {
+    const i = f.info() ?> { Ok(Some(i)) => i, _ => continue }
+    if i.kind == FileKind::Folder && depth > 0 { all = all.concat(json_files(f, depth - 1)) }
+    if i.kind == FileKind::Plain && f.name().ends_with(".jsonl") { all.push({ file: f, changed: i.changed }) }
+  }
+  return all
+}
+/// The newest first.
+fn history_files(s: HistorySource, root: File): HistoryFile[] {
+  const all = s ?> { Codex => json_files(root.at("sessions"), 3).concat(json_files(root.at("archived_sessions"), 0)), ClaudeCode => json_files(root.at("projects"), 1) }
+  return all.sorted_by(f => 0 - f.changed)
+}
+const HISTORY_ID = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+fn history_id(s: HistorySource, f: File): String? {
+  const stem = f.name().replace_match(r"\.jsonl$", m => "")
+  const id = if s == HistorySource::Codex { stem.slice(max(stem.len() - 36, 0), stem.len()) } else { stem }
+  return if id.matches(HISTORY_ID) { Some(id) } else { None }
+}
+fn read_history(s: HistorySource, f: HistoryFile): Transcript throws HistoryError {
+  const id = history_id(s, f.file) ?> { Some(i) => i, None => throw broken("Invalid history filename") }
+  const b = f.file.read() ?> { Ok(b) => b, Err(e) => throw broken(e.message) }
+  const r = s ?> { Codex => codex_history(id, b)?, ClaudeCode => claude_history(id, b)? }
+  const first = r.out[0].timestamp
+  const launch = if s == HistorySource::ClaudeCode { r.folders.find(d => claude_folder_name(d) == Some(f.file.folder().name())) } else { r.launch_cwd }
+  const title = r.title ?> { Some(t) => t, None => first_title(r.out).or(fallback_title(r.cwd, first)) }
+  return {
+    conversation: {
+      id, source: s, title, cwd: r.cwd, launch_cwd: launch, created_at: first, updated_at: max(f.changed, r.out[r.out.len() - 1].timestamp),
+      message_count: r.out.count(m => is_turn(m) && m.text.trim() != ""), command_count: r.out.count(m => !is_turn(m)),
+    }, messages: r.out,
+    warnings: if r.cut { ["The last record is still being written and was omitted. Wait for the source to finish before importing its complete history."] } else { [] },
+  }
+}
+fn first_title(all: PastMessage[]): String? {
+  for m in all.filter(m => m.role == "user") { title_from(m.text) ?> { Some(t) => { return Some(t) }, None => {} } }
+  return None
+}
+/// The name under which Claude Code files what it did in a folder. None for a long one, which ends in a hash there.
+fn claude_folder_name(cwd: String): String? {
+  const name = cwd.chars().map(c => if c.matches("^[a-zA-Z0-9]$") { c } else if c.len() == 4 { "--" } else { "-" }).join("")
+  return if name.len() <= 200 { Some(name) } else { None }
+}
+fn history(s: HistorySource, id: String): Transcript throws HistoryError {
+  if !id.matches(HISTORY_ID) { throw broken("Invalid external conversation ID") }
+  const found = history_files(s, history_root(s)?).filter(f => history_id(s, f.file) == Some(id))
+  if found.is_empty() { throw broken("The source history is no longer available") }
+  if found.len() > 1 { throw broken("Multiple history files have this identity; resolve the duplicate at the source") }
+  return read_history(s, found[0])?
+}
+
+// ── what the page calls
+
+type Catalog = {
+  source: HistorySource,
+  directory: String,
+  available: Bool,
+  conversations: Conversation[],
+  next_cursor: String?,
+  /// Histories on this page that were empty, unsupported, or unreadable.
+  skipped: Int,
+  /// Real problems with the listing; empty on a clean read.
+  warnings: String[],
+}
+/// Find selectable Codex or Claude Code histories on the ADE host.
+export fn discover as "conversations::discover"(source: HistorySource, query: String?, cursor: String?): Catalog metadata { internal: true } {
+  const root = history_root(source)
+  let c = Catalog { source, directory: shown_root(root), available: root.list() ?> { Ok(_) => true, Err(_) => false }, conversations: [], next_cursor: None, skipped: 0, warnings: [] }
+  if !c.available { return c }
+  const files = history_files(source, root)
+  const from = cursor ?> { Some(t) => if t.matches("^[0-9]{1,15}$") { t.int().or(0) } else { throw broken("Invalid history cursor") }, None => 0 }
+  if from > files.len() { throw broken("History cursor expired; refresh the list") }
+  const wanted = query.or("").trim().lower()
+  for i in from..files.len() {
+    if i - from == HISTORY_SCAN { c.next_cursor = Some("${i}"); break }
+    if history_id(source, files[i].file) == None { continue }
+    const found = read_history(source, files[i]) ?> { Ok(t) => t.conversation, Err(_) => { c.skipped += 1; continue } }
+    if c.conversations.any(x => x.id == found.id) || !(found.title.lower().contains(wanted) || found.cwd.or("").lower().contains(wanted)) { continue }
+    c.conversations.push(found)
+    if c.conversations.len() == HISTORY_PAGE { c.next_cursor = if i + 1 < files.len() { Some("${i + 1}") } else { None }; break }
+  }
+  return c
+}
+/// Preview a selected local conversation without importing or running it.
+export fn preview as "conversations::preview"(source: HistorySource, id: String): {
+  conversation: Conversation,
+  /// The latest entries of the history, at most `PREVIEW_LIMIT`.
+  messages: PastMessage[],
+  /// Whether older entries were left out of `messages`; the import still carries them.
+  truncated: Bool,
+  warnings: String[],
+} metadata { internal: true } {
+  const t = history(source, id)
+  return { conversation: t.conversation, messages: t.messages.skip(max(t.messages.len() - PREVIEW_MOST, 0)), truncated: t.messages.len() > PREVIEW_MOST, warnings: t.warnings }
+}
+type Imported = {
+  session_id: String,
+  /// Every entry appended to the new session: turns, calls, and results.
+  imported_messages: Int,
+  /// User and assistant turns that carried text.
+  total_messages: Int,
+  /// Tool calls that came across with their recorded results.
+  imported_commands: Int,
+}
+/// Create a new editable ADE conversation from a local history, commands included.
+export fn import_history as "conversations::import"(
+  source: HistorySource,
+  id: String,
+  /// The harness of the agent that wrote this history: the new chat continues that agent's own session instead of starting a fresh one. Codex and Claude Code histories; the history must name its folder (`launch_cwd`).
+  continue_in: String?,
+): Imported metadata { internal: true } execution { in_order } {
+  const t = history(source, id)
+  const c = t.conversation
+  // Refused before anything is there.
+  if continue_in != None && c.launch_cwd == None { throw broken("This history does not say which folder its session was started in, so it cannot be continued. Import it without continuing.") }
+  const on = continue_in.then(h => c.launch_cwd.map(f => Continued { harness: h, folder: f }))
+  const session = new_chat(c.title, source_name(c.source), c.id, c.cwd, on, false)
+  // A history can have thousands of messages, and the store writes them one by one.
+  for part in t.messages.map(m => chat_message(m, c.source)).chunks(APPEND_BATCH) {
+    chat_call("session::append-many", { session_id: session, messages: part }) ?> { Ok(_) => {}, Err(e) => throw discard(session, e.message) }
+  }
+  on ?> { Some(o) => { const answer_ = adopted(o, session, c.id, false) }, None => {} }
+  return { session_id: session, imported_messages: t.messages.len(), total_messages: c.message_count, imported_commands: c.command_count }
+}
+/// Create an ADE conversation that continues an agent's own session, as `<harness>::harness::sessions` lists it, with the earlier messages the agent replays.
+export fn attach as "conversations::attach"(
+  /// The harness whose agent owns the session (`acp-opencode`): the chat runs on it.
+  harness: String,
+  /// The agent's own id of the session, as `<harness>::harness::sessions` lists it.
+  agent_session_id: String,
+  /// The session's folder, as listed: the chat runs there.
+  cwd: String,
+  /// The chat's title, as the dialog shows it.
+  title: String,
+  /// True when `title` is the session's own, as its agent listed it: the chat keeps it. A title the dialog made up gives way to the first message shown, or to the chat's first message when none was copied.
+  own_title: Bool = false,
+): {
+  session_id: String,
+  /// The earlier messages adopt wrote into the chat; 0 when none.
+  messages: Int,
+} metadata { internal: true } execution { in_order } {
+  const named = title.trim()
+  if named == "" { throw broken("A chat needs a title.") }
+  const on = Continued { harness, folder: cwd }
+  const session = new_chat(named.chars().take(300).join(""), harness, agent_session_id, cwd, on, own_title)
+  const answer_ = adopted(on, session, agent_session_id, true)
+  if !own_title {
+    short_title(text_field(answer_, "first_message").or("")) ?> {
+      Some(t) => chat_call("session::patch-meta", { session_id: session, title: t }) ?> { Ok(_) => {}, Err(e) => log.warn("could not name the continued chat from its first message", { session_id: session, error: e.message }) }
+      None => {}
+    }
+  }
+  return { session_id: session, messages: answer_.get("messages").then(n => n.int()).filter(n => n >= 0).or(0) }
+}
+fn short_title(first: String): String? {
+  const chars = one_spaced(first).chars()
+  if chars.is_empty() { return None }
+  return Some(if chars.len() <= 60 { chars.join("") } else { "${chars.take(60).join("").trim_end()}…" })
+}
+
+// ── the chat
+
+/// The agent that the chat runs on, and its folder there.
+type Continued = { harness: String, folder: String }
+fn source_name(s: HistorySource): String = s ?> { Codex => "codex", ClaudeCode => "claude-code" }
+fn chat_call(id: String, payload: Json): Json throws HistoryError = call(id, payload) with { timeout: CHAT_WITHIN } ?> { Ok(v) => v, Err(e) => throw broken(told(e.code, e.message)) }
+fn new_chat(title: String, source: String, source_id: String, cwd: String?, on: Continued?, own_title: Bool): String throws HistoryError {
+  const base: Json = { surface: "console", external_source: source, external_session_id: source_id, source_cwd: or_null(cwd), imported_at: now() }
+  const scope: Json = on ?> { Some(o) => { fs_scope: { root: o.folder } }, None => no_fields() }
+  // The page renames a chat from its first message, unless it is marked so.
+  const mark: Json = if own_title { { title_manual: true } } else { {} }
+  const metadata_ = mark.over(scope.over(base))
+  const plain_: Json = { title, metadata: metadata_ }
+  const payload: Json = on ?> { Some(o) => { const h: Json = { harness: o.harness }; h.over(plain_) }, None => plain_ }
+  const made = chat_call("session::create", payload)?
+  return text_field(made, "session_id") ?> { Some(s) => s, None => throw broken("Created session ID is missing") }
+}
+fn or_null(s: String?): Json = s ?> { Some(t) => t, None => null }
+/// Takes away a chat that could not be finished. The error says why.
+fn discard(session: String, why: String): HistoryError = chat_call("session::delete", { session_id: session }) ?> { Ok(_) => broken(why), Err(_) => broken("${why}; the incomplete chat ${session} could not be removed") }
+/// Binds the chat to the agent's own session, and gives what the agent answered. `history`: it writes the earlier messages.
+fn adopted(on: Continued, session: String, agent_session: String, history: Bool): Json throws HistoryError {
+  const base: Json = { session_id: session, agent_session_id: agent_session, cwd: on.folder }
+  const more: Json = if history { { history: true } } else { {} }
+  const v = call("${on.harness}::harness::adopt", more.over(base)) with { timeout: if history { ADOPT_WITHIN } else { CHAT_WITHIN } } ?> { Ok(v) => v, Err(e) => throw discard(session, "Could not ask ${on.harness} to continue the session: ${told(e.code, e.message)}") }
+  if text_field(v, "status") != Some("adopted") { throw discard(session, text_field(v, "message").or("The agent did not take over the session.")) }
+  return v
+}
+fn chat_message(m: PastMessage, s: HistorySource): Json {
+  const text: Json[] = if m.text == "" { [] } else { [{ type: "text", text: m.text }] }
+  if m.role == "function_result" { return { role: m.role, function_call_id: m.call_id.or(""), function_id: m.function_id.or("tool"), content: text, details: null, is_error: m.is_error, timestamp: m.timestamp } }
+  if m.role != "assistant" { return { role: m.role, content: text, timestamp: m.timestamp } }
+  const calls: Json[] = m.calls.map(c => { type: "function_call", id: c.id, function_id: c.function_id, arguments: c.arguments })
+  return {
+    role: m.role, content: text.concat(calls), timestamp: m.timestamp, model: m.model.or(""), provider: m.provider.or(""), agent: source_name(s),
+    stop_reason: if calls.is_empty() { stop_reason(m.native_stop_reason.or("")) } else { "function_call" }, native_stop_reason: or_null(m.native_stop_reason),
+  }
+}
+fn stop_reason(native: String): String = native ?> { "max_tokens" | "length" => "length", "tool_use" | "function_call" => "function_call", "aborted" => "aborted", "error" => "error", _ => "end" }
+
+test "the folder of a Claude Code session" {
+  expect claude_folder_name("/home/me/a.b") == Some("-home-me-a-b") && claude_folder_name("/${"a".repeat(200)}") == None
+  expect history_id(Codex, File { path: "/x/rollout-2026-01-01T00-00-00-0190aaaa-bbbb-cccc-dddd-eeeeffff0000.jsonl" }) == Some("0190aaaa-bbbb-cccc-dddd-eeeeffff0000")
+  expect short_title("  a\n b ") == Some("a b") && short_title(" ") == None
+}

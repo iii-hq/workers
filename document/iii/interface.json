@@ -12,7 +12,7 @@
     "src/ocr.iii": "sha256:9e9992d6aae160c8a0305a983f6ea373847363d3763fe391ab9f0f4b31d8b4b7",
     "src/render.iii": "sha256:b76df48f51bf8133887d9942b180b1cc3543c5686e1914e1dee1aff63c45c732",
     "src/settings.iii": "sha256:019884556245a2fc9dc24714f77d4252324eee697907b545f5b6fcd3e6c3e896",
-    "src/signature.iii": "sha256:c6864dd845aea404687552a874f3447b2242edb2b8f3af04553f26a3fd5ad80b",
+    "src/signature.iii": "sha256:6161f6483b19bbf4cae1b3ce6f6519d6c408d2c0aebf25fc87825fa401cd53ce",
     "src/source.iii": "sha256:087e5459a0c9d8cad894a6ee366d974ff76d9bdcf70a829adfc7e18bae456265",
     "src/table.iii": "sha256:5f4aaa9bdfb297a46f83d9e5c517e0d77e7d2f1bffc09253624fdfc961b1257e"
   },

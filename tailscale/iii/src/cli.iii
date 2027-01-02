@@ -6,12 +6,29 @@ type Ended = { code: Int, out: Bytes, err: Bytes }
 /// it after the time it had, and was ended.
 type Watched = { code: Int?, lines: String }
 
-const CAN_NOT_RUN = "could not start Tailscale CLI: the iii language can not run another program yet"
-/// Runs it without input and without a shell, each argument as it is, until it ends or this time is over. Then it is killed.
-/// Stands for what iii does not have yet.
-fn ended(binary: String, args: String[], within: Int): Ended throws Failed { throw Failed { why: CAN_NOT_RUN } }
+/// Ends by itself later than the program does, so that what a killed one wrote still comes.
+const SHELL_GRACE = 10000
+type ShellSaid = { stdout: String, stderr: String, exit_code: Int?, timed_out: Bool, stdout_truncated: Bool, .. }
+/// Runs it in the shell worker without input and without a shell, each argument as it is, until it ends or this time is over.
+/// Then it is killed. Nobody can observe the call: an argument can be a key of the tailnet.
+fn shell_run(binary: String, args: String[], within: Int): ShellSaid throws Failed {
+  const v = call("shell::program::run", { program: binary, args, timeout_ms: within }) with { timeout: within + SHELL_GRACE } ?> {
+    Ok(v) => v
+    Err(e) => throw Failed { why: "could not start Tailscale CLI: ${if e.code.lower() == "function_not_found" { "the shell worker, which runs it, is not there" } else { e.message }}" }
+  }
+  return v.read<ShellSaid>() ?> { Some(s) => s, None => throw Failed { why: "could not start Tailscale CLI: the shell worker gave an answer this one does not know" } }
+}
+fn ended(binary: String, args: String[], within: Int): Ended throws Failed {
+  const s = shell_run(binary, args, within)
+  if s.timed_out { throw Failed { why: "Tailscale CLI timed out after ${within} ms" } }
+  if s.stdout_truncated { throw Failed { why: "Tailscale CLI wrote more than the shell worker keeps" } }
+  return { code: s.exit_code.or(-1), out: s.stdout.bytes(), err: s.stderr.bytes() }
+}
 /// The same, for what may wait for a person: what it wrote until then counts also when it was killed.
-fn watched(binary: String, args: String[], within: Int): Watched throws Failed { throw Failed { why: CAN_NOT_RUN } }
+fn watched(binary: String, args: String[], within: Int): Watched throws Failed {
+  const s = shell_run(binary, args, within)
+  return { code: if s.timed_out { None } else { Some(s.exit_code.or(-1)) }, lines: "${s.stdout}\n${s.stderr}" }
+}
 
 fn run_bytes(c: Config, args: String[]): Bytes throws Failed {
   const e = ended(c.tailscale_binary, args, int(c.command_timeout_ms))
@@ -24,7 +41,7 @@ fn run_text(c: Config, args: String[]): String throws Failed = lossy(run_bytes(c
 fn run_json(c: Config, args: String[]): Json throws Failed {
   const out = lossy(run_bytes(c, args)).trim()
   if out == "" { return {} }
-  return json_of(out) ?> { Some(j) => j, None => throw Failed { why: "Tailscale returned invalid JSON: ${out.take(100)}" } }
+  return out.json() ?> { Some(j) => j, None => throw Failed { why: "Tailscale returned invalid JSON: ${out.take(100)}" } }
 }
 /// Runs what may ask a person to sign in, and gives the page where they do.
 fn run_to_sign_in(c: Config, args: String[], seconds: Int): String? throws Failed {

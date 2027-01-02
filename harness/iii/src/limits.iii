@@ -76,7 +76,7 @@ fn by_now(b: Binding): FunctionPolicy? throws HarnessError {
         if tried < 3 {
           sleep(200 * tried)
         } else {
-          if b.capability.map(c => c.asks()).or(false) { throw e }
+          if b.capability.map(c => c.read<FunctionPolicy>().map(p => p.asks()).or(true)).or(false) { throw e }
           log.warn("could not read whether a conversation has limits; what it observes goes on as without them", { session_id, error: e.message })
         }
       }
@@ -97,24 +97,24 @@ fn still_runs(now: FunctionPolicy?, function_id: String, payload: Json): String?
 
 /// What the person can be, or was, asked about this very call. `Nobody`: nobody could be shown a card, so a yes would have
 /// to be there already.
-enum AskedPerson { NotYet, Allowed, Nobody }
+enum AskedPerson { NotAskedYet, Allowed, Nobody }
 
 /// The hooks (and a side chat's own judge before them), then these limits on the call as the hooks left it. `may_hold` is
 /// false where nothing could be shown to the person: what they would be asked about is then refused.
 fn limits_pre_call(record: TurnRecord, call: PreCall, may_hold: Bool): PreCallOutcome =
-  within_limits(record, call, consult_pre_call(record, call, may_hold), if may_hold { AskedPerson::NotYet } else { AskedPerson::Nobody })
+  within_limits(record, call, consult_pre_call(record, call, may_hold), if may_hold { AskedPerson::NotAskedYet } else { AskedPerson::Nobody })
 
 /// A held call the person or a hook let go, about to run: what refuses it by now, then the hooks after the one that held
 /// it, then these limits. A call another hook let go is asked about here: that is no yes of the person's.
 fn limits_release(record: TurnRecord, held_by: String, held: PreCall): PreCallOutcome {
   const call = consult_release(record, held) ?> {
     Released { arguments } => PreCall { ..held, arguments, step: record.step }
-    Kept { why } => return PreCallOutcome::Deny { why }
+    StillHeld { why } => return PreCallOutcome::Deny { why }
   }
   // Held here after the whole chain: no hook is left to run.
   const hooked = if held_by == LIMITS_HOLDER { PreCallOutcome::Continue { arguments: call.arguments, annotations: map() } } else { run_pre_call(record, call, resumes_after(held_by)) }
   const by_person = [LIMITS_HOLDER, CONSULT_HOLDER, APPROVAL_GATE_ID].contains(held_by)
-  return within_limits(record, call, hooked, if by_person { AskedPerson::Allowed } else { AskedPerson::NotYet })
+  return within_limits(record, call, hooked, if by_person { AskedPerson::Allowed } else { AskedPerson::NotAskedYet })
 }
 
 fn within_limits(record: TurnRecord, call: PreCall, hooked: PreCallOutcome, asked: AskedPerson): PreCallOutcome {

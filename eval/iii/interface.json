@@ -2,14 +2,14 @@
   "schema": "iii.fx/1",
   "worker": "eval",
   "source": {
-    "iii.worker.yaml": "sha256:6db24cf80b163f521cd1d08b904e3fef20e8e80af48dc8b16b661a83eb95fac5",
+    "iii.worker.yaml": "sha256:56e327c4cfc9032039925e8e3e34a87ab0a0af79df4cf94ee96a643ea66d058b",
     "src/admission.iii": "sha256:f7bf3bf478d1f39e36a363ea555135e7ee06915c2ed154ffec2577af14be1fe4",
     "src/analyst.iii": "sha256:ededef1d00229e107b6e8b273659065608da8f5b8488360b53e03528ca40c816",
     "src/base.iii": "sha256:3bbbc83596cf487830bd472f2add3a2071b5b3b8210fc9370af0e75da237d733",
     "src/bounded.iii": "sha256:b56386adbfa776b9b5fd6c81e7b0536ff747f01240fc3464ed399c0771f13ab3",
     "src/code.iii": "sha256:eb627ac85ec865c377aa409ee23b8098f3f8f3d72450b8a7d8cb4c285e867ddb",
     "src/collection.iii": "sha256:60529bfaacc09db6c3a4a515e59ac7751814128289590a7e1322f50e0a3eb0e1",
-    "src/commits.iii": "sha256:597d62e957ef5e714dd00a41449a4ba8700719db358df942041eaf31e0c16a49",
+    "src/commits.iii": "sha256:6075facc74ccb68436843e47aa663765aefeaf1c59c893a823ac0f5f1a026251",
     "src/contract.iii": "sha256:88e458a9b1699f4262df3dba26c77ed072fb18d844625c6ccbba9fbe1f69e55c",
     "src/cost.iii": "sha256:69caf17e1985d92d998eda2c562da8ecab762b98fd8762fc9524c4be30d893ac",
     "src/detectors.iii": "sha256:3695fb1cd6cd6a4496f6e7a24850892eb9a3417542a585f92023278f2fd7b9ac",
@@ -9838,7 +9838,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `*` does",
+          "nobody says what `shell::exec` does"
         ],
         "varies": true
       },
@@ -9848,6 +9849,11 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::exec",
           "evidence": "in code"
         },
         {
@@ -9871,6 +9877,14 @@
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::exec",
+          "from": {
+            "function": "shell::exec",
             "grade": "unknown"
           }
         }

@@ -41,10 +41,8 @@ fn ambient_login(): Login throws BackendError {
 }
 const FLAVOR = Header { name: "metadata-flavor", value: "Google" }
 
-/// RS256 stands here, and nothing else of a service account does without it. See the gaps file.
-fn rs256(key: String, text: String): Bytes throws BackendError {
-  throw auth_fault("this worker can not sign with the RSA key of a service account yet: run it on Google Cloud, where the machine has an account, or use the storage worker of the registry")
-}
+fn rs256(key: String, text: String): Bytes throws BackendError =
+  text.bytes().sign_rsa(key) ?> { Ok(b) => b, Err(e) => throw auth_fault("the private key of the service account does not sign: ${e.message}") }
 fn access_token(mark: String, l: Login): String throws BackendError {
   GoogleTokens.get(mark) ?> { Some(t) if t.until - now() > 60000 => return t.token, _ => {} }
   using t = turn("google ${mark}") then t.give()

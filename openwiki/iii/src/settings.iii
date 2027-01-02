@@ -1,0 +1,12 @@
+/// OpenWiki worker: default model, page-writer concurrency, and auto-refresh cadence.
+config strict "OpenWiki" metadata { ui_form: "openwiki" } {
+  /// Default generation model id, routed via llm-router (e.g. claude-haiku-4-5-20251001).
+  model: String = "claude-haiku-4-5-20251001",
+  /// Concurrent page writers per generation.
+  max_parallel: Writers = 3,
+  /// Default auto-refresh cadence for new wikis. Each wiki can override it in the UI. "off" means no scheduled refresh.
+  refresh_default: Cadence = Off,
+}
+type Writers = Int where it >= 1 && it <= 16
+enum Cadence { Off "off", ThreeHours "3h", SixHours "6h", TwelveHours "12h", Daily "daily", Weekly "weekly" }
+fn words(c: Cadence): String = c ?> { Off => "off", ThreeHours => "3h", SixHours => "6h", TwelveHours => "12h", Daily => "daily", Weekly => "weekly" }

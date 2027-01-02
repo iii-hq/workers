@@ -1,0 +1,118 @@
+// The models and the slash commands that a harness has.
+
+const MODELS_WITHIN = 10000
+
+type HarnessModels = {
+  /// The harness the list is for.
+  harness: String,
+  /// The groups, in the harness's order (for `iii`, llm-router's). Each is { id, display_name?, available?, configured?, default_model?, default_thinking_level?, icon_svg? }, and every other field of the row as the harness gave it.
+  providers: Json[],
+  /// The models, in the harness's order (for `iii`, llm-router's, best first). Empty for a harness without the model control. Each is { id, provider, display_name?, context_window?, supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision? }, and every other field of the row as the harness gave it.
+  models: Json[],
+}
+/// The fields of a row that are read. The others go through as they are.
+type ModelGroup = { id: String, display_name: String?, available: Bool?, configured: Bool?, default_model: String?, default_thinking_level: String?, icon_svg: String?, .. }
+type ModelRow = {
+  id: String, provider: String, display_name: String?, context_window: Int?, supports_thinking: Bool?, supports_thinking_off: Bool?, reasoning_efforts: Json[]?, supports_vision: Bool?, ..
+}
+
+/// Internal control-plane: the models a Chat conversation in a harness can pick, { harness, providers: [{ id, display_name?, available?, configured?, default_model?, default_thinking_level?, icon_svg?, … }], models: [{ id, provider, display_name?, context_window?, supports_thinking?, supports_thinking_off?, reasoning_efforts?, supports_vision?, … }] }, in the shape of llm-router's catalogue. Takes { harness? } (default iii). iii's are llm-router's (router::provider::list, router::models::list), rows passed through; another harness answers `<namespace>::harness::models`. harness::send takes a row's id as `model` and its provider as `provider`. Read it again on harness::harnesses::on-models-changed.
+export fn harness_models as "harnesses::models"(
+  /// The harness whose models to list, an id of `harness::harnesses::list`. Omit for `iii`.
+  harness: String?,
+  ..
+): HarnessModels throws HarnessError metadata { internal: true } {
+  const id = asked_harness(harness)
+  if id == "iii" { return router_models() }
+  const d = described_or_unknown(id, describe_harnesses())
+  if !d.entry.capabilities.model { return { harness: id, providers: [], models: [] } }
+  const from = "${describer_namespace(d.by)}::harness::models"
+  const answer = ask_models(from)
+  return model_lists(id, answer.get("providers"), answer.get("models"), from)
+}
+fn router_models(): HarnessModels throws HarnessError {
+  const all = ["router::provider::list", "router::models::list"].at_once(f => ask_models(f))
+  return model_lists("iii", all[0].get("providers"), all[1].get("models"), "llm-router")
+}
+fn model_lists(harness: String, providers: Json?, models: Json?, source: String): HarnessModels = {
+  harness,
+  providers: list_rows(providers, source, r => r.read<ModelGroup>().map(g => g.id.trim() != ""), r => r.misread<ModelGroup>()),
+  models: list_rows(models, source, r => r.read<ModelRow>().map(m => m.id.trim() != "" && m.provider.trim() != ""), r => r.misread<ModelRow>()),
+}
+/// `good`: None when the row does not fit, which is logged; false leaves it out.
+fn list_rows(list: Json?, source: String, good: (Json) => Bool?, why: (Json) => String?): Json[] = list.map(l => l.items()).or([]).filter(r => good(r) ?> {
+  Some(is_good) => is_good
+  None => {
+    log.warn("malformed list row left out", { source, error: why(r).or("") })
+    false
+  }
+})
+fn ask_models(id: String): Json throws HarnessError = call(id, {}) with { timeout: MODELS_WITHIN } ?> {
+  Ok(v) => v
+  Err(e) => throw HarnessError::Dependency { why: "${id}: ${e.message}" }
+}
+fn asked_harness(harness: String?): String = filled(harness.map(h => h.trim())).or("iii")
+fn described_or_unknown(id: String, all: HarnessSaid[]): DescribedEntry throws HarnessError {
+  if !is_harness_id(id) { throw InvalidRequest { why: "harness \"${id}\" is not a harness id (a worker name)" } }
+  return find_described(id, all) ?> { Some(d) => d, None => throw rejected("unknown_harness", "no harness \"${id}\" on this engine; harness::harnesses::list names them", { harness: id }) }
+}
+
+/// A slash command of a harness's own agent.
+type SlashCommand = {
+  /// What follows the `/`.
+  name: String,
+  /// What it does, on one line.
+  description: String,
+  /// What to type after the name, when it takes input.
+  input_hint: String?,
+  ..
+}
+type HarnessCommands = {
+  /// The harness the list is for.
+  harness: String,
+  /// The commands, in the harness's order. Empty for `iii` and for a harness that lists none.
+  commands: SlashCommand[],
+}
+/// Internal control-plane: the slash commands a Chat conversation in a harness can send, { harness, commands: [{ name, description, input_hint? }] }, names without the `/`. Takes { harness? } (default iii). iii lists none (its `/` menu is the Chat's own skills and /compact); another harness answers `<namespace>::harness::commands`, and one whose worker registers no such function lists none. A message that starts with `/<name>` sends the command to the harness.
+export fn harness_commands as "harnesses::commands"(
+  /// The harness whose slash commands to list, an id of `harness::harnesses::list`. Omit for `iii`.
+  harness: String?,
+  ..
+): HarnessCommands throws HarnessError metadata { internal: true } {
+  const id = asked_harness(harness)
+  if id == "iii" { return { harness: id, commands: [] } }
+  const d = described_or_unknown(id, describe_harnesses())
+  const from = "${describer_namespace(d.by)}::harness::commands"
+  if !is_registered(from) { return { harness: id, commands: [] } }
+  const answer = ask_models(from)
+  return { harness: id, commands: command_rows(answer.get("commands"), from) }
+}
+fn command_rows(list: Json?, source: String): SlashCommand[] =
+  list_rows(list.map(l => given(l.items().map(r => if is_object(r) { r.over({ description: "" }) } else { r }))), source, r => r.read<SlashCommand>().map(c => c.name.trim() != ""), r => r.misread<SlashCommand>()).map(r => r.read<SlashCommand>()).compact()
+
+/// A harness's model list changed: { harness, provider? }; read harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed (a provider registered, reconciled its models, came or went, or its credential changed).
+export event on_models_changed as "harnesses::on-models-changed"(
+  /// The harness whose list changed.
+  harness: String,
+  /// The group the change is about, when known.
+  provider: String?,
+) for ()
+/// Internal: an observer of router::models::on-changed and router::provider::on-changed; announces harness::harnesses::on-models-changed { harness: "iii" }.
+export fn on_router_changed as "harnesses::on-router-changed"(
+  /// What llm-router said, as its observer gets it.
+  output: Json?,
+  ..
+): { ok: Bool } metadata { internal: true } {
+  on_models_changed("iii", output.then(o => o.text_at("provider")))
+  return { ok: true }
+}
+router::models::on-changed ~> on_router_changed
+router::provider::on-changed ~> on_router_changed
+
+test "a row without an id is left out, and the others keep what they have" {
+  const l = model_lists("x", Some([{ id: "a", credential: { ok: true } }, { id: " " }, { name: "b" }]), Some([{ id: "m", provider: "a", pricing: 1 }, { id: "n" }]), "x")
+  const groups: Json[] = [{ id: "a", credential: { ok: true } }]
+  const models: Json[] = [{ id: "m", provider: "a", pricing: 1 }]
+  expect l.providers == groups && l.models == models
+  expect command_rows(Some([{ name: "go" }, { name: "" }, 3]), "x") == [{ name: "go", description: "" }]
+}

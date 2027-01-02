@@ -1,0 +1,36 @@
+fn some_project(id: String, folders: String[]): Project =
+  { id, name: id, color: "blue", folders, account: { mode: "global" }, autocompact: { mode: "inherit" }, skip_permissions: { mode: "inherit" }, created_at_ms: 1, updated_at_ms: 1 }
+
+test "the longest folder decides the project" {
+  const all = [some_project("a", ["/w"]), some_project("b", ["/w/x"])]
+  expect project_of_path("/w/x/y/", all).map(p => p.id) == Some("b") && project_of_path("/w/xy", all).map(p => p.id) == Some("a")
+  expect project_of_path("/wx", all) == None && project_of_path("//", [some_project("r", ["/"])]).map(p => p.id) == Some("r")
+}
+test "a folder is stored plainly" {
+  expect normal_folder(" /a//b/./c/../ ") == "/a/b" && normal_folder("/..") == "/"
+  expect normal_folder("a/b") throws Rejected
+  expect normal_folders([]) throws Rejected
+}
+test "a project is stored with what a later harness wrote" {
+  const w = add_project({ name: " Mine ", color: "teal", folders: ["/w"] })
+  expect w.project.name == "Mine" && w.project.id.len() == 30 && w.revision == 1
+  expect add_project({ name: "mine", color: "teal", folders: ["/v"] }) throws Rejected
+  expect add_project({ name: "b", color: "teal", folders: ["/w/"] }) throws Rejected
+  const path = projects_path()
+  const raw = read_document(path).then(t => t.json())?
+  write_document(path, raw.and("later", 1).and("projects", raw.items_at("projects").map(p => p.and("shape", "round"))))
+  const c = change_project(w.project.id, { accounts: Some(fields_of({ codex: { mode: "pinned", account_id: "x" } })) })
+  expect c.revision == 2 && c.project.accounts == Some({ codex: { mode: "pinned", account_id: "x" } })
+  const back = change_project(w.project.id, { accounts: Some(fields_of({ codex: { mode: "global" } })) })
+  expect back.project.accounts == None && !change_project(w.project.id, { color: Some("teal") }).changed
+  const stored = read_document(path).then(t => t.json())?
+  expect stored.get("later") == Some(1) && stored.items_at("projects").first().then(p => p.get("shape")) == Some("round")
+  expect stored.items_at("projects").first().then(p => p.get("accounts")) == None
+  expect drop_project(w.project.id) == 4 && projects_document().projects == []
+}
+test "doubt never turns the prompts off" {
+  const on = { ..some_project("a", ["/w"]), skip_permissions: { mode: "on" } }
+  expect skipping_in(Some(on), false).on && !skipping_in(Some({ ..on, skip_permissions: { mode: "maybe" } }), true).on && skipping_in(None, true).on
+  expect checked_skipping({ mode: "on", more: 1 }) throws Rejected
+  expect checked_skipping({ mode: "off" }) == { mode: "off" }
+}

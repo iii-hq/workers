@@ -1,0 +1,292 @@
+// The live view: Chromium sends pictures of a page by itself while somebody watches, and every viewer gets the newest.
+
+/// A picture as it goes out. `width` and `height` are of the page, in CSS pixels, whatever the picture has.
+type Picture = { data: String, width: Float, height: Float }
+/// The newest one that went out.
+type Newest = { data: String, width: Int, height: Int, seq: Int, timestamp: Int }
+type Cast = {
+  newest: Newest?,
+  /// It came too soon after the last one, and goes out when its time comes, unless a newer one takes its place.
+  held: Picture?,
+  last_push: Int,
+  /// How many came from Chromium, shown or not.
+  came: Int,
+  /// Goes up with each start, so that only the last one looks whether a picture came.
+  starts: Int,
+  /// What the cast that runs was started with: picture pixels for each CSS pixel, and the most that a picture has.
+  density: Float,
+  most: Size?,
+  /// Who watches without a name.
+  unnamed: Int,
+}
+type Size = { width: Int, height: Int }
+resource Casts = memory<Cast>() aside
+/// Who watches with a name, by tab, until the lease is over on the clock of `uptime`.
+resource Viewers = groups<Viewer>() aside
+type Viewer = { until: Int, scale: Float, preview: Bool }
+
+const FRAME_EVERY = 33
+const REAP_EVERY = 2000
+/// How long Chromium has for the picture that it owes after a start, and how often this worker then takes one itself.
+const GRACE = 150
+const TAKES = 10
+const TAKE_AGAIN = 100
+/// How long it may be silent after that before the cast starts once more.
+const SILENCE = 300
+
+const NO_CAST = Cast { newest: None, held: None, last_push: -FRAME_EVERY, came: 0, starts: 0, density: 1.0, most: None, unnamed: 0 }
+fn cast_of(id: String): Cast = Casts.get(id).or(NO_CAST)
+fn change_cast(p: Page, f: (Cast) => Cast) { if is_open(p) { Casts.set(p.id, f(cast_of(p.id))) } }
+fn forget_cast(id: String) {
+  Casts.delete(id)
+  for k in Viewers.keys(id) { Viewers.delete(id, k) }
+  Films.get(id) ?> { Some(f) => { Films.delete(id); finish_film(f) with { wait: false } }, None => {} }
+}
+fn cast_turn(id: String): Turn = turn("cast ${id}")
+fn now_page(p: Page): Page = Pages.get(p.id).filter(q => q.run == p.run).or(p)
+
+// ── what the viewers ask for
+
+/// Picture pixels for each CSS pixel, and the most that a picture may have for it. Without a most, Chromium sends the page
+/// in CSS pixels. In a browser of the user it is always as that browser paints it.
+fn wanted(p: Page): { density: Float, most: Size? } {
+  if p.owner != Ours { return { density: 1.0, most: None } }
+  return density_for(Viewers.keys(p.id).flat_map(k => Viewers.get(p.id, k) ?> { Some(v) => [v.scale], None => [] }), cast_of(p.id).unnamed, p.density, p.width, p.height)
+}
+fn density_for(scales: Float[], unnamed: Int, dense: Float, width: Int, height: Int): { density: Float, most: Size? } {
+  const named = scales.fold(0.0, (a, b) => max(a, b))
+  const density = if named > 0.0 { min(max(named, if unnamed > 0 { 1.0 } else { 0.0 }), dense) } else { 1.0 }
+  if dense <= 1.0 && density >= 1.0 { return { density, most: None } }
+  return { density, most: Some({ width: up(float(width) * density), height: up(float(height) * density) }) }
+}
+fn up(x: Float): Int = int(x.ceil())
+
+// ── the cast runs while somebody holds it
+
+/// Who calls this has the turn of the cast.
+fn start_cast(p: Page) throws CdpError {
+  const w = wanted(now_page(p))
+  const plain: Json = { format: "jpeg", quality: view_quality(), everyNthFrame: 1 }
+  const _on = cdp(p.to, "Page.startScreencast", w.most ?> { Some(m) => plus(plain, { maxWidth: m.width, maxHeight: m.height }), None => plain })
+  change_cast(p, c => { ..c, density: w.density, most: w.most })
+}
+/// A start that is sent to a cast that runs is enough while the most stays as it was. A stop right at a navigation can
+/// leave Chromium silent, so there is none without a reason.
+fn restart_cast(p: Page, from_scratch: Bool) {
+  if from_scratch || cast_of(p.id).most != wanted(now_page(p)).most { const _off = cdp_try(p.to, "Page.stopScreencast") }
+  start_cast(p) ?> { Ok(_) => {}, Err(e) => log.debug("the screencast did not start again", { session_id: p.id, error: e.message }) }
+}
+/// One more holds the cast. True when that started it.
+fn hold_cast(p: Page): Bool throws BrowserError {
+  const started = hold_first(p)
+  if started { expect_picture(p, true) }
+  return started
+}
+fn hold_first(p: Page): Bool throws BrowserError {
+  using t = cast_turn(p.id) then t.give()
+  const before = now_page(p).consumers
+  change_page(p.id, q => { ..q, consumers: q.consumers + 1 })
+  if before > 0 { return false }
+  start_cast(p) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      change_page(p.id, q => { ..q, consumers: max(q.consumers - 1, 0) })
+      throw failed("screencast start failed: ${e.message}")
+    }
+  }
+  return true
+}
+/// One less holds it. To have watched a tab is to have used it, so its time of rest starts here.
+fn release_cast(p: Page) {
+  using t = cast_turn(p.id) then t.give()
+  if !is_open(p) { return }
+  const before = now_page(p).consumers
+  change_page(p.id, q => { ..q, consumers: max(q.consumers - 1, 0) })
+  touch(p.id)
+  if before == 1 { const _off = cdp_try(p.to, "Page.stopScreencast") }
+}
+/// Makes the cast that runs send a new picture, in the size that now counts.
+fn nudge_cast(p: Page) {
+  if !nudged(p) { return }
+  expect_picture(p, true)
+}
+fn nudged(p: Page): Bool {
+  using t = cast_turn(p.id) then t.give()
+  if !is_open(p) || !is_watched(now_page(p)) { return false }
+  restart_cast(p, false)
+  return true
+}
+/// A navigation into another process ends the cast with the old one.
+fn recast(id: String) {
+  const p = Pages.get(id) ?> { Some(p) => p, None => return }
+  // One that waits already does it for this navigation too.
+  const waiting = free_turn("recast ${id}") ?> { Some(t) => t, None => return }
+  const running = cast_turn(id)
+  waiting.give()
+  running.give()
+  nudge_cast(p)
+  if p.owner != Ours || p.engine != Chromium { return }
+  // Chromium can lose the size of the page when it goes somewhere else.
+  using t = emulation_turn(id) then t.give()
+  if is_open(p) { const _size = cdp_try(p.to, "Emulation.setDeviceMetricsOverride", device_metrics(now_page(p))) }
+}
+/// The viewers are others now, and may want another density.
+fn refresh_density(p: Page) {
+  const q = now_page(p)
+  if is_open(p) && is_watched(q) && wanted(q).density != cast_of(p.id).density { nudge_cast(p) }
+}
+
+// ── pictures come
+
+fn heard_frame(id: String, from: Target, e: Json) {
+  // It sends no other before it hears that this one came.
+  confirm_frame(from, e.get("sessionId").or(0)) with { wait: false }
+  const p = Pages.get(id) ?> { Some(p) => p, None => return }
+  change_cast(p, c => { ..c, came: c.came + 1 })
+  const m = e.get("metadata").or({})
+  const x = Picture { data: words(e, "data"), width: number(m, "deviceWidth"), height: number(m, "deviceHeight") }
+  const c = cast_of(id)
+  // Right after a start one can come in the size that was before, and clicks on it would miss.
+  if !is_whole(p, x, if c.most == None { 1.0 } else { c.density }) { return }
+  const left = c.last_push + FRAME_EVERY - uptime()
+  if left <= 0 { return send_picture(p, x) }
+  change_cast(p, c => { ..c, held: Some(x) })
+  if c.held == None { send_held(p, left) with { wait: false } }
+}
+fn confirm_frame(to: Target, number: Json) { const _ack = cdp_try(to, "Page.screencastFrameAck", { sessionId: number }) }
+/// So the last picture of a burst always arrives.
+fn send_held(p: Page, after: Int) {
+  sleep(after)
+  if !is_open(p) { return }
+  cast_of(p.id).held ?> { Some(x) => send_picture(p, x), None => {} }
+}
+/// The one way in which a picture goes out. Its number only ever goes up.
+fn send_picture(p: Page, x: Picture) {
+  change_tab(p.id, t => { ..t, frames: t.frames + 1 })
+  const n = Newest { data: x.data, width: int(max(x.width, 0.0)), height: int(max(x.height, 0.0)), seq: Tabs.get(p.id).map(t => t.frames).or(1), timestamp: now() }
+  change_cast(p, c => { ..c, newest: Some(n), held: None, last_push: uptime() })
+  on_frame_event(p.id, n.data, n.width, n.height, n.seq, n.timestamp)
+  film(p.id, x.data)
+}
+/// Whether the picture is of the page that it names. The size is known in this worker's own browser without a window;
+/// elsewhere the shape has to do.
+fn is_whole(p: Page, x: Picture, density: Float): Bool {
+  const s = picture_size(x.data)
+  if p.owner == Ours && p.headless {
+    return s.map(s => is_near_to(s.width, up(x.width * density)) && is_near_to(s.height, up(x.height * density))).or(false)
+  }
+  const z = s ?> { Some(z) => z, None => return true }
+  if x.width <= 0.0 || x.height <= 0.0 || z.width == 0 || z.height == 0 { return true }
+  const shape = x.width / x.height
+  return abs(float(z.width) / float(z.height) - shape) / shape < 0.02
+}
+/// Chromium rounds by itself.
+fn is_near_to(a: Int, b: Int): Bool = a - b <= 2 && b - a <= 2
+/// The size in the head of a JPEG in base64. The head is short, so most of the picture is not read.
+fn picture_size(data: String): Size? {
+  const head = data.take(8192).from_base64().then(b => jpeg_size(b))
+  return if head == None && data.len() > 8192 { data.from_base64().then(b => jpeg_size(b)) } else { head }
+}
+fn jpeg_size(b: Bytes): Size? {
+  if b.len() < 4 || b.at(0) != 255 || b.at(1) != 216 { return None }
+  let i = 2
+  while i + 9 <= b.len() && b.at(i) == 255 {
+    const kind = b.at(i + 1)
+    if kind == 255 { i += 1; continue }
+    if kind >= 192 && kind <= 207 && ![196, 200, 204].contains(kind) {
+      return Some({ height: b.at(i + 5) * 256 + b.at(i + 6), width: b.at(i + 7) * 256 + b.at(i + 8) })
+    }
+    i += 2 + b.at(i + 2) * 256 + b.at(i + 3)
+  }
+  return None
+}
+
+// ── the picture that Chromium owes
+
+fn expect_picture(p: Page, newer: Bool) {
+  if p.engine == Lightpanda { return }
+  if newer { change_cast(p, c => { ..c, starts: c.starts + 1 }) }
+  take_owed(p, if newer { Some(cast_of(p.id).starts) } else { None }, if newer { Tabs.get(p.id).map(t => t.frames) } else { None }) with { wait: false }
+}
+/// On a page that stands still, no picture may follow a start, or only one in the old size. Then this worker takes one.
+/// `start`: it is given up when another start came. `since`: one that is newer than this will do.
+fn take_owed(p: Page, start: Int?, since: Int?) {
+  sleep(GRACE)
+  for _ in 0..TAKES {
+    if is_over(p, start) || has_picture(p, since) { return }
+    if taken(p, since) { return revive(p, start) }
+    if has_picture(p, since) { return }
+    sleep(TAKE_AGAIN)
+  }
+}
+fn is_over(p: Page, start: Int?): Bool = !is_open(p) || !is_watched(now_page(p)) || start != None && start != Some(cast_of(p.id).starts)
+fn has_picture(p: Page, since: Int?): Bool {
+  const n = cast_of(p.id).newest ?> { Some(n) => n, None => return false }
+  const q = now_page(p)
+  return since.map(s => n.seq > s).or(true) && (p.owner != Ours || n.width == q.width && n.height == q.height)
+}
+/// True when one was taken and went out.
+fn taken(p: Page, since: Int?): Bool {
+  using t = emulation_turn(p.id) then t.give()
+  const x = take_picture(now_page(p)) ?> {
+    Ok(x) => x
+    Err(e) => {
+      log.debug("no picture of the page yet", { session_id: p.id, error: e.message })
+      return false
+    }
+  }
+  const q = now_page(p)
+  // One of Chromium can have come meanwhile, and is the newer one.
+  if !is_open(p) || has_picture(p, since) || p.owner == Ours && (int(x.width) != q.width || int(x.height) != q.height) { return false }
+  send_picture(p, x)
+  return true
+}
+/// What the window shows, at the density that the viewers want. It fails while the page is still laid out in another size.
+fn take_picture(p: Page): Picture throws BrowserError {
+  const m = cdp(p.to, "Page.getLayoutMetrics") ?> { Ok(m) => m.get("cssVisualViewport").or({}), Err(e) => throw failed("layout metrics: ${e.message}") }
+  const zoomed = number(m, "scale")
+  const width = number(m, "clientWidth")
+  const height = number(m, "clientHeight")
+  const ours = p.owner == Ours
+  // A window draws its scrollbars inside the page.
+  const slack = if p.headless { 1.0 } else { 24.0 }
+  if ours && (abs(width * zoomed - float(p.width)) > slack || abs(height * zoomed - float(p.height)) > slack) {
+    throw failed("the page still lays out at ${fixed(width * zoomed, 0)}x${fixed(height * zoomed, 0)}, not ${p.width}x${p.height}")
+  }
+  const density = wanted(p).density
+  const grown = if ours { density * zoomed } else { zoomed }
+  const clip: Json = { x: number(m, "pageX"), y: number(m, "pageY"), width, height, scale: if ours { grown / max(p.scale, 0.1) } else { grown } }
+  const limit = take_time(width * grown * height * grown)
+  const shot = cdp(p.to, "Page.captureScreenshot", { format: "jpeg", quality: view_quality(), clip, fromSurface: true, captureBeyondViewport: false, optimizeForSpeed: true }, limit) ?> {
+    Ok(a) => words(a, "data")
+    Err(TimedOut) => throw failed("capture timed out after ${limit} ms")
+    Err(e) => throw failed("capture: ${e.message}")
+  }
+  const x = Picture { data: shot, width: if ours { float(p.width) } else { (width * zoomed).round() }, height: if ours { float(p.height) } else { (height * zoomed).round() } }
+  if !is_whole(p, x, density) { throw failed("the capture came out at another size than its viewport") }
+  return x
+}
+/// The more pixels, the longer Chromium takes.
+fn take_time(pixels: Float): Int = int(min(2000.0 + max(pixels, 0.0) / 1000000.0 * 100.0, 30000.0).round())
+/// A cast that stays silent after a picture was taken for it is dead, and nothing would follow.
+fn revive(p: Page, start: Int?) {
+  const seen = cast_of(p.id).came
+  sleep(SILENCE)
+  if is_over(p, start) || cast_of(p.id).came != seen { return }
+  using t = cast_turn(p.id) then t.give()
+  if !is_watched(now_page(p)) || !is_open(p) { return }
+  log.info("the screencast stayed silent after its restart; starting it again", { session_id: p.id })
+  restart_cast(p, true)
+}
+
+test "the density is what the viewers ask for, and never more than the browser paints" {
+  expect density_for([], 1, 2.0, 1280, 800) == { density: 1.0, most: Some({ width: 1280, height: 800 }) }
+  expect density_for([1.5, 3.0], 0, 2.0, 1280, 800) == { density: 2.0, most: Some({ width: 2560, height: 1600 }) }
+  expect density_for([0.5], 0, 2.0, 1281, 800) == { density: 0.5, most: Some({ width: 641, height: 400 }) }
+  expect density_for([0.5], 1, 2.0, 1280, 800).density == 1.0
+  expect density_for([2.0], 0, 1.0, 1280, 800) == { density: 1.0, most: None }
+}
+test "the size of a JPEG is in its head" {
+  expect jpeg_size("ffd8ffe000104a46494600010100000100010000ffc0001108032005000301220002110103110100".from_hex().or("".bytes())) == Some({ width: 1280, height: 800 })
+  expect jpeg_size("no picture".bytes()) == None
+}

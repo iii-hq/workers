@@ -1,0 +1,18 @@
+iii: v1
+name: cursor
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [llm, provider, coding-agent, cursor, acp, bridge, local-agent, cloud-agent]
+description: Cursor as a login-backed, text-only LLM Router provider and coding-agent worker through official CLI ACP, with optional sdk.v1 Bridge sessions.
+
+scripts:
+  build: iiic build .
+  start: ./build/cursor
+
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  llm-router: "latest"
+  # shell::program::* runs cursor-agent and cursor-sdk-bridge.
+  ide: "latest"

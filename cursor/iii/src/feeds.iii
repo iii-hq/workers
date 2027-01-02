@@ -1,0 +1,97 @@
+// The two feeds. Unlike in the other agents, a frame can have an id that stays the same when it is told again, and after each turn
+// a session counts from 0 again, under a new epoch.
+
+const MOST_OBSERVERS = 256
+enum NotObserved { TooMany "OBSERVER_LIMIT" { feed: String } says "${feed}: observer limit (256) reached" }
+type FeedSession = String where it.char_count() >= 1 && it.char_count() <= 512
+
+/// By feed and observer: the session that it hears.
+resource Observers = groups<String>() aside
+type Count = { generation: String, next: Int }
+/// By feed and session.
+resource Counts = groups<Count>() aside
+resource Process = memory<String>() aside
+
+fn admit(feed: String, id: String, session: String) throws NotObserved {
+  if Observers.get(feed, id) == None && Observers.len(feed) >= MOST_OBSERVERS { throw TooMany { feed } }
+  Observers.set(feed, id, session)
+}
+fn is_heard(feed: String, session: String): Bool = Observers.keys(feed).any(id => Observers.get(feed, id) == Some(session))
+fn process_id(): String = Process.get("id") ?> {
+  Some(p) => p
+  None => {
+    const p = uuid()
+    Process.set("id", p)
+    p
+  }
+}
+type Place = { event_id: String, seq: Int, epoch: String }
+fn next_place(feed: String, session: String, stable_id: String?): Place {
+  const c = Counts.get(feed, session).or_else(() => Count { generation: uuid(), next: 0 })
+  Counts.set(feed, session, Count { ..c, next: c.next + 1 })
+  const epoch = "${process_id()}-${c.generation}"
+  return { event_id: stable_id.or("${session}-${epoch}-${"${c.next}".pad_start(8, "0")}"), seq: c.next, epoch }
+}
+/// False when nobody hears it. Then its text goes with the next piece, or with the last message.
+fn tell_agent(session: String, event: Json, stable_id: String?): Bool {
+  const p = next_place("agent", session, stable_id)
+  if !is_heard("agent", session) { return false }
+  on_agent_event(session, p.event_id, p.seq, p.epoch, AGENT, event)
+  return true
+}
+fn tell_raw(session: String, event: Json, stable_id: String?) {
+  const p = next_place("raw", session, stable_id)
+  if is_heard("raw", session) { on_raw_event(session, p.event_id, p.seq, p.epoch, AGENT, event) }
+}
+fn forget_counts(session: String) { for feed in ["agent", "raw"] { Counts.delete(feed, session) } }
+
+/// Normalized AgentEvent frames of one Cursor session. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// The stable `cursor-...` id of a replayed frame, otherwise `<session_id>-<epoch>-<seq:08>`.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Int,
+  /// `<process uuid>-<generation uuid>`.
+  epoch: String,
+  /// The agent: `cursor`.
+  source: String,
+  /// The AgentEvent frame, or the raw Cursor ACP / Bridge frame.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("agent", id, asked.session_id) ?> { Ok(_) => {}, Err(_) => throw TooMany { feed: "cursor::on-agent-event" } } }
+leaves (id, asked) => { Observers.delete("agent", id) }
+
+/// Raw Cursor ACP / SDK Bridge frames of one session, unchanged. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// The stable `cursor-...` id of a replayed frame, otherwise `<session_id>-<epoch>-<seq:08>`.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Int,
+  /// `<process uuid>-<generation uuid>`.
+  epoch: String,
+  /// The agent: `cursor`.
+  source: String,
+  /// The AgentEvent frame, or the raw Cursor ACP / Bridge frame.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("raw", id, asked.session_id) ?> { Ok(_) => {}, Err(_) => throw TooMany { feed: "cursor::on-raw-event" } } }
+leaves (id, asked) => { Observers.delete("raw", id) }
+
+test "a feed counts from 0 again after a turn, and knows who hears it" {
+  const a = next_place("agent", "s", None)
+  expect a.seq == 0 && a.event_id == "s-${a.epoch}-00000000" && next_place("agent", "s", Some("cursor-x")).event_id == "cursor-x"
+  forget_counts("s")
+  const b = next_place("agent", "s", None)
+  expect b.seq == 0 && b.epoch != a.epoch && b.epoch.starts_with(process_id())
+  for i in 0..MOST_OBSERVERS { admit("f", "o${i}", "s") }
+  expect admit("f", "more", "s") throws TooMany
+  expect is_heard("f", "s") && !is_heard("f", "t") && !tell_agent("s", {}, None)
+}

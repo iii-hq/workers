@@ -298,6 +298,7 @@ fn copy_folder(from: File, root: File, before: String, mut w: Written) throws Di
     const bytes = f.read() ?> { Ok(b) => b, Err(e) => throw refused("read ${f.path}: ${e.message}") }
     const to = root.at(rel)
     to.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${to.folder().path}: ${e.message}") }
+    OwnWrites.set(to.path, true)
     to.write(bytes) ?> { Ok(_) => {}, Err(e) => throw refused("write ${to.path}: ${e.message}") }
     told_as(class, rel, mut w)
   }

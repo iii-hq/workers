@@ -1,0 +1,101 @@
+// Functions that a session knows from its first step: their contracts stand in its prompt.
+
+/// A contract as the model reads it: made short once, and no more after that.
+type PreloadedContract = { function_id: String, description: String?, request_schema: Json? }
+fn preloaded(function_id: String, description: String?, request_schema: Json?): PreloadedContract = {
+  function_id, description: description.map(d => one_line(d)).filter(d => d != ""), request_schema: there(request_schema).map(s => compact_schema(s)),
+}
+fn preloaded_digest(c: PreloadedContract): String = "${c.description.or("")}\n${c.request_schema.map(s => s.text()).or("")}".sha256().hex()
+
+/// What the catalog knows of `id`, where a bare call of it goes. None: the engine has to be asked, or the policy does not offer it.
+/// An internal id is known to be there, without a schema.
+fn effective_contract(id: String, policy: CompiledPolicy, known: FunctionsSnapshot): PreloadedContract? {
+  if !offers(policy, id) { return None }
+  control_contract(id) ?> { Some(c) => { return Some(preloaded(id, Some(c.description), Some(c.request))) }, None => {} }
+  const implicit = resolve_namespace(id)
+  known.functions.find(f => f.function_id == id && f.namespace == implicit) ?> { Some(f) => { return Some(preloaded(id, f.description, f.parameters)) }, None => {} }
+  if known.functions.any(f => f.function_id == id) { return None }
+  return if known.internal_ids.has(id) { Some(preloaded(id, None, None)) } else { None }
+}
+
+/// `digests` has each id, with null for one that was not found. `unread`: the engine could not be asked, which says nothing about them.
+type LookedUp = { contracts: PreloadedContract[], missing: String[], unread: String[], digests: Map<String, Json> }
+fn lookup_contracts(ids: String[], policy: CompiledPolicy): LookedUp {
+  const known = functions_snapshot()
+  let found: Map<String, PreloadedContract> = map()
+  let asked: String[] = []
+  for id in ids.filter(i => offers(policy, i)) {
+    effective_contract(id, policy, known) ?> { Some(c) if c.request_schema != None => { found.set(id, c) }, _ => { asked.push(id) } }
+  }
+  let unread: String[] = []
+  for b in info_batches(asked) {
+    functions_info_batch(b.namespace, b.ids) ?> {
+      Some(rows) => { for r in rows { if b.ids.contains(r.function_id) && offers(policy, r.function_id) { found.set(r.function_id, preloaded(r.function_id, r.description, r.parameters)) } } }
+      None => {
+        log.warn("preloaded function contracts could not be fetched; nothing is concluded about those ids", { functions: b.ids })
+        unread = unread.concat(b.ids)
+      }
+    }
+  }
+  let digests: Map<String, Json> = map()
+  for id in ids { digests.set(id, or_null(found.get(id).map(c => preloaded_digest(c)))) }
+  const missing = ids.filter(id => !found.has(id))
+  return { contracts: ids.unique().map(id => found.get(id)).compact(), missing: missing.filter(id => !unread.contains(id)), unread: missing.filter(id => unread.contains(id)), digests }
+}
+fn preload_contracts(ids: String[], p: FunctionPolicy?): LookedUp = lookup_contracts(ids, compiled(p))
+type InfoBatch = { namespace: String, ids: String[] }
+fn info_batches(ids: String[]): InfoBatch[] =
+  ids.map(id => resolve_namespace(id)).unique().sorted().flat_map(ns => in_pieces(ids.filter(id => resolve_namespace(id) == ns), MOST_CONTRACTS).map(p => InfoBatch { namespace: ns, ids: p }))
+fn in_pieces(ids: String[], most: Int): String[][] {
+  let rest = ids
+  let all: String[][] = []
+  while !rest.is_empty() {
+    all.push(rest.take(most))
+    rest = rest.skip(most)
+  }
+  return all
+}
+
+fn append_block(prompt: String, block: String): String {
+  const head = prompt.replace_match(r"\n+$", _ => "")
+  return if head == "" { block } else { "${head}\n\n${block}" }
+}
+fn ticked(ids: String[]): String = ids.map(id => "`${id}`").join(", ")
+/// `scope`: who preloads them, "this agent profile" or "this sub-agent task".
+fn render_preloaded_functions(contracts: PreloadedContract[], unavailable: String[], unread: String[], scope: String): String {
+  const head = "<preloaded_functions>\nThese functions are preloaded for ${scope}: the contracts below are pre-verified and already in context. Call each one directly through `agent_call` with a `payload` object matching its request schema — skip `directory::search_functions` and `engine::functions::info` for these ids (fetch a contract again only after an `invalid_arguments` error or a registry-change notice). Every other function still goes through normal discovery."
+  const each = contracts.map(c => {
+    const schema = c.request_schema.map(s => s.text()).or("(none published — call with an empty object `{}` unless the description says otherwise)")
+    return "\n\n### `${c.function_id}`${c.description.map(d => "\n${d}").or("")}\nrequest_schema: ${schema}"
+  }).join("")
+  const gone = if unavailable.is_empty() { "" } else {
+    "\n\nDeclared by the profile but NOT available in this session — do not call: ${ticked(unavailable)}. If the task needs one of them, say so rather than improvising a substitute."
+  }
+  const unsure = if unread.is_empty() { "" } else {
+    "\n\nDeclared by the profile, but their contracts could not be read when this session started (the lookup failed, which says nothing about the functions): ${ticked(unread)}. Before the first call of one, fetch its contract with `engine::functions::info`; call it without one only when your instructions give its exact payload."
+  }
+  return "${head}${each}${gone}${unsure}\n</preloaded_functions>"
+}
+
+type PreloadedSkill = { id: String, body: String }
+/// `index`: whether the session has the list of all skills.
+fn render_preloaded_skills(skills: PreloadedSkill[], unavailable: String[], index: Bool): String {
+  const head = "<preloaded_skills>\nThese skills are preloaded for this agent profile: every `<skill id=\"...\">` block below is already in context — follow it directly and do not call `directory::skills::get` for these ids."
+  const others = if index { " Every other skill still goes through the skills index and `directory::skills::get`." } else { "" }
+  const gone = if unavailable.is_empty() { "" } else {
+    "\n\nDeclared by the profile but NOT available right now — do not look for them: ${ticked(unavailable)}. If the task needs one of them, say so rather than improvising a substitute."
+  }
+  return "${head}${others}${skills.map(s => "\n\n<skill id=\"${s.id}\">\n${s.body}\n</skill>").join("")}${gone}\n</preloaded_skills>"
+}
+
+test "the blocks name what is there, what is not, and what nobody could say" {
+  const c = preloaded("a::b", Some("does\n  it"), None)
+  const text = render_preloaded_functions([c], ["x::y"], ["u::v"], "this agent profile")
+  expect text.contains("### `a::b`\ndoes it\nrequest_schema: (none published")
+  expect text.contains("do not call: `x::y`.") && text.contains("the functions): `u::v`.")
+  expect !render_preloaded_skills([{ id: "s", body: "b" }], [], false).contains("skills index")
+  expect append_block("a\n\n", "b") == "a\n\nb" && append_block("", "b") == "b"
+}
+test "ids are asked for in pieces" {
+  expect in_pieces(["a", "b", "c"], 2) == [["a", "b"], ["c"]]
+}

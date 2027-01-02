@@ -21,6 +21,7 @@ mod job_events;
 mod jobs;
 mod observed;
 mod path;
+mod program;
 mod pty;
 mod scode;
 mod target;
@@ -476,6 +477,8 @@ async fn main() -> Result<()> {
 
     let pty_manager = pty::PtyManager::new(iii.clone(), watch_resolver.clone());
     pty::register(&iii, pty_manager.clone());
+    let program_manager = program::ProgramManager::new(iii.clone());
+    program::register(&iii, program_manager.clone(), &state);
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
 
@@ -541,6 +544,10 @@ async fn main() -> Result<()> {
     let killed = jobs::kill_running_host_jobs().await;
     if killed > 0 {
         tracing::info!(count = killed, "killed in-flight host jobs on shutdown");
+    }
+    let ended = program_manager.close_all().await;
+    if ended > 0 {
+        tracing::info!(count = ended, "ended programs on shutdown");
     }
     match pty_manager.close_all().await {
         Ok(closed) if closed > 0 => {

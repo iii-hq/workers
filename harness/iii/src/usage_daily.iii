@@ -1,0 +1,160 @@
+// What was used each day: one row for each root conversation and UTC day, with its sub-agents counted in. `harness::metrics::usage` adds them up.
+
+const DAILY_SCOPE = "harness_usage_daily"
+const DAY = 86400000
+const MAX_WINDOW_DAYS = 366
+const KEPT_DAYS = 400
+const SUBAGENTS_LISTED = 50
+const CONVERSATIONS_SHOWN = 50
+const ROOTS_CACHED = 4096
+
+type UsageCount = { turns: Int?, input_tokens: Int?, output_tokens: Int?, cache_read_tokens: Int?, cache_write_tokens: Int?, cost_usd: Float?, cost_unreported: Int?, .. }
+/// `sessions` has the first fifty; `count` has all.
+type SubagentCount = { sessions: String[]?, count: Int?, cost_usd: Float?, .. }
+type DailyRow = { side_chat: Bool?, project_id: String?, models: Map<String, UsageCount>?, subagents: SubagentCount?, .. }
+resource RootOf = memory<String>() aside
+/// The day of the last cleaning.
+resource DailyPruned = memory<Int>() aside
+
+fn plus_usage(a: UsageCount, b: UsageCount): UsageCount = {
+  turns: Some(a.turns.or(0) + b.turns.or(0)), input_tokens: Some(a.input_tokens.or(0) + b.input_tokens.or(0)), output_tokens: Some(a.output_tokens.or(0) + b.output_tokens.or(0)),
+  cache_read_tokens: Some(a.cache_read_tokens.or(0) + b.cache_read_tokens.or(0)), cache_write_tokens: Some(a.cache_write_tokens.or(0) + b.cache_write_tokens.or(0)),
+  cost_usd: Some(a.cost_usd.or(0.0) + b.cost_usd.or(0.0)), cost_unreported: Some(a.cost_unreported.or(0) + b.cost_unreported.or(0)).filter(n => n > 0),
+}
+fn no_usage(): UsageCount = plus_usage({}, {})
+fn of_generation(u: Usage?): UsageCount = plus_usage({
+  input_tokens: u.then(x => x.input), output_tokens: u.then(x => x.output), cache_read_tokens: u.then(x => x.cache_read), cache_write_tokens: u.then(x => x.cache_write),
+  cost_usd: u.then(x => x.cost_usd), cost_unreported: if u.then(x => x.cost_usd) == None { Some(1) } else { None },
+}, {})
+fn subagents_in(s: SubagentCount): Int = max(s.count.or(0), s.sessions.or([]).len())
+/// `turn_start`: past the fifty that are listed, a sub-agent counts again with each turn it starts.
+fn with_generation(row: DailyRow, model: String, u: Usage?, subagent: String?, turn_start: Bool): DailyRow {
+  const c = of_generation(u)
+  const s = row.subagents.or(SubagentCount {})
+  const listed_ = s.sessions.or([])
+  const subagents = subagent ?> {
+    None => s
+    Some(id) => {
+      const new = !listed_.contains(id)
+      const fits = new && listed_.len() < SUBAGENTS_LISTED
+      const counted_ = subagents_in(s) + if fits || new && turn_start { 1 } else { 0 }
+      { ..s, sessions: Some(if fits { listed_.concat([id]) } else { listed_ }), count: Some(counted_).filter(n => n > 0), cost_usd: Some(s.cost_usd.or(0.0) + c.cost_usd.or(0.0)) }
+    }
+  }
+  return { ..row, models: Some(with_count(row.models.or(map()), model, c)), subagents: Some({ ..subagents, sessions: Some(subagents.sessions.or([])), cost_usd: Some(subagents.cost_usd.or(0.0)) }) }
+}
+fn with_count(models: Map<String, UsageCount>, model: String, c: UsageCount): Map<String, UsageCount> {
+  let all = models
+  all.set(model, plus_usage(all.get(model).or(no_usage()), c))
+  return all
+}
+fn usage_model(provider: String, model: String): String = "${if provider == "" { "unknown" } else { provider }}::${model}"
+
+// ── days
+
+fn floor_div(a: Int, b: Int): Int = if a % b < 0 { a / b - 1 } else { a / b }
+fn padded(n: Int, to: Int): String = "${"0".repeat(max(to - n.text().len(), 0))}${n}"
+/// The date of a day since 1970, as `2027-01-31`.
+fn day_label(day: Int): String {
+  const z = day + 719468
+  const era = floor_div(z, 146097)
+  const doe = z - era * 146097
+  const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  const mp = (5 * doy + 2) / 153
+  const m = if mp < 10 { mp + 3 } else { mp - 9 }
+  const y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+  return "${padded(y, 4)}-${padded(m, 2)}-${padded(doy - (153 * mp + 2) / 5 + 1, 2)}"
+}
+fn day_in(label: String): Int? {
+  const p = label.match_all("^(?P<y>[0-9]{4})-(?P<m>[0-9]{2})-(?P<d>[0-9]{2})$").first()?
+  const m = p.m.int()?
+  const y = p.y.int()? - if m <= 2 { 1 } else { 0 }
+  const era = floor_div(y, 400)
+  const yoe = y - era * 400
+  const doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + p.d.int()? - 1
+  const day = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+  return if day_label(day) == label { Some(day) } else { None }
+}
+type DailyKey = { day: Int, root: String, key: String }
+fn daily_key(key: String): DailyKey? {
+  const at = key.index_of("/")?
+  const day = day_in(key.slice(0, at))?
+  const root = key.slice(at + 1, key.len())
+  return if root == "" { None } else { Some({ day, root, key }) }
+}
+
+// ── writing
+
+fn usage_root(r: TurnRecord): String throws HarnessError {
+  if is_root_turn(r) { return r.session_id }
+  RootOf.get(r.session_id) ?> { Some(root) => { return root }, None => {} }
+  const root = resolve_root(r.session_id)
+  if RootOf.keys().len() >= ROOTS_CACHED { for k in RootOf.keys().take(ROOTS_CACHED / 4) { RootOf.delete(k) } }
+  RootOf.set(r.session_id, root)
+  return root
+}
+/// The conversation at the top of a sub-agent's tree.
+fn resolve_root(session_id: String): String throws HarnessError {
+  let at = session_id
+  let seen = [session_id]
+  for _ in 0..65 {
+    const parent = session_metadata(at).then(m => m.get("parent_session_id")).then(p => p.string()).filter(p => p != "") ?> { Some(p) => p, None => { return at } }
+    if seen.contains(parent) { throw InvalidRequest { why: "session `${session_id}` has a cyclic parent chain at `${parent}`; pass the root session id" } }
+    seen.push(parent)
+    at = parent
+  }
+  throw InvalidRequest { why: "session `${session_id}` has more than 64 ancestors; pass the root session id" }
+}
+fn daily_row(key: String, root: String): DailyRow throws HarnessError {
+  const kept = state_get(DAILY_SCOPE, key)
+  if kept != null { return kept.read<DailyRow>() ?> { Some(r) => r, None => throw State { why: "unreadable usage row ${key}: ${kept.misread<DailyRow>().or("")}" } } }
+  const s = session_summary(root) ?> { Ok(s) => s, Err(_) => None }
+  return { side_chat: Some(s.map(x => is_side_chat(x)).or(false)), project_id: s.then(x => usage_project(x)), models: Some(map()), subagents: Some({ sessions: Some([]), cost_usd: Some(0.0) }) }
+}
+fn is_side_chat(s: SessionSummary): Bool = s.meta_text(SIDE_CHAT_OF) != None
+fn usage_project(s: SessionSummary): String? = s.meta_text(PROJECT_KEY).filter(p => p != "none")
+fn clean_daily(today: Int) {
+  if DailyPruned.get("") == Some(today) { return }
+  DailyPruned.set("", today)
+  const keys = list_keys(DAILY_SCOPE) ?> { Ok(k) => k, Err(_) => { return } }
+  for k in keys.map(k => daily_key(k)).compact().filter(k => k.day < today - KEPT_DAYS) { state_delete(DAILY_SCOPE, k.key) ?> { Ok(_) => {}, Err(_) => { return } } }
+}
+/// What a generation cost. A failed one counts only what it reports.
+fn record_generation(r: TurnRecord, m: Message, ok: Bool) {
+  if m.usage == None && !ok { return }
+  add_generation(r, m) ?> { Ok(_) => {}, Err(e) => log.warn("daily usage not recorded", { session_id: r.session_id, error: e.message }) }
+}
+fn add_generation(r: TurnRecord, m: Message) throws HarnessError execution { in_order } {
+  const root = usage_root(r)
+  const model = usage_model(m.provider.filter(p => p != "").or(r.options.provider.or("")), m.model.filter(x => x != "").or(r.options.model))
+  const today = floor_div(now(), DAY)
+  const key = "${day_label(today)}/${root}"
+  clean_daily(today)
+  using t = turn("usage_daily:${key}") then t.give()
+  state_set(DAILY_SCOPE, key, with_generation(daily_row(key, root), model, m.usage, if root == r.session_id { None } else { Some(r.session_id) }, r.turn_count == 0 && !is_set(r.native_json_refused)))
+}
+/// For the end of each turn of a conversation itself.
+fn record_turn(r: TurnRecord) {
+  if is_root_turn(r) { add_turn(r) ?> { Ok(_) => {}, Err(e) => log.warn("daily usage turn not recorded", { session_id: r.session_id, error: e.message }) } }
+}
+fn add_turn(r: TurnRecord) throws HarnessError execution { in_order } {
+  const today = floor_div(now(), DAY)
+  const key = "${day_label(today)}/${r.session_id}"
+  clean_daily(today)
+  using t = turn("usage_daily:${key}") then t.give()
+  const row = daily_row(key, r.session_id)
+  const models = row.models.or(map())
+  const model = r.options.provider ?> { Some(p) => usage_model(p, r.options.model), None => models.keys().sorted().find(k => k.index_of("::").map(at => k.slice(at + 2, k.len())) == Some(r.options.model)).or(usage_model("", r.options.model)) }
+  state_set(DAILY_SCOPE, key, { ..row, models: Some(with_count(models, model, { turns: Some(1) })) })
+}
+
+test "days and their dates" {
+  expect day_label(0) == "1970-01-01" && day_label(20820) == "2027-01-02" && day_in("2024-02-29") == Some(19782) && day_in("2023-02-29") == None
+  expect daily_key("2027-01-02/s_1") == Some({ day: 20820, root: "s_1", key: "2027-01-02/s_1" }) && daily_key("x/s") == None
+}
+test "a sub-agent counts once" {
+  const one = with_generation({}, "p::m", Some({ input: Some(3), cost_usd: Some(0.5) }), Some("c"), true)
+  const two = with_generation(one, "p::m", None, Some("c"), true)
+  expect two.subagents.then(s => s.count) == Some(1) && two.models.then(m => m.get("p::m")).then(c => c.cost_unreported) == Some(1) && two.models.then(m => m.get("p::m")).then(c => c.input_tokens) == Some(3)
+}

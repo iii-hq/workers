@@ -1,0 +1,54 @@
+const AGENT = "pi"
+const ASKS = "pi::run "
+const NO_TEXT = ""
+const KEEPS_EMPTY_TEXT = false
+const KEEPS_FIRST_ERRORS = false
+
+/// Pi coding agent worker: per-turn defaults (model, thinking level, working directory, tool allowlist, agent config dir) and whether to inject the iii runtime context.
+config "Pi" metadata { ui_form: "pi" } {
+  /// Per-turn defaults applied when a pi::run payload omits a field
+  defaults: Defaults = Defaults {},
+  /// Deprecated, ignored. AgentEvent frames are published on the pi::on-agent-event function.
+  events_stream: String?,
+  /// Deprecated, ignored. Raw Pi events are published on the pi::on-raw-event function.
+  raw_events_stream: String?,
+  /// Prepend the iii runtime context so the agent discovers engine functions
+  iii_context: Bool = true,
+  /// The console terminal page: what runs when a person opens pi in the console
+  terminal: TerminalSettings = TerminalSettings {},
+} changed (was) => { prepare_soon() }
+
+enum Thinking { Off "off", Minimal "minimal", Low "low", Medium "medium", High "high", Xhigh "xhigh" }
+type Defaults = {
+  /// Model id used when a run omits one; empty = Pi default
+  model: String?,
+  /// Reasoning effort for the turn. Default medium.
+  thinking_level: Thinking?,
+  /// Default working directory a turn runs in
+  cwd: String?,
+  /// Tools Pi may use (empty = its default set)
+  tools: String[]?,
+  /// Directory of custom Pi agent definitions
+  agent_dir: String?,
+}
+type TerminalSettings = {
+  /// Path to the pi binary on the TERMINAL host. Empty: resolve `pi` on PATH there, installing it first when auto_install is on.
+  executable: String?,
+  /// Extra argv appended to every terminal session. Default -a --use-theme dark.
+  args: String[]?,
+  /// Directory the terminal starts in. Empty: `pi` under the shell worker's primary root. Must be reachable by the shell worker — it owns the terminal.
+  workspace_dir: String?,
+  /// Install pi from https://pi.dev/install.sh when it is missing. Default true.
+  auto_install: Bool?,
+  /// Keep the workspace equipped on every boot: the iii skills, the engine notes, and the extension that reports activity. Default true.
+  setup_workspace: Bool?,
+  /// Provider the page falls back to when pi's credential store cannot be read. pi keeps credentials per provider, and the badge otherwise names every provider it finds signed in. Default anthropic.
+  auth_provider: String?,
+}
+/// `-a` trusts the workspace: without it pi asks each time, and does not load the extension that reports what it does. The page is
+/// dark, and pi would else write half of itself in dark ink.
+fn terminal_args(): String[] = config.terminal.args.or(["-a", "--use-theme", "dark"])
+fn thinking_word(t: Thinking): String = t ?> { Off => "off", Minimal => "minimal", Low => "low", Medium => "medium", High => "high", Xhigh => "xhigh" }
+
+fn start() { prepare_soon() }
+fn stop() { stop_all() }

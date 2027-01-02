@@ -1,0 +1,112 @@
+// `harness::metrics::usage`: what the days add up to.
+// The count of turns and model calls of this machine, which the Rust worker publishes to `harness:usage` at certain numbers, is NOT here,
+// and neither is `harness::metrics::session`.
+
+type UsageCounters = { turns: Whole, input_tokens: Whole, output_tokens: Whole, cache_read_tokens: Whole, cache_write_tokens: Whole, cost_usd: Float }
+type CostCount = { count: Whole, cost_usd: Float }
+type ModelUsageRow = { model: String, turns: Whole, input_tokens: Whole, output_tokens: Whole, cache_read_tokens: Whole, cache_write_tokens: Whole, cost_usd: Float }
+type ProviderUsage = { provider: String, turns: Whole, input_tokens: Whole, output_tokens: Whole, cache_read_tokens: Whole, cache_write_tokens: Whole, cost_usd: Float, models: ModelUsageRow[] }
+type ConversationUsage = {
+  session_id: String, title: String??, project_id: String??, turns: Whole, input_tokens: Whole, output_tokens: Whole, cache_read_tokens: Whole, cache_write_tokens: Whole, cost_usd: Float,
+  subagents: CostCount,
+}
+type ProjectUsage = { project_id: String??, name: String, conversations: Whole, cost_usd: Float }
+type UsageAnswer = {
+  from_ms: Int, to_ms: Int, complete: Bool, totals: UsageCounters, providers: ProviderUsage[], conversations: ConversationUsage[], conversations_truncated: Whole, side_chats: CostCount, projects: ProjectUsage[],
+}
+
+/// Internal control-plane: tokens and cost over a window, { from_ms?, to_ms? } (default: the 30 days before now), counted in whole UTC days: { from_ms, to_ms, complete, totals, providers: [{ provider, ..., models: [{ model: "<provider>::<id>", ... }] }], conversations (root conversations, highest cost first, at most 50, sub-agents included and given apart as subagents { count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false when the window starts before the ledger's first day or a provider left a cost unreported (counted 0). A window over 366 days is refused (invalid_request).
+export fn metrics_usage as "metrics::usage"(from_ms: Int?, to_ms: Int?, ..): UsageAnswer throws HarnessError metadata { internal: true } {
+  const to = to_ms.or(now())
+  const from = from_ms.or(to - 30 * DAY)
+  if from > to { throw InvalidRequest { why: "from_ms must not be after to_ms" } }
+  if to - from > MAX_WINDOW_DAYS * DAY { throw InvalidRequest { why: "the window is at most ${MAX_WINDOW_DAYS} days" } }
+  const keys = list_keys(DAILY_SCOPE).map(k => daily_key(k)).compact()
+  const first = floor_div(from, DAY)
+  const last = if to > from { floor_div(to - 1, DAY) } else { first }
+  const found = keys.filter(k => k.day >= first && k.day <= last).sorted_by(k => k.key).map(k => DayRead { key: k, row: read_daily(k.key) })
+  const days = found.map(d => d.row.map(row => UsedDay { root: d.key.root, row })).compact()
+  const wanted = set(days.map(d => d.root))
+  const sessions = sessions_named(wanted)
+  const since = keys.map(k => k.day).min().map(d => from >= d * DAY).or(false)
+  return added_up(from, to, days, sessions, project_names(), since && days.len() == found.len())
+}
+fn sessions_named(ids: Set<String>): Map<String, SessionSummary> {
+  const none: Map<String, SessionSummary> = map()
+  if ids.is_empty() { return none }
+  return root_summaries(ids) ?> {
+    Ok(s) => s
+    Err(e) => {
+      log.warn("conversation titles not read", { error: e.message })
+      none
+    }
+  }
+}
+type DayRead = { key: DailyKey, row: DailyRow? }
+type UsedDay = { root: String, row: DailyRow }
+fn read_daily(key: String): DailyRow? {
+  const row = state_get(DAILY_SCOPE, key) ?> { Ok(v) => v.read<DailyRow>(), Err(_) => None }
+  if row == None { log.warn("unreadable daily usage row skipped", { key }) }
+  return row
+}
+fn project_names(): Map<String, String> {
+  let names: Map<String, String> = map()
+  const all = projects_document() ?> { Ok(d) => d.projects, Err(_) => [] }
+  for p in all { names.set(p.id, p.name) }
+  return names
+}
+type RootUsage = { root: String, side_chat: Bool, project_id: String?, title: String?, known: Bool, total: UsageCount, subagents: Int, subagents_cost: Float }
+/// What the session says now counts, and for one that is gone what its last day said.
+fn root_usage(root: String, days: DailyRow[], s: SessionSummary?): RootUsage {
+  const last = days.last().or(DailyRow {})
+  const ledgers = days.map(d => d.subagents.or(SubagentCount {}))
+  return {
+    root, side_chat: s.map(x => is_side_chat(x)).or(is_set(last.side_chat)), project_id: s ?> { Some(x) => usage_project(x), None => last.project_id }, title: s.then(x => x.title), known: s != None,
+    total: days.flat_map(d => d.models.or(map()).values()).fold(no_usage(), (a, c) => plus_usage(a, c)),
+    subagents: ledgers.flat_map(l => l.sessions.or([])).unique().len() + ledgers.map(l => subagents_in(l) - l.sessions.or([]).len()).sum(), subagents_cost: ledgers.map(l => l.cost_usd.or(0.0)).sum(),
+  }
+}
+fn usage_cost(c: UsageCount): Float = c.cost_usd.or(0.0)
+fn shown_counters(c: UsageCount): UsageCounters = {
+  turns: Whole(c.turns.or(0)), input_tokens: Whole(c.input_tokens.or(0)), output_tokens: Whole(c.output_tokens.or(0)), cache_read_tokens: Whole(c.cache_read_tokens.or(0)), cache_write_tokens: Whole(c.cache_write_tokens.or(0)), cost_usd: usage_cost(c),
+}
+/// `days` in the order of their dates.
+fn added_up(from: Int, to: Int, days: UsedDay[], sessions: Map<String, SessionSummary>, names: Map<String, String>, complete: Bool): UsageAnswer {
+  const roots = days.map(d => d.root).unique().sorted().map(r => root_usage(r, days.filter(d => d.root == r).map(d => d.row), sessions.get(r)))
+  let models: Map<String, UsageCount> = map()
+  for d in days { for e in d.row.models.or(map()).entries() { models = with_count(models, e.key, e.value) } }
+  const totals = models.values().fold(no_usage(), (a, c) => plus_usage(a, c))
+  const asides = roots.filter(r => r.side_chat)
+  const chats = roots.filter(r => !r.side_chat)
+  const shown = chats.sorted_by(r => 0 - r.total.turns.or(0)).sorted_by(r => 0.0 - usage_cost(r.total)).map(r => {
+    const c = shown_counters(r.total)
+    return ConversationUsage { ..c, session_id: r.root, title: if r.known { Some(Some(r.title.or(""))) } else { Some(None) }, project_id: Some(r.project_id), subagents: { count: Whole(r.subagents), cost_usd: r.subagents_cost } }
+  })
+  const by_project = chats.map(r => r.project_id).compact().unique().sorted().map(id => project_usage(Some(id), names.get(id).or(id), chats.filter(r => r.project_id == Some(id)))).sorted_by(p => 0.0 - p.cost_usd)
+  const loose = chats.filter(r => r.project_id == None)
+  return {
+    from_ms: from, to_ms: to, complete: complete && totals.cost_unreported.or(0) == 0, totals: shown_counters(totals), providers: provider_usage(models), conversations: shown.take(CONVERSATIONS_SHOWN),
+    conversations_truncated: Whole(max(shown.len() - CONVERSATIONS_SHOWN, 0)), side_chats: { count: Whole(asides.len()), cost_usd: asides.map(r => usage_cost(r.total)).sum() },
+    projects: if loose.is_empty() { by_project } else { by_project.concat([project_usage(None, "No project", loose)]) },
+  }
+}
+fn project_usage(id: String?, name: String, of: RootUsage[]): ProjectUsage = { project_id: Some(id), name, conversations: Whole(of.len()), cost_usd: of.map(r => usage_cost(r.total)).sum() }
+fn provider_in(key: String): String = key.index_of("::").map(at => key.slice(0, at)).or("unknown")
+fn provider_usage(models: Map<String, UsageCount>): ProviderUsage[] {
+  const rows = models.entries().sorted_by(e => e.key)
+  return rows.map(e => provider_in(e.key)).unique().sorted().map(p => {
+    const own = rows.filter(e => provider_in(e.key) == p)
+    const c = shown_counters(own.fold(no_usage(), (a, e) => plus_usage(a, e.value)))
+    return ProviderUsage { ..c, provider: p, models: own.map(e => ModelUsageRow { ..shown_counters(e.value), model: e.key }).sorted_by(m => 0.0 - m.cost_usd) }
+  }).sorted_by(p => 0.0 - p.cost_usd)
+}
+/// For the deletion of a session.
+fn drop_usage_report(session_id: String) throws HarnessError { state_delete(USAGE_SCOPE, session_id) }
+
+test "the days add up by conversation, model and project" {
+  const a = with_generation({ project_id: Some("p1") }, "x::m", Some({ input: Some(1), cost_usd: Some(1.0) }), None, true)
+  const b = with_generation({}, "y::n", Some({ input: Some(2), cost_usd: Some(3.0) }), Some("child"), true)
+  const r = added_up(0, DAY, [{ root: "s1", row: a }, { root: "s2", row: b }, { root: "s1", row: a }], map(), map(), true)
+  expect r.complete && r.totals.cost_usd == 5.0 && r.conversations.map(c => c.session_id) == ["s2", "s1"] && r.providers.map(p => p.provider) == ["y", "x"]
+  expect r.projects.map(p => p.name) == ["p1", "No project"] && r.conversations[0].subagents.count == Whole(1)
+}

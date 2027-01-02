@@ -9,5 +9,7 @@ scripts:
   build: ./build.sh
   start: ./build/tailscale
 dependencies:
+  # Runs the tailscale command.
+  shell: "latest"
   configuration: "latest"
   ade: "latest"

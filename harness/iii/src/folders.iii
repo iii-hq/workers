@@ -1,0 +1,118 @@
+// The saved folders: the recent folders of the IDE, of the Chat and of the console's pickers.
+
+type SavedFolder = { path: String, name: String, last_used_at: Int, .. }
+type FolderCatalog = { version: Int?, folders: SavedFolder[]? also "projects", .. }
+const FOLDERS_TURN = "the saved folders"
+
+/// Internal control-plane: list the saved folders (the IDE's recent folders, the Chat's folder selector, the console's folder pickers), most recently used first.
+export fn folders_list as "folders::list"(): { folders: SavedFolder[] } throws HarnessError metadata { internal: true } = { folders: saved_folders() }
+
+/// Internal control-plane: remember, touch, or rename a saved folder.
+export fn folders_upsert as "folders::upsert"(
+  path: String,
+  /// A custom display name. Omit to keep the current name (or use the folder name for a new folder); pass blank to reset to the folder name.
+  name: String?,
+  ..
+): FolderUpserted throws HarnessError metadata { internal: true } = save_folder(path, name)
+
+/// Internal control-plane: forget a saved folder.
+export fn folders_delete as "folders::delete"(path: String, ..): { deleted: Bool } throws HarnessError metadata { internal: true } = { deleted: forget_folder(path) }
+
+/// `project` is the key that the catalogue answered with before the rename; `folder` carries the same record under its new name.
+type FolderUpserted = { project: SavedFolder, folder: SavedFolder }
+
+fn saved_folders(): SavedFolder[] throws HarnessError {
+  const path = folders_path()
+  using t = turn(FOLDERS_TURN) then t.give()
+  return by_recency(load_folders(path))
+}
+fn save_folder(raw: String, name: String?): FolderUpserted throws HarnessError {
+  const path = folders_path()
+  const folder_path = plain_folder(raw)
+  using t = turn(FOLDERS_TURN) then t.give()
+  const folders = load_folders(path)
+  const folder: SavedFolder = { path: folder_path, name: folder_name(folder_path, name, folders.find(f => f.path == folder_path).map(f => f.name)), last_used_at: now() }
+  store_folders(path, by_recency(folders.filter(f => f.path != folder_path).concat([folder])))
+  return { project: folder, folder }
+}
+fn forget_folder(raw: String): Bool throws HarnessError {
+  const path = folders_path()
+  const folder_path = plain_folder(raw)
+  using t = turn(FOLDERS_TURN) then t.give()
+  const folders = load_folders(path)
+  const left = folders.filter(f => f.path != folder_path)
+  if left.len() == folders.len() { return false }
+  store_folders(path, left)
+  return true
+}
+fn folders_path(): String throws HarnessError = document_path(config.folders_file_path, "folders_file_path") ?> {
+  Ok(p) => p
+  Err(e) => throw folder_store(e.message)
+}
+fn folder_store(why: String): HarnessError = HarnessError::FolderStore { why }
+
+fn plain_folder(raw: String): String throws HarnessError {
+  const path = raw.trim()
+  if path == "" { throw InvalidRequest { why: "folder path must not be empty" } }
+  if !path.starts_with("/") { throw InvalidRequest { why: "folder path must be absolute: ${path}" } }
+  return if path == "/" { path } else { path.replace_match(r"/+$", m => "") }
+}
+fn last_part(path: String): String = path.split("/").filter(p => p != "" && p != ".").last().filter(p => p != "..").or(path)
+/// A blank name asks for the one of the folder.
+fn folder_name(path: String, asked: String?, current: String?): String = asked ?> {
+  Some(n) => filled(Some(n)).or(last_part(path))
+  None => current.filter(n => n.trim() != "").or(last_part(path))
+}
+fn by_recency(folders: SavedFolder[]): SavedFolder[] = folders.sorted_by(f => f.path).sorted_by(f => f.name).sorted_by(f => -f.last_used_at)
+
+fn load_folders(path: String): SavedFolder[] throws HarnessError {
+  const text = read_document(path) ?> { Ok(Some(t)) => t, Ok(None) => { return [] }, Err(e) => throw folder_store("read ${path}: ${e.message}") }
+  const raw = text.json() ?> { Some(j) => j, None => throw folder_store("parse ${path}: it is no JSON") }
+  const catalog = raw.read<FolderCatalog>() ?> { Some(c) => c, None => throw folder_store("parse ${path}: ${raw.misread<FolderCatalog>().or("it does not fit")}") }
+  const version = catalog.version.or(1)
+  if version != 1 { throw folder_store("unsupported catalog version ${version} in ${path}; expected 1") }
+  return catalog.folders.or([])
+}
+fn store_folders(path: String, folders: SavedFolder[]) throws HarnessError {
+  write_document(path, { version: 1, folders }) ?> { Ok(_) => {}, Err(e) => throw folder_store("write ${path}: ${e.message}") }
+}
+
+// ── the one move at the start
+
+/// Whether a document at `projects_file_path` is the catalogue of folders that was there before the chat projects.
+fn is_old_catalog(document: Json): Bool {
+  if !is_object(document) || document.get("version") == Some(2) { return false }
+  const entries = document.get("projects") ?> { Some(p) => p, None => document.get("folders").or(null) }
+  return is_list(entries) && entries.items().all(e => e.text_at("path") != None)
+}
+/// Moves the old catalogue to `folders_file_path`. The harness starts also when that fails: both stores then tell their own errors.
+fn move_old_catalog() {
+  move_catalog() ?> { Ok(_) => {}, Err(e) => log.warn("folder catalogue move failed; harness::folders starts empty", { error: e.message }) }
+}
+fn move_catalog() throws HarnessError | FileError {
+  const folders = folders_path()
+  const projects = projects_path()
+  const old = read_document(projects).then(t => t.json()).map(j => is_old_catalog(j)).or(false)
+  if !old { return }
+  if read_document(folders) == None {
+    move_document(projects, folders)
+    if config.projects_file_path == "data/harness-projects.json" {
+      log.info("moved the saved-folder catalogue to folders_file_path (harness::folders)", { from: projects, to: folders })
+    } else {
+      log.warn("projects_file_path pointed at the saved-folder catalogue; it moved to folders_file_path. Using projects_file_path for the folder catalogue is deprecated: it now names the harness::projects store", { from: projects, to: folders })
+    }
+    return
+  }
+  const aside = "${projects.replace_match(r"\.[^./]+$", m => "")}.folders-v1.${now()}.bak"
+  move_document(projects, aside)
+  log.warn("the folder catalogue was already moved to folders_file_path; its old copy at projects_file_path was set aside so the projects store can start there", { from: projects, to: aside })
+}
+
+test "a folder keeps its name until somebody gives it another" {
+  expect folder_name("/a/b", None, Some("Mine")) == "Mine" && folder_name("/a/b", Some(" "), Some("Mine")) == "b" && folder_name("/", None, None) == "/"
+  expect plain_folder("a/b") throws InvalidRequest
+}
+test "the old catalogue is known by its paths" {
+  expect is_old_catalog({ projects: [{ path: "/a" }] }) && is_old_catalog({ version: 1, folders: [] })
+  expect !is_old_catalog({ version: 2, projects: [] }) && !is_old_catalog({ projects: [{ id: "prj_1" }] }) && !is_old_catalog(null)
+}

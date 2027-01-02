@@ -1,0 +1,75 @@
+// What a sub-agent may call, and the contracts of functions that a conversation starts with, so that it spends no step on asking for them.
+
+/// What each sub-agent with any reach keeps: reading contracts and skills. By id only; they are no tools of its own.
+const CHILD_KEEPS = ["engine::functions::list", "engine::functions::info", "directory::skills::get"]
+
+type ChildFunctions = { policy: FunctionPolicy?, dispatch_only: String[] }
+/// From a turn: never more than the parent has. Without one: what the spawn names, else the setting. A leaf unless the spawn says `orchestrator`.
+fn child_functions(parent: TurnRecord?, wish: FunctionPolicy?, orchestrator: Bool): ChildFunctions {
+  const given_ = parent ?> { Some(p) => subset_policy(p.options.functions, wish), None => if wish == None { config.default_functions } else { wish } }
+  const p = given_ ?> { Some(p) => p, None => { return { policy: None, dispatch_only: [] } } }
+  const walled = if orchestrator { p } else { { ..p, deny: Some(p.denied().concat(CONTROL_PLANE_DENY)) } }
+  // A policy that reaches nothing is meant that way.
+  const reaches = walled.reach()
+  if reaches.is_empty() { return { policy: Some(walled), dispatch_only: [] } }
+  const more = CHILD_KEEPS.filter(id => !glob_covered(id, reaches) && !glob_covered(id, walled.denied()))
+  return { policy: Some({ ..walled, allow: Some(walled.allowed().concat(more)) }), dispatch_only: more }
+}
+
+const MAX_SEEDED_CONTRACTS = 30
+const CHILD_SEED_SCOPE = "this sub-agent task"
+const FOLDER_SEED_SCOPE = "this conversation's folder"
+/// The share of a model's input window that a folder's contracts may take, in percent, and the smallest window that gets any.
+const FOLDER_PRELOAD_WINDOW_PERCENT = 10
+const FOLDER_PRELOAD_MIN_WINDOW = 32000
+
+fn input_window(m: Model): Int = m.input_limit.or(max(m.context_window - m.max_output_tokens, 0))
+/// None for a model that the router does not list: its window may be tiny.
+fn folder_preload_budget(m: Model?): Int = m.map(x => input_window(x)).filter(w => w >= FOLDER_PRELOAD_MIN_WINDOW).map(w => w * FOLDER_PRELOAD_WINDOW_PERCENT / 100).or(0)
+/// Three characters a token: contracts are code and schemas.
+fn estimated_tokens(text: String): Int = (text.char_count() + 2) / 3
+
+/// The configured ids that the profile does not bring. With native tools the schemas are there anyway.
+fn folder_contract_ids(folder_preload: String[], p: FunctionPolicy?, preloaded: Map<String, Json>?): String[] {
+  if p.map(x => x.exposed() != AgentCall).or(false) { return [] }
+  const known = preloaded.or(map())
+  return folder_preload.unique().filter(id => !known.has(id)).take(max(MAX_SEEDED_CONTRACTS - known.entries().len(), 0))
+}
+/// The whole list of what a sub-agent may call when it is short and has no globs, then every function that its task names.
+fn child_contract_ids(f: ChildFunctions, task: String, preloaded: Map<String, Json>?): String[] {
+  const p = f.policy.filter(x => x.exposed() == AgentCall && !x.reach().is_empty()) ?> { Some(p) => p, None => { return [] } }
+  const c = compiled(Some(p))
+  const known = preloaded.or(map())
+  const work = p.reach().filter(id => !f.dispatch_only.contains(id))
+  const narrow = work.len() <= MAX_SEEDED_CONTRACTS && !work.any(id => id.matches(r"[*?\[{]"))
+  return (if narrow { work } else { [] }).concat(task_function_ids(task)).unique().filter(id => offers(c, id) && !CHILD_KEEPS.contains(id) && !known.has(id)).take(MAX_SEEDED_CONTRACTS)
+}
+/// Words with `::` in them, without the marks that prose puts around them.
+fn task_function_ids(task: String): String[] =
+  task.split_match(r"\s+").map(w => w.replace_match(r"^[^A-Za-z0-9:_-]+|[^A-Za-z0-9:_-]+$", _ => "")).filter(w => w.matches(r"^[A-Za-z0-9_.-]+(::[A-Za-z0-9_.-]+)+$")).unique()
+
+/// The `<preloaded_functions>` text, and the digest of each contract in it.
+type Seeded = { block: String?, digests: Map<String, Json> }
+fn seed_contracts_within(ids: String[], p: FunctionPolicy?, most_tokens: Int): Seeded = if most_tokens == 0 { no_seeds() } else { seeded_for(ids, p, FOLDER_SEED_SCOPE, Some(most_tokens)) }
+fn no_seeds(): Seeded = { digests: map() }
+/// Only what the registry lists, in one namespace alone: the text names none, so a plain call must reach it. Contracts go from the end
+/// until the text fits.
+fn seeded_for(ids: String[], p: FunctionPolicy?, scope: String, most_tokens: Int?): Seeded {
+  if ids.is_empty() { return no_seeds() }
+  const c = compiled(p)
+  const rows = functions_now().functions
+  const there_ = ids.filter(id => offers(c, id) && (control_contract(id) != None || rows.filter(r => r.function_id == id).map(r => r.namespace) == [resolve_namespace(id)]))
+  if there_.is_empty() { return no_seeds() }
+  const found = preload_contracts(there_, p)
+  let kept = found.contracts
+  while !kept.is_empty() && most_tokens.map(most => estimated_tokens(render_preloaded_functions(kept, [], [], scope)) > most).or(false) { kept = kept.take(kept.len() - 1) }
+  if kept.is_empty() { return no_seeds() }
+  return { block: Some(render_preloaded_functions(kept, [], [], scope)), digests: found.digests.filter((id, d) => d != null && kept.any(k => k.function_id == id)) }
+}
+
+test "what a sub-agent may call" {
+  const leaf = child_functions(None, Some({ allow: Some(["shell::*"]), deny: Some(["x::y"]) }), false)
+  expect leaf.policy.map(p => p.denied()) == Some(["x::y"].concat(CONTROL_PLANE_DENY)) && leaf.dispatch_only == CHILD_KEEPS
+  expect child_functions(None, Some({ allow: Some([]) }), true) == ChildFunctions { policy: Some({ allow: Some([]) }), dispatch_only: [] }
+  expect task_function_ids("Call `state::get`, then (shell::exec). Not a:b or ::x") == ["state::get", "shell::exec"]
+}

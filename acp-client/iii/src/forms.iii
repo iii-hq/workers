@@ -1,0 +1,186 @@
+// An agent's `elicitation/create` form as the question card of the chat: up to four fields, each a choice of 2 to 12 options, a
+// yes or no, a text or a number. Any other form has no card.
+
+const MOST_QUESTIONS = 4
+const MOST_FORM_OPTIONS = 12
+const MOST_QUESTION_CHARS = 1000
+enum Takes { Text, Number, WholeNumber }
+/// What a field takes that the person types in, and its bounds: of the length, or of the number.
+type Typed = { takes: Takes, least: Float?, most: Float? }
+type FieldOption = { label: String, value: Json, description: String }
+type Field = {
+  key: String,
+  header: String,
+  multi: Bool,
+  options: FieldOption[],
+  /// The property for the free text beside the options, and what it takes.
+  custom: String?,
+  custom_takes: Typed?,
+  /// Set for a field without options.
+  typed: Typed?,
+}
+type Form = { request: Json, fields: Field[], required: String[] }
+enum Kind { Choices { multi: Bool, options: FieldOption[] }, TypedIn { typed: Typed } }
+
+fn bound_text(f: Float): String = if f == f.floor() && f.abs() < 9000000000000000.0 { "${int(f)}" } else { "${f}" }
+/// "a whole number from 1 to 10", "2 to 8 characters long". None for a text of any length.
+fn rule_of(t: Typed): String? {
+  const kind = t.takes ?> { Text => "", Number => "a number", WholeNumber => "a whole number" }
+  const text = t.takes == Text
+  const a = t.least.map(f => bound_text(f)).or("")
+  const b = t.most.map(f => bound_text(f)).or("")
+  if t.least != None && t.most != None { return Some(if text { "${a} to ${b} characters long" } else { "${kind} from ${a} to ${b}" }) }
+  if t.least != None { return Some(if text { "at least ${a} characters long" } else { "${kind} of at least ${a}" }) }
+  if t.most != None { return Some(if text { "at most ${b} characters long" } else { "${kind} of at most ${b}" }) }
+  return if text { None } else { Some(kind) }
+}
+fn in_bounds(t: Typed, f: Float): Bool = t.least.map(a => f >= a).or(true) && t.most.map(b => f <= b).or(true)
+/// The value for what the person typed. None when the field does not take it.
+fn value_of(t: Typed, text: String): Json? {
+  if t.takes == Text { return if in_bounds(t, float(text.chars().len())) { Some(text_json(text)) } else { None } }
+  // Digits stay digits, where a float would round them.
+  text.int() ?> { Some(n) => { const j: Json = n; return if in_bounds(t, float(n)) { Some(j) } else { None } }, None => {} }
+  const f = text.float()?
+  if !in_bounds(t, f) { return None }
+  if f == f.floor() && f.abs() < 9000000000000000.0 { const j: Json = int(f); return Some(j) }
+  const j: Json = f
+  return if t.takes == Number { Some(j) } else { None }
+}
+fn typed_kind(p: Json, takes: Takes, least: String, most: String): Kind = TypedIn { typed: { takes, least: p.get(least).then(v => v.float()), most: p.get(most).then(v => v.float()) } }
+fn kind_of(p: Json): Kind? {
+  const type_ = words(p, "type")?
+  if type_ == "boolean" { return Some(Choices { multi: false, options: [{ label: "Yes", value: true, description: "" }, { label: "No", value: false, description: "" }] }) }
+  if type_ == "number" { return Some(typed_kind(p, Number, "minimum", "maximum")) }
+  if type_ == "integer" { return Some(typed_kind(p, WholeNumber, "minimum", "maximum")) }
+  if type_ != "string" && type_ != "array" { return None }
+  const multi = type_ == "array"
+  const list = if multi { p.get("items").or(null) } else { p }
+  let options: FieldOption[] = []
+  const titled = present(list, if multi { "anyOf" } else { "oneOf" })
+  const plain = present(list, "enum")
+  if titled != None {
+    for o in titled.or(null).items() { const v = words(o, "const")?; options.push({ label: filled(o, "title").or(v), value: v, description: words(o, "description").or("") }) }
+  } else if plain != None {
+    for o in plain.or(null).items() { const v = o.string()?; options.push({ label: v, value: v, description: "" }) }
+  } else {
+    return if multi { None } else { Some(typed_kind(p, Text, "minLength", "maxLength")) }
+  }
+  if options.any(o => o.label.trim() == "") || options.len() < MIN_OPTIONS || options.len() > MOST_FORM_OPTIONS { return None }
+  return Some(Choices { multi, options })
+}
+type AskedField = { key: String, property: Json, kind: Kind }
+fn is_free_text(f: AskedField, required: String[]): Bool = !required.contains(f.key) && (f.kind ?> { TypedIn { typed } => typed.takes == Text, _ => false })
+/// The choice whose key a free text extends, the longest first: the text is that choice's own.
+fn extends_(f: AskedField, all: AskedField[]): String? = all.filter(c => (c.kind ?> { Choices => true, _ => false }) && !is(c.property, "type", "boolean") && f.key.starts_with("${c.key}_")).sorted_by(c => c.key.len()).last().map(c => c.key)
+
+fn form_of(params: Json): Form? {
+  if !is(params, "mode", "form") { return None }
+  const schema = params.get("requestedSchema")?
+  const properties = schema.get("properties").filter(p => is_object(p)).map(p => fields(p))?
+  const needed = present(schema, "required")
+  if needed.map(n => !is_list(n)).or(false) { return None }
+  const required = needed.map(n => n.items()).or([]).map(k => k.string()).compact()
+  if required.any(k => !properties.has(k)) || properties.len() > 2 * MOST_QUESTIONS { return None }
+  let all: AskedField[] = []
+  for p in properties.entries() { all.push({ key: p.key, property: p.value, kind: kind_of(p.value)? }) }
+  const free = all.filter(f => is_free_text(f, required))
+  // A choice with two such texts has none of its own.
+  let custom: Map<String, String> = map()
+  for f in all { const own = free.filter(x => extends_(x, all) == Some(f.key)); if own.len() == 1 { custom.set(f.key, own[0].key) } }
+  const texts = custom.values()
+  const asked_ = all.filter(f => !texts.contains(f.key))
+  if asked_.is_empty() || asked_.len() > MOST_QUESTIONS { return None }
+  const given = words(params, "message").or("")
+  // omp says this for a form with no text of its own.
+  const message = if given.trim() == "Fill in the form" { "" } else { given }
+  let message_asked = false
+  let questions: Json[] = []
+  let out: Field[] = []
+  for x in asked_.indexed() {
+    const f = x.value
+    const one = asked_.len() == 1
+    const own = custom.get(f.key)
+    const title = words(f.property, "title").or("")
+    const description = words(f.property, "description").or("").trim()
+    const typed = f.kind ?> { TypedIn { typed } => Some(typed), _ => None }
+    const options = f.kind ?> { Choices { options } => options, _ => [] }
+    const multi = f.kind ?> { Choices { multi } => multi, _ => false }
+    // A field for which the agent found no question has its own name as the title.
+    const asks = title.trim() != "" && title.trim() != f.key
+    const is_titled = asks && own == Some("${f.key}__other")
+    const head = single_line(if is_titled { description } else { title }, 80)
+    const header = if head != "" { head } else if one { "Question" } else { "Question ${x.index + 1}" }
+    const is_labelled = asks && (typed != None || is(f.property, "type", "boolean"))
+    const note = if is_labelled { single_line(description, MAX_DESCRIPTION) } else { "" }
+    let text = header
+    if is_titled || is_labelled { text = title.trim(); if text == message.trim() { message_asked = true } } else if description != "" { text = description } else if one && message.trim() != "" { text = message.trim(); message_asked = true }
+    const notes = [note, typed.then(t => rule_of(t)).or("")].filter(n => n != "")
+    const rule = if notes.is_empty() { "" } else { " (${notes.join("; ")})" }
+    const labels = unique_labels(options.map(o => o.label))
+    const rows: Json[] = labels.indexed().map(l => labelled(l.value, options[l.index].label, single_line(options[l.index].description, MAX_DESCRIPTION)))
+    const shown_: Json = rows
+    let q: Json = { header, question: "${cut_chars(text, max(MOST_QUESTION_CHARS - rule.chars().len(), 0))}${rule}", options: shown_ }
+    if multi { q = q.and("multi_select", true) }
+    // A choice with no free text of its own takes only its options.
+    if typed == None && own == None { q = q.and("free_text", false) }
+    questions.push(q)
+    const custom_takes = own.then(k => all.find(a => a.key == k)).then(a => a.kind ?> { TypedIn { typed } => Some(typed), _ => None })
+    out.push({ key: f.key, header, multi, options: labels.indexed().map(l => FieldOption { ..options[l.index], label: l.value }), custom: own, custom_takes, typed })
+  }
+  const all_questions: Json = questions
+  let request: Json = { questions: all_questions }
+  const why = single_line(message, MAX_WHY)
+  if why != "" && !message_asked { request = request.and("about", { why }) }
+  return Some({ request, fields: out, required })
+}
+type Given = { field: Field, item: AnswerItem }
+fn given_to(form: Form, a: Answer): Given[] = form.fields.indexed().filter(f => f.index < a.answers.len()).map(f => Given { field: f.value, item: a.answers[f.index] })
+fn typed_in(i: AnswerItem): String? = i.other.or(None).map(t => t.trim()).filter(t => t != "" && i.skipped.or(None) != Some(true))
+/// What the person typed that its field does not take, as a sentence for the card that asks again.
+fn mistyped(form: Form, a: Answer): String? {
+  if a.dismissed { return None }
+  for g in given_to(form, a) {
+    const typed = (g.field.typed ?> { Some(t) => Some(t), None => g.field.custom_takes }) ?> { Some(t) => t, None => continue }
+    const text = typed_in(g.item) ?> { Some(t) => t, None => continue }
+    if value_of(typed, text) != None { continue }
+    rule_of(typed) ?> { Some(r) => { return Some("For “${g.field.header}”, “${single_line(text, 120)}” is not ${r}.") }, None => {} }
+  }
+  return None
+}
+/// `decline` when the person dismissed the card, or left out what the form needs.
+fn form_outcome(form: Form, a: Answer): Json {
+  const decline: Json = { action: "decline" }
+  if a.dismissed { return decline }
+  let content: Map<String, Json> = map()
+  for g in given_to(form, a) {
+    const f = g.field
+    if g.item.skipped.or(None) == Some(true) { continue }
+    const other = typed_in(g.item)
+    if f.typed != None { f.typed.then(t => other.then(o => value_of(t, o))) ?> { Some(v) => content.set(f.key, v), None => {} }; continue }
+    if f.multi {
+      const picked_: Json[] = g.item.choices.or(None).or([]).map(c => f.options.find(o => o.label == c).map(o => o.value)).compact()
+      const all: Json = picked_
+      if !picked_.is_empty() { content.set(f.key, all) }
+    } else {
+      g.item.choice.or(None).then(c => f.options.find(o => o.label == c)) ?> { Some(o) => content.set(f.key, o.value), None => {} }
+    }
+    if f.custom != None && other != None && f.custom_takes.map(t => value_of(t, other.or("")) != None).or(true) { content.set(f.custom.or(""), other.or("")) }
+  }
+  const has = content
+  // omp reads the text of a choice's own `<key>__other` as the value of the choice.
+  if form.required.any(k => !has.has(k) && !(has.has("${k}__other") && form.fields.any(f => f.key == k && f.custom == Some("${k}__other")))) { return decline }
+  const all: Json = has
+  return { action: "accept", content: all }
+}
+
+test "a form" {
+  const p: Json = { mode: "form", message: "Which?", requestedSchema: { required: ["a"], properties: { a: { type: "string", enum: ["x", "y"] }, a__other: { type: "string", maxLength: 3 }, n: { type: "integer", title: "How many", minimum: 1, maximum: 10 } } } }
+  const f = form_of(p)?
+  expect f.fields.map(x => x.key) == ["a", "n"] && f.fields[0].custom == Some("a__other")
+  const no: AnswerItem = { skipped: Some(Some(false)) }
+  const a: Answer = { question_id: "q", dismissed: false, answers: [{ ..no, other: Some(Some("z")) }, { ..no, other: Some(Some("11")) }] }
+  expect mistyped(f, a) == Some("For “How many”, “11” is not a whole number from 1 to 10.")
+  expect form_outcome(f, { ..a, answers: [{ ..no, choice: Some(Some("x")) }, { ..no, other: Some(Some("3")) }] }) == { action: "accept", content: { a: "x", n: 3 } }
+  expect form_outcome(f, { ..a, answers: [no] }) == { action: "decline" } && form_outcome(f, { ..a, dismissed: true }) == { action: "decline" }
+  expect form_of({ mode: "url" }) == None && form_of({ mode: "form", requestedSchema: { properties: { a: { type: "object" } } } }) == None
+}

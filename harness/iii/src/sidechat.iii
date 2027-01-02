@@ -1,0 +1,209 @@
+// Side chats: a fork of a conversation, to ask something aside. It runs on the conversation's model, effort and account, so that it
+// reuses its prompt cache, and writes nothing into it.
+// A side chat of a conversation that another harness runs (`consult`) is NOT here yet, see `sidechat_consult.iii`.
+
+const SIDE_CHAT_TITLE = "Side chat"
+const SIDE_CHAT_OF = "side_chat_of"
+/// The copy of the entry that it was forked at.
+const SIDE_CHAT_FROM = "side_chat_from"
+const SIDE_CHAT_QUOTES = "side_chat_quotes"
+const SIDE_CHAT_LOCK = "side_chat_lock"
+const SIDE_CHAT_SUMMARIES = "side_chat_summaries"
+const SIDE_CHAT_FORK_POINT = "side_chat_fork_point"
+/// A question of an agent that a side chat answers. It has a parent, but is no side chat.
+const SIDE_CHAT_QUESTION = "side_chat_question"
+/// What the fork copies and a side chat does not have: whose sub-agent it was, and what it was named.
+const NOT_FORKED = [
+  "parent_session_id", "parent_turn_id", "function_call_id", "parent_function_call_id", "depth", "spawned_by", "root_session_id",
+  "title_manual", "title_by", "description_by", "description_at_ms", "description_manual", "description_history", "harness_description_at_ms", SIDE_CHAT_SUMMARIES, "account_in_use",
+]
+
+/// The text a side chat is about.
+type SideChatQuote = { message_id: String, text: String, agent: String?, .. }
+
+fn side_chat_parent(metadata: Map<String, Json>): String? = if metadata.has(SIDE_CHAT_QUESTION) { None } else { metadata.get(SIDE_CHAT_OF).then(p => p.string()).filter(p => p != "") }
+fn side_chats_of(session_id: String): SessionSummary[] throws HarnessError = list_summaries(Some({ side_chat_of: session_id })).filter(s => s.metadata.then(m => side_chat_parent(m)) == Some(session_id))
+fn no_such(what: String): HarnessError = rejected("not_found", "${what} does not exist")
+fn nothing_to_fork(session_id: String): HarnessError = rejected("nothing_to_fork", "A side chat sees the conversation up to a reply, and this one has no turn yet.", { session_id })
+
+/// Internal control-plane: open a side chat of a conversation, forked at one of its entries (default: its last user or assistant message). The side chat runs on the conversation's model, effort and account, and writes nothing into it. Refused for a side chat (`nested_side_chat`) and for a conversation with no turn yet (`nothing_to_fork`). A conversation another harness runs, when that harness declares `side_chats`, gets a side chat that consults it instead: an iii session with nothing copied, which looks things up in it with a model of its own (`harness::side-chat::consult`) and may do what the conversation may; any other harness answers `side_chat_unsupported`.
+export fn side_chat_open as "side-chat::open"(
+  session_id: String,
+  /// The entry to fork at; default: the last user or assistant message.
+  entry_id: String?,
+  quote: SideChatQuote?,
+  ..
+): { session_id: String, meta: Json } throws HarnessError metadata { internal: true } execution { in_order } {
+  const parent_id = session_id.trim()
+  if parent_id == "" { throw InvalidRequest { why: "session_id must not be empty" } }
+  const parent = session_summary(parent_id)? ?> { Some(s) => s, None => throw no_such("session ${parent_id}") }
+  if metadata_of(parent).has(SIDE_CHAT_OF) { throw rejected("nested_side_chat", "This is already a side chat. Ask in it directly.", { session_id: parent_id }) }
+  ensure_live(parent_id)
+  const way = resolve_route(None, Some(parent_id))
+  way.route ?> { Foreign { target } => throw consult_not_here(target.name, target.harness), OwnLoop => {} }
+  const r = get_turn(parent_id)? ?> { Some(r) => r, None => throw nothing_to_fork(parent_id) }
+  const streaming = if !is_over(r.status) && r.compacting == None { Some(assistant_entry_id(r.turn_id, r.step)) } else { None }
+  const at = entry_id.map(e => e.trim()).filter(e => e != "") ?> {
+    Some(e) => e
+    None => last_spoken_entry(parent_id, streaming)? ?> { Some(e) => e, None => throw nothing_to_fork(parent_id) }
+  }
+  const forked = call("session::fork", { session_id: parent_id, entry_id: at, title: SIDE_CHAT_TITLE }) with { timeout: int(config.session_timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) if e.code.contains("not_found") => throw no_such("entry ${at} of session ${parent_id}")
+    Err(e) => throw Dependency { why: "session::fork: ${in_words(e.code, e.message)}" }
+  }
+  const id = forked.text_at("session_id") ?> { Some(id) => id, None => throw Dependency { why: "session::fork returned no session_id" } }
+  const reads_only = parent.meta_text("held_to_reads") == Some(parent_id)
+  const meta = tagged_fork(r, id, at, forked.int_at("meta.message_count").or(0), quote, reads_only) ?> {
+    Ok(m) => m
+    Err(e) => {
+      discard_fork(id)
+      throw e
+    }
+  }
+  return { session_id: id, meta }
+}
+fn last_spoken_entry(session_id: String, streaming: String?): String? throws HarnessError =
+  tail_of(session_id, 50).reverse().filter(i => i.text_at("entry_id") != streaming).find(i => ["user", "assistant"].contains(i.text_at("message.role").or(""))).then(i => i.text_at("entry_id"))
+fn tail_of(session_id: String, limit: Int): Json[] throws HarnessError = ask_sessions("session::messages-tail", { session_id, limit, include_custom: false, include_image_data: false }).items_at("messages")
+
+/// The conversation's turn for the side chat to start from: its options, and nothing of what it was doing.
+fn seeded_record(parent: TurnRecord, session_id: String): TurnRecord {
+  const o = { ..parent.options, budget_root_session_id: None, budget_ledger: None, max_total_tokens: None, max_cost_usd: None, metadata: parent.options.filesystem_root().map(r => scope_json(r)) }.keep_to_folder_as(parent.options)
+  const at = now()
+  return {
+    ..parent, session_id, turn_id: new_turn_id(), status: Completed, step: 0, turn_count: 0, recall_context: None, recall_sent: false, message_preview: None, abort: false, exchange_finished: false,
+    continues: false, owes_completion: false, fired_observers: [], sends: [], watermark_entry_id: None, stream_request_id: None, calls: map(), parent: None, display_parent_session_id: None,
+    failed_calls: map(), context_snapshot: None, result: None, result_error: None, stop_reason: None, failure: None, compacting: None, compaction_stopped: false, account: None,
+    validation_retries: 0, transient_resumes: 0, transient_resumes_total: 0, length_cuts: 0, ask_step: None, ask_seen_step: None, created_at: at, updated_at: at, options: o,
+  }
+}
+fn tagged_fork(parent: TurnRecord, id: String, at: String, copied: Int, quote: SideChatQuote?, reads_only: Bool): Json throws HarnessError execution { in_order } {
+  const from = tail_of(id, 1).last().then(i => i.text_at("entry_id"))
+  const lock = { ..lock_from(id, parent.session_id, Some(at), parent.options, "open"), account: parent.account }
+  const seeded = seeded_record(parent, id)
+  const stored = session_snapshot(parent.session_id) ?> {
+    Ok(s) => s
+    Err(e) => {
+      log.warn("conversation's context snapshot unreadable; the side chat starts without one", { session_id: parent.session_id, error: e.message })
+      None
+    }
+  }
+  const snapshot = newest_snapshot(parent.context_snapshot, stored).map(s => inherited_snapshot(s, id, seeded.turn_id, at, seeded.created_at))
+  put_turn({ ..seeded, context_snapshot: snapshot })
+  snapshot ?> { Some(s) => put_snapshot(s), None => {} }
+  save_side_chat_lock(lock)
+  let set_: Map<String, Json> = map()
+  set_.set(SIDE_CHAT_OF, parent.session_id)
+  from ?> { Some(f) => set_.set(SIDE_CHAT_FROM, f), None => {} }
+  set_.set(SIDE_CHAT_LOCK, lock_summary(lock))
+  set_.set(SIDE_CHAT_FORK_POINT, { entry_id: at, message_count: copied })
+  quote ?> { Some(q) => set_.set(SIDE_CHAT_QUOTES, [q]), None => {} }
+  if reads_only && seeded.options.keeps_to_folder() { set_.set("held_to_reads", id) }
+  return patch_meta(id, { ..no_change(), description: Some(""), set: set_, unset: NOT_FORKED.concat(if quote == None { [SIDE_CHAT_QUOTES] } else { [] }) })
+}
+/// A fork that could not be marked goes, with what was written for it.
+fn discard_fork(id: String) {
+  ask_sessions("session::delete", { session_id: id }) ?> { Ok(_) => {}, Err(e) => log.warn("could not delete an untagged side chat fork", { session_id: id, error: e.message }) }
+  delete_turn(id) ?> { Ok(_) => {}, Err(_) => {} }
+  drop_side_chat_lock(id) ?> { Ok(_) => {}, Err(_) => {} }
+}
+
+// ── close, keep, summarize
+
+type SideChat = { summary: SessionSummary, parent: String }
+fn side_chat_in(session_id: String): SideChat throws HarnessError {
+  const s = session_summary(session_id)? ?> { Some(s) => s, None => throw no_such("session ${session_id}") }
+  return side_chat_parent(metadata_of(s)) ?> { Some(p) => { summary: s, parent: p }, None => throw rejected("not_side_chat", "session ${session_id} is not a side chat") }
+}
+fn was_sent_in(s: SessionSummary): Bool throws HarnessError {
+  const copied = s.metadata.then(m => m.get(SIDE_CHAT_FORK_POINT)).then(p => p.int_at("message_count"))
+  copied ?> { Some(n) => { return s.message_count.or(0) > n }, None => {} }
+  const from = s.meta_text(SIDE_CHAT_FROM) ?> { Some(f) => f, None => { return true } }
+  const entries = messages_strict(s.session_id)
+  return entries.find_index(e => e.entry_id == from) ?> { Some(at) => entries.skip(at + 1).any(e => e.message != None), None => true }
+}
+/// Internal control-plane: close a side chat. One in which nothing was sent is deleted (`deleted: true`); one with messages is kept (`deleted: false`).
+export fn side_chat_close as "side-chat::close"(session_id: String, ..): { deleted: Bool, operation_id: String? } throws HarnessError metadata { internal: true } {
+  if was_sent_in(side_chat_in(session_id).summary) { return { deleted: false } }
+  // The durable deletion, so that a late send can't bring it back.
+  const d = delete_tree(session_id)
+  d.status ?> { DeletionFailed => throw Dependency { why: "side chat ${session_id} not deleted: ${d.error.or("")}" }, _ => {} }
+  return { deleted: true, operation_id: Some(d.operation_id) }
+}
+/// Internal control-plane: make a side chat an ordinary conversation, in its conversation's project: its link to the conversation and its lock go.
+export fn side_chat_keep as "side-chat::keep"(session_id: String, ..): { meta: Json } throws HarnessError metadata { internal: true } execution { in_order } {
+  const chat = side_chat_in(session_id)
+  consultation(session_id)? ?> {
+    Some(c) => throw rejected("side_chat_unsupported", "A side chat of a ${c.name} conversation stays with it: it may do what that conversation may.", { harness: c.harness })
+    None => {}
+  }
+  const project = session_summary(chat.parent).map(p => p.meta_text(PROJECT_KEY))
+  let change = { ..no_change(), quiet: true, unset: [SIDE_CHAT_OF, SIDE_CHAT_FROM, SIDE_CHAT_LOCK, SIDE_CHAT_FORK_POINT] }
+  project ?> {
+    Some(Some(p)) => { change = { ..change, set: one_field(PROJECT_KEY, p) } }
+    Some(None) => { change = { ..change, unset: change.unset.concat([PROJECT_KEY]) } }
+    None => {}
+  }
+  const meta = patch_meta(session_id, change)
+  drop_side_chat_lock(session_id)
+  return { meta }
+}
+
+const SUMMARY_WAIT = 60000
+type Summarized = {
+  turn_id: String?,
+  /// With `items`: the reply, when it came in time.
+  entry_id: String?,
+  summary: String?,
+  items: SideChatSummaryItem[]?,
+}
+/// Internal control-plane: ask a side chat for a summary for its conversation (a turn with a fixed prompt). When the reply completes, its entry id is appended to the side chat's `side_chat_summaries`. With `items` it waits for the reply, up to a minute, and returns each conclusion with the message of the side chat it was said in.
+export fn side_chat_summarize as "side-chat::summarize"(session_id: String, items: Bool = false, ..): Summarized throws HarnessError metadata { internal: true } {
+  const chat = side_chat_in(session_id).summary
+  get_turn_unhydrated(session_id).filter(r => !is_over(r.status)) ?> {
+    Some(r) => throw rejected("side_chat_busy", if r.compacting != None { "Wait for the side chat to finish compacting." } else { "Wait for the side chat's reply, then ask for a summary." }, { session_id })
+    None => {}
+  }
+  let about: Json = { side_chat_summary: true }
+  if items {
+    const own = own_entries(messages_strict(session_id), chat.meta_text(SIDE_CHAT_FROM))
+    // Without a word of the person the model would sum up the conversation itself.
+    if !own.any(e => is_from_the_person(e)) { return { items: Some([]) } }
+    about = about.and(SUMMARY_SOURCES_KEY, summary_sources(own, summaries_of(chat)))
+  }
+  const sent = routed({ session_id: Some(session_id), message: SUMMARY_PROMPT, options: Some(SendOptions { metadata: Some(about) }) }, { channel: Direct, holds_lock: false, ask_key: false })
+  const reply = if items { summary_reply(session_id, sent.turn_id) } else { None }
+  return { turn_id: Some(sent.turn_id), entry_id: reply.map(r => r.entry_id), summary: reply.map(r => r.read.summary), items: reply.map(r => r.read.items) }
+}
+type SummaryReply = { entry_id: String, read: SummaryRead }
+/// None when it takes too long, or when another turn runs already: then the reply is in the metadata.
+fn summary_reply(session_id: String, turn_id: String): SummaryReply? throws HarnessError {
+  const until = uptime() + SUMMARY_WAIT
+  while uptime() < until {
+    sleep(300)
+    const r = get_turn_unhydrated(session_id).filter(x => x.turn_id == turn_id) ?> { Some(r) => r, None => { return None } }
+    if r.status == Completed { return reply_of(messages_strict(session_id), turn_id).then(e => summary_read(r, e).map(s => SummaryReply { entry_id: e.entry_id, read: s })) }
+    if is_over(r.status) { throw rejected("side_chat_summary_failed", r.result_error.or("The summary was stopped."), { session_id, turn_id }) }
+  }
+  return None
+}
+fn reply_of(entries: LoadedEntry[], turn_id: String): LoadedEntry? = entries.filter(e => e.entry_id.starts_with("e_${turn_id}_") && e.message.map(m => m.role == Assistant).or(false)).last()
+fn summaries_of(s: SessionSummary): String[] = metadata_of(s).get(SIDE_CHAT_SUMMARIES).then(v => v.read<Json[]>()).or([]).map(v => v.string()).compact()
+
+/// For the end of a turn: what a summary turn answered goes into the metadata. Twice changes nothing, and any other turn is left alone.
+fn record_summary_reply(r: TurnRecord) {
+  if r.options.metadata.then(m => m.bool_at(SUMMARY_TURN_KEY)) != Some(true) { return }
+  append_summary(r) ?> { Ok(_) => {}, Err(e) => log.warn("could not record the side chat's summary reply", { session_id: r.session_id, error: e.message }) }
+}
+fn append_summary(r: TurnRecord) throws HarnessError execution { in_order } {
+  const reply = reply_of(messages_strict(r.session_id), r.turn_id) ?> { Some(e) => e, None => { return } }
+  const s = session_summary(r.session_id)? ?> { Some(s) => s, None => { return } }
+  const was = summaries_of(s)
+  if was.contains(reply.entry_id) { return }
+  const all = was.concat([reply.entry_id])
+  const ids = all.skip(max(all.len() - SUMMARIES_KEPT, 0))
+  let set_ = one_field(SIDE_CHAT_SUMMARIES, ids)
+  summary_read(r, reply) ?> { Some(one) => set_.set(SIDE_CHAT_SUMMARY_ITEMS, stored_summaries(metadata_of(s).get(SIDE_CHAT_SUMMARY_ITEMS), ids, reply.entry_id, one)), None => {} }
+  patch_meta(r.session_id, { ..no_change(), set: set_ })
+}

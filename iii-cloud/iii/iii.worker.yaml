@@ -1,0 +1,15 @@
+iii: v1
+name: iii-cloud
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [cloud, deploy, iii-cloud, readiness, onboarding]
+description: Take any project to iii cloud from your harness — sign in, check the cloud plan and run the app here the way the cloud runs it, keep secret values out of the agent's context, merge and deploy pinned to the plan you saw, and follow the deploy to Ready.
+scripts:
+  build: iiic build .
+  start: ./build/iii-cloud
+dependencies:
+  configuration: "latest"
+  secrets: "latest"
+  harness: "latest"
+  ui-runtime: "latest"

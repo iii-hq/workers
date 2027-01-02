@@ -23,9 +23,9 @@ type Ended = { code: Int?, late: Bool, out: Bytes, err: Bytes, out_cut: Bool, er
 type ShellSaid = { stdout: String, stderr: String, exit_code: Int?, timed_out: Bool, stdout_truncated: Bool, stderr_truncated: Bool, .. }
 /// Runs a program in the shell worker: each argument as it is and never through a shell, `env` on top of its own environment,
 /// `input` to its stdin, which is closed then. The first `most` bytes of each output are kept, and no more than the shell worker
-/// itself keeps. When its time is over, it is killed.
+/// itself keeps. When its time is over, it is killed. Nobody can observe the call: `env` can hold a token.
 fn program(name: String, args: String[], env: Map<String, String>, input: String?, within: Int, most: Int): Ended throws GhError {
-  const said: Json = call("shell::exec", { command: name, args, env, stdin: input, timeout_ms: within }) with { timeout: within + 10000 } ?> {
+  const said: Json = call("shell::program::run", { program: name, args, env, stdin: input, timeout_ms: within }) with { timeout: within + 10000 } ?> {
     Ok(v) => v
     Err(e) => throw SpawnFailed { message: "spawn ${name}: ${shell_failure(e.code, e.message)}" }
   }
@@ -119,7 +119,7 @@ fn printed(args: String[], input: String? = None, signed: Signed? = None): Strin
 /// `gh api <path>`.
 fn rest(host: String?, path: String): Json throws GhError {
   const text = printed(["api", path].concat(opt("--hostname", host)))
-  return json_of(text) ?> { Some(j) => j, None => throw GithubError { message: "GitHub sent no JSON: ${text.take(100)}" } }
+  return text.json() ?> { Some(j) => j, None => throw GithubError { message: "GitHub sent no JSON: ${text.take(100)}" } }
 }
 
 /// Something one of several repositories that were asked for by name (the fields `r0`, `r1`…) was kept back for, by its place.
@@ -139,7 +139,7 @@ fn graphql(host: String?, query: String, variables: Json): Answer throws GhError
     o = ask(args, Some(question.text()))
   }
   // gh exits 1 when the answer carries `errors`; the body is on stdout.
-  return json_of(o.stdout.trim()) ?> { Some(body) => answer_in(body), None => throw classified(o) }
+  return o.stdout.trim().json() ?> { Some(body) => answer_in(body), None => throw classified(o) }
 }
 /// GitHub's own side failed, or took more than the ten seconds it gives a query: it goes through as often as not when asked
 /// again.
@@ -182,7 +182,7 @@ fn graphql_code(kind: String, message: String): String = kind ?> {
 /// Why GitHub refused a `gh api` call. gh prints GitHub's body on stdout, and on stderr only its `message`: "Unprocessable
 /// Entity" for an approval of one's own pull request. The reason is in `errors`: texts, or objects.
 fn reason(o: GhOutcome): String? {
-  const body = json_of(o.stdout.trim())?
+  const body = o.stdout.trim().json()?
   const said = (body.get("errors") ?> { Some(List(all)) => all, Some(one) => [one], None => [] }).map(e => said_by(e)).compact()
   return if said.is_empty() { None } else { Some(chars_of(said.join(". "), 600)) }
 }

@@ -1,4 +1,4 @@
-// What code of others may not reach through this worker, with whose rights it calls. The engines ask `check_call` for each
+// What code of others may not reach through this worker, with whose rights it calls. `guest.iii` asks `check_call` for each
 // call of a guest, and `check_observe` for each observer, before anything leaves this worker.
 
 /// What the secrets worker tells without a value. The rest gives access, a value, or changes one.
@@ -25,7 +25,7 @@ const REFUSED = [
 const REFUSED_UNDER = [
   "harness::state::", "harness::handoff::", "harness::limits::", "home::chat::", "home::state::", "voice::talk::",
   "provider::openai-codex::login::", "provider::openai-codex::auth::", "provider-openai-codex::state::",
-  "mcp-client::", "acp-client::", "claude-code::", "ade::conversations::",
+  "code-engine::", "code-runner::guest", "mcp-client::", "acp-client::", "claude-code::", "ade::conversations::",
 ]
 /// What drives an agent of another harness, which runs with its own permissions.
 const REFUSED_ENDS = [

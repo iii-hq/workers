@@ -30,11 +30,17 @@ export fn resize(
   const w = held(int(width), 200, 4000)
   const h = held(int(height), 200, 4000)
   const scale = clamp(device_scale_factor.or(1.0), 0.5, 3.0)
-  using t = emulation_turn(session_id) then t.give()
-  const changed = be_phone(Pages.get(session_id).or(p), phone)
-  const _set = cdp(p.to, "Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: scale, mobile: phone }) ?> { Ok(a) => a, Err(e) => throw failed("resize failed: ${e.message}") }
-  change_page(session_id, q => { ..q, width: w, height: h, scale })
+  const changed = resized(p, w, h, scale, phone)
+  // What the page shows did not change, so it may send no frame of the new size by itself.
+  nudge_cast(p)
   return { ok: true, width: w, height: h, mobile: phone, mode_changed: changed }
+}
+fn resized(p: Page, width: Int, height: Int, scale: Float, phone: Bool): Bool throws BrowserError {
+  using t = emulation_turn(p.id) then t.give()
+  const changed = be_phone(Pages.get(p.id).or(p), phone)
+  const _set = cdp(p.to, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: phone }) ?> { Ok(a) => a, Err(e) => throw failed("resize failed: ${e.message}") }
+  change_page(p.id, q => { ..q, width, height, scale })
+  return changed
 }
 /// What makes a phone besides its size: touch, and the name of an Android Chrome. True when that changed.
 fn be_phone(p: Page, phone: Bool): Bool throws BrowserError {
@@ -119,7 +125,7 @@ fn next_level(now: Int, by: Int): Int {
 // ── find
 
 /// Find text in the page like the browser's find bar: highlights every match in the live document, scrolls the current one into view, and steps with next / previous. close clears the highlights. Returns count and the 1-based index.
-export fn find_in_page(
+export fn find_in_page as "find-in-page"(
   session_id: String,
   /// Text to look for. Empty with `action: close` clears the search.
   query: String = "",

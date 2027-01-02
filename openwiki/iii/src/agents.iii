@@ -1,0 +1,138 @@
+// The harness: one agent that plans and has each page written by another one, or a turn for each page.
+
+const WRITER = embed("text/writer.txt")
+const LEAD = embed("text/lead.txt")
+const PLANNER = embed("text/planner.txt")
+const READERS = ["openwiki::src::read", "openwiki::src::list", "openwiki::src::grep"]
+
+fn text_(): Json = { type: "string" }
+fn texts(): Json = { type: "array", items: { type: "string" } }
+/// A schema of an object with nothing else in it.
+fn shape(required: String[], properties: Json): Json = { type: "object", additionalProperties: false, required, properties }
+fn list_of(items: Json): Json = { type: "array", items }
+fn page_answer(): Json = shape(["title", "markdown"], {
+  title: text_(), markdown: text_(), links: texts(),
+  citations: list_of(shape(["path"], { path: text_(), start_line: { type: "integer" }, end_line: { type: "integer" }, note: text_() })),
+  confidence: { type: "string", enum: ["low", "medium", "high"] }, status: { type: "string", enum: ["current", "needs-review"] },
+})
+fn plan_answer(): Json {
+  const leaf = shape(["title", "slug"], { title: text_(), slug: text_() })
+  const section = shape(["title"], { title: text_(), slug: text_(), children: list_of(leaf) })
+  return shape(["summary", "pages", "navigation"], {
+    summary: text_(), pages: list_of(shape(["slug", "title"], { slug: text_(), title: text_(), brief: text_(), source_paths: texts() })),
+    navigation: list_of(shape(["title"], { title: text_(), slug: text_(), children: list_of(section) })),
+  })
+}
+fn lead_answer(): Json {
+  const any: Json = { type: "object", additionalProperties: true }
+  return { type: "object", additionalProperties: true, required: ["navigation"], properties: { summary: text_(), navigation: list_of(any) } }
+}
+
+/// `session` and `title`: the one that it goes on in, or a new one without a name.
+type Ordered = { message: String, model: String, provider: String?, session: String?, title: String?, parent: String?, system: String, output: Json?, allow: String[], max_turns: Int, within: Int }
+/// Sends one message and waits for what comes of it. `automation` keeps it out of the list of chats and out of memory.
+fn run_turn(t: Ordered): Json throws WikiError {
+  let options: Json = { system_prompt: t.system, functions: { allow: t.allow }, max_turns: t.max_turns }
+  if t.output != None { options = options.over({ output: { type: "json", schema: t.output } }) }
+  let session: Json = { kind: "automation" }
+  if t.title != None { session = session.over({ title: t.title }) }
+  if t.parent != None { session = session.over({ metadata: { parent_session_id: t.parent, depth: 1 } }) }
+  let ask: Json = { message: t.message, model: t.model, options, session }
+  if t.provider != None { ask = ask.over({ provider: t.provider }) }
+  if t.session != None { ask = ask.over({ session_id: t.session }) }
+  const sent: Json = call("harness::send", ask) with { timeout: 30000 } ?> { Ok(v) => v, Err(e) => throw failed(e.message) }
+  const id = sent.get("session_id").then(v => v.string()).or("")
+  if id == "" { throw failed("harness::send returned no session_id") }
+  const until = uptime() + t.within
+  while true {
+    const s: Json = call("harness::status", { session_id: id, verbose: true }) ?> { Ok(v) => v, Err(e) => throw failed("harness::status failed: ${e.message}") }
+    const status = s.get("status").then(v => v.string()).or("")
+    if status == "completed" { return s.get("result").or(null) }
+    if status == "failed" || status == "cancelled" {
+      const why = s.get("result_error").or(null)
+      throw failed("harness turn ${status}${if why == null { "" } else { ": ${why.string().or(why.text())}" }}")
+    }
+    if uptime() > until { break }
+    sleep(1500)
+  }
+  call("harness::stop", { session_id: id }) ?> { Ok(_) => {}, Err(e) => log.debug("a turn goes on", { session: id, error: e.message }) }
+  throw failed("harness turn timed out")
+}
+
+fn session_name(s: String): String = s.lower().replace_match("[^a-z0-9]+", m => "-").replace_match("^-|-$", m => "").take(48)
+/// Another one for each run: a rebuild does not go on in the session of the one before.
+fn new_session(repo: String, id: String): String {
+  const name = session_name(repo)
+  return "openwiki:${if name == "" { "repo" } else { name }}:${id.take(6)}:${uuid().take(8)}"
+}
+
+/// What a wiki is made from.
+type Job = { id: String, repo: String, url: String, commit: String, model: String }
+type Led = { summary: String, navigation: Nav[] }
+/// The one agent for all. The writers that it starts store their pages themselves, through `openwiki::write-page`.
+fn lead(j: Job, root: String, hint: String): Led throws WikiError {
+  const c = resolve(j.model) ?> { Some(c) => c, None => throw failed("no model available for the orchestrator") }
+  const message = "Repository: ${j.repo} (${j.url})\nWiki id (pass as \"id\" to every openwiki::src::* and openwiki::write-page call, and use \"${root}/<slug>\" as each writer's session_id): ${j.id}${hint}\nResearch the repo, plan the pages, spawn one writer sub-agent per page (each writer stores its page with openwiki::write-page), then submit the summary and navigation."
+  const r = run_turn({
+    message, model: c.model, provider: c.provider, session: Some(root), title: Some("openwiki: ${j.repo}"), parent: None, system: LEAD, output: Some(lead_answer()),
+    allow: ["harness::spawn"].concat(READERS).concat(["openwiki::write-page"]), max_turns: 60, within: 600000,
+  })
+  if r == null { throw failed("orchestrator returned no result") }
+  return { summary: r.get("summary").then(s => s.string()).or(""), navigation: nav_in(r.get("navigation").or(null)) }
+}
+fn nav_in(v: Json): Nav[] = v.items().flat_map(n => n.read<Nav>() ?> { Some(n) => [n], None => [] })
+
+/// A plan from an agent that looked around first. A stream that breaks is the usual failure, so it is tried in new sessions.
+fn plan_with_agent(j: Job, root: String, hint: String): Plan throws WikiError {
+  const c = resolve(j.model) ?> { Some(c) => c, None => throw failed("no model available for harness plan") }
+  const message = "Repository: ${j.repo} (${j.url})\nWiki id (pass as \"id\" to every openwiki::src::* call): ${j.id}${hint}\nExplore the repository, then return the wiki plan JSON."
+  let why = "harness plan failed"
+  for attempt in 1..4 {
+    const session = if attempt == 1 { root } else { "${root}:r${attempt}" }
+    run_turn({ message, model: c.model, provider: c.provider, session: Some(session), title: Some("openwiki: ${j.repo}"), parent: None, system: PLANNER, output: Some(plan_answer()), allow: READERS, max_turns: 24, within: 300000 }) ?> {
+      Ok(r) => {
+        const pages = r.get("pages").or(null).items().flat_map(p => p.read<Item>() ?> { Some(p) => [p], None => [] })
+        if !pages.is_empty() { return plan_of_pages(r.get("summary").then(s => s.string()).or(""), pages, nav_in(r.get("navigation").or(null)), Some(session)) }
+        why = "harness returned an empty plan"
+      }
+      Err(e) => { why = e.message }
+    }
+    if attempt < 3 { sleep(1500 * attempt) }
+  }
+  throw failed(why)
+}
+
+type Around = { categories: Category[], items: Item[], parent: String? }
+type Written = { markdown: String, meta: PageMeta }
+fn siblings(items: Item[]): String = items.map(i => "- ${i.slug} — ${i.title}").join("\n")
+fn category_title(all: Category[], id: String): String = all.find(c => c.id == id).map(c => c.title).or(id)
+/// One page from one agent, which gets it back with what is wrong, twice at most.
+fn write_with_agent(j: Job, item: Item, around: Around, chosen: Chosen): Written throws WikiError {
+  const own = around.parent.map(p => "${p}/${item.slug}")
+  const sources = item.source_paths.or([]).join(", ")
+  const base = "Repository: ${j.repo} (${j.url})\nWiki id (pass as \"id\" to every openwiki::src::* call): ${j.id}\nCategory: ${category_title(around.categories, item.category.or(""))}\nPage title: ${item.title}\nPage slug: ${item.slug}\nBrief: ${item.brief.or("")}\nSuggested starting files: ${if sources == "" { "(discover via openwiki::src::list)" } else { sources }}\n\nSibling pages you may link to (slug — title):\n${siblings(around.items)}\n\nExplore the source, then return the page JSON."
+  let message = base
+  for attempt in 1..4 {
+    const r = run_turn({ message, model: chosen.model, provider: chosen.provider, session: own, title: own.map(o => item.title), parent: around.parent, system: WRITER, output: Some(page_answer()), allow: READERS, max_turns: 12, within: 240000 })
+    const page = page_in(r, j, item)
+    const issues = issues_of(page.markdown, 300)
+    if issues.is_empty() || attempt == 3 {
+      const meta = PageMeta { ..page.meta, quality_issues: Some(issues.len()) }
+      return { markdown: page.markdown, meta: if issues.is_empty() { meta } else { PageMeta { ..meta, status: Some("needs-review") } } }
+    }
+    message = "${base}\n\n${feedback(issues)}\n\nYour previous draft (improve it, keep the accurate parts):\n${page.markdown.take(3500)}"
+  }
+  throw failed("harness returned no result")
+}
+fn page_in(r: Json, j: Job, item: Item): Written throws WikiError {
+  const markdown = r.get("markdown").then(v => v.string()).or("").trim()
+  if markdown == "" { throw failed(if r == null { "harness returned no result" } else { "harness returned empty markdown" }) }
+  const cited = citations_in(r.get("citations").or(null)).map(c => linked(j, c))
+  const title = r.get("title").then(v => v.string()).filter(s => s != "").or(item.title)
+  return { markdown, meta: PageMeta {
+    title, slug: item.slug, category: item.category, source_paths: cited.map(c => c.path).concat(item.source_paths.or([])).unique(), citations: cited, last_updated: stamp(),
+    confidence: r.get("confidence").then(v => v.string()).or("medium"), status: r.get("status").then(v => v.string()).or("current"), generator: "harness",
+  } }
+}
+fn citations_in(v: Json): Citation[] = v.items().flat_map(c => c.read<Citation>() ?> { Some(c) => if c.path == "" { [] } else { [c] }, None => [] })
+fn linked(j: Job, c: Citation): Citation = Citation { ..c, url: blob_url(j.url, j.commit, c.path, c.start_line, c.end_line) }

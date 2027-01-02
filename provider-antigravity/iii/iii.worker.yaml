@@ -9,5 +9,7 @@ scripts:
   build: ./build.sh
   start: ./build/provider-antigravity
 dependencies:
+  # Runs agy.
+  shell: "latest"
   state: "latest"
   llm-router: "latest"

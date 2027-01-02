@@ -1,0 +1,85 @@
+// The tree of sessions below a conversation, and what goes when a session goes.
+
+type SessionNode = { session_id: String, parent_session_id: String?, parent_turn_id: String?, depth: Int }
+type SessionTree = { root_session_id: String, sessions: SessionNode[], complete: Bool }
+
+/// Read the durable root-and-descendant session tree for one harness run.
+export fn session_tree as "session-tree"(root_session_id: String, ..): SessionTree throws HarnessError = session_tree_of(root_session_id)
+
+/// `complete` is false when the session is gone, and when a session stands at two places.
+fn session_tree_of(root: String): SessionTree throws HarnessError {
+  if !session_exists(root) { return { root_session_id: root, sessions: [], complete: false } }
+  let sessions: SessionNode[] = [{ session_id: root, depth: 0 }]
+  let seen: Set<String> = set([root])
+  let level = [root]
+  let complete = true
+  let depth = 1
+  while !level.is_empty() {
+    const listed = level.at_once(id => session_children(id))
+    let below: String[] = []
+    for l in level.zip(listed) {
+      for child in l.right {
+        if child.parent_session_id != l.left || seen.has(child.session_id) {
+          complete = false
+          continue
+        }
+        seen.add(child.session_id)
+        below.push(child.session_id)
+        sessions.push({ session_id: child.session_id, parent_session_id: Some(l.left), parent_turn_id: child.parent_turn_id, depth })
+      }
+    }
+    level = below
+    depth += 1
+  }
+  return { root_session_id: root, sessions: sessions.sorted_by(s => s.session_id).sorted_by(s => s.depth), complete }
+}
+
+/// Internal control-plane: remove the observers a root harness session tree created.
+export fn teardown(root_session_id: String, ..): { removed: Int } throws HarnessError metadata { internal: true } {
+  const tree = session_tree_of(root_session_id)
+  return { removed: tree.sessions.map(s => drop_observers_of(s.session_id)).sum() }
+}
+fn drop_observers_of(session_id: String): Int {
+  const removed = dispose_validators_of(session_id) + drop_bindings_of(session_id)
+  if removed > 0 { log.info("harness session observer bindings removed", { session_id, removed }) }
+  return removed
+}
+
+type SessionGone = { session_id: String, .. }
+/// Internal: drop a deleted session's observers. Not called directly.
+export fn on_session_deleted as "on-session-deleted"(
+  /// What `session::on-deleted` told. Without it nothing is removed.
+  output: SessionGone?,
+  ..
+): { ok: Bool, removed: Int } throws HarnessError metadata { internal: true } = output ?> {
+  Some(e) => { ok: true, removed: forget_session(e.session_id) }
+  None => { ok: true, removed: 0 }
+}
+session::on-deleted ~> on_session_deleted
+/// What does not wait for a running turn goes first, and the rest under the session's turn.
+fn forget_session(id: String): Int throws HarnessError execution { in_order } {
+  const removed = drop_observers_of(id)
+  child_gone(id) with { wait: false }
+  purge_grants(id)
+  purge_budget(id)
+  drop_context_snapshot(id)
+  forget_autocompact(id) ?> { Ok(_) => {}, Err(e) => log.warn("session deleted: autocompact back-off and log not cleared", { session_id: id, error: e.message }) }
+  forget_settlements(id)
+  drop_side_chat_lock(id)
+  drop_usage_report(id)
+  forget_file_ledger(id)
+  forget_context_items(id)
+  purge_recall(id)
+
+  using s = turn(id) then s.give()
+  using t = turn(TOPOLOGY) then t.give()
+  drop_todo(id)
+  for q in list_queued(id) { delete_queued(id, q.id) }
+  purge_asks(id)
+  forget_external(id)
+  delete_turn(id)
+  drop_consultation(id)
+  forget_always(id)
+  forget_said(id)
+  return removed
+}

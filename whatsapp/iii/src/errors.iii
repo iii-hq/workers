@@ -1,0 +1,50 @@
+// How a call fails, and the rules for what callers send.
+
+enum WaError {
+  Bad "invalid_request" { why: String } says "${why}"
+  Disabled "cloud_disabled" says "Cloud API is disabled"
+  NotConfigured "cloud_not_configured" { why: String } says "${why}"
+  Refused "cloud_api_error" { why: String } says "${why}"
+  WindowClosed "cloud_window_closed" { why: String } says "${why}"
+  BadAnswer "cloud_invalid_response" { why: String } says "${why}"
+  /// Meta may have done it. Nothing is sent a second time.
+  OutcomeUnknown "cloud_outcome_unknown" { why: String } says "${why}"
+  NoStorage "cloud_storage_error" says "Could not prepare Cloud API message archive"
+  NotKept "cloud_archive_failed" { message_id: String } says "Cloud API accepted message ${message_id}, but local archival failed; do not resend automatically"
+  BadDocument "cloud_unsupported_document" { why: String } says "${why}"
+  BadMedia "cloud_unsupported_media" { why: String } says "${why}"
+  TooLarge "cloud_media_too_large" { why: String } says "${why}"
+  UnsafeUrl "cloud_unsafe_media_url" { why: String } says "${why}"
+  NoDownload "cloud_download_error" { why: String } says "${why}"
+  NoSuchThing "cloud_resource_not_found" { why: String } says "${why}"
+  NoSuchGroup "cloud_group_not_found" says "The group is not active under the configured Cloud API phone number"
+  Unavailable "unavailable" { why: String } says "${why}"
+  /// The original gives these no code of their own.
+  Plain "invocation_failed" { why: String } says "${why}"
+}
+const MISFIT = "Request does not match the function schema"
+fn bad(why: String): WaError = Bad { why }
+fn plain(why: String): WaError = Plain { why }
+/// What a rule of a type cannot say, such as how long a list may be.
+fn fit(ok: Bool) throws WaError { if !ok { throw bad(MISFIT) } }
+
+/// Without control characters, NUL among them.
+fn has_control(s: String): Bool = s.matches("[\\x00-\\x1f\\x7f-\\x9f]")
+fn has_space(s: String): Bool = s.matches("\\s")
+/// A text of Meta's messages: line breaks and tabs are fine, other control characters are not.
+fn field_text(field: String, value: String, most: Int, required: Bool) throws WaError {
+  if value.char_count() > most || required && value.trim() == "" || value.matches("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]") {
+    throw bad("${field} must contain ${if required { "non-empty text and " } else { "" }}no more than ${most} Unicode characters without control characters")
+  }
+}
+/// What an optional text says, and "" when nothing.
+fn said(s: String?): String = s.or("")
+/// A field that a message only has when it says something.
+fn told(s: String?): String? = s.filter(x => x != "")
+
+test "what a field may say" {
+  field_text("x", "a\nb\tc", 5, true)
+  expect field_text("x", "a\rb", 5, true) throws Bad
+  expect field_text("x", " ", 5, true) throws Bad
+  expect field_text("x", "éééééé", 5, false) throws Bad
+}

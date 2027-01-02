@@ -1,0 +1,275 @@
+// Which files a session read, and when, so that the agent is told when one changed since. And who wrote a file last.
+
+const LEDGER_KEY = "ledger"
+const LEDGER_SCOPE_PREFIX = "harness_read_ledger."
+const LEGACY_LEDGER_SCOPE = "harness_read_ledger"
+const WRITERS_SCOPE = "harness_file_writers"
+/// One look asks about so many files.
+const STAT_BATCH = 50
+const LEDGER_FILES = 200
+const LEDGERS_KEPT = 500
+const WRITERS_KEPT = 5000
+/// A write of one's own can land a little later than it was noted.
+const OWN_WRITE_SLACK = 2000
+const READ_FILE_ID = "coder::read-file"
+
+type ChangedBy = { session_id: String, title: String?, .. }
+type ReadFile = { mtime_ms: Int?, read_at_ms: Int, entry_id: String, stale: Bool?, changed_by: ChangedBy?, .. }
+type ReadLedger = { files: Map<String, ReadFile>?, checked_turn_id: String?, pending: String[]?, .. }
+type FileWriter = { session_id: String, at_ms: Int, path: String?, .. }
+type FileTime = { path: String, mtime: Int }
+type FileChange = { path: String, read_at_ms: Int, mtime_ms: Int, changed_by: ChangedBy? }
+/// 0: how many writes there were; 1: how many ledgers the last cleaning found.
+resource LedgerCounts = memory<Int>() aside
+fn every_200(key: String): Bool {
+  const n = LedgerCounts.get(key).or(0)
+  LedgerCounts.set(key, n + 1)
+  return n % 200 == 0
+}
+
+fn files_in(l: ReadLedger): Map<String, ReadFile> = l.files.or(map())
+fn with_reads(l: ReadLedger, reads: FileTouch[], at: Int, entry_id: String): ReadLedger {
+  let all = files_in(l)
+  for t in reads { all.set(t.path, { mtime_ms: t.mtime_ms, read_at_ms: at, entry_id }) }
+  const over_ = all.entries().len() - LEDGER_FILES
+  if over_ > 0 { for e in all.entries().sorted_by(e => e.key).sorted_by(e => e.value.read_at_ms).take(over_) { all.delete(e.key) } }
+  return { ..l, files: Some(all) }
+}
+fn known_time(f: ReadFile): Int = f.mtime_ms.or(f.read_at_ms)
+type JudgedFiles = { files: Map<String, ReadFile>, changes: FileChange[] }
+/// What changed since it was read. What the session, or its own sub-agents, wrote is no news. `own`: the writers that belong to it.
+fn judged_files(files: Map<String, ReadFile>, times: FileTime[], writers: Map<String, FileWriter>, own: String[]): JudgedFiles {
+  let all = files
+  let changes: FileChange[] = []
+  for t in times {
+    const f = all.get(t.path) ?> { Some(f) => f, None => continue }
+    if t.mtime <= known_time(f) { continue }
+    const writer = writers.get(t.path).filter(w => w.at_ms >= f.read_at_ms)
+    if writer.map(w => own.contains(w.session_id) && t.mtime <= w.at_ms + OWN_WRITE_SLACK).or(false) {
+      all.set(t.path, { ..f, mtime_ms: Some(t.mtime) })
+      continue
+    }
+    const by = writer.filter(w => !own.contains(w.session_id)).map(w => ChangedBy { session_id: w.session_id })
+    all.set(t.path, { ..f, mtime_ms: Some(t.mtime), stale: Some(true), changed_by: by })
+    changes.push({ path: t.path, read_at_ms: f.read_at_ms, mtime_ms: t.mtime, changed_by: by })
+  }
+  return { files: all, changes }
+}
+fn changed_line(path: String, root: String?): String = "${relative_path(path, root).or(path)} changed since you last read it; read it again before editing it."
+fn change_notice(c: FileChange, root: String?): Json {
+  const name = c.path.split("/").filter(p => p != "").last().or(c.path)
+  const one: Json = { reason: "file-changed", message: "${name} changed since it was read", tone: "info", path: c.path, read_at_ms: c.read_at_ms, mtime_ms: c.mtime_ms }
+  return one.also("rel_path", relative_path(c.path, root)).also("changed_by", c.changed_by)
+}
+/// A file that can't be asked about is left out. `mtime` comes in seconds.
+fn times_in(targets: String[], answer: Json): FileTime[] {
+  const rows = answer.items_at("results")
+  const aligned = rows.len() == targets.len()
+  return rows.indexed().filter(r => r.value.bool_at("success") != Some(false)).map(r => {
+    const path = if aligned { Some(targets[r.index]) } else { r.value.text_at("path") }
+    return path.then(p => r.value.int_at("mtime").map(at => FileTime { path: p, mtime: at * 1000 }))
+  }).compact()
+}
+
+// ── where it is kept
+
+fn ledger_scope(session_id: String): String = "${LEDGER_SCOPE_PREFIX}${session_id}"
+fn ledger_lock(session_id: String): String = "read_ledger:${session_id}"
+fn read_ledger(scope: String, key: String, session_id: String): ReadLedger? throws HarnessError {
+  const kept = state_get(scope, key)
+  if kept == null { return None }
+  return Some(kept.read<ReadLedger>() ?> {
+    Some(l) => l
+    None => {
+      log.warn("unreadable read ledger; starting over", { session_id, error: kept.misread<ReadLedger>().or("") })
+      ReadLedger {}
+    }
+  })
+}
+/// The old place is read as long as `migrate_ledgers` did not empty it.
+fn try_ledger(session_id: String): ReadLedger throws HarnessError {
+  const own = read_ledger(ledger_scope(session_id), LEDGER_KEY, session_id)
+  own ?> { Some(l) => { return l }, None => {} }
+  const old = if LedgerCounts.get("moved") == None { read_ledger(LEGACY_LEDGER_SCOPE, session_id, session_id) } else { None }
+  return old.or(ReadLedger {})
+}
+fn ledger_of(session_id: String): ReadLedger = try_ledger(session_id) ?> {
+  Ok(l) => l
+  Err(e) => {
+    log.debug("could not read the read ledger", { session_id, error: e.message })
+    ReadLedger {}
+  }
+}
+fn save_ledger(session_id: String, l: ReadLedger) {
+  state_set(ledger_scope(session_id), LEDGER_KEY, l) ?> {
+    Ok(_) => { if every_200("ledgers") { prune_ledgers() with { wait: false } } }
+    Err(e) => log.warn("could not write the read ledger", { session_id, error: e.message })
+  }
+}
+fn forget_file_ledger(session_id: String) throws HarnessError {
+  using t = turn(ledger_lock(session_id)) then t.give()
+  state_delete(ledger_scope(session_id), LEDGER_KEY)
+  if LedgerCounts.get("moved") == None { state_delete(LEGACY_LEDGER_SCOPE, session_id) }
+}
+/// For the start, aside: each old ledger gets a scope of its own.
+fn migrate_ledgers() {
+  const keys = list_keys(LEGACY_LEDGER_SCOPE) ?> {
+    Ok(k) => k
+    Err(e) => {
+      log.debug("could not list the pre-release read ledgers", { error: e.message })
+      return
+    }
+  }
+  for id in keys {
+    move_ledger(id) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        log.warn("could not move a pre-release read ledger", { session_id: id, error: e.message })
+        return
+      }
+    }
+  }
+  LedgerCounts.set("moved", 1)
+  if !keys.is_empty() { log.info("read ledgers moved to a scope per session", { moved: keys.len() }) }
+}
+fn move_ledger(id: String) throws HarnessError execution { in_order } {
+  using t = turn(ledger_lock(id)) then t.give()
+  if state_get(ledger_scope(id), LEDGER_KEY) == null {
+    const old = state_get(LEGACY_LEDGER_SCOPE, id)
+    if old != null { state_set(ledger_scope(id), LEDGER_KEY, old) }
+  }
+  state_delete(LEGACY_LEDGER_SCOPE, id)
+}
+/// Only when there are too many, and not again until some came or went.
+fn prune_ledgers() {
+  const scopes = (list_groups() ?> { Ok(g) => g, Err(_) => { return } }).filter(g => g.starts_with(LEDGER_SCOPE_PREFIX))
+  const last = LedgerCounts.get("pass").or(0)
+  if !(scopes.len() > LEDGERS_KEPT && (scopes.len() < last || scopes.len() >= last + 50)) { return }
+  LedgerCounts.set("pass", scopes.len())
+  const all = scopes.map(s => state_get(s, LEDGER_KEY) ?> { Ok(v) if v != null => Some({ id: s.slice(LEDGER_SCOPE_PREFIX.len(), s.len()), at: files_in(v.read<ReadLedger>().or(ReadLedger {})).values().map(f => f.read_at_ms).max().or(0) }), _ => None }).compact()
+  for l in all.sorted_by(l => l.id).sorted_by(l => 0 - l.at).skip(LEDGERS_KEPT) { drop_ledger(l.id) ?> { Ok(_) => {}, Err(_) => { return } } }
+}
+fn drop_ledger(id: String) throws HarnessError {
+  using t = turn(ledger_lock(id)) then t.give()
+  state_delete(ledger_scope(id), LEDGER_KEY)
+}
+fn prune_writers() {
+  const all = (state_list(WRITERS_SCOPE) ?> { Ok(l) => l, Err(_) => { return } }).map(w => w.read<FileWriter>()).compact()
+  for w in all.sorted_by(w => w.path.or("")).sorted_by(w => 0 - w.at_ms).skip(WRITERS_KEPT) { state_delete(WRITERS_SCOPE, writer_key(w.path.or(""))) ?> { Ok(_) => {}, Err(_) => { return } } }
+}
+fn writer_key(path: String): String = path.sha256().hex()
+
+// ── what the turn asks of it
+
+/// After each call of a function that reads or writes files.
+fn record_file_result(session_id: String, function_id: String, arguments: Json, result: ResultData, entry_id: String, root: String?) execution { in_order } {
+  const touches = file_touches(function_id, arguments, result.details, result.is_error).map(t => { ..t, path: absolute_path(t.path, root), from: t.from.map(f => absolute_path(f, root)) })
+  if touches.is_empty() { return }
+  const reads = touches.filter(t => !t.writes)
+  if function_id == READ_FILE_ID {
+    note_reads(session_id, reads, entry_id)
+    return
+  }
+  for path in touches.filter(t => t.writes).flat_map(t => [Some(t.path), t.from].compact()) {
+    state_set(WRITERS_SCOPE, writer_key(path), { session_id, at_ms: now(), path }) ?> { Ok(_) => {}, Err(e) => log.debug("could not record a file writer", { session_id, path, error: e.message }) }
+  }
+  if every_200("writers") { prune_writers() }
+}
+fn note_reads(session_id: String, reads: FileTouch[], entry_id: String) {
+  using t = turn(ledger_lock(session_id)) then t.give()
+  save_ledger(session_id, with_reads(ledger_of(session_id), reads, now(), entry_id))
+}
+/// None when it can't be read.
+fn stale_files(session_id: String): Map<String, Json>? = try_ledger(session_id) ?> {
+  Ok(l) => Some(files_in(l).filter((_, f) => is_set(f.stale)).map_values(f => or_null(f.changed_by)))
+  Err(_) => None
+}
+/// What the model is told at a step. The files are looked at once in each turn.
+fn changed_files_notice(r: TurnRecord, step: Int): String? {
+  using t = turn(ledger_lock(r.session_id)) then t.give()
+  const l = ledger_of(r.session_id)
+  if files_in(l).is_empty() && l.pending.or([]).is_empty() { return None }
+  const checked = if step == 0 && l.checked_turn_id != Some(r.turn_id) { { ..checked_ledger(r, l, None), checked_turn_id: Some(r.turn_id) } } else { l }
+  if checked != l { save_ledger(r.session_id, checked) }
+  return some_of(checked.pending.or([])).map(p => p.join("\n"))
+}
+/// The model has read the notice.
+fn clear_changed_files(session_id: String) {
+  using t = turn(ledger_lock(session_id)) then t.give()
+  const l = ledger_of(session_id)
+  if !l.pending.or([]).is_empty() { save_ledger(session_id, { ..l, pending: None }) }
+}
+/// Before an edit runs, the files that it names are looked at again.
+fn check_before_edit(r: TurnRecord, arguments: Json) {
+  const paths = edited_paths(arguments).map(p => absolute_path(p, r.options.filesystem_root()))
+  if paths.is_empty() { return }
+  using t = turn(ledger_lock(r.session_id)) then t.give()
+  const l = ledger_of(r.session_id)
+  const only_ = paths.filter(p => files_in(l).has(p))
+  if only_.is_empty() { return }
+  const next = checked_ledger(r, l, Some(only_))
+  if next != l { save_ledger(r.session_id, next) }
+}
+fn checked_ledger(r: TurnRecord, l: ReadLedger, only_: String[]?): ReadLedger {
+  const files = files_in(l)
+  const targets = files.entries().filter(e => only_.map(o => o.contains(e.key)).or(true)).sorted_by(e => 0 - e.value.read_at_ms).take(STAT_BATCH).map(e => e.key)
+  const times = file_times(r, targets)
+  let writers: Map<String, FileWriter> = map()
+  for t in times.filter(x => files.get(x.path).map(f => x.mtime > known_time(f)).or(false)) {
+    (state_get(WRITERS_SCOPE, writer_key(t.path)) ?> { Ok(v) => v.read<FileWriter>(), Err(_) => None }) ?> { Some(w) => writers.set(t.path, w), None => {} }
+  }
+  const own = writers.values().map(w => w.session_id).unique().filter(id => is_in_tree(r.session_id, id)).concat([r.session_id])
+  const judged_ = judged_files(files, times, writers, own)
+  if judged_.changes.is_empty() { return { ..l, files: if l.files == None { None } else { Some(judged_.files) } } }
+  let all = judged_.files
+  let pending = l.pending.or([])
+  const root = r.options.filesystem_root()
+  for c in judged_.changes {
+    const by = c.changed_by.map(b => { ..b, title: title_of(b.session_id) })
+    all.get(c.path) ?> { Some(f) => all.set(c.path, { ..f, changed_by: by }), None => {} }
+    const id = "e_${r.turn_id}_file_changed_${"${c.path}\n${c.mtime_ms}".sha256().hex().take(16)}"
+    append_custom(r.session_id, "notice", change_notice({ ..c, changed_by: by }, root), id, Some({ turn_id: r.turn_id })) ?> { Ok(_) => {}, Err(e) => log.warn("could not append a file-changed notice", { session_id: r.session_id, error: e.message }) }
+    const line = changed_line(c.path, root)
+    if !pending.contains(line) { pending.push(line) }
+  }
+  log.info("files changed since the agent read them", { session_id: r.session_id, turn_id: r.turn_id, changed: judged_.changes.len() })
+  return { ..l, files: Some(all), pending: Some(pending) }
+}
+fn title_of(session_id: String): String? = session_summary(session_id) ?> { Ok(s) => s.then(x => x.title).filter(t => t.trim() != ""), Err(_) => None }
+/// Whether `writer` is the session, or a sub-agent below it.
+fn is_in_tree(session_id: String, writer: String): Bool {
+  let at = writer
+  for _ in 0..16 {
+    if at == session_id { return true }
+    const s = session_summary(at) ?> { Ok(s) => s, Err(_) => { return false } }
+    at = s.then(x => x.meta_text("parent_session_id")) ?> { Some(p) => p, None => { return false } }
+  }
+  return false
+}
+/// Asked with the session's own reach: of what it may not read nothing is told.
+fn file_times(r: TurnRecord, targets: String[]): FileTime[] {
+  if targets.is_empty() || function_known_absent(READ_FILE_ID) { return [] }
+  const grants = granted_roots(r.session_id) ?> { Ok(g) => g, Err(_) => [] }
+  const asked_ = stamp_scope(READ_FILE_ID, { paths: targets.map(path => given({ path, stat: true })) }, r.options.filesystem_root(), grants, filesystem_boundary(READ_FILE_ID, Some(r.options)))
+  return call(READ_FILE_ID, asked_) with { timeout: 10000 } ?> {
+    Ok(v) => times_in(targets, v.get("value").or(v))
+    Err(e) => {
+      log.debug("could not stat the read files", { session_id: r.session_id, error: e.message })
+      []
+    }
+  }
+}
+
+test "what others changed is told, and what one wrote oneself is not" {
+  const read_ = ReadFile { mtime_ms: Some(100), read_at_ms: 1000, entry_id: "e" }
+  let files: Map<String, ReadFile> = map()
+  files.set("/a", read_)
+  files.set("/b", read_)
+  files.set("/c", read_)
+  let writers: Map<String, FileWriter> = map()
+  writers.set("/a", { session_id: "me", at_ms: 5000 })
+  writers.set("/b", { session_id: "other", at_ms: 5000 })
+  const j = judged_files(files, [{ path: "/a", mtime: 6000 }, { path: "/b", mtime: 6000 }, { path: "/c", mtime: 100 }], writers, ["me"])
+  expect j.changes == [{ path: "/b", read_at_ms: 1000, mtime_ms: 6000, changed_by: Some({ session_id: "other" }) }] && j.files.get("/a").then(f => f.mtime_ms) == Some(6000)
+  expect times_in(["/a"], { results: [{ path: "x", mtime: 2 }] }) == [{ path: "/a", mtime: 2000 }]
+}

@@ -5,6 +5,7 @@ fn start() {
   const c = stored()
   adopt_legacy(c.state_path)
   InForce.set("", c)
+  own_leases()
   load_leases()
   for id in targets_of(c).keys() { Tunnels.set(id, new_tunnel(id)) }
   reconcile()
@@ -18,9 +19,11 @@ fn stop() {
 }
 resource Over = memory<Bool>() aside
 fn tick() {
+  let looked = uptime()
   while Over.get("") == None {
     sleep(50)
     round()
+    if uptime() - looked > 30000 { looked = uptime(); watch_programs() with { wait: false } }
   }
 }
 fn round() {

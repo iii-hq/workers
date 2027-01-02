@@ -192,12 +192,12 @@ fn find_duplicate(session_id: String, key: Json): String? throws HarnessError {
   return bindings_of(session_id).find(b => b.observer_id != None && !is_exhausted(b, at) && b.dedup_key == Some(key)).map(b => b.id)
 }
 
-enum AttachOutcome { Attached { binding: Binding }, Gone }
+enum AttachOutcome { NowAttached { binding: Binding }, Gone }
 /// Notes that the observer is there. `again`: after a restart, when the mark is an old one.
 fn attach_observer_id(b: Binding, again: Bool): AttachOutcome throws HarnessError {
   let expected = b
   for i in 0..SWAP_TRIES {
-    if expected.observer_id == Some(b.id) { return Attached { binding: expected } }
+    if expected.observer_id == Some(b.id) { return NowAttached { binding: expected } }
     expected.observer_id ?> {
       Some(other) if !again => throw State { why: "binding ${b.id} already belongs to observer ${other}" }
       _ => {}
@@ -206,7 +206,7 @@ fn attach_observer_id(b: Binding, again: Bool): AttachOutcome throws HarnessErro
     swap_binding(Some(expected), next)? ?> {
       None => {
         emit_observers_changed(b.owner.session_id)
-        return Attached { binding: next }
+        return NowAttached { binding: next }
       }
       Some(Null) => return Gone
       Some(current) => { expected = binding_of(current) }

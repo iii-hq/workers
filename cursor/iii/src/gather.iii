@@ -1,0 +1,277 @@
+// What a turn says, put together: Cursor tells its text in pieces, as a whole, or both, and says what its functions do.
+
+const RUN_STATES = ["UNSPECIFIED", "CREATING", "RUNNING", "FINISHED", "ERROR", "CANCELLED", "EXPIRED"]
+const AGENT_STATES = ["UNSPECIFIED", "RUNNING", "FINISHED", "ERROR"]
+enum StopReason { End "end", Length "length", Aborted "aborted", Wrong "error" }
+
+fn state_word(v: Json?, names: String[], front: String): String = v ?> {
+  Some(Int(n)) => names.get(int(n)).or("${n}")
+  Some(Text(s)) => if s.starts_with(front) { s.slice(front.len(), s.len()) } else { s }
+  _ => "UNSPECIFIED"
+}
+fn run_state(v: Json?): String = state_word(v, RUN_STATES, "RUN_LIFECYCLE_STATUS_")
+fn stop_reason(state: String): StopReason = state ?> { "FINISHED" => End, "MAX_TOKENS" | "MAX_TURN_REQUESTS" => Length, "CANCELLED" => Aborted, _ => Wrong }
+fn record_status(state: String): Status = state ?> { "FINISHED" => Done, "CANCELLED" => Cancelled, _ => Broke }
+
+type Used = { id: String, name: String, since: Int, ended: Bool }
+type Gathered = {
+  session: String,
+  model: String,
+  run_id: String?,
+  state: String,
+  result: String,
+  usage: TokenUsage?,
+  error_code: String?,
+  error: String?,
+  /// The text as a whole, as it was last told, and its pieces.
+  snapshot: String,
+  pieces: String,
+  text: String,
+  thinking: String,
+  /// What the observers have of it.
+  told_text: String,
+  told_thinking: String,
+  calls: Used[],
+  results: Json[],
+  /// The front of the ids of the frames that come from one message of Cursor, and how many there were.
+  key: String?,
+  told: Int,
+}
+fn gathered(session: String, model: String): Gathered = { session, model, state: "UNSPECIFIED", result: "", snapshot: "", pieces: "", text: "", thinking: "", told_text: "", told_thinking: "", calls: [], results: [], told: 0 }
+
+fn tell(mut g: Gathered, event: Json, kind: String): Bool {
+  const id = g.key.map(k => "${k}-${kind}-${g.told}")
+  if g.key != None { g.told += 1 }
+  return tell_agent(g.session, event, id)
+}
+fn tell_text(mut g: Gathered, delta: String, kind: String) {
+  if tell(mut g, { type: "message_update", llm_event: { type: "text_delta", delta } }, kind) { g.told_text = g.told_text + delta }
+}
+fn tell_thinking(mut g: Gathered, delta: String, kind: String) {
+  if tell(mut g, { type: "message_update", llm_event: { type: "thinking_delta", delta } }, kind) { g.told_thinking = g.told_thinking + delta }
+}
+/// What is in `all` after `told`; None when `all` went another way.
+fn rest_after(all: String, told: String): String? = if all.starts_with(told) && all.len() > told.len() { Some(all.slice(told.len(), all.len())) } else { None }
+
+/// Pieces can come before, after or in the middle of the whole text.
+fn merged(whole: String, pieces: String): String {
+  if whole == "" || pieces.starts_with(whole) { return pieces }
+  if pieces == "" || whole.starts_with(pieces) { return whole }
+  const a = whole.bytes()
+  const b = pieces.bytes()
+  const most = min(a.len(), b.len())
+  for i in 0..most {
+    const n = most - i
+    if a.slice(a.len() - n, a.len()) == b.slice(0, n) { b.slice(n, b.len()).text() ?> { Some(t) => { return whole + t }, None => {} } }
+    if b.slice(b.len() - n, b.len()) == a.slice(0, n) { a.slice(n, a.len()).text() ?> { Some(t) => { return pieces + t }, None => {} } }
+  }
+  return whole
+}
+fn take_text(mut g: Gathered, tells: Bool) {
+  g.text = merged(g.snapshot, g.pieces)
+  if tells { rest_after(g.text, g.told_text) ?> { Some(d) => tell_text(mut g, d, "text-delta"), None => {} } }
+}
+
+fn run_id_of(frame: Json): String? {
+  const r = frame.get("result").or(null)
+  const m = frame.get("sdkMessage").then(s => s.get("message")).or(null)
+  return [words(r, "runId"), r.get("result").then(x => words(x, "runId")), frame.get("done").then(d => words(d, "runId")), words(m, "run_id"), words(m, "runId")].compact().first()
+}
+
+/// Takes one frame of Cursor. `tells`: whether observers hear what it says.
+fn take(mut g: Gathered, frame: Json, tells: Bool, key: String?) throws CursorTrouble {
+  g.key = key
+  g.told = 0
+  run_id_of(frame) ?> { Some(id) => { g.run_id = Some(id) }, None => {} }
+  object_in(frame, "sdkMessage") ?> { Some(m) => take_message(mut g, words(m, "type").or(""), m.get("message").or({}), tells), None => {} }
+  object_in(frame, "interactionUpdate") ?> { Some(u) => take_update(mut g, words(u, "type").or(""), u.get("update").or({}), tells), None => {} }
+  object_in(frame, "result") ?> { Some(r) => take_result(mut g, r), None => {} }
+}
+fn take_result(mut g: Gathered, r: Json) throws CursorTrouble {
+  g.state = run_state(r.get("status"))
+  g.error_code = words(r, "errorCode")
+  const x = object_in(r, "result") ?> { Some(x) => x, None => { return } }
+  g.state = run_state(x.get("status") ?> { Some(s) => Some(s), None => r.get("status") })
+  g.result = words(x, "result").or("")
+  x.get("model").then(m => words(m, "id")).filter(m => m != "") ?> { Some(m) => { g.model = m }, None => {} }
+  usage_of(x.get("usage").or(null))? ?> { Some(u) => { g.usage = Some(u) }, None => {} }
+}
+fn take_message(mut g: Gathered, kind: String, m: Json, tells: Bool) throws CursorTrouble {
+  kind ?> {
+    "assistant" => {
+      const text = m.get("message").then(x => x.get("content")).or([]).items().filter(b => words(b, "type") == Some("text")).map(b => words(b, "text").or("")).join("")
+      if text != "" {
+        g.snapshot = text
+        take_text(mut g, tells)
+      }
+    }
+    "thinking" => {
+      const text = words(m, "text").or("")
+      if text != "" {
+        g.thinking = text
+        if tells { rest_after(text, g.told_thinking) ?> { Some(d) => tell_thinking(mut g, d, "thinking-delta"), None => {} } }
+      }
+    }
+    "status" => {
+      if m.get("status") != None { g.state = run_state(m.get("status")) }
+      words(m, "message").filter(t => t != "") ?> { Some(t) => { g.error = Some(t) }, None => {} }
+    }
+    "usage" => { usage_of(m.get("usage").or(null))? ?> { Some(u) => { g.usage = Some(u) }, None => {} } }
+    "tool_call" => {
+      const id = first_word(m, ["call_id", "callId"])
+      const name = words(m, "name").or("")
+      if id == "" || name == "" { return }
+      const given = m.get("args").filter(a => a != null).or({})
+      words(m, "status").or("") ?> {
+        "running" => start_call(mut g, id, name, given, tells)
+        "completed" => end_call(mut g, id, name, given, m.get("result"), false, tells)
+        "error" => end_call(mut g, id, name, given, m.get("result"), true, tells)
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+}
+fn first_word(j: Json, keys: String[]): String = keys.map(k => words(j, k)).compact().first().or("")
+fn take_update(mut g: Gathered, kind: String, u: Json, tells: Bool) {
+  const delta = first_word(u, ["text", "delta"])
+  if kind == "text-delta" {
+    if delta != "" {
+      g.pieces = g.pieces + delta
+      take_text(mut g, tells)
+    }
+    return
+  }
+  if kind == "thinking-delta" {
+    if delta != "" {
+      g.thinking = g.thinking + delta
+      if tells { tell_thinking(mut g, delta, "thinking-delta") }
+    }
+    return
+  }
+  const id = first_word(u, ["callId", "call_id"])
+  const call_ = (if object_in(u, "toolCall") != None { object_in(u, "toolCall") } else { object_in(u, "tool_call") }).or(null)
+  const name = first_word(call_, ["type", "name"])
+  if id == "" || name == "" { return }
+  const given = call_.get("args").filter(a => a != null).or({})
+  if kind == "tool-call-started" { start_call(mut g, id, name, given, tells) }
+  if kind == "tool-call-completed" {
+    const result = object_in(call_, "result")
+    end_call(mut g, id, name, given, result, result.then(r => words(r, "status")) == Some("error"), tells)
+  }
+}
+
+fn function_name(name: String): String {
+  const s = name.replace_match("[^A-Za-z0-9_-]+", "-").replace_match("^-+|-+$", "")
+  return "cursor::tool::${if s == "" { "unknown" } else { s }}"
+}
+fn start_call(mut g: Gathered, id: String, name: String, given: Json, tells: Bool) {
+  if g.calls.any(c => c.id == id) { return }
+  const u = Used { id, name: function_name(name), since: now(), ended: false }
+  g.calls.push(u)
+  if tells { const _told = tell(mut g, { type: "function_execution_start", function_call_id: id, function_id: u.name, args: given }, "function-start") }
+}
+fn end_call(mut g: Gathered, id: String, name: String, given: Json, result: Json?, is_error: Bool, tells: Bool) {
+  start_call(mut g, id, name, given, tells)
+  const at = g.calls.find_index(c => c.id == id).or(0)
+  const u = g.calls[at]
+  if u.ended { return }
+  g.calls[at] = Used { ..u, ended: true }
+  const content: Json = [{ type: "text", text: result ?> { Some(Text(s)) => s, Some(r) => r.text(), None => "" } }]
+  const details = result.or(null)
+  g.results.push({ role: "function_result", function_call_id: id, function_id: u.name, content, details, is_error, timestamp: now() })
+  if tells { const _told = tell(mut g, { type: "function_execution_end", function_call_id: id, function_id: u.name, result: { content, details }, is_error, duration_ms: now() - u.since }, "function-end") }
+}
+
+type Last = { stop_reason: StopReason, error: String? }
+/// The last frames of the turn. After them its session counts from 0 again.
+fn finish(mut g: Gathered): Last {
+  g.key = g.run_id.map(r => "cursor-${hash("${g.session}:${r}:terminal").take(32)}")
+  g.told = 0
+  const text = if g.result != "" { g.result } else { g.text }
+  let streams = g.told_text != "" || g.told_thinking != ""
+  if streams {
+    rest_after(g.thinking, g.told_thinking) ?> { Some(d) => { tell_thinking(mut g, d, "thinking-final"); streams = g.told_thinking == g.thinking }, None => {} }
+  }
+  if streams { rest_after(text, g.told_text) ?> { Some(d) => tell_text(mut g, d, "text-final"), None => {} } }
+  const all_told = (g.told_text != "" || g.told_thinking != "") && g.told_text == text && g.told_thinking == g.thinking
+  let content: Json[] = []
+  if g.thinking != "" { content.push({ type: "thinking", text: g.thinking }) }
+  if text != "" { content.push({ type: "text", text }) }
+  const reason = stop_reason(g.state)
+  const error = if reason == End { None } else if g.error != None { g.error } else { g.error_code }
+  const usage: Json = g.usage ?> { Some(u) => u, None => null }
+  const message: Json = { role: "assistant", content, stop_reason: reason, error_message: error.map(e => text_json(e)).or(null), usage, model: g.model, provider: "cursor", timestamp: now() }
+  const complete: Json = { type: "message_complete", message }
+  const streamed: Json = { body_streamed: true }
+  const _a = tell(mut g, if all_told { streamed.over(complete) } else { complete }, "message-complete")
+  const _b = tell(mut g, { type: "turn_end", message, function_results: g.results }, "turn-end")
+  const _c = tell(mut g, { type: "agent_end", messages: g.results.concat([message]) }, "agent-end")
+  forget_counts(g.session)
+  return { stop_reason: reason, error }
+}
+fn text_json(s: String): Json = s
+
+// ── numbers
+
+const MOST_SAFE = 9007199254740991
+/// A number, or a text with one, as `int64` comes in JSON.
+fn whole(j: Json): Int throws CursorTrouble {
+  const n = j ?> { Text(s) => s.int(), _ => j.int() }
+  return n.filter(n => n >= 0 && n <= MOST_SAFE) ?> { Some(n) => n, None => throw Failed { why: "Cursor sdk.v1 int64 is outside the safe JavaScript integer range: ${j ?> { Text(s) => s, _ => j.text() }}" } }
+}
+/// None when one of the five is missing.
+fn usage_of(u: Json): TokenUsage? throws CursorTrouble {
+  const input = number_in(u, "inputTokens", "input_tokens") ?> { Some(n) => whole(n)?, None => { return None } }
+  const output = number_in(u, "outputTokens", "output_tokens") ?> { Some(n) => whole(n)?, None => { return None } }
+  const read = number_in(u, "cacheReadTokens", "cache_read_tokens") ?> { Some(n) => whole(n)?, None => { return None } }
+  const written = number_in(u, "cacheWriteTokens", "cache_write_tokens") ?> { Some(n) => whole(n)?, None => { return None } }
+  const total = number_in(u, "totalTokens", "total_tokens") ?> { Some(n) => whole(n)?, None => { return None } }
+  const thought = number_in(u, "reasoningTokens", "reasoning_tokens") ?> { Some(n) => Some(whole(n)?), None => None }
+  return Some({ input_tokens: input, output_tokens: output, cache_read_tokens: read, cache_write_tokens: written, total_tokens: total, reasoning_tokens: thought })
+}
+fn number_in(u: Json, a: String, b: String): Json? = [u.get(b), u.get(a)].compact().find(v => v ?> { Int(_) | Float(_) | Text(_) => true, _ => false })
+
+// ── ids that stay the same when Cursor tells something again
+
+/// JSON with its keys in order.
+fn canonical(j: Json): String = j ?> {
+  List(all) => "[${all.map(x => canonical(x)).join(",")}]"
+  Object(all) => "{${all.keys().sorted().map(k => "${text_json(k).text()}:${canonical(all.get(k).or(null))}").join(",")}}"
+  _ => j.text()
+}
+/// `turn`: what names the turn. `mark`: what stands in front of the content, `acp:` or nothing.
+fn stable_id(agent: String, turn: String, mark: String, content: Json, mut seen: Map<String, Int>): String {
+  const print_ = hash(canonical(content))
+  const n = seen.get(print_).or(0)
+  seen.set(print_, n + 1)
+  return "cursor-${hash("${agent}:${turn}:${mark}${print_}:${n}").take(40)}"
+}
+
+test "pieces and the whole text come together once" {
+  expect merged("", "ab") == "ab" && merged("abc", "ab") == "abc" && merged("ab", "abc") == "abc" && merged("hello wo", "world") == "hello world" && merged("world", "hello wo") == "hello world" && merged("a", "b") == "a"
+}
+test "a turn is gathered from its frames" {
+  Observers.set("agent", "o", "s")
+  let g = gathered("s", "auto")
+  take(mut g, { interactionUpdate: { type: "text-delta", update: { delta: "Hel" } } }, true, Some("k"))
+  take(mut g, { sdkMessage: { type: "assistant", message: { run_id: "r1", message: { content: [{ type: "text", text: "Hello" }] } } } }, true, Some("k2"))
+  take(mut g, { interactionUpdate: { type: "tool-call-completed", update: { callId: "c", toolCall: { type: "read file", result: { status: "error" } } } } }, true, None)
+  expect g.text == "Hello" && g.told_text == "Hello" && g.run_id == Some("r1") && g.calls.map(c => c.name) == ["cursor::tool::read-file"]
+  take(mut g, { result: { status: "RUN_LIFECYCLE_STATUS_MAX_TOKENS", result: { result: "Hello!", usage: { inputTokens: "1", outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 3 } } } }, false, None)
+  const last = finish(mut g)
+  expect last.stop_reason == Length && g.told_text == "Hello!" && g.usage.map(u => u.total_tokens) == Some(3) && g.results.len() == 1
+}
+test "without an observer nothing counts as told" {
+  let g = gathered("quiet", "auto")
+  take(mut g, { interactionUpdate: { type: "text-delta", update: { text: "x" } } }, true, None)
+  expect g.text == "x" && g.told_text == "" && finish(mut g).stop_reason == Wrong
+}
+test "states, numbers and ids" {
+  expect run_state(Some(3)) == "FINISHED" && run_state(Some("RUN_LIFECYCLE_STATUS_ERROR")) == "ERROR" && run_state(None) == "UNSPECIFIED"
+  expect usage_of({ inputTokens: 1 }) == None
+  expect whole("-1") throws Failed
+  let seen: Map<String, Int> = map()
+  const a = stable_id("a", "t", "", { b: 1, a: [null] }, mut seen)
+  expect canonical({ b: 1, a: [null] }) == "{\"a\":[null],\"b\":1}" && a != stable_id("a", "t", "", { a: [null], b: 1 }, mut seen) && a.len() == 47
+}

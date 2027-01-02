@@ -99,7 +99,7 @@ fn follow_command(mut does: Does, command: ShellCommand): ReadCommand {
     const program = program_of(name.text)
     if REDEFINING.contains(program) { read.redefines = true }
     (if name.hidden { Runs::Unnamed } else { what_it_runs(program, words.skip(1)) }) ?> {
-      Nothing => {
+      NoProgram => {
         read.only_text = read.only_text && only_text(words)
         read.keeps = read.keeps || keeps_text(words)
         if !is_iii(name.text) { read.given.push(words.as_written()) }

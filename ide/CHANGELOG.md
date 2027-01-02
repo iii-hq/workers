@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Programs over pipes: `shell::program::*`.** `open` starts a program and
+  calls a function of the caller with its output, in order and one piece at a
+  time, and at last with how it ended; `write` feeds its input, `status` says
+  whether it runs, `stop` ends it with all it started. `run` answers like
+  `shell::exec`, for calls that carry a secret. None of them can be observed,
+  agents are denied them, and a program ends when the worker that opened it is
+  gone.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

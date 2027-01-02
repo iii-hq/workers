@@ -1,9 +1,34 @@
-// The input and the output of this program, where the editor speaks: the one place that stands for what iii does not have yet.
+// The input and the output of this program, where the editor speaks. What this worker logs goes to the error output.
 
+resource Editor = unix("/dev/stdio")
+resource Pipe_ = memory<Connection>() aside
 enum NoPipe { NoPipe { why: String } says "${why}" }
+const LINE_MOST = 268435456
+fn editor(): Connection throws NoPipe {
+  using t = turn("editor") then t.give()
+  Pipe_.get("") ?> { Some(c) => { return c }, None => {} }
+  const c = Editor.connect() ?> { Ok(c) => c, Err(e) => throw NoPipe { why: "standard input and output: ${e.message}" } }
+  Pipe_.set("", c)
+  return c
+}
 /// The next line that the editor wrote, without its end. None when it closed its side.
-fn next_line(): String? throws NoPipe { throw NoPipe { why: "iii-acp: this build is written in iii, which cannot read from standard input or write to standard output yet; use the Rust build in an editor" } }
+fn next_line(): String? throws NoPipe {
+  const b = editor().read_until("\n".bytes(), most: LINE_MOST) ?> {
+    Ok(b) => b
+    Err(Disconnected) => { return None }
+    Err(e) => throw NoPipe { why: "standard input: ${e.message}" }
+  }
+  if b.len() == 0 { return None }
+  return Some(b.text() ?> { Some(t) => t, None => throw NoPipe { why: "standard input: stream did not contain valid UTF-8" } })
+}
 /// One whole line for the editor. Nothing else may ever be written there.
-fn put_line(text: String): Bool = false
+fn put_line(text: String): Bool {
+  const c = editor() ?> { Ok(c) => c, Err(_) => { return false } }
+  using t = turn("editor line") then t.give()
+  return c.write_text("${text}\n") ?> { Ok(_) => true, Err(_) => false }
+}
 /// Ends this program, as the editor is gone.
-fn end_program() { log.info("stdin closed") }
+fn end_program() {
+  log.info("stdin closed")
+  end_worker()
+}

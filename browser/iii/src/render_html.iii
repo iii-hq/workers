@@ -1,0 +1,395 @@
+// A picture of a document that somebody else wrote. It is drawn in a Chromium of its own that has no way out: what seals it
+// exists only for a whole browser, and a page that never ends goes with it. Each page gets a new one.
+
+enum PictureFormat { Png "png", Jpeg "jpeg", Webp "webp" }
+/// A piece of the page, in CSS pixels from its top left.
+type ClipInput = { x: Float, y: Float, w: Float, h: Float }
+type WindowSide = Int where it >= 200 && it <= 3840
+type PictureScale = Float where it >= 0.25 && it <= 3.0
+/// The document's size, in CSS pixels: never less than the window's.
+type PageSize = { width: Int, height: Int }
+type Area = { x: Float, y: Float, width: Float, height: Float }
+type DrawJob = {
+  html: String, width: Int, height: Int, scale: Float, full_page: Bool, format: PictureFormat,
+  wait: Int, measure: String?, clip: ClipInput?, dark: Bool, time: Int,
+}
+
+const MOST_DOCUMENT = 16777216
+const MOST_SCRIPT = 1048576
+const MOST_PIXELS = 40000000.0
+/// The picture goes in one message, which holds 64 MiB.
+const MOST_PICTURE = 62914560
+const DRAW_TIME = 30000
+const PATIENCE = 10000
+const QUEUE_TIME = 90000
+const START_SEALED = 20000
+/// Nothing on any network has a name that ends so (RFC 6761).
+const SEALED_URL = "https://render-html.invalid/"
+/// The same as `media.sealed` in `packages/native-ui/catalog.json`.
+const SEALED_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; form-action 'none'; base-uri 'none'; sandbox allow-scripts"
+const NO_PEERS = "delete globalThis.RTCPeerConnection; delete globalThis.webkitRTCPeerConnection;"
+const SEALED_ARGS = [
+  "--headless=new", "--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--force-webrtc-ip-handling-policy", "--disable-quic",
+  "--disable-features=DialMediaRouteProvider,MediaRouter,OptimizationHints,PaintHolding,SpareRendererForSitePerProcess,Translate",
+  "--deny-permission-prompts", "--disable-background-networking", "--disable-client-side-phishing-detection", "--disable-component-extensions-with-background-pages",
+  "--disable-component-update", "--disable-default-apps", "--disable-domain-reliability", "--disable-extensions", "--disable-field-trial-config", "--disable-sync",
+  "--metrics-recording-only", "--no-pings", "--no-service-autorun", "--no-default-browser-check", "--no-first-run", "--password-store=basic", "--use-mock-keychain",
+  "--disable-breakpad", "--disable-search-engine-choice-screen", "--disable-gpu", "--enable-unsafe-swiftshader", "--disable-checker-imaging",
+  "--force-color-profile=srgb", "--font-render-hinting=none", "--hide-scrollbars", "--mute-audio", "--disable-background-timer-throttling",
+  "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-dev-shm-usage", "--remote-debugging-port=0",
+  // Nobody can listen there: the port is below those that a program may take.
+  "--proxy-server=http://127.0.0.1:1",
+]
+
+/// Draw an HTML document given as text and return the picture as base64. The page is alone in a browser of its own: its scripts run, and nothing in it reaches the network, a file or another page, so what it shows must be inside it: pictures and fonts as data: addresses, styles in <style>. measure runs a script beside the page's and returns what it found; errors tells what the page's script threw and the addresses it didn't get, or only their scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless III_DISABLE_TRACE_PAYLOADS=1 is set.
+export fn render_html as "render-html"(
+  /// The whole document. Nothing is fetched for it: its pictures and fonts are inside it as `data:` addresses, its styles in `<style>` or `style` attributes and its scripts in `<script>`. At most 16 MiB; one that takes over 2 GiB to lay out, such as a single word that long, ends in `too_much_memory`.
+  html: String,
+  /// Width of the window the page is laid out in, in CSS pixels.
+  width: WindowSide,
+  /// Height of that window, in CSS pixels.
+  height: WindowSide,
+  /// Picture pixels per CSS pixel. Default 1.
+  scale: PictureScale?,
+  /// Draw the document's whole height, not only the window's. A document too tall for one picture (40 megapixels) is cut at the bottom; `page` says how tall it is. With `clip`, that piece is drawn and this does nothing.
+  full_page: Bool?,
+  /// `png` (default, lossless), `jpeg` or `webp`.
+  format: PictureFormat?,
+  /// Milliseconds more to wait once the page is ready, for one that draws itself with a script. It counts in `timeout_ms`.
+  wait_ms: Count?,
+  /// A script run right before the picture, away from the page's own: they share the document and nothing else. The JSON of its last value (a promise is awaited) comes back in `measured`, at most 1 MiB.
+  measure: String?,
+  /// Draw only this piece of the page, which may be below the window. What goes past the page is cut. It wins over `full_page`.
+  clip: ClipInput?,
+  /// Draw the page as in a dark theme (`prefers-color-scheme: dark`).
+  dark: Bool?,
+  /// Most time for the page, in milliseconds, from when its turn comes. Default and most: 30000.
+  timeout_ms: Count?,
+): {
+  /// The picture, base64.
+  data: String,
+  /// `image/png`, `image/jpeg` or `image/webp`.
+  mime: String,
+  /// The picture's size, in pixels.
+  width: Int,
+  height: Int,
+  page: PageSize,
+  /// What `measure` answered. Absent when none was given.
+  measured: Json?,
+  /// Each once, in the order they came; at most 50.
+  errors: PageError[],
+} metadata { title: "Draw a page as a picture" } throws BrowserError misread (why) => not_drawable(why) execution { unobservable } {
+  const job = DrawJob {
+    html, width: int(width), height: int(height), scale: float(scale.or(1.0)), full_page: full_page.or(false), format: format.or(Png),
+    wait: int(wait_ms.or(0)), measure, clip, dark: dark.or(false), time: held(int(timeout_ms.or(DRAW_TIME)), 100, DRAW_TIME),
+  }
+  check_job(job)
+  const place = place_to_draw()
+  using p = place then p.give()
+  const launch = new_launch()
+  const d = drawn_sealed(launch, job)
+  return { data: d.data, mime: "image/${format_name(job.format)}", width: d.width, height: d.height, page: d.page, measured: d.measured, errors: d.errors }
+}
+fn not_drawable(why: String): BrowserError = failed("bad_request: ${why}")
+fn format_name(f: PictureFormat): String = f ?> { Png => "png", Jpeg => "jpeg", Webp => "webp" }
+
+// ── what can be drawn
+
+fn check_job(j: DrawJob) throws BrowserError {
+  if j.html.len() > MOST_DOCUMENT { throw failed("too_big: the document takes ${j.html.len()} bytes, and at most ${MOST_DOCUMENT} are drawn") }
+  j.measure ?> { Some(m) if m.len() > MOST_SCRIPT => throw failed("too_big: measure takes ${m.len()} bytes, and may take ${MOST_SCRIPT}"), _ => {} }
+  if j.wait >= j.time { throw failed("bad_request: wait_ms is ${j.wait}, and the page has ${j.time} ms for everything") }
+  j.clip ?> {
+    Some(c) => {
+      if !(c.w > 0.0 && c.h > 0.0) { throw failed("bad_request: clip needs a width and a height above 0") }
+      fits_picture(j, c.w, c.h)
+    }
+    // How tall the whole page is shows when it is laid out.
+    None => fits_picture(j, float(j.width), float(j.height))
+  }
+}
+/// Most pixels that the format holds along one side.
+fn most_side(f: PictureFormat): Float = if f == Webp { 16383.0 } else { 65500.0 }
+fn fits_picture(j: DrawJob, width: Float, height: Float) throws BrowserError {
+  const across = (width * j.scale).round()
+  const down = (height * j.scale).round()
+  const size = "${fixed(across, 0)} x ${fixed(down, 0)}"
+  if across * down > MOST_PIXELS { throw failed("too_big: a picture of ${size} pixels is over 40 megapixels; ask for a smaller scale") }
+  if max(across, down) > most_side(j.format) { throw failed("too_big: a ${format_name(j.format)} picture has at most ${fixed(most_side(j.format), 0)} pixels a side, and this one is ${size}") }
+}
+/// What is drawn of a page of this size.
+fn area_of(j: DrawJob, page: PageSize): Area throws BrowserError {
+  j.clip ?> {
+    Some(c) => {
+      const x = max(c.x, 0.0)
+      const y = max(c.y, 0.0)
+      const width = min(c.x + c.w, float(page.width)) - x
+      const height = min(c.y + c.h, float(page.height)) - y
+      // Less than half a pixel would be a picture of nothing.
+      if (width * j.scale).round() < 1.0 || (height * j.scale).round() < 1.0 { throw failed("bad_request: clip is outside the page, which is ${page.width} x ${page.height}") }
+      return { x, y, width, height }
+    }
+    None => {}
+  }
+  const width = float(j.width)
+  // Whole pixels: a part of one would be rounded up to over the most.
+  const by_pixels = (MOST_PIXELS / (width * j.scale).round()).floor()
+  const tallest = (min(by_pixels, most_side(j.format)) / j.scale).floor()
+  return { x: 0.0, y: 0.0, width, height: if j.full_page { min(float(page.height), tallest) } else { float(j.height) } }
+}
+
+// ── whose turn it is
+
+/// Free memory in KiB, and None where the system does not tell.
+fn free_memory(): Int? = said_by("/bin/sh", ["-c", embed("sh/sealed.sh"), "sealed", "free"]).then(t => t.trim().int())
+const PAGE_MOST = 2097152
+const PAGE_LEAST = 786432
+const LEFT_FOR_TABS = 262144
+/// Who waits to draw, by number. Who came first goes first.
+resource Waiting = memory<Int>() aside
+/// Set when the worker stops: nothing more is drawn.
+resource Stopping = memory<Bool>() aside
+const STOPPING = "stopping: the browser worker is stopping; try again once it is back"
+
+/// One of two places. The second only when there is memory for two pages that take all they may.
+fn place_to_draw(): Turn throws BrowserError {
+  const number = next_number("drawing")
+  const key = "${number}"
+  Waiting.set(key, number)
+  using k = key then Waiting.delete(k)
+  const end = uptime() + QUEUE_TIME
+  while uptime() < end {
+    if Stopping.get("") == Some(true) { throw failed(STOPPING) }
+    if Waiting.list().all(n => n >= number) {
+      free_place() ?> { Some(t) => return enough_memory(t), None => {} }
+    }
+    sleep(100)
+  }
+  throw failed("busy: other pages took all of ${QUEUE_TIME / 1000} s; try again")
+}
+fn free_place(): Turn? {
+  const first = free_turn("drawing place 1")
+  const second = free_turn("drawing place 2")
+  first ?> {
+    Some(a) => {
+      second ?> { Some(b) => { b.give(); return Some(a) }, None => {} }
+      return beside_another(a)
+    }
+    None => {}
+  }
+  return second ?> { Some(b) => beside_another(b), None => None }
+}
+fn beside_another(t: Turn): Turn? {
+  if free_memory().map(f => f >= 2 * PAGE_MOST + LEFT_FOR_TABS).or(true) { return Some(t) }
+  t.give()
+  return None
+}
+fn enough_memory(t: Turn): Turn throws BrowserError {
+  const free = free_memory() ?> { Some(f) => f, None => return t }
+  if free >= PAGE_LEAST { return t }
+  t.give()
+  throw failed("no_memory: a page needs ${PAGE_LEAST / 1024} MiB of free memory and there are ${free / 1024}; close some tabs, or give the browser worker more")
+}
+
+// ── the browser without a way out
+
+type DrawnPage = { data: String, width: Int, height: Int, page: PageSize, measured: Json?, errors: PageError[] }
+fn drawn_sealed(launch: String, j: DrawJob): DrawnPage throws BrowserError {
+  const found = find_any_chromium() ?> { Some(f) => f, None => throw failed(missing_chromium()) }
+  const line = "sealed ${launch}"
+  const cached = is_cache_copy(found.source)
+  const program = start_sealed(launch, line, found.path, cached && sandbox_blocked()) ?> {
+    Ok(p) => p
+    Err(e) => {
+      if !cached || !e.message.contains("No usable sandbox") { throw failed("failed: ${e.message}") }
+      NoSandbox.set("", true)
+      log.warn("chromium has no usable sandbox here; relaunching without it")
+      start_sealed(launch, line, found.path, true) ?> { Ok(p) => p, Err(e) => throw failed("failed: ${e.message}") }
+    }
+  }
+  using _l = line then {
+    drop_line(line)
+    end_sealed(launch, program)
+  }
+  return page_drawn(launch, line, j)
+}
+/// Pages are drawn by Chromium whatever the tabs are in, so the program of another engine is not looked at.
+fn find_any_chromium(): Found? = if config.engine == Chromium { find_chromium() } else { runs(chromium_places(is_mac())) }
+fn start_sealed(launch: String, line: String, path: String, no_sandbox: Bool): Program throws BrowserError {
+  const own = if no_sandbox { ["--no-sandbox"] } else { [] }
+  const p = open_program(launch, "/bin/sh", ["-c", embed("sh/sealed.sh"), "sealed", "run", path].concat(SEALED_ARGS).concat(own))
+  const url = address_said(launch, START_SEALED) ?> {
+    Ok(u) => u
+    Err(e) => {
+      end_sealed(launch, p)
+      throw failed(e.message)
+    }
+  }
+  open_line(line, url, own: true) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      end_sealed(launch, p)
+      throw failed("Chromium didn't start: ${e.message}")
+    }
+  }
+  return p
+}
+fn address_said(launch: String, within: Int): String throws BrowserError {
+  const end = uptime() + within
+  while true {
+    const words = said(launch)
+    words.find_match(r"listening on (?<url>ws\S+devtools/browser\S*)") ?> { Some(m) => return m.url, None => {} }
+    if Endings.get(launch) != None { throw failed("Chromium didn't start: it ended${if words.trim() == "" { "" } else { ": ${shortened(words.trim(), 2000)}" }}") }
+    if uptime() >= end { throw failed("Chromium didn't start: it said nothing for ${within / 1000} s") }
+    const _more = wait_for("launch ${launch}", end - uptime())
+  }
+}
+/// Its folder and all of its processes go with it.
+fn end_sealed(launch: String, p: Program) {
+  if Endings.get(launch) == None { end_program(launch, p) } else { forget_launch(launch) }
+  await_exit(launch, 3000)
+  Endings.delete(launch)
+}
+
+// ── one page
+
+fn page_drawn(launch: String, line: String, j: DrawJob): DrawnPage throws BrowserError {
+  const browser = Target { line, session: "" }
+  const end = uptime() + j.time
+  const id = "html ${launch}"
+  using i = id then forget_drawing(i)
+  const d = painted(id, browser, j, end) ?> {
+    Ok(d) => d
+    // Why the page went is known a moment after the command that it did not answer.
+    Err(e) => throw failed(why_over(id, launch, e.message, end, j.time))
+  }
+  return { ..d, errors: Drawings.get(id).map(d => d.errors).or([]) }
+}
+fn why_over(id: String, launch: String, why: String, end: Int, time: Int): String {
+  if uptime() >= end { return "timeout: the page wasn't drawn in ${time} ms" }
+  if !why.starts_with("failed: ") && !why.starts_with("crashed: ") { return why }
+  const until = uptime() + 1000
+  while uptime() < until {
+    const over = Drawings.get(id).then(d => d.over)
+    over ?> { Some(o) => return o, None => {} }
+    const how = Endings.get(launch).or("")
+    if how == "exit status: 97" { return "too_much_memory: the page took over ${PAGE_MOST / 1024} MiB" }
+    if how == "exit status: 98" { return "too_much_memory: the machine has hardly any left" }
+    sleep(50)
+  }
+  return why
+}
+fn step_on(to: Target, method: String, params: Json, end: Int): Json throws BrowserError = cdp(to, method, params, max(end - uptime(), 1)) ?> {
+  Ok(a) => a
+  Err(Lost) => throw failed("crashed: Chromium went while it drew the page")
+  Err(TimedOut) => throw failed("timeout: Chromium did not answer")
+  Err(e) => throw failed("failed: drawing the page: ${e.message}")
+}
+
+fn painted(id: String, browser: Target, j: DrawJob, end: Int): DrawnPage throws BrowserError {
+  spend_external(browser, end)
+  const made = words(step_on(browser, "Target.createTarget", { url: "about:blank", newWindow: true }, end), "targetId")
+  const session = words(step_on(browser, "Target.attachToTarget", { targetId: made, flatten: true }, end), "sessionId")
+  const to = Target { line: browser.line, session }
+  const headers: Json = [{ name: "content-type", value: "text/html; charset=utf-8" }, { name: "content-security-policy", value: SEALED_POLICY }, { name: "cache-control", value: "no-store" }]
+  Drawings.set(id, { to, target: made, url: SEALED_URL, body: j.html.bytes().base64(), headers, sealed: true, served: 0, refused: 0, arrived: false, own_world: None, errors: [], over: None })
+  Drawn.set(session_key(to), id)
+  prepare_sealed(browser, to, j, end)
+  // In the place of the empty page, not after it: the document has nowhere to go back to.
+  const _go = step_on(to, "Runtime.evaluate", { expression: "location.replace('${SEALED_URL}')" }, end)
+  if !until_drawn(id, end, d => d.arrived) { throw failed("failed: the page did not arrive") }
+  const world = step_on(to, "Page.createIsolatedWorld", { frameId: made, worldName: OWN_WORLD }, end).get("executionContextId").or(0)
+  const _ready = in_world(to, world, embed("js/drawn_ready.js"), [{ value: PATIENCE }], end, "failed: drawing the page: ")
+  if j.wait > 0 { sleep(j.wait) }
+  const _still = in_world(to, world, embed("js/drawn_settle.js"), [], end, "failed: drawing the page: ")
+  const measured = j.measure ?> { Some(m) => Some(measured_by(to, world, m, end)), None => None }
+  return shot_of(to, j, measured, end)
+}
+/// A `mailto:` and its like leave the browser for the programs of the person, and no policy of the page stops that.
+/// Chromium lets one through until somebody touches a page. So that one goes first, to an address no program has.
+fn spend_external(browser: Target, end: Int) throws BrowserError {
+  const all = list_in(step_on(browser, "Target.getTargets", {}, end), "targetInfos")
+  const page = all.find(t => words(t, "type") == "page") ?> { Some(t) => words(t, "targetId"), None => throw failed("failed: Chromium opened no page") }
+  const session = words(step_on(browser, "Target.attachToTarget", { targetId: page, flatten: true }, end), "sessionId")
+  const _spent = step_on({ line: browser.line, session }, "Page.navigate", { url: "iii-nowhere:" }, end)
+}
+/// All of it before the page is asked for, so that nothing that it does is missed.
+fn prepare_sealed(browser: Target, to: Target, j: DrawJob, end: Int) throws BrowserError {
+  const _downloads = step_on(browser, "Browser.setDownloadBehavior", { behavior: "deny" }, end)
+  const _nothing = step_on(browser, "Browser.grantPermissions", { permissions: [] }, end)
+  for m in ["Page.enable", "Runtime.enable", "Audits.enable", "Inspector.enable", "Fetch.enable"] { const _on = step_on(to, m, {}, end) }
+  const _workers = step_on(to, "Target.setAutoAttach", ALL_WORKERS, end)
+  const _peers = step_on(to, "Page.addScriptToEvaluateOnNewDocument", { source: NO_PEERS }, end)
+  // Below 1 the picture is made smaller, and not the page: a hairline would take several pixels of it.
+  const _size = step_on(to, "Emulation.setDeviceMetricsOverride", { width: j.width, height: j.height, deviceScaleFactor: max(j.scale, 1.0), mobile: false }, end)
+  const _dark = step_on(to, "Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: if j.dark { "dark" } else { "light" } }] }, end)
+  const _focus = step_on(to, "Emulation.setFocusEmulationEnabled", { enabled: true }, end)
+}
+fn first_line(details: Json): String {
+  const x = details.get("exception").or({})
+  const said = x.get("description").then(d => d.string()).or(x.get("value").then(v => v.string()).or(details.get("text").then(t => t.string()).or("the script failed")))
+  return shortened(said.split("\n").get(0).or(""), 500)
+}
+fn in_world(to: Target, world: Json, script: String, arguments: Json[], end: Int, what: String): Json throws BrowserError {
+  const a = step_on(to, "Runtime.callFunctionOn", { functionDeclaration: script, arguments, executionContextId: world, awaitPromise: true, returnByValue: true }, end)
+  a.get("exceptionDetails") ?> { Some(x) => throw failed("${what}${first_line(x)}"), None => {} }
+  return a.get("result").then(r => r.get("value")).or(null)
+}
+fn measured_by(to: Target, world: Json, script: String, end: Int): Json throws BrowserError {
+  const a = step_on(to, "Runtime.evaluate", { expression: script, contextId: world, awaitPromise: true }, end)
+  a.get("exceptionDetails") ?> { Some(x) => throw failed("measure_failed: ${first_line(x)}"), None => {} }
+  const r = a.get("result").or({})
+  const object = words(r, "objectId")
+  // NaN and its like have no JSON of their own.
+  const value = r.get("value").or(null)
+  const it: Json = if object != "" { { objectId: object } } else { { value } }
+  const text = in_world(to, world, embed("js/drawn_json.js"), [it, { value: MOST_SCRIPT }], end, "measure_failed: ").string() ?> { Some(t) => t, None => throw failed("too_big: what measure found takes over 1 MiB") }
+  return text.json() ?> { Some(j) => j, None => throw failed("measure_failed: it gave no JSON") }
+}
+fn shot_of(to: Target, j: DrawJob, measured: Json?, end: Int): DrawnPage throws BrowserError {
+  const size = step_on(to, "Page.getLayoutMetrics", {}, end).get("cssContentSize").or({})
+  const page = PageSize { width: max(up(number(size, "width")), j.width), height: max(up(number(size, "height")), j.height) }
+  const a = area_of(j, page)
+  const plain: Json = { format: format_name(j.format), captureBeyondViewport: true, clip: { x: a.x, y: a.y, width: a.width, height: a.height, scale: min(j.scale, 1.0) } }
+  const shot = step_on(to, "Page.captureScreenshot", if j.format == Png { plain } else { plus(plain, { quality: 85 }) }, end)
+  const data = words(shot, "data")
+  if data.len() > MOST_PICTURE { throw failed("too_big: the picture takes over 60 MiB; ask for jpeg or webp, or for a smaller scale") }
+  const s = data.take(65536).from_base64().then(b => size_in(j.format, b)) ?> { Some(s) => s, None => throw failed("failed: Chromium gave no picture") }
+  return { data, width: s.width, height: s.height, page, measured, errors: [] }
+}
+/// The size that a picture says it has. The caller hears what was drawn, and not what was asked for.
+fn size_in(f: PictureFormat, b: Bytes): Size? {
+  const big = f ?> {
+    Jpeg => jpeg_size(b)
+    Png => if b.len() >= 24 && b.slice(0, 8).hex() == "89504e470d0a1a0a" { Some(Size { width: whole(b.slice(16, 20)), height: whole(b.slice(20, 24)) }) } else { None }
+    Webp => webp_size(b)
+  }
+  return big.filter(s => s.width > 0 && s.height > 0)
+}
+/// The lowest byte comes first.
+fn low_first(b: Bytes, at: Int, count: Int): Int = (0..count).fold(0, (n, i) => n + (b.at(at + i) << 8 * i))
+fn webp_size(b: Bytes): Size? {
+  if b.len() < 30 || b.slice(0, 4).text() != Some("RIFF") || b.slice(8, 12).text() != Some("WEBP") { return None }
+  return b.slice(12, 16).text().or("") ?> {
+    "VP8 " => Some({ width: low_first(b, 26, 2) & 16383, height: low_first(b, 28, 2) & 16383 })
+    "VP8L" => Some({ width: (low_first(b, 21, 4) & 16383) + 1, height: (low_first(b, 21, 4) >> 14 & 16383) + 1 })
+    "VP8X" => Some({ width: low_first(b, 24, 3) + 1, height: low_first(b, 27, 3) + 1 })
+    _ => None
+  }
+}
+
+fn job_for(width: Int, height: Int, scale: Float, full_page: Bool, clip: ClipInput?): DrawJob = { html: "", width, height, scale, full_page, format: Png, wait: 0, measure: None, clip, dark: false, time: 30000 }
+test "a picture is refused before it is drawn when it would be too big" {
+  expect check_job(job_for(3840, 3840, 3.0, false, None)) throws Failed
+  expect check_job({ ..job_for(300, 300, 1.0, false, None), wait: 30000 }) throws Failed
+  expect check_job(job_for(300, 300, 1.0, false, Some({ x: 0.0, y: 0.0, w: 0.0, h: 5.0 }))) throws Failed
+  check_job(job_for(1280, 800, 2.0, true, None))
+}
+test "what is drawn of a page" {
+  const page = PageSize { width: 1000, height: 100000 }
+  expect area_of(job_for(1000, 800, 1.0, true, None), page).height == 40000.0
+  expect area_of(job_for(1000, 800, 1.0, false, None), page).height == 800.0
+  expect area_of(job_for(1000, 800, 1.0, false, Some({ x: -5.0, y: 10.0, w: 20.0, h: 20.0 })), page) == { x: 0.0, y: 10.0, width: 15.0, height: 20.0 }
+  expect area_of(job_for(1000, 800, 1.0, false, Some({ x: 2000.0, y: 0.0, w: 20.0, h: 20.0 })), page) throws Failed
+}

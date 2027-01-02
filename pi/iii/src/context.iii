@@ -1,0 +1,33 @@
+// What pi is told of iii. The `iii-directory` worker owns the texts, and there is no copy of them here: it would be old on the
+// day when the engine changes.
+
+const RUNTIME_PROMPT = "iii-runtime"
+const DIRECTORY_WITHIN = 15000
+/// A turn does not pay for it twice, and an edit still reaches the next session.
+const CONTEXT_KEPT = 60000
+type Told = { text: String, detail: String }
+type Kept = { at: Int, told: Told }
+resource Context = memory<Kept>() aside
+
+fn runtime_prompt(): Told = ask("directory::system-prompts::get", { name: RUNTIME_PROMPT }, DIRECTORY_WITHIN) ?> {
+  Ok(v) => {
+    const text = words(v, "body").trim()
+    { text, detail: if text == "" { "the `${RUNTIME_PROMPT}` system prompt is empty in iii-directory" } else { "" } }
+  }
+  Err(e) => { text: "", detail: "the `${RUNTIME_PROMPT}` system prompt could not be read from iii-directory (${e.message}); install it with directory::system-prompts::create or directory::skills::download" }
+}
+fn skills_index(): Told = ask("directory::skills::index", {}, DIRECTORY_WITHIN) ?> {
+  Ok(v) => { text: words(v, "body").trim(), detail: "" }
+  Err(e) => { text: "", detail: "the skills index could not be read from iii-directory (${e.message})" }
+}
+/// The runtime prompt and the index of the installed skills, and what is missing of them.
+fn iii_context(): Told {
+  Context.get("it") ?> { Some(k) => { if now() - k.at < CONTEXT_KEPT { return k.told } }, None => {} }
+  const at = now()
+  const prompt = runtime_prompt()
+  const skills = skills_index()
+  const told = Told { text: joined([prompt.text, skills.text], "\n\n"), detail: joined([prompt.detail, skills.detail], "; ") }
+  Context.set("it", { at, told })
+  if told.detail != "" { log.warn("pi: iii context incomplete: ${told.detail}") }
+  return told
+}

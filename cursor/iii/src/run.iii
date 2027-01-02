@@ -1,0 +1,463 @@
+// One turn: it takes the session, asks Cursor, and writes down how it went. Two ways lead to Cursor, and both end here.
+
+type Message = { role: String, content: Json, .. }
+type RunRequest = {
+  runtime: Runtime,
+  session_id: String,
+  prompt: String,
+  name: String?,
+  cwd: String,
+  model: String?,
+  tools: String[]?,
+  timeout_ms: Int?,
+  repositories: Repository[]?,
+  work_on_current_branch: Bool?,
+  auto_create_pr: Bool?,
+}
+type ErrorDetails = { transport_code: String??, sdk_error_code: Json, request_id: String??, retry_after_seconds: Float??, rate_limit: Rate?? }
+type RunAnswer = {
+  session_id: String,
+  agent_id: String??,
+  run_id: String??,
+  result: String,
+  status: String,
+  stop_reason: StopReason??,
+  is_error: Bool,
+  usage: TokenUsage??,
+  cost: Cost??,
+  busy: Bool,
+  recovery_required: Bool,
+  error: String??,
+  error_details: ErrorDetails??,
+}
+
+/// A turn that this worker runs now.
+type Turn = {
+  claim: String,
+  /// The CLI that answers it, or the Bridge.
+  acp: String?,
+  bridge: Bridge?,
+  agent_id: String?,
+  run_id: String?,
+  cancel: Bool,
+  cancel_sent: Bool,
+}
+/// By session.
+resource Turns = memory<Turn>() aside
+fn turn_of(session: String, claim: String): Turn = Turns.get(session).filter(t => t.claim == claim).or(Turn { claim, cancel: true, cancel_sent: false })
+fn note(session: String, claim: String, f: (Turn) => Turn) { Turns.get(session).filter(t => t.claim == claim) ?> { Some(t) => { Turns.set(session, f(t)) }, None => {} } }
+
+/// The prompt, and otherwise the last message of the user.
+fn prompt_in(prompt: String?, messages: Message[]?): String throws CursorTrouble {
+  const text = prompt ?> {
+    Some(p) => p
+    None => messages.or([]).filter(m => m.role == "user").last() ?> {
+      None => throw Refused { why: "cursor::run requires prompt or a user message" }
+      Some(m) => m.content ?> { Text(s) => s, List(all) => all.map(b => words(b, "text").or("")).filter(t => t != "").join("\n"), _ => throw Refused { why: "the content of a message is a text or a list of blocks" } }
+    }
+  }
+  if text.trim() == "" { throw Refused { why: "cursor::run requires a non-empty prompt or user message" } }
+  return text
+}
+
+// ── what a request may ask
+
+fn backend_for(q: RunRequest, prior: SessionRecord?): Backend = prior ?> { Some(r) => backend_of(r), None => if q.runtime == Cloud { SdkBridge } else { config.local_backend } }
+/// Whether this request can run at all, before anything is changed.
+fn check_request(q: RunRequest, prior: SessionRecord?): Backend throws CursorTrouble {
+  const b = backend_for(q, prior)
+  if b == CliAcp && q.runtime == Local && q.tools != None { throw Refused { why: "Cursor CLI ACP does not support explicit tool lists; omit tools to use ask mode with permission requests denied" } }
+  if b == SdkBridge && q.runtime == Local && q.timeout_ms != None { throw Refused { why: "timeout_ms is supported only by the login-backed cli-acp backend; omit it for sdk-bridge sessions" } }
+  if prior == None && q.runtime == Cloud && q.repositories.or([]).is_empty() { throw Refused { why: "a new cloud Cursor session requires at least one repository" } }
+  if b == SdkBridge { const _key = api_key()? }
+  prior ?> { Some(r) => check_same(r, q)?, None => {} }
+  return b
+}
+/// A session goes on as it was made.
+fn check_same(r: SessionRecord, q: RunRequest) throws CursorTrouble {
+  why_other(r, q) ?> { Some(why) => throw Refused { why }, None => {} }
+}
+fn why_other(r: SessionRecord, q: RunRequest): String? {
+  if r.runtime != q.runtime { return Some("Cursor session runtime is ${word_for(r.runtime)}, not ${word_for(q.runtime)}") }
+  if q.runtime == Local && q.cwd != r.workspace { return Some("a local Cursor session must resume with its original cwd") }
+  const other_model = q.model != None && q.model != Some(r.model)
+  if !r.agent_created {
+    if q.name != said(r.name) { return Some("name must match the pending Cursor CreateAgent request") }
+    if other_model { return Some("model must match the pending Cursor CreateAgent request") }
+  } else if q.name != None && !(r.turns == 0 && !has(r.last_run_id) && q.name == said(r.name)) { return Some("name can only be set when a Cursor session is created") }
+  if has(r.send_idempotency_key) {
+    if other_model { return Some("model must match the pending Cursor Send request") }
+    if !is(r.pending_prompt_sha256, Some(hash(q.prompt))) { return Some("prompt must match the pending Cursor Send request") }
+  }
+  if q.runtime == Local { return if q.tools != None && q.tools != Some(r.tools) { Some("local tools are fixed when the Cursor session is created") } else { None } }
+  if q.repositories != None && q.repositories != Some(r.repositories) { return Some("cloud repositories are fixed when the Cursor session is created") }
+  if q.work_on_current_branch != None && q.work_on_current_branch != Some(r.work_on_current_branch) { return Some("work_on_current_branch is fixed when the Cursor session is created") }
+  if q.auto_create_pr != None && q.auto_create_pr != Some(r.auto_create_pr) { return Some("auto_create_pr is fixed when the Cursor session is created") }
+  return None
+}
+fn new_record(q: RunRequest, backend: Backend, claim: String): SessionRecord = {
+  session_id: q.session_id,
+  agent_id: "${if q.runtime == Local { "agent" } else { "bc" }}-${uuid()}",
+  runtime: q.runtime,
+  backend: Some(backend),
+  workspace: q.cwd,
+  name: Some(q.name),
+  model: q.model.or(""),
+  tools: if q.runtime == Local { q.tools.or(["read", "grep", "glob", "ls"]) } else { [] },
+  repositories: q.repositories.or([]),
+  work_on_current_branch: q.work_on_current_branch.or(false),
+  auto_create_pr: q.auto_create_pr.or(false),
+  status: Working,
+  agent_created: false,
+  turns: 0,
+  active_turn: Some(Some(1)),
+  active_run_id: Some(None),
+  last_run_id: Some(None),
+  create_idempotency_key: fresh_key("create"),
+  send_idempotency_key: Some(Some(fresh_key("send"))),
+  send_started: false,
+  cancel_requested: false,
+  claim_id: Some(Some(claim)),
+  claim_started_at_ms: Some(Some(now())),
+  pending_prompt_sha256: Some(Some(hash(q.prompt))),
+  usage: Some(None),
+  cost: Some(None),
+  updated_at_ms: now(),
+}
+
+// ── answers
+
+fn bare_answer(session: String, r: SessionRecord?, status: String, error: String?): RunAnswer = {
+  session_id: session,
+  agent_id: Some(r.map(r => r.agent_id)),
+  run_id: Some(r.then(r => if said(r.active_run_id) != None { said(r.active_run_id) } else { said(r.last_run_id) })),
+  result: "",
+  status,
+  stop_reason: Some(Some(Wrong)),
+  is_error: true,
+  usage: Some(r.then(r => said(r.usage))),
+  cost: Some(r.then(r => said(r.cost))),
+  busy: false,
+  recovery_required: false,
+  error: Some(error),
+  error_details: Some(None),
+}
+fn busy_answer(r: SessionRecord, status: Status, error: String): RunAnswer = RunAnswer { ..bare_answer(r.session_id, Some(r), word_of(status), Some(error)), busy: true, is_error: false, stop_reason: Some(None) }
+fn recovery_answer(r: SessionRecord): RunAnswer = RunAnswer { ..bare_answer(r.session_id, Some(r), "recovery-required", Some(guidance(r))), recovery_required: true }
+fn failed_answer(session: String, r: SessionRecord?, status: String, e: CursorTrouble): RunAnswer = RunAnswer { ..bare_answer(session, r, status, Some(text_of(e))), error_details: Some(details_of(e)) }
+fn details_of(e: CursorTrouble): ErrorDetails? = e ?> {
+  Denied_ { code, detail } => {
+    const d = detail.or({})
+    Some(ErrorDetails { transport_code: Some(Some(code)), sdk_error_code: d.sdk_error_code.or(null), request_id: Some(d.request_id), retry_after_seconds: Some(d.retry_after_seconds), rate_limit: Some(d.rate_limit) })
+  }
+  _ => None
+}
+fn ended_answer(r: SessionRecord, run_id: String, result: String, state: String, last: Last): RunAnswer = RunAnswer {
+  ..bare_answer(r.session_id, Some(r), state, last.error), run_id: Some(Some(run_id)), result, stop_reason: Some(Some(last.stop_reason)), is_error: last.stop_reason != End,
+}
+
+// ── the turn
+
+/// `taken` is told once the session is ours, for the one who only starts it.
+fn turn_in(q: RunRequest, ticket: String): RunAnswer {
+  const s = q.session_id
+  if Turns.get(s) != None {
+    settle_ticket(ticket, false)
+    return RunAnswer { ..bare_answer(s, None, "working", Some("a Cursor run is already active for this session")), busy: true, is_error: false, stop_reason: Some(None) }
+  }
+  const claim = uuid()
+  Turns.set(s, { claim, cancel: false, cancel_sent: false })
+  using place = claim then let_go_of(s, place)
+  const a = claimed_turn(q, claim, ticket) ?> {
+    Ok(a) => a
+    Err(Refused { why }) => fail_turn(s, claim, Refused { why })
+    Err(Conflict { why }) => fail_turn(s, claim, Conflict { why })
+    Err(Recovery { why }) => fail_turn(s, claim, Recovery { why })
+    Err(LineBroke { why }) => fail_turn(s, claim, LineBroke { why })
+    Err(Denied_ { code, why, detail }) => fail_turn(s, claim, Denied_ { code, why, detail })
+    Err(Failed { why }) => fail_turn(s, claim, Failed { why })
+  }
+  settle_ticket(ticket, false)
+  return a
+}
+fn let_go_of(session: String, claim: String) {
+  const t = Turns.get(session).filter(t => t.claim == claim) ?> { Some(t) => t, None => { return } }
+  t.acp ?> { Some(run) => close_acp(run), None => {} }
+  t.bridge ?> { Some(b) => close_bridge(b), None => {} }
+  Turns.delete(session)
+}
+
+/// Who started a turn waits here until it is clear whether it took the session.
+resource Tickets = memory<Bool>() aside
+fn settle_ticket(ticket: String, yes: Bool) { if ticket != "" && Tickets.get(ticket) == None { Tickets.set(ticket, yes) } }
+
+fn claimed_turn(q: RunRequest, claim: String, ticket: String): RunAnswer throws CursorTrouble {
+  const prior = load(q.session_id)
+  const backend = check_request(q, prior.map(p => p.r))?
+  prior ?> {
+    Some(p) => {
+      if p.r.status == RecoveryRequired { return recovery_answer(p.r) }
+      if p.r.status == Working && !is(p.r.pending_prompt_sha256, Some(hash(q.prompt))) { return busy_answer(p.r, Working, "a different prompt is already active for this session") }
+      if p.r.status == Working && q.model != None && q.model != Some(p.r.model) { return busy_answer(p.r, Working, "the active Cursor turn must resume with its original model") }
+    }
+    None => {}
+  }
+  const there = prior ?> {
+    Some(p) => p
+    None => swap(None, new_record(q, backend, claim)) ?> {
+      Ok(Swapped { now }) => now
+      Ok(Other { there: None }) => throw Conflict { why: GONE }
+      Ok(Other { there: Some(o) }) => {
+        check_same(o.r, q)?
+        return busy_answer(o.r, o.r.status, "another Cursor worker created this session concurrently")
+      }
+      Err(e) => throw e
+    }
+  }
+  const r = claimed(there, q, claim)? ?> { Mine { r } => r, NotMine { answer } => { return answer } }
+  settle_ticket(ticket, true)
+  return if backend_of(r) == CliAcp { acp_turn(r, claim, q.prompt, q.timeout_ms)? } else { bridge_turn(r, claim, q.prompt)? }
+}
+
+enum Claimed { Mine { r: SessionRecord }, NotMine { answer: RunAnswer } }
+fn taken_over(s: Stored, next: SessionRecord, why_not: String): Claimed throws CursorTrouble = swap(Some(s.raw), next) ?> {
+  Ok(Swapped { now }) => Mine { r: now.r }
+  Ok(Other { there: Some(o) }) => NotMine { answer: busy_answer(o.r, o.r.status, why_not) }
+  Ok(Other { there: None }) => throw Conflict { why: GONE }
+  Err(e) => throw e
+}
+/// Takes the next turn, or one that its worker has left behind, if it can be known that Cursor does not do it twice.
+fn claimed(s: Stored, q: RunRequest, claim: String): Claimed throws CursorTrouble {
+  const r = s.r
+  check_same(r, q)?
+  const mine = SessionRecord { ..r, claim_id: Some(Some(claim)), claim_started_at_ms: Some(Some(now())), updated_at_ms: now() }
+  if has(r.active_run_id) {
+    if is(r.claim_id, Some(claim)) { return Mine { r } }
+    if is_held(r) { return NotMine { answer: busy_answer(r, Working, "another Cursor worker owns this active run") } }
+    if backend_of(r) == SdkBridge { return taken_over(s, mine, "another Cursor worker reclaimed this active run")? }
+    return lost_to_recovery(s, "Cursor session changed while resolving a stale CLI run", "the Cursor CLI process ended while a local ACP prompt may still have been active")?
+  }
+  if r.status == RecoveryRequired { return NotMine { answer: recovery_answer(r) } }
+  if has(r.send_idempotency_key) {
+    if is(r.claim_id, Some(claim)) { return Mine { r } }
+    if r.send_started && !is_stale(r) { return NotMine { answer: busy_answer(r, Working, "another Cursor worker owns this pending turn") } }
+    if r.runtime == Local && r.send_started { return lost_to_recovery(s, "Cursor session changed while resolving a stale local claim", "local Send acceptance is ambiguous and sdk.v1 does not guarantee local Send idempotency")? }
+    return taken_over(s, SessionRecord { ..mine, status: Working }, "another Cursor worker reclaimed this pending turn")?
+  }
+  const next = SessionRecord {
+    ..mine, model: q.model.or(r.model), status: Working, active_turn: Some(Some(r.turns + 1)), send_idempotency_key: Some(Some(fresh_key("send"))), send_started: false, cancel_requested: false,
+    pending_prompt_sha256: Some(Some(hash(q.prompt))), usage: Some(None), cost: Some(None),
+  }
+  return taken_over(s, next, "another Cursor worker claimed this turn")?
+}
+fn lost_to_recovery(s: Stored, why_not: String, why: String): Claimed throws CursorTrouble =
+  taken_over(s, SessionRecord { ..freed(s.r), status: RecoveryRequired }, why_not)? ?> { Mine => throw Recovery { why }, other => other }
+
+// ── while it goes on
+
+const RENEW = 30000
+/// Renews the claim when it is time, and sees whether another worker was asked to stop this turn.
+fn renew(mut r: SessionRecord, claim: String, mut renewed: Int) throws CursorTrouble {
+  if now() - renewed < RENEW { return }
+  const run = said(r.active_run_id)
+  const at = now()
+  r = change_own(r.session_id, c => if !is(c.claim_id, Some(claim)) { Lost { why: "Cursor run lease is no longer owned by this worker" } } else if run != None && !is(c.active_run_id, run) { Lost { why: "Cursor active run changed while refreshing its lease" } } else { Put(SessionRecord { ..c, claim_started_at_ms: Some(Some(at)), updated_at_ms: at }) })
+  renewed = at
+  if r.cancel_requested { send_cancel(r.session_id, claim) }
+}
+/// Asks the CLI once to leave its prompt. The Bridge is asked by `cancel_run`.
+fn send_cancel(session: String, claim: String) throws CursorTrouble {
+  const t = turn_of(session, claim)
+  const run = t.acp ?> { Some(a) => a, None => { return } }
+  const agent = t.agent_id ?> { Some(a) => a, None => { return } }
+  if t.cancel_sent { return }
+  note(session, claim, t => Turn { ..t, cancel_sent: true })
+  cancel_prompt(run, agent)
+}
+
+// ── a turn of the CLI
+
+fn acp_turn(before: SessionRecord, claim: String, prompt: String, within: Int?): RunAnswer throws CursorTrouble {
+  const s = before.session_id
+  let a = open_acp(before.workspace)?
+  note(s, claim, t => Turn { ..t, acp: Some(a.run) })
+  const there = if before.agent_created { load_session(mut a, before.agent_id, before.workspace)? } else { new_session(mut a, before.workspace)? }
+  const model = model_for(before.model, there.models) ?> {
+    Some(m) => m
+    None => throw Failed { why: "Cursor model \"${before.model}\" is not available through login-backed ACP. Call cursor::models::list with {\"backend\":\"cli-acp\"} and use one of those IDs; cursor-agent --list-models can include CLI-only parameterized IDs that ACP rejects." }
+  }
+  note(s, claim, t => Turn { ..t, agent_id: Some(there.id) })
+  prepare(mut a, there.id, model)
+
+  // From here on Cursor may have the prompt, and `state` says so before it gets it.
+  const run_id = "acp-${uuid()}"
+  const asked_to_stop = turn_of(s, claim).cancel
+  let r = change_own(s, c => why_not_mine(c, before, claim) ?> {
+    Some(why) => Lost { why }
+    None => if asked_to_stop || c.cancel_requested { Put(unprompted(c, before.agent_created)) } else { Put(SessionRecord { ..c, agent_id: there.id, agent_created: true, backend: Some(CliAcp), active_run_id: Some(Some(run_id)), send_started: true, updated_at_ms: now() }) }
+  })
+  if !is(r.active_run_id, Some(run_id)) { return never_asked(r, claim, before.agent_created) }
+  note(s, claim, t => Turn { ..t, run_id: Some(run_id) })
+  if turn_of(s, claim).cancel {
+    const c = change_own(s, c => if !owns(c, run_id, claim) { Lost { why: "Cursor ACP prompt claim is no longer owned" } } else { Put(unprompted(c, before.agent_created)) })
+    return never_asked(c, claim, before.agent_created)
+  }
+
+  let g = gathered(s, r.model)
+  let text = ""
+  let seen: Map<String, Int> = map()
+  let over = false
+  const stop = follow(mut a, mut r, claim, mut g, mut text, mut seen, prompt, within, mut over)?
+  const state = stop ?> { EndTurn => "FINISHED", WasCancelled => "CANCELLED", MaxTokens => "MAX_TOKENS", MaxRequests => "MAX_TURN_REQUESTS", Refusal => "REFUSAL" }
+  const why = if over { Some("Cursor ACP turn timed out and cancellation was confirmed") } else {
+    stop ?> {
+      MaxTokens => Some("Cursor stopped after reaching the model output limit")
+      MaxRequests => Some("Cursor stopped after reaching the ACP turn-request limit")
+      Refusal => Some("Cursor refused the prompt")
+      _ => None
+    }
+  }
+  if why != None { g.error = why }
+  const long_state = "RUN_LIFECYCLE_STATUS_${state}"
+  const last_frame: Json = {
+    result: { agentId: r.agent_id, runId: run_id, status: long_state, result: { agentId: r.agent_id, runId: run_id, status: long_state, result: text, model: { id: r.model } } },
+    done: { agentId: r.agent_id, runId: run_id },
+  }
+  const key = stable_id(r.agent_id, run_id, "acp:", { sessionId: r.agent_id, update: { sessionUpdate: "terminal", stopReason: stop } }, mut seen)
+  tell_raw(s, last_frame, Some("${key}-raw"))
+  take(mut g, last_frame, false, Some(key))
+  const done = change_own(s, c => if !owns(c, run_id, claim) { Lost { why: "Cursor ACP terminal state no longer owns the prompt" } } else { Put(SessionRecord { ..ended(c, run_id, record_status(state)), backend: Some(CliAcp), usage: Some(None), cost: Some(None) }) })
+  return ended_answer(done, run_id, text, state, finish(mut g))
+}
+fn owns(c: SessionRecord, run_id: String, claim: String): Bool = is(c.active_run_id, Some(run_id)) && is(c.claim_id, Some(claim))
+fn why_not_mine(c: SessionRecord, before: SessionRecord, claim: String): String? {
+  if !is(c.claim_id, Some(claim)) || c.send_idempotency_key != before.send_idempotency_key || has(c.active_run_id) { return Some("Cursor ACP prompt claim is no longer owned") }
+  if before.agent_created && c.agent_id != before.agent_id { return Some("Cursor ACP session identity changed before prompting") }
+  return if !before.agent_created && c.agent_created { Some("Cursor ACP session was created by another worker") } else { None }
+}
+
+/// Gives the prompt and hears all that comes, up to why it stopped. `over`: it took too long and was told to stop.
+fn follow(mut a: Acp, mut r: SessionRecord, claim: String, mut g: Gathered, mut text: String, mut seen: Map<String, Int>, prompt: String, within: Int?, mut over: Bool): AcpStop throws CursorTrouble {
+  const id = send_prompt(mut a, r.agent_id, prompt)?
+  let renewed = said(r.claim_started_at_ms).or(now())
+  let until = within.map(w => uptime() + w)
+  const latest = uptime() + LONG_TURN
+  while true {
+    renew(mut r, claim, mut renewed)
+    receive(mut a, min(until.or(latest), min(latest, uptime() + 1000))) ?> {
+      Ok(Update { session, update }) => { if session == r.agent_id { take_acp(r, mut g, mut text, mut seen, update) } }
+      Ok(Answer { id: of, result, error }) => { if of == id { return error ?> { Some(e) => throw refusal_of(e), None => stop_in(result)? } } }
+      Ok(Nothing) => {}
+      Err(e) => throw e
+    }
+    if uptime() >= latest { throw Failed { why: "Cursor Agent ACP session/prompt timed out" } }
+    if until.map(u => uptime() >= u).or(false) {
+      if over { throw Recovery { why: "Cursor ACP prompt timed out and did not confirm cancellation before shutdown" } }
+      over = true
+      note(r.session_id, claim, t => Turn { ..t, cancel: true })
+      send_cancel(r.session_id, claim)
+      until = Some(uptime() + config.shutdown_timeout_ms)
+    }
+  }
+}
+fn take_acp(r: SessionRecord, mut g: Gathered, mut text: String, mut seen: Map<String, Int>, update: Json) throws CursorTrouble {
+  const params: Json = { sessionId: r.agent_id, update }
+  const key = stable_id(r.agent_id, said(r.active_run_id).or("pending"), "acp:", params, mut seen)
+  tell_raw(r.session_id, { method: "session/update", params }, Some("${key}-raw"))
+  const u = as_update(update) ?> { Some(u) => u, None => { return } }
+  if u.kind == "text-delta" { text = text + words(u.update, "delta").or("") }
+  take(mut g, { interactionUpdate: { type: u.kind, update: u.update } }, true, Some(key))
+}
+/// What the CLI tells, in the words of the SDK.
+fn as_update(u: Json): { kind: String, update: Json }? {
+  const text = object_in(u, "content").then(c => words(c, "text")).or("")
+  const id = words(u, "toolCallId").or("")
+  return words(u, "sessionUpdate").or("") ?> {
+    "agent_message_chunk" if text != "" => Some({ kind: "text-delta", update: { delta: text } })
+    "agent_thought_chunk" if text != "" => Some({ kind: "thinking-delta", update: { delta: text } })
+    "tool_call" if id != "" => Some({ kind: "tool-call-started", update: { callId: id, toolCall: { type: words(u, "kind").or(words(u, "title").or("tool")), args: u.get("rawInput").filter(x => x != null).or({}) } } })
+    "tool_call_update" if id != "" => {
+      const status = words(u, "status").or("")
+      if !["completed", "failed", "cancelled"].contains(status) { return None }
+      const content = [u.get("content"), u.get("rawOutput")].compact().find(x => x != null).or(null)
+      Some({ kind: "tool-call-completed", update: { callId: id, toolCall: { type: words(u, "kind").or("tool"), args: {}, result: { status: if status == "completed" { "success" } else { "error" }, content } } } })
+    }
+    _ => None
+  }
+}
+
+/// It was stopped before Cursor got the prompt.
+fn never_asked(r: SessionRecord, claim: String, keeps_agent: Bool): RunAnswer {
+  let g = gathered(r.session_id, r.model)
+  g.state = "CANCELLED"
+  g.run_id = Some("cancelled-${hash("${r.session_id}:${claim}").take(32)}")
+  const _last = finish(mut g)
+  return RunAnswer { ..bare_answer(r.session_id, Some(r), "CANCELLED", None), agent_id: Some(if keeps_agent { Some(r.agent_id) } else { None }), run_id: Some(None), stop_reason: Some(Some(Aborted)) }
+}
+
+// ── when it fails
+
+/// Leaves the session so that the next turn can go on, or says that it cannot be known what Cursor did.
+fn fail_turn(session: String, claim: String, e: CursorTrouble): RunAnswer {
+  const before = load(session) ?> { Ok(s) => s.map(s => s.r), Err(_) => None }
+  const not_ours = e ?> { Refused | Conflict => true, _ => false }
+  const r = before ?> {
+    Some(r) => r
+    None => { return if not_ours { failed_answer(session, None, "error", e) } else { told_failure(session, None, false, e) } }
+  }
+  const local = r.runtime == Local
+  const unsure = e ?> { Recovery => true, _ => local && (backend_of(r) == CliAcp || !has(r.active_run_id)) && r.send_started }
+  if unsure && local && backend_of(r) == CliAcp {
+    const after = after_change(r, c => if has(c.claim_id) && !is(c.claim_id, Some(claim)) { Keep } else { Put(for_recovery(c)) })
+    return RunAnswer { ..failed_answer(session, Some(after), "recovery-required", e), recovery_required: true }
+  }
+  if has(r.active_run_id) {
+    const after = if not_ours { r } else { after_change(r, c => if c.active_run_id != r.active_run_id || !is(c.claim_id, Some(claim)) { Keep } else { Put(freed(c)) }) }
+    return failed_answer(session, Some(after), "error", e)
+  }
+  if not_ours {
+    const a = failed_answer(session, Some(r), word_of(r.status), e)
+    return if r.status == Working { RunAnswer { ..a, busy: true, is_error: false, stop_reason: Some(None) } } else { a }
+  }
+  const after = after_change(r, c => {
+    if has(c.active_run_id) || has(c.claim_id) && !is(c.claim_id, Some(claim)) { return Keep }
+    if c.send_started { return Put(SessionRecord { ..freed(c), status: if c.runtime == Local { RecoveryRequired } else { Broke } }) }
+    return Put(unsent(c))
+  })
+  return told_failure(session, Some(after), unsure, e)
+}
+/// The prompt never went out, and a session of the CLI that had none yet is made anew the next time.
+fn unsent(c: SessionRecord): SessionRecord = SessionRecord { ..settled(c, Broke), agent_created: c.agent_created && !(backend_of(c) == CliAcp && c.turns == 0 && !has(c.last_run_id)) }
+fn after_change(r: SessionRecord, f: (SessionRecord) => Change): SessionRecord = change(r.session_id, f) ?> { Ok(Some(c)) => c.s.r, _ => r }
+fn told_failure(session: String, r: SessionRecord?, unsure: Bool, e: CursorTrouble): RunAnswer {
+  let g = gathered(session, r.map(r => r.model).or(""))
+  g.state = "ERROR"
+  g.error = Some(text_of(e))
+  g.result = text_of(e)
+  const _last = finish(mut g)
+  return RunAnswer { ..failed_answer(session, r, if unsure { "recovery-required" } else { "error" }, e), recovery_required: unsure }
+}
+
+fn test_request(): RunRequest = { runtime: Local, session_id: "s", prompt: "hi", cwd: "/w", model: Some("auto") }
+test "a session goes on as it was made" {
+  const q = test_request()
+  const r = SessionRecord { ..test_record(), pending_prompt_sha256: Some(Some(hash("hi"))) }
+  expect why_other(r, q) == None
+  expect why_other(r, RunRequest { ..q, cwd: "/x" }) == Some("a local Cursor session must resume with its original cwd")
+  expect why_other(r, RunRequest { ..q, prompt: "other" }) == Some("prompt must match the pending Cursor Send request")
+  expect why_other(r, RunRequest { ..q, name: Some("n") }) == Some("name can only be set when a Cursor session is created")
+  expect why_other(r, RunRequest { ..q, runtime: Cloud }) == Some("Cursor session runtime is local, not cloud")
+}
+test "what a request may ask" {
+  const q = test_request()
+  expect check_request(q, None)? == CliAcp
+  expect check_request(RunRequest { ..q, tools: Some([]) }, None) throws Refused
+  expect check_request(RunRequest { ..q, runtime: Cloud }, None) throws Refused
+  expect prompt_in(None, Some([{ role: "user", content: [{ type: "text", text: "a" }, { type: "image" }, { type: "text", text: "b" }] }]))? == "a\nb"
+  expect prompt_in(Some("  "), None) throws Refused
+}
+test "what the CLI tells" {
+  expect as_update({ sessionUpdate: "agent_message_chunk", content: { text: "x" } }) == Some({ kind: "text-delta", update: { delta: "x" } })
+  expect as_update({ sessionUpdate: "tool_call_update", toolCallId: "c", status: "in_progress" }) == None
+  expect as_update({ sessionUpdate: "tool_call_update", toolCallId: "c", status: "failed" }).map(u => u.update.get("toolCall").then(t => t.get("result"))) == Some(Some({ status: "error", content: null }))
+}

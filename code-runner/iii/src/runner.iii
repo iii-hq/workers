@@ -1,14 +1,15 @@
 // The runtimes: which there are, who may reach them, and what they published.
 
 /// `pinned`: it has functions that stay until somebody tears it down, however rarely they are called.
-type Runtime = { lang: Lang, pinned: Bool, used: Int, functions: String[] }
+/// `engine` is its name in code-engine. The id of a runtime is a secret of who got it, and does not go there.
+type Runtime = { lang: Lang, pinned: Bool, used: Int, functions: String[], engine: String }
 resource Runtimes = memory<Runtime>()
 /// The runtime of each namespace, by language: `python app::`.
 resource Namespaces = memory<String>()
 /// Who has a function id: one of those, or this worker itself.
 resource Ids = memory<String>()
 
-const OWN = ["run", "teardown", "register_function", "inject-guidance", "ui-content", "on-config-change"]
+const OWN = ["run", "teardown", "register_function", "inject-guidance", "ui-content", "on-config-change", "guest"]
 
 fn start() {
   Started.set("limits", limits())
@@ -49,7 +50,7 @@ export fn run(
   const began = uptime()
   const time = time_for(timeout_ms.map(t => int(t)))
   const id = runtime_id ?> { Some(id) => id, None => opened(own, pinned: false)? }
-  const said = eval(id, code, None, time) ?> {
+  const said = eval(id, Eval { code, payload: None, timeout_ms: time }) ?> {
     Ok(said) => said
     Err(e) => {
       if runtime_id == None {
@@ -94,15 +95,25 @@ fn opened(lang: Lang, pinned: Bool): String throws RunnerError {
   const most = limits().max_runtimes
   if Runtimes.len() >= most { throw Capacity { why: "all ${most} runtime slots are in use" } }
   const id = "rt-${uuid()}"
-  Runtimes.set(id, Runtime { lang, pinned, used: uptime(), functions: [] })
+  Runtimes.set(id, Runtime { lang, pinned, used: uptime(), functions: [], engine: uuid() })
   return id
 }
 /// One turn at a time in a runtime, in the order in which they came.
-fn eval(id: String, code: String, payload: Json?, timeout_ms: Int): Said throws RunnerError {
+fn eval(id: String, ask: Ask): Said throws RunnerError {
   using t = turn("runtime ${id}") then t.give()
+  return in_engine(id, ask)
+}
+fn in_engine(id: String, ask: Ask): Said throws RunnerError {
   const r = Runtimes.get(id) ?> { Some(r) => r, None => throw RuntimeNotFound { id } }
   touch(id)
-  const said = guest(r.lang, id, Eval { code, payload, timeout_ms })?
+  const said = guest(r.lang, r.engine, ask) ?> {
+    Ok(said) => said
+    Err(e) => if e.code == "code-runner::expired" {
+      // It can not be used again, so what it published goes too.
+      ended(id)
+      throw Expired { id }
+    } else { throw e }
+  }
   touch(id)
   return said
 }
@@ -120,7 +131,7 @@ fn ended(id: String): String[]? {
     const gone = withdraw(f)
     Ids.delete(f)
   }
-  guest(r.lang, id, Close) ?> { Ok(_) => {}, Err(e) => log.debug("a runtime did not close", { error: e.message }) }
+  guest(r.lang, r.engine, Close) ?> { Ok(_) => {}, Err(e) => log.debug("a runtime did not close", { error: e.message }) }
   return Some(r.functions.sorted())
 }
 
@@ -198,7 +209,7 @@ fn publish(lang: Lang, namespace: String, id: String, source: String, about: Str
     }
   }
   if r.functions.contains(id) { const old = withdraw(id) } else { Runtimes.set(runtime, Runtime { ..r, functions: r.functions.concat([id]) }) }
-  offer(published, id, given: { owner }, about: about.or(ABOUT))
+  offer(published, id, given: { runtime, id }, about: about.or(ABOUT))
 }
 fn taken(lang: Lang, id: String): String = if lang == Python { "function id ${quoted(id)} is already taken" } else { "id ${id} is already registered" }
 /// Runs the source in the runtime of its namespace, which has to have a `handler` after it.
@@ -213,7 +224,8 @@ fn define(lang: Lang, owner: String, id: String, source: String) throws RunnerEr
     }
   }
   const code = if lang == Python { "${source}\n\n${HANDLER_CHECK}" } else { node_source(source) }
-  const said = eval(runtime, code, None, time_for(None))?
+  const time = time_for(None)
+  const said = eval(runtime, if lang == Python { Eval { code, payload: None, timeout_ms: time } } else { Define { handler: id, code, timeout_ms: time } })?
   if !said.failed { return }
   if lang == Python { throw InvalidRequest { why: said.stderr.trim_end() } }
   throw EngineFailed { why: "registration failed" }
@@ -225,11 +237,22 @@ fn node_source(source: String): String {
   return "return (function(){var handler;\nhandler=(function(){\n${bare}\nreturn typeof handler===\"function\"?handler:undefined;\n})();\nif(typeof handler!==\"function\")throw new TypeError(\"source must define handler(payload)\");\nreturn handler;\n})()"
 }
 /// What everybody calls who calls a function that was published.
-fn published(owner: String, payload: Json): Json throws RunnerError {
-  const runtime = Namespaces.get(owner) ?> { Some(r) => r, None => throw EngineFailed { why: LOST } }
-  const said = eval(runtime, "result = handler(payload)", Some(payload), time_for(None)) ?> { Ok(s) => s, Err(e) => if names_runtime(e.code) { throw EngineFailed { why: LOST } } else { throw e } }
+/// `input` has to become `all input`, when the language has it: the whole of what the caller sent. Now a caller has to say `{ input: .. }`.
+fn published(runtime: String, id: String, input: Json): Json throws RunnerError {
+  const r = Runtimes.get(runtime) ?> { Some(r) => r, None => throw EngineFailed { why: LOST } }
+  const said = handled(runtime, r.lang, id, input) ?> {
+    Ok(s) => s
+    Err(e) => if names_runtime(e.code) { throw EngineFailed { why: LOST } } else { throw e }
+  }
   if said.failed { throw HandlerError { why: said.stderr.trim_end() } }
   return said.result
+}
+
+/// Python has one `handler` for a whole namespace, the last one defined, and does one thing at a time. Node goes on with other
+/// code while one waits, so a handler may call another one of its own runtime.
+fn handled(runtime: String, lang: Lang, id: String, payload: Json): Said throws RunnerError = lang ?> {
+  Python => eval(runtime, Eval { code: "result = handler(payload)", payload: Some(payload), timeout_ms: time_for(None) })
+  Node => in_engine(runtime, Invoke { handler: id, payload, timeout_ms: time_for(None) })
 }
 
 type Gone = {
@@ -261,7 +284,7 @@ export fn teardown(runtime_id: String?, namespace: String?, ..): Gone throws Run
 }
 
 test "a language is asked for, and does not change" {
-  Runtimes.set("rt-1", Runtime { lang: Node, pinned: false, used: 0, functions: [] })
+  Runtimes.set("rt-1", Runtime { lang: Node, pinned: false, used: 0, functions: [], engine: "e" })
   expect language_for(None, None) throws InvalidRequest
   expect language_for(None, Some(Python))? == Python
   expect language_for(Some("rt-1"), None)? == Node
@@ -285,7 +308,7 @@ test "nobody takes an id of this worker, or of the other language" {
 test "a teardown takes a namespace in both languages" {
   for l in [Node, Python] {
     const id = "rt-${name_of(l)}"
-    Runtimes.set(id, Runtime { lang: l, pinned: true, used: 0, functions: [] })
+    Runtimes.set(id, Runtime { lang: l, pinned: true, used: 0, functions: [], engine: "e" })
     Namespaces.set("${name_of(l)} app::", id)
   }
   expect teardown(None, Some("app"))? == Gone { runtime_id: None, namespace: Some("app::"), torn_down: true, unregistered: [] }

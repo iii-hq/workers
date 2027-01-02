@@ -142,6 +142,8 @@ fn runs_on(pid: Int, words: String[]): Bool = said_by("ps", ["-o", "command=", "
 /// Starts `serve` of the engine. It listens on this machine only.
 fn launch_server(engine: Engine): { launch: String, program: Program, line: String } throws BrowserError {
   const name = engine_name(engine)
+  // The first launch of Obscura gets it, when this machine has none.
+  if engine == Obscura && config.executable == "" && find_engine(engine) == None { get_obscura(false) ?> { Ok(_) => {}, Err(e) => throw failed("installing Obscura failed: ${e.message}") } }
   const found = find_engine(engine) ?> {
     Some(f) => f
     None => {

@@ -1,0 +1,39 @@
+// The machine where Claude Code runs: the one of the `shell` functions, whichever this worker is on. Nobody can observe these
+// calls, as what they print may be a sign-in.
+
+type Ran = { stdout: String, stderr: String, exit_code: Int? }
+fn run_program(program: String, args: String[], env: Map<String, String>, cwd: String?, within: Int): Ran throws Trouble {
+  const vars: Json = env.map_values(v => text_json(v))
+  const input: Json = { program, args, env: vars, timeout_ms: within }
+  const r = ask("shell::program::run", input.and_some("cwd", cwd.map(d => text_json(d))), within + 15000)
+  return { stdout: words(r, "stdout").or(""), stderr: words(r, "stderr").or(""), exit_code: r.get("exit_code").then(c => c.int()) }
+}
+type Host = { home: String, mac: Bool, uid: String, login: String, claude_dir: String }
+resource Hosts = memory<Host>() aside
+const HOST_SCRIPT = "printf '%s\\n%s\\n%s\\n%s\\n%s\\n' \"$HOME\" \"$(uname -s)\" \"$(id -u)\" \"\${USER:-$LOGNAME}\" \"$CLAUDE_CONFIG_DIR\""
+fn host(): Host throws Trouble {
+  Hosts.get("") ?> { Some(h) => { return h }, None => {} }
+  const r = run_program("/bin/sh", ["-c", HOST_SCRIPT], map(), None, 15000)
+  if r.exit_code != Some(0) { throw Trouble { why: "the host could not be asked for its home folder" } }
+  const l = r.stdout.split("\n")
+  const h = Host { home: l.get(0).or(""), mac: l.get(1) == Some("Darwin"), uid: l.get(2).or(""), login: l.get(3).or(""), claude_dir: l.get(4).or("") }
+  Hosts.set("", h)
+  return h
+}
+/// The text of a file of Claude Code, or why it can not be read.
+fn read_text(path: String): String throws Trouble {
+  const r = run_program("/bin/cat", ["--", path], map(), None, 15000)
+  if r.exit_code != Some(0) { throw Trouble { why: single_line(r.stderr, 300) } }
+  return r.stdout
+}
+/// Both folders with their links resolved where they exist.
+fn same_dir(a: String, b: String): Bool {
+  if a == b { return true }
+  const real = "for d in \"$1\" \"$2\"; do (cd -P -- \"$d\" 2>/dev/null && pwd) || printf '%s\\n' \"$d\"; done"
+  const r = run_program("/bin/sh", ["-c", real, "sh", a, b], map(), None, 15000) ?> { Ok(r) => r, Err(_) => { return false } }
+  const l = r.stdout.split("\n")
+  return r.exit_code == Some(0) && l.len() == 3 && plain_dir(l[0]) == plain_dir(l[1])
+}
+fn plain_dir(d: String): String = d.replace_match("/+(\\./+)*", m => "/").replace_match("(/\\.)?/?$", m => "")
+
+test "folders by name" { expect plain_dir("/a//b/./c/") == "/a/b/c" && plain_dir("/a/b") != plain_dir("/a/c") }

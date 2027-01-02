@@ -1,0 +1,100 @@
+// A probe starts an agent once in an empty folder, learns what it offers, and stops it. It deletes its session where the agent
+// can; otherwise one empty session stays in the agent's history. So nobody probes an agent that is ready on a timer.
+
+const MAX_DETAIL = 200
+const RPC_MS = 30000
+
+enum Failed { AsksSignIn, Failed_ { why: String } says "${why}" }
+/// One request, with what went wrong in words.
+fn asked(line: String, method: String, params: Json, within: Int): Json throws Failed = request(line, method, params, within) ?> {
+  Good { result } => result
+  Bad { fault } => if fault.code == AUTH_REQUIRED { throw AsksSignIn } else { throw Failed_ { why: "${method} failed: ${fault_text(fault)}" } }
+  Shut => throw Failed_ { why: "${method} failed: ${CLOSED}" }
+  Late => throw Failed_ { why: no_answer(line, "${method} got no answer in ${within / 1000}s") }
+}
+fn no_answer(line: String, why: String): String = if Lines.get(line).map(l => l.dropped > 0).or(false) { "${why}; the agent wrote output that is not ACP" } else { why }
+/// With the last line that the agent wrote to its error output.
+fn with_errors(line: String, why: String): String {
+  // It most likely ended: let its last words arrive.
+  if is_closed(line) { sleep(LOOK_MS) }
+  const last = error_tail(line, 1).trim()
+  return if last == "" { why } else { "${why}: ${last}" }
+}
+/// Nobody can answer it here.
+fn refuse(line: String, m: Inbound) {
+  m ?> { Request { id, method } => { const _told = respond(line, id, unshown(method)) }, _ => {} }
+}
+fn unshown(method: String): Json = if method == ELICITATION { { action: "cancel" } } else { { outcome: { outcome: "cancelled" } } }
+
+/// What a probe of this entry finds.
+fn probed(e: Entry, path: String, url: String?): Known {
+  const empty_ = unknown(fingerprint(e))
+  const tmp = temp_folder() ?> { Ok(t) => t, Err(why) => { return { ..empty_, status: Broken, detail: cut_chars("could not make a temporary folder: ${why.message}", MAX_DETAIL), probed_at_ms: now() } } }
+  let k = probe_in(e, path, url, tmp, e.protocol)
+  // It offers again what the entry wants, and that is how a refusal is forgotten.
+  if k.v2_refused == Some(true) && k.status == Broken { k = { ..probe_in(e, path, url, tmp, 1), v2_refused: true } }
+  drop_temp(tmp)
+  return { ..k, probed_at_ms: now() }
+}
+fn probe_in(e: Entry, path: String, url: String?, folder: String, v: Int): Known {
+  const empty_ = unknown(fingerprint(e))
+  const line = open_line(launch_of(e, path, folder, url, None, map())) ?> { Ok(l) => l, Err(why) => { return { ..empty_, status: Broken, detail: cut_chars(why.message, MAX_DETAIL) } } }
+  let k = empty_
+  const out: Known = learn(mut k, line, folder, v) ?> {
+    Ok(_) => { ..k, status: Ready, detail: None }
+    Err(AsksSignIn) => { ..k, status: SignedOut, detail: sign_in_detail(k, e) }
+    Err(why) => if no_command(line) { Known { ..k, status: Missing, detail: "`${e.command}` was not found on the worker's PATH" } } else { Known { ..k, status: Broken, detail: cut_chars(with_errors(line, why.message), MAX_DETAIL), v2_refused: refused_second(line) } }
+  }
+  stop_line(line)
+  return out
+}
+fn learn(mut k: Known, line: String, folder: String, v: Int): Unit throws Failed {
+  k = took_initialize(k, asked(line, "initialize", initialize_params(v), RPC_MS))
+  const says_sign_in = k.caps.auth_status == Some(true)
+  if says_sign_in {
+    // Only a clear answer stops the probe here.
+    request(line, "auth/status", {}, 10000) ?> { Good { result } => { if is(result, "state", "unauthenticated") { throw AsksSignIn } }, _ => {} }
+  }
+  let out_ = false
+  const session = asked(line, "session/new", { cwd: folder, mcpServers: [] }, RPC_MS) ?> {
+    Ok(s) => s
+    Err(why) => {
+      // It may have said that it is signed out before it refused.
+      if drain_sign_in(line, says_sign_in, out_) { throw AsksSignIn }
+      throw why
+    }
+  }
+  k = took_session(k, session)
+  const id = words(session, "sessionId") ?> { Some(i) => i, None => throw Failed_ { why: "session/new answered without a sessionId" } }
+  // The window and the slash commands come as updates. v2 tells no window before a turn.
+  const until = uptime() + 2000
+  while uptime() < until && !is_closed(line) && ((speaks(line) == 1 && k.context_size == None) || k.available_commands == None) {
+    const m = next_inbound(line) ?> { Some(m) => m, None => { sleep(LOOK_MS); continue } }
+    m ?> {
+      Notification { method, params } => { if method == "session/update" { k = took_update(k, params.get("update").or(null)) } else { out_ = signed_out(line, m, says_sign_in).or(out_) } }
+      _ => { out_ = signed_out(line, m, says_sign_in).or(out_) }
+    }
+  }
+  // All is known by now, so a close that fails changes nothing.
+  for method in [if k.caps.close { "session/close" } else { "" }, if k.caps.delete == Some(true) { "session/delete" } else { "" }] {
+    if method == "" { continue }
+    asked(line, method, { sessionId: id }, 5000) ?> { Ok(_) => {}, Err(why) => log.warn("acp-client: the probe could not end its session: ${method}: ${why.message}") }
+    out_ = drain_sign_in(line, says_sign_in, out_)
+  }
+  if drain_sign_in(line, says_sign_in, out_) { throw AsksSignIn }
+}
+fn drain_sign_in(line: String, asked_: Bool, before: Bool): Bool {
+  let out = before
+  while true {
+    const m = next_inbound(line) ?> { Some(m) => m, None => { return out } }
+    out = signed_out(line, m, asked_).or(out)
+  }
+}
+/// Whether a message says that the agent is signed out, or in again. Anything else is refused.
+fn signed_out(line: String, m: Inbound, asked_: Bool): Bool? {
+  const state = m ?> { Notification { method, params } => if method == "auth/status_update" && asked_ { words(params, "state").or("") } else { "" }, _ => "" }
+  if state == "unauthenticated" { return Some(true) }
+  if state == "authenticated" || state == "not_required" { return Some(false) }
+  refuse(line, m)
+  return None
+}

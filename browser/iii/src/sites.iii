@@ -117,7 +117,7 @@ fn delete_cookies(p: Page, urls: String[]?) throws BrowserError {
 }
 
 /// Clear the browsing data of the site the tab is on: its cookies, its storage, and the shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep their logins, except on Obscura, where the whole profile's cookies go. browser::clear-browser-data wipes everything.
-export fn clear_data(
+export fn clear_data as "clear-data"(
   session_id: String,
   /// Delete the cookies the current page can see (its site's cookies). Default true.
   cookies: Bool?,
@@ -146,7 +146,7 @@ export fn clear_data(
 }
 
 /// Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile (every site's cookies, logins, storage, cache) and the downloads on disk. Tabs stay and reopen signed out. Incognito tabs are closed.
-export fn clear_browser_data(): {
+export fn clear_browser_data as "clear-browser-data"(): {
   ok: Bool,
   /// Tabs whose page was closed to release the profile; they reopen on the next call, signed out.
   closed_pages: Int,

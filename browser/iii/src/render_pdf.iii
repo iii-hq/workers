@@ -1,0 +1,196 @@
+// A page of a PDF as a picture, drawn by the PDF viewer of this worker's own Chromium, in a context that gets only the PDF.
+
+const PDF_URL = "https://render-pdf.invalid/document.pdf"
+const PDF_VIEWER = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html"
+const PDF_SETTLE = 2000
+/// So long the browser stays after the last page, so that pages one after another share it.
+const PDF_LINGER = 15000
+/// Pages of a PDF that are drawn now. While one is, the browser stays.
+resource PdfPages = memory<Int>() aside
+type PageNumber = Int where it >= 0
+
+/// Draw one page of a PDF given as base64 bytes and return it as an image, like browser::screenshot. Uses a separate Chromium context without a session or file URL. Page numbers start at 1. A page past the end draws the last page again. SDK traces may include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.
+export fn render_pdf_page as "render-pdf-page"(
+  /// The PDF, base64. At most `render_pdf_max_bytes` once decoded.
+  pdf: String,
+  /// 1-based page number. A page past the end draws the last page again, so a caller walking pages stops when two captures repeat.
+  page: PageNumber,
+  /// `jpeg` (default, compressed with the configured quality) or `png` (lossless).
+  format: String?,
+  /// Milliseconds to wait after the viewer selects and fits the page. Default 2000; held to `max_timeout_ms`.
+  settle_ms: Count?,
+  /// Budget for loading the page, in milliseconds. Default `default_timeout_ms`, held to `max_timeout_ms`.
+  timeout_ms: Count?,
+): {
+  /// An image block and a text line, as `browser::screenshot` returns.
+  content: ContentBlock[],
+  details: {
+    /// The page asked for.
+    page: Int,
+    /// Decoded size of the PDF.
+    pdf_bytes: Int,
+    width: Int,
+    height: Int,
+    /// PDF responses acknowledged by CDP Fetch on the render page.
+    requests_fulfilled: Int,
+    /// Blocks acknowledged by CDP Fetch on the render page. Excludes proxy failures.
+    requests_blocked: Int,
+  },
+} throws BrowserError {
+  if int(page) == 0 { throw failed("page numbers are 1-based; 0 is not a page") }
+  const png = ["png", "PNG"].contains(format.or("").trim())
+  const settle = min(int(settle_ms.or(PDF_SETTLE)), int(config.max_timeout_ms))
+  const d = pdf_drawn(pdf, int(page), png, settle, time_for(timeout_ms.map(t => int(t)))) ?> { Ok(d) => d, Err(e) => throw failed("rendering page ${page} failed: ${e.message}") }
+  const size = d.data.from_base64().map(b => b.len()).or(0)
+  return {
+    content: [
+      { type: "image", mime: Some(if png { "image/png" } else { "image/jpeg" }), data: Some(d.data), text: None },
+      { type: "text", mime: None, data: None, text: Some("Page ${page} of the PDF (${size} bytes)") },
+    ],
+    details: { page: int(page), pdf_bytes: d.bytes, width: d.width, height: d.height, requests_fulfilled: d.served, requests_blocked: d.refused },
+  }
+}
+type PdfPage = { data: String, bytes: Int, width: Int, height: Int, served: Int, refused: Int }
+
+fn late_pdf(): BrowserError = failed("render_pdf_timeout_ms deadline exceeded (${config.render_pdf_timeout_ms} ms)")
+fn pdf_drawn(pdf: String, page: Int, png: Bool, settle: Int, load: Int): PdfPage throws BrowserError {
+  const end = uptime() + int(config.render_pdf_timeout_ms)
+  const id = "pdf ${new_launch()}"
+  take_pdf_place(id, end)
+  using i = id then give_pdf_place(i)
+  const bytes = checked_pdf(pdf, int(config.render_pdf_max_bytes))
+  const r = pdf_browser()
+  const browser = Target { line: r.line, session: "" }
+  const context = cdp(browser, "Target.createBrowserContext", { disposeOnDetach: true, proxyServer: "http://127.0.0.1:1", proxyBypassList: "<-loopback>" }) ?> {
+    Ok(a) => words(a, "browserContextId")
+    Err(e) => throw failed("failed to open a render context: ${e.message}")
+  }
+  using c = context then { const _gone = cdp_try(browser, "Target.disposeBrowserContext", { browserContextId: c }) }
+  using j = id then forget_drawing(j)
+  const width = int(config.viewport_width)
+  const height = int(config.viewport_height)
+  const to = open_pdf_page(id, browser, context, bytes.base64())
+  const density = max(r.density, 1.0)
+  // The viewer follows the density of the browser. In a page with another one it lays the PDF out for a window of another size.
+  const _size = cdp(to, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: density, mobile: false }) ?> { Ok(a) => a, Err(e) => throw failed("failed to size the render page: ${e.message}") }
+  show_pdf_page(id, browser, to, context, page, load, end)
+  if uptime() + settle > end { sleep(max(end - uptime(), 0)); throw late_pdf() }
+  sleep(settle)
+  const clip: Json = { x: 0, y: 0, width, height, scale: 1.0 / density }
+  const kind: Json = if png { { format: "png", clip } } else { { format: "jpeg", quality: held(int(config.screenshot_quality), 1, 100), clip } }
+  const data = cdp(to, "Page.captureScreenshot", kind, max(end - uptime(), 1)) ?> { Ok(a) => words(a, "data"), Err(TimedOut) => throw late_pdf(), Err(e) => throw failed("capturing the page failed: ${e.message}") }
+  if data == "" { throw failed("capturing the page returned no image") }
+  const d = Drawings.get(id)
+  return { data, bytes: bytes.len(), width, height, served: d.map(d => d.served).or(0), refused: d.map(d => d.refused).or(0) }
+}
+/// The length is looked at first in the text, so that one that is too long is never decoded. Spaces in it do not count.
+fn checked_pdf(text: String, most: Int): Bytes throws BrowserError {
+  const why = "pdf is larger than the ${most} byte limit (`render_pdf_max_bytes` in this worker's configuration)"
+  const plain = if text.matches(r"\s") { text.split("\n").map(l => l.replace("\r", "").replace(" ", "").replace("\t", "")).join("") } else { text }
+  // Four letters are three bytes, and at most two of those are filling.
+  if plain.len() / 4 * 3 - 2 > most { throw failed(why) }
+  const b = plain.from_base64() ?> { Some(b) => b, None => throw failed("pdf is not valid base64") }
+  if b.len() == 0 { throw failed("pdf is empty") }
+  if b.len() > most { throw failed(why) }
+  return b
+}
+fn take_pdf_place(id: String, end: Int) throws BrowserError {
+  while PdfPages.len() >= int(config.render_pdf_max_concurrent) {
+    if uptime() >= end { throw late_pdf() }
+    sleep(50)
+  }
+  PdfPages.set(id, now())
+}
+fn give_pdf_place(id: String) {
+  PdfPages.delete(id)
+  if PdfPages.len() == 0 { rest_later() with { wait: false } }
+}
+fn rest_later() {
+  sleep(PDF_LINGER)
+  close_if_idle()
+}
+fn pdf_browser(): Running throws BrowserError {
+  using t = turn("browser") then t.give()
+  const engine = Shared.get(OWN).map(r => r.engine).or(config.engine)
+  if engine != Chromium { throw failed("rendering a PDF needs the chromium engine, which has a PDF viewer; this worker runs ${engine_name(engine)}") }
+  return running_browser(None)
+}
+fn open_pdf_page(id: String, browser: Target, context: String, body: String): Target throws BrowserError {
+  const made = pdf_step(browser, "Target.createTarget", { url: "about:blank", browserContextId: context, newWindow: true }, "failed to open a render page")
+  const target = words(made, "targetId")
+  const session = words(pdf_step(browser, "Target.attachToTarget", { targetId: target, flatten: true }, "failed to open a render page"), "sessionId")
+  const _deny = pdf_step(browser, "Browser.setDownloadBehavior", { behavior: "deny", browserContextId: context }, "failed to deny downloads in the render context")
+  const to = Target { line: browser.line, session }
+  const headers: Json = [{ name: "content-type", value: "application/pdf" }, { name: "cache-control", value: "no-store" }]
+  Drawings.set(id, { to, target, url: PDF_URL, body, headers, sealed: false, served: 0, refused: 0, arrived: false, own_world: None, errors: [], over: None })
+  Drawn.set(session_key(to), id)
+  const _page = pdf_step(to, "Page.enable", {}, "failed to open a render page")
+  const _on = pdf_step(to, "Fetch.enable", {}, "failed to intercept requests")
+  return to
+}
+fn pdf_step(to: Target, method: String, params: Json, what: String): Json throws BrowserError = cdp(to, method, params) ?> { Ok(a) => a, Err(e) => throw failed("${what}: ${e.message}") }
+
+// ── the viewer
+
+/// Opens the PDF at the page, and waits until the viewer shows it whole. What the viewer says is read off its own bar, and
+/// no script runs in it.
+fn show_pdf_page(id: String, browser: Target, to: Target, context: String, page: Int, load: Int, end: Int) throws BrowserError {
+  const until = min(uptime() + load, end)
+  const went = cdp(to, "Page.navigate", { url: "${PDF_URL}#page=${page}&view=Fit" }, max(until - uptime(), 1)) ?> { Ok(a) => a, Err(e) => throw failed("the PDF did not load: ${e.message}") }
+  const why = words(went, "errorText")
+  if why != "" { throw failed("the PDF did not load: ${why}") }
+  let viewer: Target? = None
+  while uptime() < until {
+    viewer ?> {
+      None => { viewer = viewer_of(browser, context) }
+      Some(v) => {
+        const a = cdp(v, "DOMSnapshot.getSnapshot", { computedStyleWhitelist: [] }, max(until - uptime(), 1)) ?> { Ok(a) => a, Err(TimedOut) => break, Err(e) => throw failed("PDF viewer did not load the document: ${e.message}") }
+        if is_shown(list_in(a, "domNodes"), page) { return }
+      }
+    }
+    sleep(50)
+  }
+  if uptime() >= end { throw late_pdf() }
+  throw failed("PDF viewer did not show the fitted page within ${load} ms")
+}
+fn viewer_of(browser: Target, context: String): Target? {
+  const all = cdp_try(browser, "Target.getTargets").map(a => list_in(a, "targetInfos"))?
+  const v = all.find(t => words(t, "browserContextId") == context && words(t, "type") == "iframe" && words(t, "url") == PDF_VIEWER)?
+  const session = cdp_try(browser, "Target.attachToTarget", { targetId: words(v, "targetId"), flatten: true }).map(a => words(a, "sessionId")).filter(s => s != "")?
+  return Some({ line: browser.line, session })
+}
+fn attribute(node: Json, name: String): String? = list_in(node, "attributes").find(a => words(a, "name") == name).map(a => words(a, "value"))
+/// Loaded, whole in the window, and at the page that was asked for, or the last one.
+fn is_shown(nodes: Json[], page: Int): Bool throws BrowserError {
+  if nodes.any(n => ["VIEWER-ERROR-DIALOG", "VIEWER-PASSWORD-DIALOG"].contains(words(n, "nodeName"))) { throw failed("PDF viewer did not load the document: document unavailable") }
+  const loaded = node_of(nodes, "CR-PROGRESS", "progress").map(n => attribute(n, "aria-valuenow") == Some("100") && attribute(n, "hidden") != None).or(false)
+  // The button says what it does next, once the page fits.
+  const fitted = node_of(nodes, "CR-ICON-BUTTON", "fit").then(n => attribute(n, "iron-icon")) == Some("pdf:fit-page-width")
+  const current = node_of(nodes, "INPUT", "pageSelector").then(n => words(n, "inputValue").int())
+  const length = node_of(nodes, "SPAN", "pagelength").map(n => list_in(n, "childNodeIndexes")).or([]).flat_map(i => i.int().then(i => nodes.get(i)).then(c => words(c, "nodeValue").trim().int()) ?> { Some(n) => [n], None => [] }).first().or(0)
+  return loaded && fitted && length > 0 && current == Some(min(page, length))
+}
+fn node_of(nodes: Json[], name: String, id: String): Json? = nodes.reverse().find(n => words(n, "nodeName") == name && attribute(n, "id") == Some(id))
+
+fn viewer_nodes(progress: String, hidden: Bool, icon: String, at: String): Json[] = [
+  { nodeName: "SPAN", attributes: [{ name: "id", value: "pagelength" }], childNodeIndexes: [1] },
+  { nodeName: "#text", nodeValue: "2" },
+  { nodeName: "INPUT", attributes: [{ name: "id", value: "pageSelector" }], inputValue: at },
+  { nodeName: "CR-PROGRESS", attributes: [{ name: "id", value: "progress" }, { name: "aria-valuenow", value: progress }, { name: if hidden { "hidden" } else { "x" }, value: "" }] },
+  { nodeName: "CR-ICON-BUTTON", attributes: [{ name: "id", value: "fit" }, { name: "iron-icon", value: icon }] },
+]
+test "the viewer shows the page once it is loaded, whole and at the right place" {
+  expect !is_shown(viewer_nodes("50", false, "pdf:fit-page-height", "1"), 1)
+  expect !is_shown(viewer_nodes("100", true, "pdf:fit-page-height", "1"), 1)
+  expect is_shown(viewer_nodes("100", true, "pdf:fit-page-width", "1"), 1)
+  expect !is_shown(viewer_nodes("99", true, "pdf:fit-page-width", "1"), 1)
+  expect !is_shown(viewer_nodes("100", true, "pdf:fit-page-width", "1"), 2)
+  expect is_shown(viewer_nodes("100", true, "pdf:fit-page-width", "2"), 5)
+  expect is_shown(viewer_nodes("100", true, "pdf:fit-page-width", "2").concat([{ nodeName: "VIEWER-ERROR-DIALOG" }]), 2) throws Failed
+}
+test "a PDF is measured before it is decoded" {
+  expect checked_pdf("JVBE\nRg==", 10).len() == 4
+  expect checked_pdf("JVBERg==", 3) throws Failed
+  expect checked_pdf("", 3) throws Failed
+  expect checked_pdf("***", 30) throws Failed
+}

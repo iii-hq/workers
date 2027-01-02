@@ -1,0 +1,173 @@
+// A started chat moves to another harness, between its turns.
+
+const RELEASE_WITHIN = 15000
+/// The new harness has its own models and its own accounts.
+const CLEARED_ON_SWITCH = ["model", "thinking_level", "speed", IN_USE_KEY]
+
+type Switched = {
+  /// The chat that moved.
+  session_id: String,
+  /// The harness the chat ran in.
+  from: String,
+  /// The harness it runs in now.
+  to: String,
+}
+/// Internal control-plane: move a started chat to another harness between turns, { session_id, harness } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry marks the transcript. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness.
+export fn switch_harness as "switch"(
+  /// The chat to move.
+  session_id: String,
+  /// The harness to move it to: an id from harness::harnesses::list.
+  harness: String,
+  ..
+): Switched throws HarnessError metadata { internal: true } execution { in_order } {
+  const all = describe_harnesses()
+  const target = switch_target(session_id, harness, all)
+  using t = turn(session_id) then t.give()
+  ensure_live(session_id)
+  const stored = session_summary(session_id)? ?> { Some(s) => s, None => throw InvalidRequest { why: "session `${session_id}` does not exist" } }
+  const s = leaving(stored, target, all)
+  refuse_switch(s)
+  refuse_busy_switch(s)
+  if !is_registered("session::set-harness") { throw HarnessError::Dependency { why: "session-manager does not register session::set-harness; update it to switch a chat's harness" } }
+  const released = release_chat(s)
+  move_chat(s, released)
+  append_custom(session_id, SWITCH_ENTRY, { from: s.from, to: harness }, switch_entry_id(), None) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("harness switch entry not written", { session_id, error: e.message })
+  }
+  return { session_id, from: s.from, to: harness }
+}
+
+/// Only its own namespace can take a chat.
+fn own_entry(id: String, all: HarnessSaid[]): HarnessEntry? = find_described(id, all).filter(d => describer_namespace(d.by) == id).map(d => d.entry)
+fn switch_target(session_id: String, to: String, all: HarnessSaid[]): HarnessEntry throws HarnessError {
+  const about: Json = { session_id, to }
+  if to == "iii" { throw rejected("target_cannot_switch", "A chat can't move to iii yet. Start a new chat in iii instead.", about) }
+  const e = own_entry(to, all) ?> {
+    Some(e) => e
+    None => throw rejected("target_unavailable", "No harness called \"${to}\" is on this engine. Settings › Harnesses lists the ones you can use.", about)
+  }
+  if !is_registered("${to}::harness::turn") {
+    throw rejected("target_unavailable", "${e.name} is not available: the ${e.worker} worker is not running. Start it, then switch again.", about)
+  }
+  if e.state != HarnessReady { throw rejected("target_unavailable", "${e.name} is not ready. ${e.detail.or("Set it up in Settings › Harnesses, then switch again.")}", about) }
+  if !e.capabilities.switch_to { throw rejected("target_cannot_switch", "${e.name} can't take over a chat that already started. Start a new chat in ${e.name} instead.", about) }
+  return e
+}
+
+/// `recorded`: the harness as it is stored; an old session has none, and only names its agent.
+type Leaving = { stored: SessionSummary, recorded: String?, from: String, from_name: String, source: HarnessEntry?, target: HarnessEntry }
+fn leaving(stored: SessionSummary, target: HarnessEntry, all: HarnessSaid[]): Leaving {
+  const recorded = filled(stored.harness)
+  const from = session_harness(recorded, stored.metadata)
+  const source = own_entry(from, all)
+  return { stored, recorded, from, from_name: source.map(e => e.name).or(from), source, target }
+}
+fn switch_refused(s: Leaving, reason: String, message: String): HarnessError = rejected("switch_refused", message, { reason, session_id: s.stored.session_id, from: s.from, to: s.target.id })
+
+/// What can't change by waiting.
+fn refuse_switch(s: Leaving) throws HarnessError {
+  const to = s.target.name
+  const anew = "Start a new chat in ${to} instead."
+  const about = metadata_of(s.stored)
+  if s.recorded == Some(s.target.id) { throw switch_refused(s, "same_harness", "This chat already runs in ${to}.") }
+  if s.from == "iii" { throw switch_refused(s, "not_switchable", "This chat runs in iii, which can't switch harness yet. ${anew}") }
+  if s.recorded == None { throw switch_refused(s, "not_switchable", "This chat was started by an older version of ${s.from_name}, so its harness can't change. ${anew}") }
+  if about.get("read_only") == Some(true) { throw switch_refused(s, "not_switchable", "This chat is read-only, so its harness can't change. ${anew}") }
+  if about.get("parent_session_id").then(p => p.string()) != None {
+    throw switch_refused(s, "not_switchable", "This chat belongs to a sub-agent, so its harness can't change. Switch the chat that started it instead.")
+  }
+  if s.source.map(e => !e.capabilities.switch_from).or(false) { throw switch_refused(s, "source_cannot_switch", "${s.from_name} can't hand a chat over to another harness. ${anew}") }
+}
+/// What may be over soon, or what somebody has to do first.
+fn refuse_busy_switch(s: Leaving) throws HarnessError execution { in_order } {
+  const id = s.stored.session_id
+  const record = get_external(id)
+  if record.map(r => r.limits != None).or(false) {
+    throw switch_refused(s, "not_switchable", "What this chat may do was set where it started, so its harness can't change here. Start a new chat in ${s.target.name} instead.")
+  }
+  const status = session_summary(id).then(x => x.status)
+  if record.map(r => r.status == Running).or(false) || status == Some("working") {
+    throw switch_refused(s, "turn_running", "${s.from_name} is still working on this chat. Wait for the turn to end or stop it, then switch.")
+  }
+  const queued = list_queued(id)
+  if !queued.is_empty() { throw switch_refused(s, "queued_messages", "This chat has queued messages for ${s.from_name}. Remove them or let them run, then switch.") }
+  const cards = open_asks(id)
+  if cards > 0 { throw switch_refused(s, "open_card", "This chat has a question or permission card waiting for an answer. Answer or dismiss it, then switch.") }
+  const observers = live_observers(bindings_of(id))
+  if !observers.is_empty() {
+    throw switch_refused(s, "observing", "This chat has observers that would notify it: ${observer_names(observers)}. Remove them in the chat's observers panel, then switch.")
+  }
+  const working = has_working_child(id)
+  if working { throw switch_refused(s, "subagent_working", "A sub-agent of this chat is still working. Wait for it to finish or stop it, then switch.") }
+}
+/// One that expired but is still telling its event counts too.
+fn live_observers(all: Binding[]): Binding[] =
+  all.filter(b => b.observer_id != None && (Deliveries.get(b.id) != None || !b.lifecycle.expires_at.map(at => now() >= at).or(false))).sorted_by(b => b.id).sorted_by(b => b.created_at)
+fn observer_names(all: Binding[]): String {
+  const names = all.take(3).map(b => binding_label(b).or(b.source.map(s => s.function_id).or(b.id))).join(", ")
+  return if all.len() > 3 { "${names} and ${all.len() - 3} more" } else { names }
+}
+/// At any depth. A read-only child is its agent's own and does not count, but those below it do.
+fn has_working_child(session_id: String): Bool throws HarnessError execution { in_order } {
+  let seen = [session_id]
+  let waiting = [session_id]
+  while !waiting.is_empty() {
+    const parent = waiting.remove(0)
+    for c in session_children(parent) {
+      if !c.read_only && c.status == Some("working") { return true }
+      if seen.contains(c.session_id) { continue }
+      seen.push(c.session_id)
+      waiting.push(c.session_id)
+    }
+  }
+  return false
+}
+
+/// The old agent's worker gives the chat up. False when there is no such worker any more.
+fn release_chat(s: Leaving): Bool throws HarnessError {
+  const release = "${s.from}::harness::release"
+  if s.source == None && !is_registered(release) { return false }
+  const answer: Json = call(release, { session_id: s.stored.session_id }) with { timeout: RELEASE_WITHIN } ?> {
+    Ok(v) => v
+    Err(e) => throw not_released(s, if e.code == "TIMEOUT" { "it did not answer within ${RELEASE_WITHIN / 1000} s" } else { e.message })
+  }
+  const status = answer.text_at("status")
+  if status == Some("released") { return true }
+  if status != Some("busy") { throw not_released(s, "it answered ${answer.text()}") }
+  if answer.text_at("reason") == Some("subagent") {
+    throw switch_refused(s, "agent_busy", "${s.from_name} still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.")
+  }
+  throw switch_refused(s, "agent_busy", "${s.from_name} is still finishing its last turn. Try again in a moment.")
+}
+fn not_released(s: Leaving, detail: String): HarnessError = switch_refused(s, "release_failed",
+  "${s.from_name} did not let go of this chat (${detail}). It may already have ended its agent session for this chat; the chat is still in ${s.from_name}. Try the switch again.")
+fn move_chat(s: Leaving, released: Bool) throws HarnessError execution { in_order } {
+  const id = s.stored.session_id
+  const rest = if released {
+    "${s.from_name} already ended its agent session for this chat. The chat is still in ${s.from_name}, and its next message starts a new agent session there with the earlier messages as text. Try the switch again."
+  } else { "The chat is still in ${s.from_name}. Try the switch again." }
+  forget_external(id) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("harness switch: turn record not cleared", { session_id: id, error: e.message })
+      throw HarnessError::State { why: "The switch to ${s.target.name} did not finish: the harness could not clear its record of the chat's last turn. ${rest}" }
+    }
+  }
+  said_was_told(id)
+  set_session_harness(id, s.target.id, CLEARED_ON_SWITCH) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("harness switch: new harness not saved", { session_id: id, error: e.message })
+      throw HarnessError::Dependency { why: "The switch to ${s.target.name} did not finish: the new harness could not be saved (${plain_why(e.message)}). ${rest}" }
+    }
+  }
+}
+
+test "only a chat of its own stays or goes" {
+  const to = HarnessEntry { id: "codex", name: "Codex", description: "", worker: "codex", state: HarnessReady, account_family: null, capabilities: no_capabilities() }
+  const at = Leaving { stored: { session_id: "s", harness: Some("codex") }, recorded: Some("codex"), from: "codex", from_name: "Codex", target: to }
+  expect refuse_switch(at) throws Rejected
+  expect refuse_switch({ ..at, recorded: Some("claude-code"), from: "claude-code" }) ?> { Ok(_) => true, Err(_) => false }
+  expect refuse_switch({ ..at, recorded: None, from: "iii" }) throws Rejected
+}

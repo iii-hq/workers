@@ -1,0 +1,137 @@
+// The settings of the Chat. They are stored in two configuration entries: this worker's own, and the chat's beside it.
+
+type ChatSettingsShown = {
+  descriptions: {
+    /// Agents keep conversation descriptions up to date (`harness::set-description` is offered to the model).
+    agent_writes: Bool,
+  },
+  /// The global autocompact setting (chat-projects phase 3): `off` (the default) or `tokens`; `tokens` and `instructions` stay while off.
+  autocompact: AutocompactConfig,
+  /// The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset.
+  default_model: DefaultModel??,
+  /// Who names a new conversation after its first turn (chat-ux W3.3): always `"harness"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default.
+  titles: String,
+  /// The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default.
+  claude_code: ClaudeCodeConfig,
+}
+fn shown_settings(agent_writes: Bool?, autocompact: AutocompactConfig, chat: ChatSettings): ChatSettingsShown = {
+  descriptions: { agent_writes: agent_writes.or(true) }, autocompact: { ..autocompact, mode: Some(autocompact.mode.or(AutocompactMode::Off)) },
+  default_model: Some(chat.default_model), titles: "harness", claude_code: { skip_permissions: Some(chat.skip_permissions) },
+}
+fn chat_settings_now(): ChatSettingsShown = shown_settings(config.descriptions.agent_writes, config.autocompact.or(AutocompactConfig {}), chat_settings())
+
+/// Internal control-plane: the Chat settings, { descriptions: { agent_writes }, autocompact: { mode: "off" | "tokens", tokens?, instructions? }, default_model: { model: "<provider>::<id>", thinking_level } | null, titles: "harness", claude_code: { skip_permissions } }. `default_model` is the model new conversations start with on this engine (the harness does not apply it to sends); the key is always there, null when unset. `titles` is always "harness": the harness names a new conversation after its first turn (`title_by: "harness"`) unless the person or the agent named it, and may replace a client's provisional title (`title_by: "client"`). `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions { mode: "on" | "off" } overrides it); `claude_code` is always there on a harness that has it.
+export fn chat_settings_get as "chat-settings::get"(): ChatSettingsShown metadata { internal: true } = chat_settings_now()
+
+/// Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness configuration on the server (an autocompact field set to null is removed; default_model is replaced whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an unknown mode, `tokens` mode without tokens, a default_model whose model is not "<provider>::<id>" of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code that is not an object, holds another key or a skip_permissions that is not a boolean; `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 characters). Answers { settings }.
+export fn chat_settings_set as "chat-settings::set"(
+  /// The settings to change; keys not named keep their value.
+  patch: Map<String, Json>,
+  ..
+): { settings: ChatSettingsShown } throws HarnessError metadata { internal: true } execution { in_order } {
+  using t = turn("chat settings") then t.give()
+  const before: StoredSettings = { own: read_stored(), chat: read_stored_chat() }
+  const next = merged_settings(before, patch)
+  const descriptions = next.own.get("descriptions").or({}).read<DescriptionsConfig>() ?> { Some(d) => d, None => throw InvalidRequest { why: "descriptions: agent_writes must be true or false" } }
+  const autocompact = next.own.get("autocompact") ?> { Some(a) => checked_global(a), None => AutocompactConfig { mode: Some(AutocompactMode::Off) } }
+  const default_model = there(next.chat.get("default_model")) ?> { Some(m) => Some(checked_default_model(m)), None => None }
+  if next.own != before.own { write_stored(next.own) }
+  if next.chat != before.chat { write_stored_chat(next.chat) }
+  return { settings: shown_settings(descriptions.agent_writes, autocompact, { ..chat_in(next.chat), default_model }) }
+}
+
+/// The Chat settings changed (from any device, or the harness configuration): { settings }.
+export event on_chat_settings_changed as "chat-settings::on-changed"(settings: ChatSettingsShown) for ()
+/// Who takes in a new configuration calls this, with the settings from before.
+fn tell_chat_settings(before: ChatSettingsShown) {
+  const settings = chat_settings_now()
+  if settings != before { on_chat_settings_changed(settings) }
+}
+
+// ── a patch
+
+/// Both entries as they were written, so that a placeholder for an environment variable in them stays. Null: nothing is stored.
+type StoredSettings = { own: Json, chat: Json }
+/// Keys that the Chat does not have here are refused, and what else is stored stays as it is.
+fn merged_settings(stored: StoredSettings, patch: Map<String, Json>): StoredSettings throws HarnessError {
+  let own = stored_object(stored.own, "harness")
+  let chat = stored_object(stored.chat, "harness chat")
+  for e in patch.entries() {
+    const v = e.value
+    if e.key == "descriptions" {
+      own = own.and("descriptions", merged_descriptions(own.get("descriptions"), v))
+    } else if e.key == "autocompact" {
+      const a = merged_autocompact(own.get("autocompact"), v)
+      own = a ?> { Some(a) => own.and("autocompact", a), None => own.without("autocompact") }
+    } else if e.key == "default_model" {
+      chat = if v == null { chat.without("default_model") } else { chat.and("default_model", checked_default_model(v)) }
+    } else if e.key == "claude_code" {
+      const c = merged_claude_code(chat.get("claude_code"), v)
+      chat = if fields_of(c).is_empty() { chat.without("claude_code") } else { chat.and("claude_code", c) }
+    } else {
+      throw InvalidRequest { why: "unknown chat setting `${e.key}`; this harness has: descriptions, autocompact, default_model, claude_code" }
+    }
+  }
+  return { own: null_if_nothing(stored.own, own), chat: null_if_nothing(stored.chat, chat) }
+}
+fn null_if_nothing(before: Json, next: Json): Json = if before == null && fields_of(next).is_empty() { null } else { next }
+fn stored_object(j: Json, which: String): Json throws HarnessError {
+  if j == null { return {} }
+  if !is_object(j) { throw HarnessError::Internal { why: "the stored ${which} configuration is not an object" } }
+  return j
+}
+fn object_or_empty(j: Json?): Json = j.filter(x => is_object(x)).or({})
+fn merged_descriptions(before: Json?, v: Json): Json throws HarnessError {
+  if !is_object(v) { throw InvalidRequest { why: "descriptions must be an object" } }
+  for f in fields_of(v).entries() {
+    if f.key != "agent_writes" { throw InvalidRequest { why: "unknown chat setting descriptions.${f.key}" } }
+    if f.value.bool() == None { throw InvalidRequest { why: "descriptions.agent_writes must be true or false" } }
+  }
+  return v.over(object_or_empty(before))
+}
+/// None when nothing is left that differs from the default.
+fn merged_autocompact(before: Json?, v: Json): Json? throws HarnessError {
+  if !is_object(v) { throw bad_setting("Choose a size in tokens, or off.", v) }
+  let next = object_or_empty(before)
+  for f in fields_of(v).entries() { next = if f.value == null { next.without(f.key) } else { next.and(f.key, f.value) } }
+  const a = checked_global(next)
+  return if a.mode == Some(AutocompactMode::Off) && a.tokens == None && a.instructions == None { None } else { Some(a) }
+}
+/// Off is the default and is not stored.
+fn merged_claude_code(before: Json?, v: Json): Json throws HarnessError {
+  if !is_object(v) { throw bad_claude_code("claude_code", "The Claude Code settings are an object, { skip_permissions }.", v) }
+  let next = object_or_empty(before)
+  for f in fields_of(v).entries() {
+    if f.key != "skip_permissions" { throw bad_claude_code("claude_code.${f.key}", "Unknown Claude Code setting `${f.key}`.", f.value) }
+    if f.value != null && f.value.bool() == None { throw bad_claude_code("claude_code.skip_permissions", "Skip permission prompts is true or false.", f.value) }
+    next = if f.value == given(true) { next.and(f.key, true) } else { next.without(f.key) }
+  }
+  return next
+}
+fn bad_claude_code(field: String, message: String, value: Json): HarnessError = rejected("bad_setting", message, { field, value })
+/// A model may be offline, so the catalogue is not asked.
+fn checked_default_model(v: Json): DefaultModel throws HarnessError {
+  const m = v.read<DefaultModel>() ?> { Some(m) => m, None => throw bad_default_model("send { model, thinking_level }", v) }
+  const parts = m.model.split("::")
+  if parts.len() != 2 || parts.any(p => p.trim() == "") { throw bad_default_model("the model is \"<provider>::<id>\"", v) }
+  if m.model.chars().len() > 200 { throw bad_default_model("the model is over 200 characters", v) }
+  if m.thinking_level.or(None).map(l => l.trim() == "" || l.chars().len() > 32).or(false) { throw bad_default_model("the thinking level is 1 to 32 characters, or null", v) }
+  return m
+}
+fn bad_default_model(why: String, v: Json): HarnessError = rejected("bad_setting", "Choose a model for new conversations: ${why}.", { field: "default_model", default_model: v })
+
+test "a patch changes only what it names" {
+  const was: StoredSettings = { own: { max_depth: 5, autocompact: { mode: "tokens", tokens: 50000 } }, chat: { later: 1, claude_code: { skip_permissions: true, later: 2 } } }
+  const off: Map<String, Json> = fields_of({ autocompact: { mode: "off", tokens: null }, claude_code: { skip_permissions: null }, default_model: { model: "a::b", thinking_level: null } })
+  const next = merged_settings(was, off)
+  const own: Json = { max_depth: 5 }
+  expect next.own == own
+  expect next.chat.get("claude_code") == Some({ later: 2 }) && next.chat.text_at("default_model.model") == Some("a::b") && next.chat.get("later") == Some(1)
+  expect merged_settings({ own: null, chat: null }, map()) == { own: null, chat: null }
+}
+test "a wrong setting is named" {
+  const none: StoredSettings = { own: null, chat: null }
+  expect merged_settings(none, fields_of({ claude_code: { x: 1 } })) throws Rejected
+  expect merged_settings(none, fields_of({ default_model: { model: "gpt" } })) throws Rejected
+  expect merged_settings(none, fields_of({ colour: 1 })) throws InvalidRequest
+}

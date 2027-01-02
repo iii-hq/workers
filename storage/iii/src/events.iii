@@ -49,21 +49,15 @@ fn payload_of(e: ObjectEvent): Json {
 fn dispatch(e: ObjectEvent, within: Int? = None): Bool {
   const watchers = Watchers.list().filter(w => w.bucket == e.bucket && w.created == e.created)
   if is_reserved(e.key) || watchers.len() == 0 { return true }
-  const all = call("engine::observers::list", { function_id: event_id(e.created) }) with { timeout: 5000 } ?> {
-    Ok(v) => items_in(v, "observers")
-    Err(x) => { log.warn("object event call failed; not acking", { function_id: event_id(e.created), error: x.message }); return false }
-  }
   const payload = payload_of(e)
-  return watchers.at_once(w => hears(w, all.find(o => text_in(o, "id") == w.id).or(null), payload, within)).all(yes => yes)
+  return watchers.at_once(w => hears(w, event_id(e.created), payload, within)).all(yes => yes)
 }
-fn hears(w: Watcher, row: Json, payload: Json, within: Int?): Bool {
-  const target = text_in(row, "target.function_id")
-  if row == null || !row.get("filters").or({}).takes({ input: payload }) { return true }
-  if text_in(row, "state") != "active" { log.warn("object event target is not there; not acking", { observer: w.id, target }); return false }
+/// Through the observer itself, so the engine checks its filters and its state.
+fn hears(w: Watcher, event: String, payload: Json, within: Int?): Bool {
   const timeout = min(w.timeout, within.or(w.timeout))
-  return call(target, payload) with { namespace: text_in(row, "target.namespace"), timeout } ?> {
+  return call(event, payload) with { through: w.id, timeout } ?> {
     Ok(answer) => is_ack(answer)
-    Err(x) => { log.warn("object event target failed; not acking", { observer: w.id, target, error: x.message }); false }
+    Err(x) => { log.warn("object event target failed; not acking", { function_id: event, observer: w.id, error: x.message }); false }
   }
 }
 /// Everything but `{ ack: false }` is one, also nothing.

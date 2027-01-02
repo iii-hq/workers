@@ -1,0 +1,153 @@
+// Pages that belong to no tab and are drawn once: a document that somebody hands over, and a page of a PDF. Such a page
+// gets its one document from memory, and everything else that it asks for fails here.
+
+enum PageErrorKind {
+  /// An error of the page's script, or of its workers', that nothing caught.
+  Script "script"
+  /// An address the page or its workers asked for, or tried to go to, and didn't get.
+  NotGiven "refused"
+}
+/// Something that went wrong in the page. The words are the page's own.
+type PageError = {
+  kind: PageErrorKind,
+  /// The error's first line, or the address as the page wrote it: only its scheme (`file`, `data`) where Chromium tells no more. At most 300 characters.
+  text: String,
+  /// Where a script's error is in the document, when it is known. The first line is 1.
+  line: Int?,
+}
+type Drawing = {
+  to: Target,
+  /// A page and its main frame have the same name.
+  target: String,
+  /// The one address that is answered, and with what, in base64.
+  url: String,
+  body: String,
+  headers: Json,
+  /// A document of somebody else: it may come once, its errors are told, and it may not leave.
+  sealed: Bool,
+  served: Int,
+  refused: Int,
+  arrived: Bool,
+  /// Where this worker's own scripts run. What they throw is not the page's.
+  own_world: Int?,
+  errors: PageError[],
+  /// Why it is over before its time.
+  over: String?,
+}
+resource Drawings = memory<Drawing>() aside
+/// Which drawing a CDP session belongs to: that of the page, and those of its workers.
+resource Drawn = memory<String>() aside
+const OWN_WORLD = "render-html"
+
+fn session_key(t: Target): String = "${t.line} ${t.session}"
+fn change_drawing(id: String, f: (Drawing) => Drawing) { Drawings.get(id) ?> { Some(d) => { Drawings.set(id, f(d)); bring("drawing ${id}", true) }, None => {} } }
+fn forget_drawing(id: String) {
+  Drawings.delete(id)
+  for k in Drawn.keys() { if Drawn.get(k) == Some(id) { Drawn.delete(k) } }
+}
+/// The drawing ends here, and every command that waits for its page hears it.
+fn end_drawing(id: String, why: String) {
+  const d = Drawings.get(id) ?> { Some(d) if d.over == None => d, _ => return }
+  change_drawing(id, d => { ..d, over: Some(why) })
+  if d.sealed { drop_line(d.to.line) }
+}
+
+fn heard_drawing(id: String, from: Target, method: String, p: Json) {
+  const d = Drawings.get(id) ?> { Some(d) => d, None => return }
+  const own = from.session == d.to.session
+  method ?> {
+    "Fetch.requestPaused" if own => answer_drawing(id, d, p)
+    "Page.javascriptDialogOpening" if own => send_on(from, "Page.handleJavaScriptDialog", { accept: false })
+    "Page.frameNavigated" if own && words(p.get("frame").or({}), "id") == d.target => {
+      if !d.sealed { return }
+      // Nobody serves it a second time, but a `blob:` page takes its place without asking.
+      if d.arrived { end_drawing(id, "left: the page went to ${as_written(d, words(p.get("frame").or({}), "url"))}") } else if d.served > 0 { change_drawing(id, d => { ..d, arrived: true }) }
+    }
+    "Inspector.targetCrashed" if own => end_drawing(id, "crashed: the page's process ended")
+    "Runtime.executionContextCreated" if own => {
+      const c = p.get("context").or({})
+      if words(c, "name") == OWN_WORLD { change_drawing(id, d => { ..d, own_world: c.get("id").then(i => i.int()) }) }
+    }
+    "Runtime.exceptionThrown" => heard_throw(id, d, own, p.get("exceptionDetails").or({}))
+    "Audits.issueAdded" => {
+      const blocked = p.get("issue").then(i => i.get("details")).then(x => x.get("contentSecurityPolicyIssueDetails")).then(x => x.get("blockedURL")).then(u => u.string())
+      blocked ?> { Some(u) => note_refused(id, d, u), None => {} }
+    }
+    "Target.attachedToTarget" => {
+      // It did not wait for this: Chromium tells what it refused until now.
+      const worker = Target { line: from.line, session: words(p, "sessionId") }
+      Drawn.set(session_key(worker), id)
+      send_on(worker, "Runtime.enable", {})
+      send_on(worker, "Audits.enable", {})
+      send_on(worker, "Target.setAutoAttach", ALL_WORKERS)
+    }
+    _ => {}
+  }
+}
+const ALL_WORKERS = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }
+/// Says it, and waits for no answer.
+fn send_on(to: Target, method: String, params: Json) { send_now(to, method, params) with { wait: false } }
+fn send_now(to: Target, method: String, params: Json) { const _a = cdp_try(to, method, params) }
+
+fn answer_drawing(id: String, d: Drawing, e: Json) {
+  const request = e.get("request").or({})
+  const url = words(request, "url")
+  const number = words(e, "requestId")
+  const ours = url == d.url && words(request, "method").upper() == "GET" && (!d.sealed || d.served == 0 && words(e, "frameId") == d.target)
+  if ours {
+    change_drawing(id, d => { ..d, served: d.served + 1 })
+    return send_on(d.to, "Fetch.fulfillRequest", { requestId: number, responseCode: 200, responseHeaders: d.headers, body: d.body })
+  }
+  change_drawing(id, d => { ..d, refused: d.refused + 1 })
+  if d.sealed { note_refused(id, d, url) }
+  // `Aborted` leaves the page where it is, and any other reason puts Chromium's own error page there.
+  send_on(d.to, "Fetch.failRequest", { requestId: number, errorReason: if d.sealed && words(e, "resourceType") == "Document" { "Aborted" } else { "BlockedByClient" } })
+}
+fn heard_throw(id: String, d: Drawing, own: Bool, details: Json) {
+  if !d.sealed { return }
+  const thrown_ = details.get("exception").or({})
+  if own {
+    const world = details.get("executionContextId").then(w => w.int())
+    if world != None && world == d.own_world { return }
+    return note_error(id, Script, words_of(details), details.get("lineNumber").then(n => n.int()).map(n => n + 1))
+  }
+  // One of a worker that this one started comes as null, and is told by itself. The line is not of the document.
+  if words(thrown_, "subtype") != "null" { note_error(id, Script, words_of(details), None) }
+}
+fn words_of(details: Json): String {
+  const x = details.get("exception").or({})
+  const value = x.get("value").filter(v => v != null).map(v => v.string().or(v.text()))
+  return x.get("description").then(d => d.string()).or(value.or(words(details, "text")))
+}
+/// A relative address is not told with the address that the page happens to have here.
+fn as_written(d: Drawing, url: String): String = if url.starts_with(d.url) && url.len() > d.url.len() { url.slice(d.url.len(), url.len()) } else { url }
+/// Chromium asks for the icon by itself.
+fn note_refused(id: String, d: Drawing, url: String) { if url != "${d.url}favicon.ico" { note_error(id, NotGiven, as_written(d, url), None) } }
+fn note_error(id: String, kind: PageErrorKind, text: String, line: Int?) { change_drawing(id, d => { ..d, errors: with_error(d.errors, { kind, text, line }) }) }
+/// Each once, its first line, and not too many.
+fn with_error(all: PageError[], e: PageError): PageError[] {
+  const first = e.text.split("\n").get(0).or("").trim()
+  if all.len() >= 50 || first == "" { return all }
+  const letters = first.chars()
+  const x = PageError { ..e, text: if letters.len() > 300 { "${letters.take(299).join("")}…" } else { first } }
+  return if all.contains(x) { all } else { all.concat([x]) }
+}
+/// Waits for something of the drawing, until `end`.
+fn until_drawn(id: String, end: Int, done: (Drawing) => Bool): Bool {
+  while true {
+    const d = Drawings.get(id) ?> { Some(d) => d, None => return false }
+    if d.over != None { return false }
+    if done(d) { return true }
+    if uptime() >= end { return false }
+    const _more = wait_for("drawing ${id}", min(end - uptime(), 1000))
+  }
+}
+
+test "errors of a page are short, and each is told once" {
+  const e = PageError { kind: Script, text: "Error: x\n  at y", line: Some(3) }
+  const one = with_error([], e)
+  expect one == [{ ..e, text: "Error: x" }]
+  expect with_error(one, e) == one
+  expect with_error(one, { ..e, text: " \n" }) == one
+  expect with_error([], { ..e, text: (0..400).map(_ => "é").join("") })[0].text.chars().len() == 300
+}

@@ -1,0 +1,64 @@
+// Calls of other workers, with what went wrong as one text, and small helpers for JSON that somebody else made.
+
+enum Trouble { Trouble { why: String } says "${why}" }
+fn in_words(code: String, message: String): String = if code == "" { message } else { "${code}: ${message}" }
+fn ask(id: String, input: Json, within: Int): Json throws Trouble = call(id, input) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) => throw Trouble { why: in_words(e.code, e.message) }
+}
+fn no_fields(): Json {
+  const none: Json = {}
+  return none
+}
+fn fields(v: Json): Map<String, Json> = v ?> { Object(all) => all, _ => map() }
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+fn is_list(v: Json): Bool = v ?> { List(_) => true, _ => false }
+/// A field that says something: `null` does not.
+fn present(v: Json, key: String): Json? = v.get(key).filter(x => x != null)
+/// Agents disagree on how some keys are written, so both ways are read.
+fn field(v: Json, camel: String, snake: String): Json? = present(v, camel) ?> { Some(x) => Some(x), None => present(v, snake) }
+fn words(v: Json, key: String): String? = v.get(key).then(x => x.string())
+/// A text with something in it.
+fn filled(v: Json, key: String): String? = words(v, key).filter(t => t.trim() != "")
+fn words_of(v: Json, camel: String, snake: String): String? = field(v, camel, snake).then(x => x.string())
+fn is(v: Json, key: String, text: String): Bool = words(v, key) == Some(text)
+/// The field at the end of a way such as `auth/status`, or null.
+fn deep(v: Json, way: String): Json = way.split("/").fold(v, (at, key) => at.get(key).or(null))
+fn list_at(v: Json, key: String): Json[] = v.get(key).or(null).items()
+/// The same with one field set, whatever it was.
+fn and(v: Json, key: String, value: Json): Json {
+  let f = fields(v)
+  f.set(key, value)
+  const j: Json = f
+  return j
+}
+fn and_some(v: Json, key: String, value: Json?): Json = value ?> { Some(x) => v.and(key, x), None => v }
+fn without(v: Json, keys: String[]): Json {
+  const j: Json = fields(v).filter((k, _) => !keys.contains(k))
+  return j
+}
+fn text_json(t: String): Json {
+  const j: Json = t
+  return j
+}
+/// On one line with no control characters, trimmed, at most `most` characters.
+fn single_line(text: String, most: Int): String = text.replace_match("[\\x00-\\x1f\\x7f-\\x{9f}]", m => " ").trim().chars().take(most).join("").trim_end()
+fn cut_chars(text: String, most: Int): String = text.chars().take(most).join("")
+fn joined(parts: String[], by: String): String = parts.filter(p => p != "").join(by)
+/// One word for the shell: bare when it is safe.
+fn shell_word(w: String): String = if w.matches("^[A-Za-z0-9_@%+=:,./-]+$") { w } else { "'${w.replace("'", "'\\''")}'" }
+/// The last name of a path.
+fn base_name(path: String): String = path.split("/").filter(p => p != "" && p != ".").last().or("")
+fn folder_of(path: String): String = path.last_index_of("/") ?> { Some(0) => "/", Some(i) => path.slice(0, i), None => "" }
+fn spoken(v: Json): String = v.text()
+
+test "json of others" {
+  const v: Json = { a: { b: 1 }, n: null, snake_case: "x" }
+  expect deep(v, "a/b") == 1 && deep(v, "a/c/d") == null && present(v, "n") == None
+  expect words_of(v, "snakeCase", "snake_case") == Some("x")
+  expect v.and("n", 2).get("n") == Some(2) && without(v, ["a", "n"]) == { snake_case: "x" }
+}
+test "texts" {
+  expect single_line(" a\n b ", 9) == "a  b" && shell_word("a b'c") == "'a b'\\''c'" && shell_word("x=1") == "x=1"
+  expect base_name("/usr/bin/npx") == "npx" && folder_of("/usr/bin/npx") == "/usr/bin" && folder_of("x") == ""
+}

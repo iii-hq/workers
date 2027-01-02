@@ -2,28 +2,27 @@
   "schema": "iii.fx/1",
   "worker": "github",
   "source": {
-    "iii.worker.yaml": "sha256:07d5518ae94cd12e5935481892b4ee6bdd02c62b4e88ae4954ad26cde9c01775",
+    "iii.worker.yaml": "sha256:790decaee415fab59dd17aee777439e802476e918a6b2fdee468de18345d37ff",
     "src/account.iii": "sha256:e5d386fc1d2ff3d2667f823cf962b355829380874bee03a1a1f5740151f8ddcb",
-    "src/any.iii": "sha256:bea9dd6c6758528a1baed86214200dded945914d85c58926b90dc068a67318a2",
+    "src/any.iii": "sha256:c1d238815d02c1a40bd295b0e74c56056e5a2668e608992b9f4150d555db1f05",
     "src/argv.iii": "sha256:5ddb156fdaa6d3fbe0ca20804dec323ce5a2523c15cf8bc645f2245228043a30",
     "src/artifacts.iii": "sha256:6e62495991e2046aa1ba75b74ca8e511cd446c1b768a87ad89703d40a2572200",
-    "src/attention.iii": "sha256:dfe29e733e08042ac1cd32917a1fe6a4d7ff2c9760d6b06d6b3693a100a90537",
+    "src/attention.iii": "sha256:73688494957811092c983c808b1111b68bec5cd01e88bf51b964e46651ede9e8",
     "src/called.iii": "sha256:cc00fe1456e2edaeccbb73c11355db7c44498d5ce087582e69f8ff6c61263e1c",
-    "src/calls.iii": "sha256:845125908bba8a8d97dcdb90258b127ff25f926e5c2276ec2d4d3de5d3843098",
+    "src/calls.iii": "sha256:0f7e1fbbde271811de8c1050ee727a00cacbce57346b99de08f824d592e1502f",
     "src/commits.iii": "sha256:febac977a0e2d18e7d4f9cfc135740f9e5ba5d51bfe7c0c3f3fd437bd666bcc4",
     "src/errors.iii": "sha256:9675fef7c1b46788b45548be233a85799d37a39c07ba38869c1869c106a93edc",
     "src/facts.iii": "sha256:da95f068b545e7d0d1a5cfddb2316cdf3424f50db889ce1e95177481a67f3c39",
     "src/files.iii": "sha256:a6e6bc75dace0d489261823fc075d4824735c74a8d47481797a06df391e4f37d",
-    "src/gh.iii": "sha256:eb2ecce388b436436fc4df88e1ce74876bbcdf0ea056969293d1d026667b9b23",
-    "src/hookapi.iii": "sha256:24b3e01c7737dd4b5fad74012852da04359cf5db97587d3b0241c680e5270e29",
-    "src/hookjobs.iii": "sha256:1a6efc0c780fcb254359d957709768cd99d00a219693906c66344dad97dec0b3",
-    "src/hooks.iii": "sha256:d2fd7e55119296cc41a2447d1f3356576af5d69037740b877a86a27d6a9cf9b2",
+    "src/gh.iii": "sha256:dd0de830b531363d3616bc982fbec72289a82f93005988840a87908f11debf73",
+    "src/hookapi.iii": "sha256:f6a26873d47f539aff4ad5053e79a0b0a2fd5c79c12aacfaa67cdf339dca307e",
+    "src/hookjobs.iii": "sha256:2b89d5e99e69609a267774c963dee4b4d705f1396bea0d66c9831eef507cc7c0",
+    "src/hooks.iii": "sha256:95dac51247ad30195cc08e2c422c141abd7e50d5bb43667ab5b82d7c9efcb5a4",
     "src/hooksetup.iii": "sha256:d810ebcd9405abb86bcd4853ba1b2f920af9bb3c8fffa79100690f87fc9409d4",
-    "src/hookstore.iii": "sha256:2694c56aca85fd1e2ae42bd04dfe602e28369d38846ab9d9ae52d35d352aaa9d",
+    "src/hookstore.iii": "sha256:8032a08b90b0540e50e38602b9e79b4e6af8ab345eca26de800b40e4461d0b29",
     "src/hooktypes.iii": "sha256:304fcd74866c8f74f9ecf6004c8982c939c1e7d21a6eefdf9a7158836e6efed9",
     "src/issues.iii": "sha256:37bb85dc86d176fe208d9672b673d03c4bb3089a0c0e758fc03a5648e15b91a2",
     "src/item.iii": "sha256:566ece83e414837f0b8f17385cd1fce0ac35e06cc83286dc125f2f482300797a",
-    "src/json.iii": "sha256:481b0952d818c6c89caa43567ef8ba910f53e25639300d44a5f938f71cf09944",
     "src/kept.iii": "sha256:c55a60979a5801cc414a9cedbade4a40be33621f2553c40aa3bc36409df98b20",
     "src/markdown.iii": "sha256:a61a8ad1a723235ef2be1bdaa6d1f33721f369a97e328635238b6fb8b961fa5a",
     "src/media.iii": "sha256:82e017977b5d37031dc57f22edca46745cdb015dd7595433e490bda888165584",
@@ -140,7 +139,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -149,7 +148,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -252,9 +251,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -801,7 +800,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -847,7 +846,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -913,9 +912,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -1514,7 +1513,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -1560,7 +1559,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -1626,9 +1625,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -2210,7 +2209,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -2219,7 +2218,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -2322,9 +2321,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -3421,7 +3420,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -3435,7 +3434,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -3533,9 +3532,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -4092,7 +4091,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -4106,7 +4105,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -4204,9 +4203,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -4778,7 +4777,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -4816,7 +4815,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -4890,9 +4889,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -5495,7 +5494,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -5533,7 +5532,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -5607,9 +5606,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -6185,7 +6184,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -6223,7 +6222,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -6289,9 +6288,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -6847,7 +6846,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -6861,7 +6860,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -6959,9 +6958,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -7503,7 +7502,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -7517,7 +7516,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -7607,9 +7606,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -9490,7 +9489,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -9579,7 +9578,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -9645,9 +9644,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -11224,7 +11223,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -11313,7 +11312,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -11379,9 +11378,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -12191,7 +12190,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -12280,7 +12279,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -12356,9 +12355,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -12959,7 +12958,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -13016,7 +13015,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -13286,9 +13285,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -14050,7 +14049,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -14139,7 +14138,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -14215,9 +14214,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -14902,7 +14901,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -14935,7 +14934,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -15006,9 +15005,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -15550,7 +15549,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -15564,7 +15563,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -15654,9 +15653,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -16213,7 +16212,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -16251,7 +16250,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -16325,9 +16324,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -16899,7 +16898,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -16937,7 +16936,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -17011,9 +17010,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -17561,7 +17560,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -17594,7 +17593,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -17665,9 +17664,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -18218,7 +18217,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -18256,7 +18255,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -18330,9 +18329,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -18896,7 +18895,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -18934,7 +18933,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -19008,9 +19007,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -19592,7 +19591,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -19630,7 +19629,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -19704,9 +19703,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -21201,7 +21200,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -21290,7 +21289,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -21356,9 +21355,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -21935,7 +21934,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -21973,7 +21972,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -22039,9 +22038,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -22624,7 +22623,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -22633,7 +22632,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -22736,9 +22735,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -24210,7 +24209,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -24251,7 +24250,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -24346,9 +24345,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -24886,7 +24885,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does",
+          "nobody says what `shell::program::run` does",
           "only the run says which namespace the call of `*` goes to"
         ],
         "varies": true
@@ -24911,6 +24910,20 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "github:Stored_",
           "place": {
@@ -24928,21 +24941,7 @@
         },
         {
           "kind": "call",
-          "name": "namespace:*",
-          "function": "*",
-          "place": {
-            "engine": "namespace:*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -25023,6 +25022,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -25040,9 +25063,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -25606,7 +25629,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -25644,7 +25667,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -25718,9 +25741,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -26286,7 +26309,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -26324,7 +26347,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -26398,9 +26421,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -27016,7 +27039,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -27062,7 +27085,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -27128,9 +27151,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -27820,7 +27843,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does",
+          "nobody says what `shell::program::run` does",
           "only the run says which namespace the call of `*` goes to"
         ],
         "varies": true
@@ -27845,6 +27868,20 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "github:Stored_",
           "place": {
@@ -27858,20 +27895,6 @@
           "place": {
             "memory": "Open_"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "name": "namespace:*",
-          "function": "*",
-          "place": {
-            "engine": "namespace:*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
           "evidence": "in code"
         },
         {
@@ -27900,7 +27923,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -27957,6 +27980,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -27974,9 +28021,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -28518,7 +28565,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -28556,7 +28603,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -28622,9 +28669,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -29187,7 +29234,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -29228,7 +29275,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -29299,9 +29346,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -30029,7 +30076,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does",
+          "nobody says what `shell::program::run` does",
           "only the run says which namespace the call of `*` goes to"
         ],
         "varies": true
@@ -30062,6 +30109,20 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "github:Stored_",
           "place": {
@@ -30075,20 +30136,6 @@
           "place": {
             "memory": "Open_"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "name": "namespace:*",
-          "function": "*",
-          "place": {
-            "engine": "namespace:*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
           "evidence": "in code"
         },
         {
@@ -30133,7 +30180,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -30190,6 +30237,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -30207,9 +30278,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -31512,7 +31583,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -31550,7 +31621,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -31624,9 +31695,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -32168,7 +32239,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -32206,7 +32277,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -32272,9 +32343,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -32815,7 +32886,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -32853,7 +32924,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -32919,9 +32990,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -33610,7 +33681,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -33699,7 +33770,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -33765,9 +33836,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -34307,7 +34378,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -34321,7 +34392,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -34411,9 +34482,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -34962,7 +35033,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -34971,7 +35042,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -35061,9 +35132,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -36823,7 +36894,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -36912,7 +36983,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -36978,9 +37049,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -37552,7 +37623,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -37561,7 +37632,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -37651,9 +37722,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -38188,7 +38259,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -38226,7 +38297,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -38292,9 +38363,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -38845,7 +38916,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -38883,7 +38954,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -38957,9 +39028,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -39549,7 +39620,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -39558,7 +39629,7 @@
       "effects": [
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -39648,9 +39719,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -40207,7 +40278,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -40245,7 +40316,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -40311,9 +40382,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -40869,7 +40940,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -40907,7 +40978,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -40981,9 +41052,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -41525,7 +41596,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -41563,7 +41634,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -41629,9 +41700,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -42173,7 +42244,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -42187,7 +42258,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -42277,9 +42348,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -42821,7 +42892,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -42835,7 +42906,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -42925,9 +42996,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -43469,7 +43540,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -43483,7 +43554,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -43573,9 +43644,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -44117,7 +44188,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -44131,7 +44202,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -44221,9 +44292,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -46588,7 +46659,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does",
+          "nobody says what `shell::program::run` does",
           "only the run says which namespace the call of `*` goes to"
         ],
         "varies": true
@@ -46637,6 +46708,20 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "github:Stored_",
           "place": {
@@ -46650,20 +46735,6 @@
           "place": {
             "memory": "Open_"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "name": "namespace:*",
-          "function": "*",
-          "place": {
-            "engine": "namespace:*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
           "evidence": "in code"
         },
         {
@@ -46692,7 +46763,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -46749,6 +46820,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -46766,9 +46861,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -47307,7 +47402,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does",
+          "nobody says what `shell::program::run` does",
           "only the run says which namespace the call of `*` goes to"
         ],
         "varies": true
@@ -47349,7 +47444,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -47407,6 +47502,11 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "github::pr::on-event",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "github:TokensSeen",
           "place": {
@@ -47460,6 +47560,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -47477,9 +47601,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -48134,6 +48258,30 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -48232,6 +48380,20 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "github:Stored_",
           "place": {
@@ -48245,20 +48407,6 @@
           "place": {
             "memory": "Open_"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "name": "namespace:*",
-          "function": "*",
-          "place": {
-            "engine": "namespace:*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
           "evidence": "in code"
         },
         {
@@ -48282,6 +48430,30 @@
           "name": "github:Good",
           "place": {
             "memory": "Good"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
           },
           "evidence": "in code"
         },
@@ -48829,7 +49001,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -48867,7 +49039,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -48933,9 +49105,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -49498,7 +49670,7 @@
         "language": "iii",
         "gaps": [
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does"
+          "nobody says what `shell::program::run` does"
         ],
         "varies": true
       },
@@ -49536,7 +49708,7 @@
         },
         {
           "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -49610,9 +49782,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -50113,6 +50285,22 @@
   ],
   "places": [
     {
+      "name": "github:StoreFile",
+      "place": {
+        "folder": null,
+        "config": "webhooks.storage_path",
+        "default": "./data/github-webhooks/store.sqlite3"
+      },
+      "access": "all"
+    },
+    {
+      "name": "github:HookFolder",
+      "place": {
+        "folder": "./data/github-webhooks"
+      },
+      "access": "all"
+    },
+    {
       "name": "github:FileHosts",
       "place": {
         "protocol": "tls",
@@ -50229,6 +50417,20 @@
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "github:Stored_",
           "place": {
@@ -50270,6 +50472,22 @@
         },
         {
           "kind": "read",
+          "name": "github:Owned",
+          "place": {
+            "memory": "Owned"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:Owned",
+          "place": {
+            "memory": "Owned"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
           "name": "github:env.III_WORKER_NAME",
           "place": {
             "variable": "III_WORKER_NAME"
@@ -50278,21 +50496,7 @@
         },
         {
           "kind": "call",
-          "name": "namespace:*",
-          "function": "*",
-          "place": {
-            "engine": "namespace:*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "evidence": "in code"
         },
         {
@@ -50341,6 +50545,60 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "github:StoreFile",
+          "place": {
+            "folder": null,
+            "config": "webhooks.storage_path",
+            "default": "./data/github-webhooks/store.sqlite3"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:StoreFile",
+          "place": {
+            "folder": null,
+            "config": "webhooks.storage_path",
+            "default": "./data/github-webhooks/store.sqlite3"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:StoreFile",
+          "place": {
+            "folder": null,
+            "config": "webhooks.storage_path",
+            "default": "./data/github-webhooks/store.sqlite3"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
@@ -50358,9 +50616,9 @@
         },
         {
           "kind": "unknown",
-          "function": "shell::exec",
+          "function": "shell::program::run",
           "from": {
-            "function": "shell::exec",
+            "function": "shell::program::run",
             "grade": "unknown"
           }
         }
@@ -50373,7 +50631,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `secrets::resolve` does",
-          "nobody says what `shell::exec` does",
+          "nobody says what `shell::program::run` does",
           "only the run says which namespace the call of `*` goes to"
         ],
         "varies": true

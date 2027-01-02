@@ -1,0 +1,115 @@
+// What the extension of the terminal tells, as the frames that a headless turn has: the console then shows both alike.
+
+/// A terminal that is left open does not hold its messages for ever.
+const ACTIVITY_KEPT = 3600000
+type Activity = {
+  said: Json[],
+  calls: Map<String, Started>,
+  results: Json[],
+  touched: Int,
+  /// Ids made here, by tool: pi need not name a call, and both of its halves have to carry the same id.
+  made: Map<String, String>,
+  next_id: Int,
+}
+resource Activities = memory<Activity>() aside
+
+fn activity_of(id: String): Activity {
+  for k in Activities.keys() { if k != "s ${id}" && now() - Activities.get(k).map(a => a.touched).or(0) > ACTIVITY_KEPT { Activities.delete(k) } }
+  return { ..Activities.get("s ${id}").or({ said: [], calls: map(), results: [], touched: 0, made: map(), next_id: 0 }), touched: now() }
+}
+fn make_id(mut a: Activity, tool: String): String {
+  const id = "${tool}-${a.next_id}"
+  a.next_id += 1
+  return id
+}
+/// The extension does not say which model answered.
+fn terminal_says(content: Json, stop_reason: String): Json = assistant_message(content, "", None, stop_reason, "")
+fn terminal_result(result: Json): Json {
+  const texts = result.get("content").or(null).items().map(b => words(b, "text")).filter(t => t != "").join("\n")
+  return result ?> {
+    Null => []
+    Text(s) => [{ type: "text", text: s }]
+    _ => [{ type: "text", text: if texts != "" { texts } else { result.text() } }]
+  }
+}
+fn on_tool_start(mut a: Activity, call_id: String, tool: String?, args: Json): Json[] {
+  const name = tool.or("tool")
+  let id = call_id
+  if id == "" {
+    id = make_id(mut a, name)
+    a.made.set("t ${name}", id)
+  }
+  const function_id = function_of(tool.or(""))
+  a.calls.set("call ${id}", { function_id, at: now() })
+  const message = terminal_says([{ type: "function_call", id, function_id, arguments: args }], "tool_use")
+  a.said.push(message)
+  return [{ type: "message_complete", message }, { type: "function_execution_start", function_call_id: id, function_id, args }]
+}
+fn on_tool_end(mut a: Activity, call_id: String, tool: String?, result: Json, failed: Bool): Json[] {
+  const name = tool.or("tool")
+  let id = call_id
+  if id == "" {
+    // One without a start gets an id of its own, and not that of another call.
+    id = a.made.get("t ${name}") ?> { Some(made) => made, None => make_id(mut a, name) }
+    a.made.delete("t ${name}")
+  }
+  const begun = a.calls.get("call ${id}")
+  a.calls.delete("call ${id}")
+  const function_id = begun.map(b => b.function_id).or(function_of(tool.or("")))
+  const content = terminal_result(result)
+  const r = function_result(id, function_id, content, failed)
+  a.said.push(r)
+  a.results.push(r)
+  return [result_frame(id, function_id, content, failed, begun)]
+}
+
+/// A pi lifecycle event from a terminal session (session_start, agent_start, tool_start, tool_end, agent_end, session_end), posted by the workspace extension. Translated into AgentEvent frames on the pi::on-agent-event feed.
+export fn terminal_activity as "terminal::activity"(
+  event: String?,
+  session_id: String?,
+  cwd: String?,
+  prompt: String?,
+  tool: String?,
+  call_id: String?,
+  args: Json?,
+  result: Json?,
+  is_error: Bool?,
+  ..
+): { ok: Bool, event: String } metadata { internal: true, trace_hidden: true } {
+  const name = event.or("unknown")
+  const session = session_id.filter(s => s != "").or("pi")
+  let a = activity_of(session)
+  const frames: Json[] = name ?> {
+    "agent_start" => {
+      const message: Json = { role: "user", content: [{ type: "text", text: prompt.or("") }], timestamp: now() }
+      a.said.push(message)
+      a.results = []
+      [{ type: "message_complete", message }]
+    }
+    "tool_start" => on_tool_start(mut a, call_id.or(""), tool, args.filter(x => x != null).or({}))
+    "tool_end" => on_tool_end(mut a, call_id.or(""), tool, result.or(null), is_error == Some(true))
+    "agent_end" => {
+      const message = terminal_says([], "end")
+      a.said.push(message)
+      const results = a.results
+      a.results = []
+      [{ type: "turn_end", message, function_results: results }, { type: "agent_end", messages: a.said }]
+    }
+    // A newer pi may tell more, and that is no failure.
+    _ => []
+  }
+  if name == "session_end" { Activities.delete("s ${session}") } else { Activities.set("s ${session}", a) }
+  for f in frames { tell_agent(session, f) }
+  return { ok: true, event: name }
+}
+
+test "both halves of a call have one id" {
+  let a = activity_of("s")
+  const start = on_tool_start(mut a, "", Some("bash"), {})
+  const other = on_tool_start(mut a, "", Some("read"), {})
+  const end = on_tool_end(mut a, "", Some("bash"), { content: [{ type: "text", text: "x" }, {}] }, false)
+  const late = on_tool_end(mut a, "", Some("bash"), null, true)
+  expect words(start[1], "function_call_id") == "bash-0" && words(other[1], "function_call_id") == "read-1" && words(end[0], "function_call_id") == "bash-0"
+  expect words(late[0], "function_call_id") == "bash-2" && late[0].get("result") == Some({ content: [], details: null })
+  expect end[0].get("result") == Some({ content: [{ type: "text", text: "x" }], details: null }) && words(end[0], "function_id") == "pi::bash"
+}

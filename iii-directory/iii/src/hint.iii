@@ -1,0 +1,132 @@
+// `directory::pre-generate`: one short message that points an agent at the search, at most once in a turn. Sent without need
+// it makes an agent look twice for what it knows, so each condition here is there for a reason that was measured.
+
+/// How the harness shows functions to the model.
+enum ExposeKind { AgentCall, Native, Other }
+fn hint_text(generation: Int, expose: ExposeKind, namespaces: String): String {
+  const how = if expose == AgentCall { "Invoke it through agent_call with this call envelope: { \"function\": \"directory::search_functions\", \"description\": \"<short user-facing search description in the response language>\", \"payload\": { \"capabilities\": [\"<needed capability>\", \"<another needed capability>\"] } }\n" } else { "Call directory::search_functions directly with its required `capabilities` request field.\n" }
+  return "<discovery_assist functions_generation=${generation}>\nBefore calling any task function whose ID has not already been verified in this conversation by a prior search result, contract lookup, or successful call, call directory::search_functions ONCE at this decision point instead of engine::functions::list. Never invent or call an unverified function ID. A clear capability need is not a verified function ID. This search call is fully specified here; do not look up its contract first. Include short, non-overlapping `capabilities` derived from the goal and current execution state, covering all unmet external capabilities in this ONE call — usually one to six, at most eighteen. Always write every `capabilities` entry in English, even when the user writes in another language; preserve proper names, URLs, and function IDs. Do not search for intrinsic reasoning, summarization, planning, or formatting, and do not repeat needs already represented in the conversation or already satisfied. Requests to summarize provided text or content are ignored. The result contains candidates, not contracts: choose the smallest candidate set the task needs, then BEFORE their first use call engine::functions::info ONCE with { \"function_ids\": [\"<selected id>\", \"<another selected id>\"] }. A call marked pre-verified by a Harness runtime block or update is already verified; use its exact payload directly and do not search for it or fetch its contract. ${how}${namespaces}</discovery_assist>"
+}
+
+type Offered = { name: String, .. }
+type Generate = {
+  system_prompt: String,
+  messages: Json[],
+  functions_generation: Int,
+  tools: Offered[],
+  /// How the harness exposes functions to the model for this generation. Absent on harnesses that predate the field, which exposed functions through the call tool.
+  expose: String?,
+  ..
+}
+enum PassOutcome { HintInjected "hint_injected", Skipped "skipped" }
+enum PassReason {
+  SearchUnavailable "search_unavailable", AlreadySearched "already_searched", NarrowSurface "narrow_surface",
+  AlreadyOperating "already_operating", TaskGuided "task_guided", HintAlreadySent "hint_already_sent",
+}
+/// What of it stays in the transcript: no text, no session and no time.
+type Pass = { outcome: PassOutcome, reason: PassReason?, allowed_functions: Int, functions_generation: Int }
+type Transcript = { type: String, version: Int, summary: String, data: Pass }
+type HookAnswer = {
+  decision: String,
+  mutations: {
+    /// Ephemeral tail messages for this generation only.
+    append_messages: Json[],
+  }?,
+  annotations: { directory: Transcript },
+}
+fn expose_in(text: String?): ExposeKind = text ?> { None | Some("agent_call") | Some("agent_trigger") => AgentCall, Some("native") => Native, _ => Other }
+
+fn is_task_function(id: String): Bool = id != SEARCH && !HIDDEN_PREFIXES.any(p => id.starts_with(p))
+/// Where the present task starts: what came before it belongs to another one.
+fn task_start(messages: Json[]): Int? {
+  for back in 0..messages.len() { const i = messages.len() - 1 - back; if words(messages[i], "role") == Some("user") { return Some(i) } }
+  return None
+}
+fn results_in(messages: Json[]): String[] = messages.filter(m => words(m, "role") == Some("function_result")).map(m => words(m, "function_id")).compact()
+fn text_in(message: Json): String = message.get("content").map(c => c.items()).or([]).filter(b => words(b, "type") == Some("text")).map(b => words(b, "text")).compact().join("\n")
+/// The task names a function that can be called, so its author knows what is needed.
+fn names_a_function(messages: Json[], tools: Offered[]): Bool {
+  const known = tools.map(t => t.name).filter(n => is_task_function(n))
+  return messages.any(m => text_in(m).words().any(w => w.contains("::") && known.contains(w.replace_match(r"^[^\pL\pN:_-]+|[^\pL\pN:_-]+$", x => ""))))
+}
+/// Why this generation gets no hint, or None.
+fn reason_against(g: Generate): PassReason? {
+  if catalog_now().is_empty() || !g.tools.any(t => t.name == SEARCH) { return Some(SearchUnavailable) }
+  const start = task_start(g.messages)
+  const results = results_in(g.messages.skip(start.map(i => i + 1).or(0)))
+  if results.contains(SEARCH) { return Some(AlreadySearched) }
+  const workers = g.tools.map(t => t.name).filter(n => is_task_function(n) && n.contains("::")).map(n => n.before("::")).key_by(w => w)
+  if workers.len() < int(config.hint_min_workers) { return Some(NarrowSurface) }
+  if results.any(id => !id.starts_with("engine::")) { return Some(AlreadyOperating) }
+  return if names_a_function(g.messages.skip(start.or(0)), g.tools) { Some(TaskGuided) } else { None }
+}
+type HintSent = { turn_id: String, step: Int }
+resource Hinted = memory<HintSent>() aside
+/// One for each turn. The same step asked again gets it again.
+fn sends_hint(session: String, now_: HintSent): Bool {
+  told_to(session, "")
+  const before = Hinted.get(session)
+  if before.map(b => b.turn_id) == Some(now_.turn_id) { return now_.step <= before.map(b => b.step).or(0) }
+  if Sessions.get(session) == None { Sessions.set(session, Told { mark: "", functions: [], texts: [] }) }
+  Hinted.set(session, now_)
+  return true
+}
+/// Only `agent_call` has a field for it. With native calls a `namespace` would land in the payload.
+fn namespaces_line(own: String, expose: ExposeKind): String {
+  const others = catalog_now().flat_map(e => e.namespaces).filter(n => n != own).unique().sorted().map(n => "`${n}`").join(", ")
+  if others == "" { return "" }
+  return if expose == AgentCall { "Your namespace: `${own}`. A call without `namespace` runs there. Other namespaces: ${others}. Pass `namespace` to use a function in one of them.\n" } else { "Your namespace: `${own}`. Other namespaces: ${others}.\n" }
+}
+fn passed(g: Generate, reason: PassReason?, messages: Json[]): HookAnswer {
+  const outcome: PassOutcome = if reason == None { HintInjected } else { Skipped }
+  const data = Pass { outcome, reason, allowed_functions: g.tools.len(), functions_generation: g.functions_generation }
+  return {
+    decision: "continue",
+    mutations: if reason == None { Some({ append_messages: messages }) } else { None },
+    annotations: { directory: { type: "console.transcript", version: 1, summary: if reason == None { "directory · hint injected" } else { "directory · skipped" }, data } },
+  }
+}
+
+/// Internal: inject the conditional search hint into one harness generation.
+export fn pre_generate as "pre-generate"(
+  session_id: String,
+  turn_id: String,
+  step: Int,
+  depth: Int,
+  generate: Generate,
+  /// The calling harness's own namespace. Only namespace-aware harnesses send it; without it the hint stays as before.
+  own_namespace: String? = None,
+  ..
+): HookAnswer metadata { internal: true, trace_hidden: true } {
+  reason_against(generate) ?> { Some(r) => { return passed(generate, Some(r), []) }, None => {} }
+  if !sends_hint(session_id, { turn_id, step }) { return passed(generate, Some(HintAlreadySent), []) }
+  const expose = expose_in(generate.expose)
+  const text = hint_text(generate.functions_generation, expose, own_namespace.map(o => namespaces_line(o, expose)).or(""))
+  const message: Json = { role: "user", content: [{ type: "text", text }], timestamp: now() }
+  return passed(generate, None, [message])
+}
+type HookRequest = { session_id: String, turn_id: String, step: Int, depth: Int, generate: Generate, own_namespace: String?, .. }
+// An observer can not come and go with a setting yet, so this one is always there and has nothing to say while `inject_hint` is off.
+harness::hook::on-pre-generate { priority: 100, timeout_ms: 5000, on_error: "fail_open" } ~> (r: HookRequest) => {
+  if !config.inject_hint { const nothing: Json = { decision: "continue" }; return nothing }
+  const answer: Json = pre_generate(r.session_id, r.turn_id, r.step, r.depth, r.generate, r.own_namespace)
+  return answer
+}
+/// Internal: the exact search-hint text per exposure mode, for the configuration UI.
+fn hint_preview(): { agent_call: String, native: String } = { agent_call: hint_text(0, AgentCall, ""), native: hint_text(0, Native, "") }
+
+test "when a hint helps" {
+  with config = { ..config, hint_min_workers: 2 }
+  const tools = ["directory::search_functions", "a::x", "b::y", "engine::functions::list"].map(name => Offered { name })
+  const ask: Json = { role: "user", content: [{ type: "text", text: "do something" }] }
+  const named: Json = { role: "user", content: [{ type: "text", text: "use `a::x`." }] }
+  const did: Json = { role: "function_result", function_id: "a::x" }
+  const looked: Json = { role: "function_result", function_id: "directory::search_functions" }
+  const g = Generate { system_prompt: "", messages: [ask], functions_generation: 3, tools, expose: None }
+  expect reason_against(g) == Some(SearchUnavailable)
+  take_rows([entry("a::x", "")], false)
+  expect reason_against(g) == None && reason_against({ ..g, messages: [ask, did] }) == Some(AlreadyOperating) && reason_against({ ..g, messages: [did, ask] }) == None
+  expect reason_against({ ..g, messages: [ask, looked] }) == Some(AlreadySearched) && reason_against({ ..g, messages: [named] }) == Some(TaskGuided)
+  expect reason_against({ ..g, tools: tools.take(2) }) == Some(NarrowSurface)
+  expect sends_hint("s", { turn_id: "t", step: 1 }) && sends_hint("s", { turn_id: "t", step: 1 }) && !sends_hint("s", { turn_id: "t", step: 2 }) && sends_hint("s", { turn_id: "u", step: 5 })
+}

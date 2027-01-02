@@ -41,6 +41,18 @@ fn read_some(f: File, from: Int, most: Int): Bytes throws SessionError = f.read_
   Ok(b) => b
   Err(e) => throw failed("read", f, e.message)
 }
+/// Of a file that can be too large for the memory.
+fn hash_of_file(f: File, size: Int): String throws SessionError {
+  let h = sha256_steps()
+  let at = 0
+  while at < size {
+    const b = read_some(f, at, min(size - at, 4194304))
+    if b.len() == 0 { break }
+    h.add(b)
+    at += b.len()
+  }
+  return h.done().hex()
+}
 fn put_file(f: File, b: Bytes) throws SessionError = f.write(b) ?> { Ok(_) => {}, Err(e) => throw failed("write", f, e.message) }
 fn add_to_file(f: File, b: Bytes) throws SessionError = f.append(b) ?> { Ok(_) => {}, Err(e) => throw failed("append to", f, e.message) }
 fn remove_file(f: File): Bool throws SessionError = f.remove() ?> { Ok(was) => was, Err(e) => throw failed("remove", f, e.message) }

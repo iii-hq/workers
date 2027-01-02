@@ -187,7 +187,7 @@ fn document_at(s: Signer, u: Web, named: Bool): Json? throws OauthError {
 }
 /// `named`: the server itself named this document, so one that is for something else is a fault and not a wrong guess.
 fn resource_in(s: Signer, body: String, named: Bool): Json? throws OauthError {
-  const v = json_in(body).filter(v => is_resource(v)) ?> { Some(v) => v, None => { return None } }
+  const v = body.json().filter(v => is_resource(v)) ?> { Some(v) => v, None => { return None } }
   if is_for(s.base, text_at(v, "resource")) { return Some(v) }
   if named { throw NoMetadata }
   return None
@@ -219,7 +219,7 @@ fn grounds_near(base: Web, of: Web, issuer: String?): Grounds? throws OauthError
 fn grounds_at(base: Web, u: Web, issuer: String?): Grounds? throws OauthError {
   const p = look_up(base, u)?
   if p.status != 200 { return None }
-  const g = json_in(p.body).then(v => grounds_in(v)) ?> { Some(g) => g, None => { return None } }
+  const g = p.body.json().then(v => grounds_in(v)) ?> { Some(g) => g, None => { return None } }
   const expected = issuer ?> { Some(i) => i, None => issuer_of_place(u) ?> { Some(i) => i, None => { return Some(g) } } }
   if g.issuer.map(i => without_root(i) != without_root(expected)).or(true) { throw WrongIssuer }
   return Some(g)
@@ -273,7 +273,7 @@ fn register_client(s: Signer, redirect: String, scopes: String[], web: Bool): Si
   const body = if scopes.is_empty() { base } else { base.over({ scope: scopes.join(" ") }) }
   const p = register_at(s.base, to, body.text()) ?> { Ok(p) => p, Err(_) => throw NoRegistration }
   if p.status < 200 || p.status >= 300 { throw NoRegistration }
-  const v = json_in(p.body).filter(v => v.get("redirect_uris").then(r => strings(r)) != None && !no_text_at(v, "client_secret")) ?> { Some(v) => v, None => throw NoRegistration }
+  const v = p.body.json().filter(v => v.get("redirect_uris").then(r => strings(r)) != None && !no_text_at(v, "client_secret")) ?> { Some(v) => v, None => throw NoRegistration }
   const id = text_at(v, "client_id") ?> { Some(i) => i, None => throw NoRegistration }
   return with_client(s, id, text_at(v, "client_secret").filter(x => x != ""), redirect)
 }
@@ -333,7 +333,7 @@ fn token_from(s: Signer, asks: Pair[]): Json throws TokenError {
   const base: Header[] = [{ name: "accept", value: "application/json" }, { name: "content-type", value: "application/x-www-form-urlencoded" }]
   const headers = secret ?> { Some(x) => base.concat([{ name: "authorization", value: "Basic ${"${formed(s.client_id)}:${formed(x)}".bytes().base64()}" }]), None => base }
   const p = oauth_ask(s.base, "POST", to, headers, form(asks.concat(in_body))) ?> { Ok(p) => p, Err(_) => throw NoToken }
-  const v = json_in(p.body) ?> { Some(v) => v, None => throw NoToken }
+  const v = p.body.json() ?> { Some(v) => v, None => throw NoToken }
   if p.status != 200 { if text_at(v, "error") == Some("invalid_grant") { throw GrantOver }; throw NoToken }
   const kind = text_at(v, "token_type") ?> { Some(k) => k.lower(), None => throw NoToken }
   if text_at(v, "access_token") == None || no_text_at(v, "refresh_token") || no_text_at(v, "scope") { throw NoToken }
@@ -452,7 +452,7 @@ fn mint(url: String, secret: String, body: String): String throws MintFailed {
   const to = web_of(url) ?> { Some(u) => u, None => throw MintFailed { error: no_mint() } }
   const r = fetch({ method: "POST", url: to, headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }, { name: "accept", value: "application/json" }], body, of: "", only: None }, until) ?> { Ok(r) => r, Err(_) => throw MintFailed { error: no_mint() } }
   const text = all_of(r, "", OAUTH_MOST, false, until) ?> { Ok(b) => readable(b), Err(_) => throw MintFailed { error: no_mint() } }
-  const v = json_in(text).or(null)
+  const v = text.json().or(null)
   if !is_ok(r) {
     const words_ = first_of(text_at(v, "error_description"), text_at(v, "error"))
     throw MintFailed { error: refused_mint(words_ ?> { Some(w) => scrub(w, [secret]).chars().take(200).join(""), None => "HTTP ${r.status}" }) }

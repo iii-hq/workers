@@ -64,3 +64,63 @@ test "the stamp is the harness's own, and never on another machine's function" {
   expect stamp_scope("state::get", forged, Some("/w"), [], FilesystemBoundary::Workspace) == forged
   expect stamp_scope("shell::filesystem::info", forged, Some("/w"), [], FilesystemBoundary::Workspace) == forged
 }
+
+// ── whether a path is in a folder
+
+/// Whether `path` leads into one of `folders`, wherever links go.
+fn is_within(path: String, folders: String[]): Bool {
+  const at = resolved_path(path) ?> { Some(p) => p, None => { return false } }
+  return folders.map(f => resolved_path(f)).compact().any(f => at == f || at.starts_with(if f.ends_with("/") { f } else { "${f}/" }))
+}
+/// Where a path leads: what of it exists without its links, then what does not exist yet. None when that part could lead elsewhere once
+/// it is there: a `..`, or something that is there and leads nowhere.
+fn resolved_path(path: String): String? {
+  if !path.starts_with("/") { return None }
+  let at = no_slash(path)
+  let missing: String[] = []
+  while true {
+    real_place(at) ?> { Some(place) => { return Some(missing.reverse().fold(place, (p, name) => if p == "/" { "/${name}" } else { "${p}/${name}" })) }, None => {} }
+    const cut = at.last_index_of("/").or(0)
+    const name = at.slice(cut + 1, at.len())
+    const parent = if cut == 0 { "/" } else { at.slice(0, cut) }
+    if name == "" || name == "." || name == ".." || at == "/" || is_listed(parent, name) { return None }
+    missing = missing.concat([name])
+    at = no_slash(parent)
+  }
+}
+fn no_slash(path: String): String = filled(path.replace_match("/+$", _ => "")).or("/")
+fn real_place(path: String): String? = on_disk(path).real() ?> { Ok(f) => Some(f.path), Err(_) => None }
+/// A link that leads nowhere is in its folder all the same. A folder that can't be read counts as one that has it.
+fn is_listed(folder: String, name: String): Bool = on_disk(folder).list() ?> {
+  Ok(all) => all.any(f => f.name() == name)
+  Err(_) => real_place(folder) != None
+}
+fn may_move_to(h: Hold, root: String): Bool = h.root.map(own => is_within(root, [own])).or(false)
+test "a folder holds only what leads into it" {
+  expect is_within("/a/b/new", ["/a"]) && is_within("/a", ["/a/"]) && !is_within("/ab", ["/a"])
+  expect !is_within("/a/../b", ["/a"]) && !is_within("a/b", ["/a"]) && !is_within("/a", [])
+  on_disk("/in").make_folder()
+  on_disk("/out").make_folder()
+  on_disk("/in/link").link(on_disk("/out"))
+  on_disk("/in/lost").link(on_disk("/nowhere"))
+  expect !is_within("/in/link/x", ["/in"]) && is_within("/in/link/x", ["/out"]) && !is_within("/in/lost/x", ["/in"])
+}
+
+// ── the functions of the grants
+
+type GrantsAnswer = { session_id: String, roots: String[] }
+/// Internal control-plane: grant a session access to an additional filesystem root.
+export fn filesystem_grant as "filesystem::grant"(session_id: String, root: String, ..): GrantsAnswer throws HarnessError metadata { internal: true } = { session_id, roots: grant_root(session_id, root) }
+/// Internal control-plane: list additional filesystem roots granted to a session.
+export fn filesystem_grants as "filesystem::grants"(session_id: String, ..): GrantsAnswer throws HarnessError metadata { internal: true } = { session_id, roots: granted_roots(session_id) }
+/// Internal control-plane: revoke a session's access to an additional filesystem root.
+export fn filesystem_revoke as "filesystem::revoke"(session_id: String, root: String, ..): GrantsAnswer throws HarnessError metadata { internal: true } = { session_id, roots: revoke_root(session_id, root) }
+/// Internal control-plane: the default working-directory root new sessions are scoped to.
+export fn filesystem_info as "filesystem::info"(): {
+  /// Working-directory root stamped onto the first turn of a session whose send carries no explicit `fs_scope.root`; `null` when defaulting is disabled (`default_filesystem_root: "off"`) or neither `III_COMPOSE_DIR` nor the cwd is available.
+  default_root: String??,
+  /// Effective per-session boundary for shell/coder calls: the configured `filesystem_boundary`, or under `auto`, `workspace` when the filesystem approval hook can widen it, otherwise `configured_roots`.
+  boundary: FilesystemBoundary,
+  /// A send may ask for `workspace` for its own session with `options.metadata.fs_scope.boundary`, whatever `boundary` is. Absent from a harness that reads no such request: a caller that depends on it asks here first.
+  session_boundary: Bool,
+} metadata { internal: true } = { default_root: Some(default_root()), boundary: filesystem_boundary("shell::fs::ls", None), session_boundary: true }

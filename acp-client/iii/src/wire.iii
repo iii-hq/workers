@@ -1,0 +1,378 @@
+// The ACP version that a connection speaks. What a v2 agent sends becomes here what a v1 agent sends, which the rest of the
+// worker reads, and two signals more: the state of a session, and the end of a replay. `Tracker` says when a turn on v2 is
+// over, as the answer to a v2 prompt says only that the message was taken.
+
+const MAX_TERMINAL_BYTES = 65536
+/// The output of a running command reaches its card at most this often.
+const EMIT_MS = 100
+/// Calls and terminals that are kept for one connection: their ids are the agent's.
+const MOST_KEPT = 256
+const VERSION = "0.4.1"
+
+fn initialize_params(v: Int): Json {
+  const client: Json = { name: "iii-acp-client", version: VERSION }
+  if v == 2 { return { protocolVersion: 2, info: client, capabilities: { auth: { terminal: {} }, elicitation: { form: {} } } } }
+  return {
+    protocolVersion: 1,
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true }, elicitation: { form: {} }, session: { notices: {}, compaction: {} } },
+    clientInfo: client,
+  }
+}
+fn option_params(v: Int, session: String, id: String, kind: String?, value: String): Json {
+  const plain: Json = { sessionId: session, configId: id, value }
+  if kind == Some("boolean") { return plain.and("type", "boolean").and("value", value == "true") }
+  return if v == 2 { plain.and("type", "id") } else { plain }
+}
+
+enum Inbound {
+  Notification { method: String, params: Json }
+  Request { id: Json, method: String, params: Json }
+  /// The answer to the request with this id came here: what is before the fence came before it.
+  Fence { id: Int }
+  StateOf { session: String, state: Json }
+  ReplayOver { session: String }
+}
+type Terminal = { output: Bytes, exited: Bool, code: Int?, signal: String?, emitted_at: Int?, unsent: Bool, shown: Bool, seq: Int }
+type ToolCall = { terminals: String[], done: Bool, held: Json?, seq: Int }
+/// What a v2 connection holds between messages. A key is the session and the id, as a call and its terminal may share one.
+type Second = { terminals: Map<String, Terminal>, calls: Map<String, ToolCall>, replay: String?, seen: Int }
+fn second(): Second = { terminals: map(), calls: map(), replay: None, seen: 0 }
+fn key_of(session: String, id: String): String = "${session}\n${id}"
+fn update_of(session: String, update: Json): Inbound = Notification { method: "session/update", params: { sessionId: session, update } }
+
+/// One message of the agent, as v1 says it.
+fn as_first(mut s: Second, m: Inbound, at: Int): Inbound[] = m ?> {
+  Notification { method, params } => {
+    const session = words(params, "sessionId")
+    const update = params.get("update").filter(u => is_object(u))
+    if method == "session/update" && session != None && update != None { update_first(mut s, session.or(""), update.or(null), at) } else { [m] }
+  }
+  Request { id, method, params } => if method == "session/request_permission" { [Request { id, method, params: permission_first(params) }] } else { [m] }
+  _ => [m]
+}
+/// Keeps what a request that leaves here starts.
+fn note_sent(mut s: Second, method: String, params: Json) {
+  if method == "session/resume" && present(params, "replayFrom") != None { s.replay = words(params, "sessionId") }
+}
+type Answered = { before: Inbound[], result: Json? }
+/// The agent answered a request of ours, and what goes before the answer.
+fn note_answer(mut s: Second, method: String, session: String?, result: Json?): Answered {
+  let before: Inbound[] = []
+  // A replay that ends without its end was cut short.
+  if method == "session/resume" && session != None && s.replay == session { before = end_replay(mut s) }
+  let r = result ?> { Some(r) => r, None => { return { before, result: None } } }
+  if ["session/new", "session/resume", "session/set_config_option"].contains(method) {
+    present(r, "configOptions") ?> { Some(o) => { r = r.and("configOptions", options_first(o)) }, None => {} }
+  }
+  if method == "session/new" || method == "session/resume" {
+    const commands = r.get("availableCommands").filter(c => is_list(c))
+    const own = words(r, "sessionId") ?> { Some(i) => Some(i), None => session }
+    if commands != None && own != None { before.push(update_of(own.or(""), { sessionUpdate: "available_commands_update", availableCommands: commands.or(null) })) }
+  }
+  return { before, result: Some(r) }
+}
+/// `configId` is `id` in v1, and `groupId` is `group`.
+fn options_first(options: Json): Json throws Never = options ?> {
+  List(all) => all.map(o => option_first(o))
+  _ => options
+}
+fn option_first(o: Json): Json throws Never {
+  if !is_object(o) { return o }
+  const named = o.get("configId") ?> { Some(i) => without(o, ["configId"]).and("id", i), None => o }
+  const grouped = named.get("groupId") ?> { Some(g) => without(named, ["groupId"]).and("group", g), None => named }
+  return grouped.get("options") ?> { Some(inner) => grouped.and("options", options_first(inner)), None => grouped }
+}
+/// Where the title and the description of a v2 request go. Only this function sets them: those of the agent never count.
+const V2_TITLE = "_v2Title"
+const V2_DESCRIPTION = "_v2Description"
+fn permission_first(params: Json): Json {
+  if !is_object(params) { return params }
+  let p = without(params, ["title", "description", "subject", V2_TITLE, V2_DESCRIPTION])
+  p = p.and_some(V2_TITLE, params.get("title")).and_some(V2_DESCRIPTION, params.get("description"))
+  const subject = params.get("subject").or(null)
+  return if is(subject, "type", "tool_call") { p.and_some("toolCall", subject.get("toolCall")) } else { p }
+}
+
+fn update_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
+  const kind = words(u, "sessionUpdate").or("")
+  return kind ?> {
+    "agent_message" | "agent_thought" | "user_message" => list_at(u, "content").map(b => update_of(session, { sessionUpdate: "${kind}_chunk", messageId: u.get("messageId").or(null), content: b }))
+    "tool_call_update" => call_first(mut s, session, u)
+    "terminal_update" => terminal_first(mut s, session, u, at)
+    "terminal_output_chunk" => output_first(mut s, session, u, at)
+    "plan_update" => [update_of(session, plan_first(u))]
+    "config_option_update" => [update_of(session, u.get("configOptions") ?> { Some(o) => u.and("configOptions", options_first(o)), None => u })]
+    "state_update" => [StateOf { session, state: u }]
+    "replay_complete" => {
+      let out: Inbound[] = if s.replay == Some(session) { end_replay(mut s) } else { [] }
+      out.push(ReplayOver { session })
+      out
+    }
+    _ => [update_of(session, u)]
+  }
+}
+fn plan_first(u: Json): Json {
+  const plan = u.get("plan").or(null)
+  if is(plan, "type", "items") { return { sessionUpdate: "plan", entries: plan.get("entries").or(null) } }
+  if !is(plan, "type", "markdown") { return u }
+  const lines = words(plan, "content").or("").lines().map(l => l.trim()).filter(l => l != "")
+  const entries: Json[] = lines.take(MOST_PLAN_ENTRIES).map(l => plan_entry(l))
+  return { sessionUpdate: "plan", entries, total: lines.len() }
+}
+fn plan_entry(line: String): Json {
+  const e: Json = { content: line, status: "pending" }
+  return e
+}
+fn terminal_ids(content: Json[]): String[] = content.filter(c => is(c, "type", "terminal")).map(c => words(c, "terminalId")).compact()
+/// A call of v2 as `tool_call` the first time, with its terminals and diffs as text and paths.
+fn call_first(mut s: Second, session: String, given: Json): Inbound[] {
+  const id = words(given, "toolCallId") ?> { Some(i) => i, None => { return [update_of(session, given)] } }
+  // v2 clears with null, where v1 takes a key that is not there as unchanged.
+  let u = no_nulls(given)
+  if given.get("content") == Some(null) { u = u.and("content", []) }
+  const key = key_of(session, id)
+  const first = !s.calls.has(key)
+  let c = s.calls.get(key) ?> { Some(c) => c, None => { s.seen += 1; ToolCall { terminals: [], done: false, held: None, seq: s.seen } } }
+  const content = u.get("content").filter(x => is_list(x)).map(x => x.items())
+  content ?> { Some(all) => { c.terminals = terminal_ids(all) }, None => {} }
+  const ends = is(u, "status", "completed") || is(u, "status", "failed")
+  const unfinished = c.terminals.any(t => s.terminals.get(key_of(session, t)).map(t => !t.exited).or(true))
+  if ends && s.replay != None && unfinished {
+    // A replay sends the end of a command before its output.
+    c.held = u.get("status")
+    u = without(u, ["status"])
+  } else if ends { c.done = true; c.held = None }
+  s.calls.set(key, c)
+  s.calls = capped(s.calls, c => if c.done { 0 } else { 1 }, c => c.seq)
+  const shown_ = content ?> {
+    Some(all) => Some(content_first(s, session, all))
+    None => if ends && !c.terminals.is_empty() { Some(terminal_content(s, session, c.terminals)) } else { None }
+  }
+  shown_ ?> { Some(all) => { u = u.and("content", all) }, None => {} }
+  sweep(mut s)
+  return [update_of(session, u.and("sessionUpdate", if first { "tool_call" } else { "tool_call_update" }))]
+}
+/// Those past the cap go: finished ones first, and the oldest first.
+fn capped<T>(all: Map<String, T>, runs: (T) => Int, seq: (T) => Int): Map<String, T> {
+  let out = all
+  while out.len() > MOST_KEPT {
+    const oldest = out.entries().min_by(e => runs(e.value) * 1000000000000 + seq(e.value)) ?> { Some(e) => e.key, None => break }
+    out.delete(oldest)
+  }
+  return out
+}
+fn new_terminal(mut s: Second): Terminal { s.seen += 1; return { output: "".bytes(), exited: false, code: None, signal: None, emitted_at: None, unsent: false, shown: false, seq: s.seen } }
+fn keep_terminal(mut s: Second, key: String, t: Terminal) {
+  s.terminals.set(key, t)
+  s.terminals = capped(s.terminals, t => if t.exited { 0 } else { 1 }, t => t.seq)
+}
+/// The end of an output, which starts with a whole character.
+fn last_output(all: Bytes): Bytes {
+  if all.len() <= MAX_TERMINAL_BYTES { return all }
+  let from = all.len() - MAX_TERMINAL_BYTES
+  for _ in 0..3 { if all.at(from) >= 128 && all.at(from) < 192 { from += 1 } }
+  return all.slice(from, all.len())
+}
+fn terminal_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
+  const id = words(u, "terminalId") ?> { Some(i) => i, None => { return [] } }
+  const key = key_of(session, id)
+  let t = s.terminals.get(key) ?> { Some(t) => t, None => new_terminal(mut s) }
+  // An empty one is no output: a replay starts each terminal so.
+  const data = words(u.get("output").or(null), "data").then(d => d.from_base64()).filter(d => d.len() > 0)
+  data ?> { Some(d) => { t.output = last_output(d) }, None => {} }
+  const exit = u.get("exitStatus").filter(e => is_object(e))
+  exit ?> { Some(e) => { t.exited = true; t.code = e.get("exitCode").then(c => c.int()); t.signal = words(e, "signal") }, None => {} }
+  const says = data != None || exit != None
+  if says { t.emitted_at = at; t.unsent = false }
+  keep_terminal(mut s, key, t)
+  if !says { return [] }
+  const out = emitted(mut s, session, id, true)
+  sweep(mut s)
+  return out
+}
+fn output_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
+  const id = words(u, "terminalId") ?> { Some(i) => i, None => { return [] } }
+  const data = words(u, "data").then(d => d.from_base64()) ?> { Some(d) => d, None => { return [] } }
+  const key = key_of(session, id)
+  let t = s.terminals.get(key) ?> { Some(t) => t, None => new_terminal(mut s) }
+  t.output = last_output(t.output.concat(data))
+  // What comes too soon waits for the next piece, `flushed`, the exit or the end of its call.
+  t.unsent = t.emitted_at.map(e => at - e < EMIT_MS).or(false)
+  if !t.unsent { t.emitted_at = at }
+  keep_terminal(mut s, key, t)
+  return if t.unsent { [] } else { emitted(mut s, session, id, false) }
+}
+/// What was kept back, and may go now.
+fn flushed(mut s: Second, at: Int): Inbound[] {
+  let out: Inbound[] = []
+  for e in s.terminals.entries() {
+    if !e.value.unsent || e.value.emitted_at.map(x => at - x < EMIT_MS).or(false) { continue }
+    s.terminals.set(e.key, { ..e.value, unsent: false, emitted_at: at })
+    out = out.concat(emitted(mut s, e.key.before("\n"), e.key.after("\n"), false))
+  }
+  return out
+}
+/// The new content of each call that shows a terminal and is not done. `release` lets go of an end that was held back.
+fn emitted(mut s: Second, session: String, id: String, release: Bool): Inbound[] {
+  let out: Inbound[] = []
+  for e in s.calls.entries() {
+    if e.key.before("\n") != session || e.value.done || !e.value.terminals.contains(id) { continue }
+    let u: Json = { sessionUpdate: "tool_call_update", toolCallId: e.key.after("\n"), content: terminal_content(s, session, e.value.terminals) }
+    if release && e.value.held != None {
+      u = u.and_some("status", e.value.held)
+      s.calls.set(e.key, { ..e.value, done: true, held: None })
+    }
+    out.push(update_of(session, u))
+  }
+  return out
+}
+fn end_replay(mut s: Second): Inbound[] {
+  s.replay = None
+  let out: Inbound[] = []
+  for e in s.calls.entries() {
+    if e.value.held == None { continue }
+    const session = e.key.before("\n")
+    out.push(update_of(session, { sessionUpdate: "tool_call_update", toolCallId: e.key.after("\n"), status: e.value.held.or(null), content: terminal_content(s, session, e.value.terminals) }))
+    s.calls.set(e.key, { ..e.value, done: true, held: None })
+  }
+  sweep(mut s)
+  return out
+}
+fn terminal_content(s: Second, session: String, ids: String[]): Json[] = content_first(s, session, ids.map(i => terminal_item(i)))
+fn terminal_item(id: String): Json {
+  const t: Json = { type: "terminal", terminalId: id }
+  return t
+}
+/// A terminal as its output so far, and a diff as one item for each change. `changes` has the paths alone, for what the
+/// level `edits` allows: the old one of a move, and one that is no text.
+fn content_first(s: Second, session: String, content: Json[]): Json[] = content.flat_map(c => item_first(s, session, c))
+fn item_first(s: Second, session: String, c: Json): Json[] {
+  if is(c, "type", "terminal") {
+    const text = s.terminals.get(key_of(session, words(c, "terminalId").or(""))).map(t => terminal_text(t)).or("")
+    return if text == "" { [] } else { [{ type: "content", content: { type: "text", text } }] }
+  }
+  const changes = list_at(c, "changes")
+  // One that names no change goes on as it is: what it changes can not be read.
+  if !is(c, "type", "diff") || changes.is_empty() { return [c] }
+  return changes.map(x => diff_item(x))
+}
+fn diff_item(change: Json): Json {
+  const path = change.get("path").or(null)
+  const d: Json = { type: "diff", path, changes: [{ path, oldPath: change.get("oldPath").or(null) }] }
+  return d
+}
+/// A call goes when it is done and its terminals ended, and a terminal when it ended, was shown, and no call shows it.
+fn sweep(mut s: Second) {
+  for e in s.calls.entries() {
+    if !e.value.done { continue }
+    for id in e.value.terminals {
+      const key = key_of(e.key.before("\n"), id)
+      s.terminals.get(key) ?> { Some(t) => s.terminals.set(key, { ..t, shown: true }), None => {} }
+    }
+  }
+  const terminals = s.terminals
+  s.calls = s.calls.filter((k, c) => !c.done || c.terminals.any(t => terminals.get(key_of(k.before("\n"), t)).map(t => !t.exited).or(false)))
+  const calls = s.calls.entries()
+  s.terminals = s.terminals.filter((k, t) => !t.exited || !t.shown || calls.any(c => c.key.before("\n") == k.before("\n") && c.value.terminals.contains(k.after("\n"))))
+}
+
+fn terminal_text(t: Terminal): String {
+  const text = shown(lossy(t.output))
+  const last = t.code ?> { Some(c) => if c != 0 { "exit code ${c}" } else { "" }, None => t.signal.map(s => "killed by ${s}").or("") }
+  return if last == "" { text } else if text == "" || text.ends_with("\n") { "${text}${last}" } else { "${text}\n${last}" }
+}
+/// The text of bytes, with a mark for what is none.
+fn lossy(b: Bytes): String {
+  b.text() ?> { Some(t) => { return t }, None => {} }
+  let out = ""
+  let from = 0
+  // A piece is good as far as it is a text, and a byte that stops it is a mark.
+  while from < b.len() {
+    let size = min(b.len() - from, 4096)
+    while size > 0 && b.slice(from, from + size).text() == None { size = size / 2 }
+    if size == 0 {
+      const wide = [2, 3, 4].find(n => from + n <= b.len() && b.slice(from, from + n).text() != None)
+      size = wide.or(1)
+      out = out + b.slice(from, from + size).text().or("\u{fffd}")
+    } else { out = out + b.slice(from, from + size).text().or("") }
+    from += size
+  }
+  return out
+}
+/// What a terminal shows of a text: no escape sequences, and of a line that was written over only its last text.
+fn shown(text: String): String {
+  const plain_ = text.replace("\r\n", "\n").replace_match("\\x1b(\\[[ -?]*[@-~]?|[\\]PX^_][^\\x07\\x1b]*(\\x07|\\x1b\\\\)?|[ -/]+[^\\x00-\\x1f]?|[^\\x00-\\x1f])?", m => "")
+  return plain_.split("\n").map(l => l.replace_match("\\r+$", m => "").split("\r").last().or("")).join("\n")
+}
+
+// ── the end of a v2 turn
+
+/// `after_ok`: no prompt was answered after this idle.
+type Candidate = { state: Json, after_ok: Bool }
+type Tracker = { session: String, sent: Bool, waiting: Int, busy: Bool, cancelled: Bool, failed: Bool, candidate: Candidate? }
+/// The idle that ended it, or the error that its own prompt was answered with.
+enum TurnOver { Idle { state: Json }, PromptFailed }
+fn tracker(session: String): Tracker = { session, sent: false, waiting: 0, busy: false, cancelled: false, failed: false, candidate: None }
+fn prompt_sent(mut t: Tracker) { t.sent = true; t.waiting += 1 }
+/// An error to a message that was sent into the turn does not end it.
+fn prompt_answered(mut t: Tracker, own: Bool, ok: Bool): TurnOver? {
+  t.waiting = max(t.waiting - 1, 0)
+  if !ok && own {
+    if t.busy && t.candidate == None { t.failed = true; return None }
+    return Some(PromptFailed)
+  }
+  if ok { t.candidate = t.candidate.map(c => Candidate { ..c, after_ok: false }) }
+  return is_over(mut t)
+}
+/// From here the next idle ends the turn, even when a prompt waits.
+fn prompt_cancelled(mut t: Tracker): TurnOver? { t.cancelled = true; return is_over(mut t) }
+fn state_told(mut t: Tracker, session: String, state: Json): TurnOver? {
+  if session != t.session || !t.sent { return None }
+  words(state, "state").or("") ?> {
+    "running" | "requires_action" => { t.busy = true; t.candidate = None }
+    // An idle without a reason says how things are, and is no end.
+    "idle" => { if present(state, "stopReason") != None { t.candidate = Some({ state, after_ok: true }) } }
+    _ => {}
+  }
+  return is_over(mut t)
+}
+fn is_over(mut t: Tracker): TurnOver? {
+  const c = t.candidate?
+  if t.failed { t.candidate = None; return Some(PromptFailed) }
+  if !t.cancelled && (t.waiting > 0 || !c.after_ok) { return None }
+  t.candidate = None
+  return Some(Idle { state: c.state })
+}
+
+test "a command on v2" {
+  let s = second()
+  const start = as_first(mut s, update_of("s", { sessionUpdate: "tool_call_update", toolCallId: "c", title: "ls", content: [{ type: "terminal", terminalId: "c" }] }), 0)
+  expect start == [update_of("s", { sessionUpdate: "tool_call", toolCallId: "c", title: "ls", content: [] })]
+  const some = as_first(mut s, update_of("s", { sessionUpdate: "terminal_output_chunk", terminalId: "c", data: "a\n".bytes().base64() }), 1000)
+  expect some == [update_of("s", { sessionUpdate: "tool_call_update", toolCallId: "c", content: [{ type: "content", content: { type: "text", text: "a\n" } }] })]
+  expect as_first(mut s, update_of("s", { sessionUpdate: "terminal_output_chunk", terminalId: "c", data: "b".bytes().base64() }), 1050) == []
+  expect flushed(mut s, 1060) == [] && flushed(mut s, 1100).len() == 1
+  const done = as_first(mut s, update_of("s", { sessionUpdate: "terminal_update", terminalId: "c", exitStatus: { exitCode: 2 } }), 1101)
+  expect done == [update_of("s", { sessionUpdate: "tool_call_update", toolCallId: "c", content: [{ type: "content", content: { type: "text", text: "a\nb\nexit code 2" } }] })]
+  as_first(mut s, update_of("s", { sessionUpdate: "tool_call_update", toolCallId: "c", status: "failed" }), 1102)
+  expect s.calls.is_empty() && s.terminals.is_empty()
+}
+test "the title of a permission request is the normalizer's alone" {
+  const p = permission_first({ title: "Run?", _v2Description: "forged", subject: { type: "tool_call", toolCall: { toolCallId: "1" } } })
+  expect p == { _v2Title: "Run?", toolCall: { toolCallId: "1" } }
+}
+test "when a turn is over" {
+  let t = tracker("s")
+  expect state_told(mut t, "s", { state: "idle", stopReason: "x" }) == None
+  prompt_sent(mut t)
+  state_told(mut t, "s", { state: "running" })
+  expect state_told(mut t, "s", { state: "idle", stopReason: "end_turn" }) == None
+  expect prompt_answered(mut t, true, true) == None
+  const end: Json = { state: "idle", stopReason: "end_turn" }
+  expect state_told(mut t, "other", end) == None && state_told(mut t, "s", end) == Some(Idle { state: end })
+  let f = tracker("s")
+  prompt_sent(mut f)
+  state_told(mut f, "s", { state: "running" })
+  expect prompt_answered(mut f, true, false) == None && state_told(mut f, "s", end) == Some(PromptFailed)
+}
+test "what a terminal shows" { expect shown("\u{1b}[31mred\u{1b}[0m\r\n10%\r20%\r\n\u{1b}]0;t\u{7}x") == "red\n20%\nx" }
