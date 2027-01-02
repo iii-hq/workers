@@ -6,7 +6,7 @@ use until the rest is. The design says what comes next.
 What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw` and `list`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask` and `on-ask-settled`. Options of `send` that belong to later parts are not read yet.
-55 of the 58 integration scenarios pass. INT-046, 048 and 051 wait for the parts that they test: other harnesses, projects and folders, and
+56 of the 58 integration scenarios pass. INT-046 and 051 wait for the parts that they test: conversations that another harness runs, and
 `function::call`.
 
 How it holds together:
@@ -23,7 +23,7 @@ How it holds together:
 - The engine holds a call to the limits of the conversation. A refusal tells the model what the limits lack, and which functions work
   on the same things within them.
 - A conversation takes its agent profile when it begins and keeps it (`src/agents.iii`). `functions_policy` is a ceiling: every later send is
-  held to it. A pattern that can't be held, such as one with `{a,b}`, allows nothing.
+  held to it. A pattern that can't be read allows nothing (`src/patterns.iii`).
 - The system prompt has what all conversations of a profile share in front (`src/prompt.iii`), and is never rewritten, apart from
   `harness::agent::extend`. When a preloaded contract (`src/preload.iii`) or a skill (`src/skills.iii`) changes, a notice says so once.
 - When the provider fails in a way that can pass, the turn goes on with another step after 2, 8 and 30 seconds (`src/recover.iii`). What

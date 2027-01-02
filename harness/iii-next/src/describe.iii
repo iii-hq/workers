@@ -2,7 +2,7 @@
 
 const DESCRIBE = "harness::set-description"
 const HISTORY_KEPT = 5
-export type Described = { ok: Bool, reason: String?, title_ignored: Bool? }
+export type DescribedAs = { ok: Bool, reason: String?, title_ignored: Bool? }
 /// How agents keep the descriptions of conversations.
 export type DescriptionsConfig = {
   /// Offer `harness::set-description` to agents.
@@ -17,7 +17,7 @@ export fn set_description as "set-description"(
   title: String?,
   /// false when the text beside this call is the final reply and no calls follow: the turn ends on that text.
   work_remains: Bool?,
-): Described throws SendError { throw InvalidRequest { why: "harness::set-description only works inside an agent turn, for the conversation the turn runs in: call it from a model turn, not directly" } }
+): DescribedAs throws SendError { throw InvalidRequest { why: "harness::set-description only works inside an agent turn, for the conversation the turn runs in: call it from a model turn, not directly" } }
 
 fn describe_tool(): Json = tool(DESCRIBE, "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only when this message's text is your complete final reply and you will make no more calls; otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words.", {
   "type": "object",
@@ -32,24 +32,24 @@ fn agents_describe(): Bool = config.descriptions.or(DescriptionsConfig {}).agent
 
 fn keep_description(c: Call, t: Talk): Came {
   const s = call("session::get", { session_id: t.session_id }) ?> { Ok(s) => s, Err(e) => { return not_described("the conversation could not be read: ${e.message}") } }
-  const d = described(c.arguments, s.get("meta").or({}), now()) ?> { Ok(d) => d, Err(e) => { return not_described(e.message) } }
+  const d = name_kept(c.arguments, s.get("meta").or({}), now()) ?> { Ok(d) => d, Err(e) => { return not_described(e.message) } }
   d.patch ?> {
     Some(p) => { call("session::patch-meta", p.and("session_id", t.session_id)) ?> { Ok(_) => {}, Err(e) => { return not_described("the description was not written: ${e.message}") } } }
     None => {}
   }
-  const a: Described = { ok: true, title_ignored: (if d.title_ignored { Some(true) } else { None }) }
+  const a: DescribedAs = { ok: true, title_ignored: (if d.title_ignored { Some(true) } else { None }) }
   const details: Json = a
   return { content: said(details.text()), is_error: false, details }
 }
 fn not_described(reason: String): Came {
-  const details: Json = Described { ok: false, reason }
+  const details: Json = DescribedAs { ok: false, reason }
   return { content: said(reason), is_error: true, details }
 }
 
 type Patch = { patch: Json?, title_ignored: Bool }
 enum NotDescribed { LeftAsIs { why: String } says "${why}" }
 /// What to write. Nothing when the text is there already. What a person wrote stays.
-fn described(a: Json, meta: Json, at: Int): Patch throws NotDescribed {
+fn name_kept(a: Json, meta: Json, at: Int): Patch throws NotDescribed {
   const text = a.text_at("description") ?> { Some(d) => short_line(d, 140), None => throw LeftAsIs { why: "invalid arguments: `description` is missing" } }
   if text == "" { throw LeftAsIs { why: "empty" } }
   const m = meta.get("metadata").or({})
@@ -90,19 +90,19 @@ fn ends_beside_reply(c: Call, p: FunctionPolicy?): Bool {
 }
 
 test "a description that a person wrote stays" {
-  expect described({ description: "Theirs" }, { description: "Mine", metadata: { description_manual: true } }, 1) throws LeftAsIs
-  expect described({ description: " \n " }, {}, 1) throws LeftAsIs
+  expect name_kept({ description: "Theirs" }, { description: "Mine", metadata: { description_manual: true } }, 1) throws LeftAsIs
+  expect name_kept({ description: " \n " }, {}, 1) throws LeftAsIs
 }
 test "the old description goes into the history, and the same one changes nothing" {
   const older: Json[] = [1, 2, 3, 4, 5].map(i => { text: "d${i}" })
   const meta: Json = { description: "Current", metadata: { description_by: "user", description_at_ms: 40, description_history: older } }
-  const p = described({ description: "  Next  one " }, meta, 99)?.patch?
+  const p = name_kept({ description: "  Next  one " }, meta, 99)?.patch?
   expect p.text_at("description") == Some("Next one") && p.int_at("set.description_at_ms") == Some(99) && p.get("title") == None
   expect p.items_at("set.description_history").len() == 5 && p.items_at("set.description_history")[0] == { text: "Current", by: "user", at_ms: 40 }
-  expect described({ description: "Current" }, meta, 99)?.patch == None
+  expect name_kept({ description: "Current" }, meta, 99)?.patch == None
 }
 test "a title is given once" {
-  expect described({ description: "a", title: "Login fix" }, { metadata: { title_by: "client" } }, 1)?.patch.then(p => p.text_at("title")) == Some("Login fix")
-  const again = described({ description: "a", title: "Other" }, { metadata: { title_by: "agent" } }, 1)?
+  expect name_kept({ description: "a", title: "Login fix" }, { metadata: { title_by: "client" } }, 1)?.patch.then(p => p.text_at("title")) == Some("Login fix")
+  const again = name_kept({ description: "a", title: "Other" }, { metadata: { title_by: "agent" } }, 1)?
   expect again.title_ignored && again.patch.then(p => p.get("title")) == None
 }

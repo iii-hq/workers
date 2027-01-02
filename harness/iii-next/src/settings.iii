@@ -25,4 +25,8 @@ config {
   default_functions: FunctionPolicy? = Some({ allow: ["*"] }),
   /// The functions whose contracts a conversation in a folder starts with.
   folder_preload: String[] = ["coder::read-file", "coder::update-file", "coder::create-file", "coder::search", "coder::tree", "coder::list-folder", "shell::exec", "web::fetch"],
+  /// Where the projects were kept before the `state` worker had them. They are read from there once.
+  projects_file_path: String = "data/harness-projects.json",
+  /// The same for the saved folders.
+  folders_file_path: String = "data/harness-folders.json",
 }

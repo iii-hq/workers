@@ -4,7 +4,7 @@
 type Lifecycle = { once: Bool?, max_fires: Int?, expires_in_ms: Int? }
 type Condition = { function_id: String, config: Json? }
 /// The function that is called with each event: `payload` with the event in it, at the JSON pointer `event_into`.
-type Target = { function_id: String, payload: Json?, event_into: String? }
+type CallTarget = { function_id: String, payload: Json?, event_into: String? }
 
 type Watch = {
   id: String,
@@ -15,7 +15,7 @@ type Watch = {
   label: String?,
   action: String?,
   /// None tells the conversation itself.
-  target: Target?,
+  target: CallTarget?,
   conditions: Condition[] = [],
   once: Bool,
   max_fires: Int?,
@@ -38,8 +38,8 @@ const USUAL_DEADLINE = 600000
 const BY_THEMSELVES = ["harness::on-timer", "cron::on-tick"]
 /// Which conversation an observer belongs to, for a harness that starts.
 const WATCHED = "harness_observers"
-type Owner = { id: String, session_id: String }
-resource Owners = memory<Owner>() aside
+type WatchOwner = { id: String, session_id: String }
+resource Owners = memory<WatchOwner>() aside
 
 /// Whether the conversation goes on when this one fires, so that its turn is not the last.
 fn holds(w: Watch): Bool = w.target == None && w.once && !w.report.map(r => r.only_failures).or(false)
@@ -66,7 +66,7 @@ type ObserveAsk = {
   /// Remove the observer after its first delivery; defaults to true for a notifying observer (no `target`) and `harness::on-timer`, false for a call target and `cron::on-tick`.
   once: Bool?,
   /// The function called with each event. Omit it to be notified in this session instead.
-  target: Target?,
+  target: CallTarget?,
   /// Delivery-time gates, in order; each is an iii function answering `{ decision: "allow" | "skip", payload?, reason? }`.
   conditions: Condition[] = [],
   /// When the observer stops delivering; top-level `once` is the shorthand.
@@ -123,7 +123,7 @@ fn of_conversation(session_id: String): Talk throws SendError = load(session_id)
   None => throw InvalidRequest { why: if session_id == "" { "name the session in `session_id`: no turn makes this call" } else { "session `${session_id}` has run no turn here" } }
 }
 /// What nobody may observe or have called: the harness itself, and what the conversation may not name.
-fn may_observe(t: Talk, function_id: String, target: Target?, conditions: Condition[]) throws SendError {
+fn may_observe(t: Talk, function_id: String, target: CallTarget?, conditions: Condition[]) throws SendError {
   const p = t.options.functions
   if function_id.starts_with("harness::") && function_id != "harness::on-timer" { throw InvalidRequest { why: "cannot observe harness function `${function_id}`: turn events are not agent-observable. Observe what the work writes; a sub-agent's end reports by itself" } }
   if function_id.starts_with("provider::") { throw InvalidRequest { why: "`${function_id}` is not observable: it carries every session's model calls" } }
@@ -155,7 +155,7 @@ fn home_of(function_id: String, named: String?): String {
 }
 
 fn keep_owner(id: String, session_id: String) {
-  const o = Owner { id, session_id }
+  const o = WatchOwner { id, session_id }
   Owners.set(id, o)
   put(WATCHED, id, o)
 }
@@ -268,8 +268,8 @@ fn ringing_at(args: Json?): Json throws SendError {
 
 /// A harness that starts observes again for all its conversations.
 fn observe_again() {
-  for v in all_kept(WATCHED) {
-    const o = v.read<Owner>() ?> { Some(o) => o, None => { continue } }
+  for v in all_owned(WATCHED) {
+    const o = v.read<WatchOwner>() ?> { Some(o) => o, None => { continue } }
     Owners.set(o.id, o)
     const w = load(o.session_id).then(t => t.watches.find(w => w.id == o.id)) ?> { Some(w) => w, None => { forget_owner(o.id); continue } }
     if w.expires_at.map(at => at <= now()).or(false) { expire(o.session_id, o.id); continue }

@@ -23,7 +23,6 @@ type NeedsItem = {
 type Needs = { revision: Int, items: NeedsItem[] }
 const NEEDS = "harness_needs_you"
 const INDEX = "index"
-const OURS_ID = "iii"
 
 enum NeedsOp { ItemSet "set", ItemClear "clear" }
 /// Something began or ceased to wait on a person, or changed. Events may come out of order: read `harness::needs-you::list` again.
@@ -44,11 +43,11 @@ export fn needs_you_list as "needs-you::list"(
   return { items: n.items.filter(i => root_session_id.or(i.root_session_id) == i.root_session_id && session_id.or(i.session_id) == i.session_id).sorted_by(i => i.since_ms), revision: n.revision }
 }
 fn read_needs(j: Json): Needs = j.read<Needs>().or({ revision: now(), items: [] })
-fn needs(): Needs = read_needs(kept(NEEDS, INDEX))
+fn needs(): Needs = read_needs(owned(NEEDS, INDEX))
 
 /// Writes what `by` makes of the items, gives what changed the next number, and tells of it.
 fn need(by: (NeedsItem[]) => NeedsItem[]) {
-  let old = kept(NEEDS, INDEX)
+  let old = owned(NEEDS, INDEX)
   while true {
     const was = read_needs(old)
     const revision = was.revision + 1
@@ -109,7 +108,7 @@ const RISKY = ["outside_project", "others_content", "network", "folder_trust", "
 type Shown = { kind: ItemKind, summary: String, risk: Risk }
 /// What an item says of a card.
 fn shown_as(a: Ask): Shown {
-  if relay_failed(a) { return { kind: RelayItem, summary: "${agent_name(a.deliver_to)} didn't take your answer", risk: Normal } }
+  if relay_failed(a) { return { kind: RelayItem, summary: "${load(a.session_id).then(t => t.runner).map(r => r.name).or("The agent")} didn't take your answer", risk: Normal } }
   a.permission ?> {
     Some(p) => {
       const marks = p.items_at("risk.marks").map(m => m.string() ?> { Some(s) => s, None => m.text_at("id").or("") })
@@ -122,13 +121,12 @@ fn shown_as(a: Ask): Shown {
   a.held_message ?> { Some(m) => { return { kind: MessageItem, summary: "Message from ${m.text_at("sender.name").or("another conversation")}", risk: High } }, None => {} }
   return { kind: QuestionItem, summary: a.questions.get(0).map(q => first_question(q.question)).or("A question"), risk: Normal }
 }
-fn agent_name(harness: String?): String = harness ?> { Some("claude-code") => "Claude Code", Some("codex") => "Codex", _ => "The agent" }
 fn card_item(id: String, a: Ask, t: Tree): NeedsItem {
   const { kind, summary, risk } = shown_as(a)
   const named = a.permission.then(p => p.get("subagent")).then(s => s.read<{ name: String, session_id: String }>())
   return {
     id, kind, session_id: a.session_id, root_session_id: t.root, parent_session_id: t.parent, ref: { question_id: Some(a.question_id) }, since_ms: a.asked_at,
-    harness: t.harness ?> { Some(h) => h, None => a.deliver_to.or(OURS_ID) }, title: t.title, summary, risk,
+    harness: t.harness ?> { Some(h) => h, None => a.deliver_to.or(III) }, title: t.title, summary, risk,
     subagent: named ?> { Some(s) => Some(s), None => as_subagent(a.session_id, t) }, quick: if kind == PermissionItem && risk == Normal { quick_of(a) } else { None },
   }
 }
@@ -178,7 +176,7 @@ fn approval_item(r: Json, before: NeedsItem[]): NeedsItem {
       const decide: Json = { session_id, function_call_id: call_id, namespace: r.get("namespace").or(null) }
       NeedsItem {
         id, kind: ApprovalItem, session_id, root_session_id: t.root, parent_session_id: t.parent, ref: { function_call_id: Some(call_id) }, since_ms: r.int_at("pending_at").or(now()),
-        harness: t.harness.or(OURS_ID), title: t.title, subagent: as_subagent(session_id, t),
+        harness: t.harness.or(III), title: t.title, subagent: as_subagent(session_id, t),
         summary: r.text_at("access_request.requested_root") ?> { Some(root) => "Allow access to ${root}", None => "Call ${r.text_at("function_id").or("")}" },
         risk: if ordinary { Normal } else { High }, quick: if ordinary { Some({ allow: QuickCall { function_id: "approval::resolve", payload: decide.and("decision", "allow") }, deny: QuickCall { function_id: "approval::resolve", payload: decide.and("decision", "deny") } }) } else { None },
       }

@@ -1,0 +1,171 @@
+// The turns of another harness. Its worker runs the agent and writes what it says. What is kept here is the turn: who is next, which
+// message it got, and how it ended. So a send, a stop and the events are the same for every harness.
+
+const III = "iii"
+/// How a conversation runs elsewhere. The harness `x` is the worker that registers `x::harness::turn`.
+type Runner = {
+  harness: String, name: String, worker: String,
+  /// What it could do when the turn began.
+  can: HarnessCan, family: String?,
+  /// The message of this turn, in the form in which the worker gets it.
+  entry_id: String?, message: Json?,
+  /// The worker was asked to run it, and said yes.
+  handed: Bool = false, accepted: Bool = false,
+  /// The worker said how it ended. It writes its own words of a failure.
+  reported: Bool = false,
+  over: Bool = false,
+  /// The agent never got the message, and the person can try again: until then what came later waits.
+  unheard: Bool = false,
+  context: WindowUse?,
+  /// A stop that the worker does not answer ends the turn then.
+  give_up_at: Int?,
+  gone_since: Int?,
+}
+/// How full the agent's context window is.
+export type WindowUse = { total: Int, usable: Int, free: Int }
+const STOP_WITHIN = 15000
+const LOOK_AFTER = 10000
+const GONE_FOR = 30000
+
+fn runner_from(d: Described): Runner = { harness: d.id, name: d.name, worker: d.worker, can: d.capabilities, family: d.account_family }
+fn runner_again(r: Runner): Runner = { ..r, entry_id: None, message: None, handed: false, accepted: false, reported: false, over: false, unheard: false, give_up_at: None, gone_since: None }
+
+/// The harness that a message goes to. None for the one of iii. What can't be done is said before anything is written.
+fn runner_for(session_id: String, requested: String?, text: String): Runner? throws Refusal {
+  const meta = ask("session::get", { session_id }).get("meta").filter(m => m != null)
+  const stored = meta.map(m => m.text_at("harness").or(m.text_at("metadata.agent").or(III)))
+  const id = requested.or(stored.or(III))
+  stored ?> {
+    Some(has) if has != id => throw refused("harness_mismatch", if has == III { "Session ${session_id} runs in \"${III}\", not \"${id}\". Start a new chat in ${id} instead." } else { "Session ${session_id} runs in \"${has}\", not \"${id}\". Change its harness with the harness selector first." }, { session_id, harness: has, requested: id })
+    _ => {}
+  }
+  if id == III { return None }
+  const d = described(id) ?> { Some(d) => d, None => throw refused("unsupported_harness", "No harness called \"${id}\" is on this engine. Settings › Harnesses lists the ones you can use.", { harness: id }) }
+  if !registered("${id}::harness::turn") { throw refused("harness_unavailable", "${d.name} is not available: the ${d.worker} worker is not running.", { harness: id }) }
+  if text.split(" ").first() == Some("/compact") && !d.capabilities.compact { throw unsupported(d.name, id, "compact") }
+  return Some(runner_from(d))
+}
+fn unsupported(name: String, harness: String, what: String): Refusal = refused("unsupported_by_harness", "${name} can't ${what} a conversation.", { harness, what })
+fn registered(id: String): Bool = ask("engine::functions::info", { function_ids: [id] }).items_at("functions").any(f => f.get("error").filter(e => e != null) == None)
+
+/// A message while the turn runs goes into it, when the worker takes it. Otherwise it waits for a turn of its own.
+fn steered(t: Talk, a: Arrival): Bool {
+  const r = t.runner ?> { Some(r) => r, None => { return false } }
+  if !r.can.steer || !is_running(t) || !r.accepted || t.stopped || r.over || !t.inbox.is_empty() || from_worker(r) { return false }
+  const taken = call("${r.harness}::harness::steer", { session_id: t.session_id, turn_id: t.turn_id, harness: r.harness, message: a.message, user_entry_id: a.entry_id }) with { timeout: 3000 } ?> {
+    Ok(a) => a.bool_at("accepted") == Some(true)
+    Err(_) => false
+  }
+  if taken { add_message(t.session_id, a.entry_id, a.message, {}) }
+  return taken
+}
+/// What the agent's own worker sends, it runs already.
+fn from_worker(r: Runner): Bool = caller().then(c => c.worker_name) == Some(r.worker)
+
+/// Asks the worker to run the turn. That is done once: a run that died while it asked can not know whether the worker heard it.
+fn hand_over(t: Talk): Talk throws Lost {
+  const n = now_as(t, n => if n.stopped { None } else { on_runner(n, r => { ..r, handed: true }) })?
+  const r = n.runner ?> { Some(r) if !n.stopped => r, _ => { return n } }
+  const plain: Json = { session_id: n.session_id, turn_id: n.turn_id, harness: r.harness }
+  const o = n.options
+  const ask_ = (r.message ?> { Some(message) => plain.and("message", message).also("user_entry_id", r.entry_id), None => plain.and("retry", true) })
+    .also("model", Some(o.model).filter(m => m != "")).also("provider", o.provider).also("thinking_level", o.thinking_level.filter(_ => r.can.effort)).also("cwd", folder_of(o))
+    .also("account", n.account).also("skip_permissions", if r.harness == CLAUDE { Some(skips_permissions(n.session_id)) } else { None })
+  const why = call("${r.harness}::harness::turn", ask_) with { timeout: 10000 } ?> {
+    Ok(a) if a.bool_at("accepted") == Some(true) => { return now_as(n, n => on_runner(n, r => { ..r, accepted: true })) }
+    Ok(_) => "it did not take it"
+    Err(e) => e.message
+  }
+  const message = "${r.name} did not start the turn: ${why}"
+  return now_as(n, n => on_runner(n, r => { ..r, unheard: true }).map(n => { ..n, failure: Some({ code: "harness_start_failed", message }) }))
+}
+fn on_runner(t: Talk, by: (Runner) => Runner): Talk? = t.runner.map(r => { ..t, runner: Some(by(r)) })
+
+/// What time alone decides: each look at a turn that runs elsewhere writes it down, and `next` goes by that.
+fn looked_after(t: Talk): Talk throws Lost {
+  const r = t.runner.filter(r => r.handed && !r.over) ?> { Some(r) => r, None => { return t } }
+  if !r.accepted && t.failure == None { return fails(t, "harness_start_failed", "The harness stopped while it handed the message to ${r.name}.") }
+  if r.give_up_at.map(at => now() >= at).or(false) { return now_as(t, n => on_runner(n, r => { ..r, over: true })) }
+  if registered("${r.harness}::harness::turn") { return if r.gone_since == None { t } else { now_as(t, n => on_runner(n, r => { ..r, gone_since: None })) } }
+  const since = r.gone_since.or(now())
+  if now() - since >= GONE_FOR { return fails(t, "harness_gone", "${r.name} stopped: the ${r.worker} worker is not running.") }
+  return now_as(t, n => on_runner(n, r => { ..r, gone_since: Some(since) }))
+}
+fn fails(t: Talk, code: String, message: String): Talk throws Lost = now_as(t, n => on_runner(n, r => { ..r, over: true }).map(n => { ..n, failure: Some({ code, message }) }))
+/// A step is done, and the worker goes on. Another look at it comes later.
+fn look_later(t: Talk) {
+  const r = t.runner ?> { Some(r) => r, None => { return } }
+  const soon = [Some(now() + LOOK_AFTER), r.gone_since.map(s => s + GONE_FOR), r.give_up_at].compact().filter(at => at > now()).min().or(now() + LOOK_AFTER)
+  wake_at({ session_id: t.session_id, turn_id: t.turn_id, step: t.step, depth: t.depth, at: soon })
+}
+fn stop_elsewhere(t: Talk) {
+  const r = t.runner.filter(r => r.handed && !r.over) ?> { Some(r) => r, None => { return } }
+  const at = now() + STOP_WITHIN
+  change(t.session_id, n => if n.turn_id == t.turn_id { on_runner(n, r => { ..r, give_up_at: Some(at) }) } else { None })
+  wake_at({ session_id: t.session_id, turn_id: t.turn_id, step: t.step, depth: t.depth, at })
+  call("${r.harness}::harness::cancel", { session_id: t.session_id, turn_id: t.turn_id }) with { wait: false }
+}
+
+/// The options of the next turn: each message brings its own.
+fn options_next(t: Talk): Options = t.inbox.first().then(a => a.turn_opts).or(t.options)
+/// What came later waits until the message that the agent never got is tried again.
+fn keeps_waiting(t: Talk): Bool = t.status == Failed && t.runner.map(r => r.can.retry && r.unheard && t.failure.map(f => f.code != "harness_start_failed").or(false)).or(false)
+/// The last turn once more. The worker goes on by itself, or gets the message that it never got.
+fn retried_elsewhere(t: Talk): Talk {
+  const keeps = t.runner.filter(r => r.unheard)
+  return { ..fresh(t, t.options, t.inbox), runner: t.runner.map(r => { ..runner_again(r), entry_id: Some(r.entry_id.or("")), message: keeps.then(r => r.message) }) }
+}
+
+export type Reported = { ok: Bool, stale: Bool?, live_turn_id: String? }
+export type ReportedFailure = { code: String, retryable: Bool = false, details: Json?, .. }
+/// The worker of another harness says how its turn goes, and how it ended. `stale` means that the turn is not the one that runs: stop the
+/// agent and write nothing more.
+export fn turn_report as "turn::report"(
+  session_id: String, turn_id: String,
+  /// `progress` or `completed`.
+  kind: String,
+  /// `completed`, `cancelled` or `failed`.
+  status: String = "completed",
+  reason: String?, result_error: String?, error_kind: String?,
+  context: { used: Int, size: Int }?,
+  failure: ReportedFailure?,
+  /// The agent never got the message of this turn.
+  undelivered: Bool = false,
+  /// The account it ran on, when that is another one than the turn was given.
+  account: { id: String, why: String? }?,
+  ..
+): Reported throws Refusal metadata { internal: true } {
+  const runs = load(session_id)
+  if runs.map(t => t.runner == None).or(ask("session::get", { session_id }).get("meta").filter(m => m != null).map(m => m.text_at("harness").or(III) == III).or(false)) {
+    throw refused("not_foreign_session", "Session ${session_id} runs in the ${III} harness; only a harness worker's own turns are reported here.", { session_id })
+  }
+  const full = context.map(c => WindowUse { total: c.used, usable: c.size, free: max(c.size - c.used, 0) })
+  let taken = false
+  const t = change(session_id, t => {
+    taken = t.turn_id == turn_id && is_running(t) && t.runner.map(r => r.handed && !r.over).or(false)
+    if !taken { return None }
+    const ran = account.map(a => AccountRef { id: a.id, source: "fallback", family: t.account.then(x => x.family), name: t.account.then(x => x.name), why: a.why })
+    const seen = on_runner(t, r => { ..r, context: either(full, r.context), accepted: true }).map(t => { ..t, account: either(ran, t.account) })
+    if kind == "progress" { return seen }
+    const why = result_error.or(reason.or("The agent could not finish this turn."))
+    const n = seen.then(t => on_runner(step_after(t), r => { ..r, over: true, reported: true, unheard: undelivered }))
+    const after = n.map(n => status ?> {
+      "failed" => { ..n, failure: Some(failure ?> { Some(f) => { code: f.code, message: why, retryable: f.retryable, details: f.details }, None => { code: "harness_failed", message: why } }) }
+      "cancelled" => { ..n, stopped: true }
+      _ => { ..n, answered: true, stopped: false }
+    })
+    after ?> { Some(a) => go_on(a, None), None => {} }
+    return after
+  })
+  return if taken { { ok: true } } else { { ok: false, stale: true, live_turn_id: t.filter(t => is_running(t)).map(t => t.turn_id) } }
+}
+
+/// Whether Claude Code skips its permission prompts: as the project says, else as the settings of the Chat do. Doubt never turns them off.
+fn skips_permissions(session_id: String): Json {
+  const mode = project_of(metadata_of(session_id).text_at("project_id")).then(p => p.skip_permissions).then(s => s.text_at("mode")).or("inherit")
+  if mode != "inherit" { return { on: mode == "on", source: "project" } }
+  return call("harness::chat-settings::get", {}) with { timeout: 3000 } ?> {
+    Ok(s) => { on: s.bool_at("settings.claude_code.skip_permissions").or(false), source: GLOBAL }
+    Err(_) => { on: false, source: GLOBAL }
+  }
+}

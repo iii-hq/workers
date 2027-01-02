@@ -25,6 +25,7 @@ fn context_of(session_id: String, o: Options, language: String?): String {
     Some(l) => lines.push("Response language: ${l} (from the user's first message). Write every user-facing text in it — progress messages, every agent_call `description`, harness::ask questions and the final answer — unless the user explicitly asks for another language. Never infer it from names, paths or the locale.")
     None => {}
   }
+  o.picks.filter(_ => o.profile != None) ?> { Some(p) => lines.push(picks_line(p)), None => {} }
   const held = policy_line(o.functions)
   if held != "" { lines.push(held) }
   if config.co_author { lines.push("End every git commit message you write with a blank line, then the trailer `Co-authored-by: iii harness (${o.model}) <noreply@iii.dev>`.") }
@@ -57,7 +58,7 @@ fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profil
   const index = !skills.or([]).is_empty()
   const own = profile ?> {
     Some(p) => profile_text(p, o, p.agent.functions, index)
-    None => { text: chosen(sent.system_prompt, sent.system_prompt_strategy), contracts: contracts_of([], None) }
+    None => { text: identity_with(sent.system_prompt, sent.system_prompt_strategy), contracts: contracts_of([], None) }
   }
   const folder = folder_contracts(o, own.contracts.digests)
   return {
@@ -66,7 +67,7 @@ fn new_prompt(session_id: String, o: Options, sent: SendOptions, profile: Profil
     contracts: with_all(own.contracts.digests, folder.digests), skills,
   }
 }
-fn chosen(text: String?, how: PromptStrategy?): String {
+fn identity_with(text: String?, how: PromptStrategy?): String {
   const t = text.filter(t => t.trim() != "") ?> { Some(t) => t, None => { return identity() } }
   return if how == Some(Override) { t } else { blocks([identity(), t]) }
 }

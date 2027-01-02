@@ -56,7 +56,7 @@ run({
   },
   async held(begin) {
     const s = await begin([calls(['c1', 'shop::order']), text('ok'), calls(['c2', 'shop::order']), text('ok'), calls(['c3', 'shop::order']), text('ok')]); let ran = 0; await s.t.fn('shop::order', async () => { ran++; return {}; }, schema('sku'));
-    await directory(s, { looker: { ...lead, functions_policy: { allow: ['shop::look'], deny: [] } }, bad: { functions_policy: { deny: ['a::{b,c}'] } } }, { greet: 'x' });
+    await directory(s, { looker: { ...lead, functions_policy: { allow: ['shop::look'], deny: [] } }, bad: { functions_policy: { deny: ['a::{b,c'] } } }, { greet: 'x' });
     const id = await turn(s, { message: 'one', options: { agent: 'looker', functions: { allow: ['*'] } } });
     await turn(s, { message: 'wider', session_id: id, options: { functions: { allow: ['*'] } } });
     assert(ran === 0, 'a later send does not widen it'); assert(s.asked[0].system_prompt.includes('do not call: `shop::order`'), 'the prompt says so');
@@ -78,6 +78,21 @@ run({
     const plain = await turn(s, { message: 'no agent', options: { functions: { allow: ['*'] } } });
     assert((await s.rows(plain)).some((r) => r.is_error), 'only an agent takes another');
     return 'added, known already, refused';
+  },
+  async picked(begin) {
+    const s = await begin(Array(4).fill(text('ok'))); await directory(s, { lead: { system_prompt: 'You lead.', reasoning_effort: 'high' } });
+    const row = { id: 'm', provider: 'p', context_window: 200000, max_output_tokens: 8000, reasoning_efforts: [{ effort: 'none' }, { effort: 'low' }, { effort: 'high' }] };
+    await s.t.fn('router::models::get', async ({ id }) => ({ model: id === 'm' ? row : null }));
+    const sent = await s.send({ message: 'one', options: { agent: 'lead', reasoning: 'lowest', provider_options: { p: { speed: 'fast' } } }, session: { metadata: { profile_args: { lead: { depth: '2' } } } } }); await s.end(sent.session_id);
+    assert(sent.reasoning.thinking_level === 'low' && sent.reasoning.reasoning_effort === 'low', JSON.stringify(sent));
+    assert(s.asked[0].thinking_level === 'low' && JSON.stringify(s.asked[0].provider_options) === '{"p":{"reasoning_effort":"low","speed":"fast"}}', JSON.stringify(s.asked[0].provider_options));
+    assert(s.asked[0].system_prompt.includes('Composer args: depth=2 '), 'what was picked is in the prompt');
+    await s.t.call('session::patch-meta', { session_id: sent.session_id, set: { profile_args: { lead: {} } } });
+    await turn(s, { message: 'two', session_id: sent.session_id });
+    assert(s.asked[1].thinking_level === 'low' && s.asked[1].system_prompt === s.asked[0].system_prompt && notices(s.asked[1]).some((t) => t.includes('Composer args: none')), 'the effort stays, and cleared picks are told');
+    await turn(s, { message: 'plain', options: { agent: 'lead' } }); assert(s.asked[2].thinking_level === 'high', 'the profile decides when the send does not');
+    await refused(s, { message: 'x', options: { reasoning: 'lowest', thinking_level: 'low' } }, 'names the effort itself'); await refused(s, { message: 'x', model: 'other', options: { reasoning: 'lowest' } }, 'no catalog row');
+    return 'effort and settings';
   },
   async prompts(begin) {
     const s = await begin(Array(4).fill(text('ok'))); await s.t.fn('shell::exec', async () => ({}), schema('command'));

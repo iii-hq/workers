@@ -29,7 +29,7 @@ type Hold = { by: String?, ran: Bool = false }
 type Came = { content: Json, is_error: Bool, details: Json, notes: Json?, moved: String? }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
-type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, .. }
+type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, turn_opts: Options?, .. }
 
 /// `class` is there when the provider of the model failed.
 type TurnFailure = { code: String, message: String, retryable: Bool = false, class: String?, details: Json? }
@@ -64,6 +64,9 @@ type Talk = {
   turn_count: Int = 0,
   depth: Int = 0,
   options: Options,
+  account: AccountRef?,
+  /// Another harness runs this conversation.
+  runner: Runner?,
   prompt: Prompt?,
   calls: Call[] = [],
   inbox: Arrival[] = [],
@@ -130,16 +133,17 @@ type Talk = {
 
 const TALKS = "harness_turn"
 
-fn load(session_id: String): Talk? = kept(TALKS, session_id).read<Talk>()
+fn load(session_id: String): Talk? = owned(TALKS, session_id).read<Talk>()
 
 /// Changes the record of a conversation. Another process may change it too, so what is written replaces only what was read, and `by`
 /// is asked again when that is gone. It gets None when there is no record, and gives None to leave all as it is.
 fn change_or_new(session_id: String, by: (Talk?) => Talk?): Talk? {
   using mine = turn("talk ${session_id}") then mine.give()
-  let old = kept(TALKS, session_id)
+  let old = owned(TALKS, session_id)
   while true {
     const t = old.read<Talk>()
-    const n = by(t) ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
+    const wanted = by(t)
+    const n = wanted ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
     const s = swap(TALKS, session_id, old, n)
     // After a lost answer the write may be there already.
     if s.swapped || s.current.then(c => c.read<Talk>()) == Some(n) { return Some(n) }

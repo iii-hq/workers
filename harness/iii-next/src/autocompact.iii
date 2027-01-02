@@ -81,7 +81,7 @@ export type Compacted = { session_id: String, title: String, at_ms: Int, trigger
 export fn autocompact_log as "autocompact::log"(
   /// How many, newest first (default 20, at most 50).
   limit: Int?,
-): Compacted[] metadata { internal: true } = kept(LOG, "ring").read<Compacted[]>().or([]).take(max(0, min(limit.or(20), LOG_KEPT)))
+): Compacted[] metadata { internal: true } = owned(LOG, "ring").read<Compacted[]>().or([]).take(max(0, min(limit.or(20), LOG_KEPT)))
 
 fn log_compaction(c: Compacted) {
   rewrite(LOG, "ring", old => [c].concat(old.read<Compacted[]>().or([])).take(LOG_KEPT))
@@ -103,7 +103,7 @@ fn note_model(s: Snapshot) {
 }
 /// Internal control-plane: the models that ran a turn on this engine in the last 7 days, with the input budget measured on their last turn.
 export fn autocompact_models as "autocompact::models"(): AutocompactModel[] metadata { internal: true } {
-  const used = all_kept(MODELS)
+  const used = all_owned(MODELS)
   const catalog: Json = call("router::models::list", {}) ?> { Ok(c) => c, Err(_) => no_fields() }
   const known = if catalog.items().is_empty() { catalog.items_at("models") } else { catalog.items() }
   return used.map(u => u.read<ModelUse>()).compact().filter(u => now() - u.last_used_ms < A_WEEK).sorted_by(u => -u.last_used_ms).map(u => {

@@ -1,0 +1,212 @@
+// What a person does with accounts that are signed in: choose the default one, pin one to a place, name and remove them.
+
+/// A hint to read `accounts::list` again: something changed in a family. It never carries a link or a code.
+export event on_accounts_changed as "accounts::on-changed"(revision: Int, harness: String, change: String, account: String?, login_id: String?, state: SignInState?)
+joins (_id, _asked) => { follow_accounts() with { wait: false } }
+leaves (_id, _asked) => { if !observed(on_accounts_changed) { for id in Followed.keys() { unobserve(id); Followed.delete(id) } } }
+
+resource Followed = memory<Bool>() aside
+/// Claude Code's accounts as they were last seen.
+resource Seen = memory<Json>() aside
+
+fn tell_accounts(family: String, change: String, account: String? = None, login_id: String? = None, state: SignInState? = None) {
+  if !observed(on_accounts_changed) { return }
+  const revision = families(Some(family)) ?> { Ok(all) => all.first().map(f => f.revision).or(0), Err(_) => 0 }
+  on_accounts_changed(revision, family, change, account, login_id, state)
+}
+/// Only while somebody observes: `tmux` looks every second for who does.
+fn follow_accounts() {
+  if first("accounts of tmux") { observe("accounts of tmux", "tmux::on-changed", to: tmux_changed) }
+  if first("workers with accounts") { observe("workers with accounts", "engine::on-functions-changed", to: owners_changed) }
+  for o in owners() {
+    const id = "accounts of ${o.prefix}"
+    if first(id) { observe(id, "${o.prefix}::accounts::on-changed", to: owner_changed) }
+  }
+}
+fn first(id: String): Bool {
+  const new = Followed.get(id) == None
+  Followed.set(id, true)
+  return new
+}
+fn tmux_changed() {
+  const f = claude_now()
+  const seen: Json = { accounts: f.accounts.map(a => { ..a, usage: None }), default: f.default, sign_in: f.sign_ins, rules: f.rules, usage: f.accounts.map(a => a.usage) }
+  const before = Seen.get(CLAUDE)
+  Seen.set(CLAUDE, seen)
+  const change = before.then(b => ["accounts", "default", "sign_in", "rules", "usage"].find(k => b.get(k) != seen.get(k)))
+  change ?> { Some(c) => tell_accounts(CLAUDE, c), None => {} }
+}
+fn owner_changed(all call: Observed) {
+  const e = call.output.or({})
+  e.text_at("harness") ?> { Some(h) => tell_accounts(h, e.text_at("change").or("accounts"), e.text_at("account"), e.text_at("login_id"), e.get("state").then(s => s.read<SignInState>())), None => {} }
+}
+fn owners_changed() {
+  const before = Seen.get("owners")
+  const held: Json = owners().map(o => o.id)
+  if before == Some(held) { return }
+  Seen.set("owners", held)
+  follow_accounts()
+  for id in before.or([]).items().concat(held.items()).map(i => i.read<String>()).compact().unique() { tell_accounts(id, "accounts") }
+}
+
+fn account_in(f: Family, id: String): Account throws Refusal = f.accounts.find(a => a.id == id) ?> { Some(a) => a, None => throw unknown_account(id) }
+
+export type Switched = { state: String, default: String, following: Int = 0, restarted: String[] = [], after_turn: String[] = [], waiting_for: String[] = [], waiting_for_sessions: Json[] = [], sessions_error: String?, .. }
+/// Make an account the one that is used where nobody chose another. It waits when something still works in the account's folder.
+export fn set_default as "accounts::set_default"(harness: String, account: String, now: Bool?, ..): Switched throws Refusal metadata { internal: true } {
+  const h = holder_of(harness)?
+  const f = family_now(h)
+  const done = h ?> {
+    Worker(o) => to_owner(o, "set_default", { account }, within: 60000)?
+    Tmux => {
+      const waits = f.switch.then(s => s.get("pending")) != None
+      if f.default == Some(account) && !waits { return { state: "unchanged", default: account } }
+      if f.state == Usable { account_in(f, account)? }
+      const t = to_tmux("accounts::global", { account }, within: 60000)?
+      t.also("default", t.get("global"))
+    }
+  }
+  tell_accounts(harness, "default", Some(account))
+  return done.read<Switched>().or({ state: "switched", default: account })
+}
+
+/// Name an account, or change its color or what its folder shares.
+export fn update_account as "accounts::update"(harness: String, account: String, name: String?, color: String?, shared: String[]?, ..): Account throws Refusal metadata { internal: true } {
+  const h = holder_of(harness)?
+  const a = account_in(family_now(h), account)?
+  if name.or(a.name) == a.name && color.or(a.color) == a.color && (shared == None || shared == a.shared) { return a }
+  const only: Json = { account }
+  const input = only.also("name", name).also("color", color).also("shared", shared)
+  h ?> { Worker(o) => to_owner(o, "update", input)?, Tmux => to_tmux("accounts::update", input)? }
+  tell_accounts(harness, "accounts", Some(account))
+  return account_in(family_now(h), account)?
+}
+
+/// Take an account away. Its folder stays unless `delete_files`.
+export fn remove_account as "accounts::remove"(harness: String, account: String, delete_files: Bool?, ..): { removed: Bool } throws Refusal metadata { internal: true } {
+  const h = holder_of(harness)?
+  const f = family_now(h)
+  if f.state == Away { throw passed_on(f.error.or({})) }
+  if !f.accounts.any(a => a.id == account) { return { removed: false } }
+  const files = delete_files.or(false)
+  if files && ran_on(harness).any(r => r.account == account && load(r.session_id).map(t => is_running(t)).or(false)) {
+    throw refused("in_use", "A conversation is working on this account. Try again when it stops.", { retry: true })
+  }
+  h ?> { Worker(o) => to_owner(o, "remove", { account, delete_files: files })?, Tmux => to_tmux("accounts::remove", { account, delete_files: files })? }
+  tell_accounts(harness, "accounts", Some(account))
+  return { removed: true }
+}
+
+/// When Claude Code changes to another account by itself. It answers with the rules as they are then.
+export fn account_rules as "accounts::rules"(harness: String, mode: String?, at: String?, five_hour: Bool?, back_after_reset: Bool?, order: String[]?, ..): Json throws Refusal metadata { internal: true } {
+  const h = holder_of(harness)?
+  const f = family_now(h)
+  if f.state != Away && !f.can.rules { throw cannot(f.name, "change by rules") }
+  const none: Json = {}
+  const set = none.also("mode", mode).also("at", at).also("five_hour", five_hour).also("back_after_reset", back_after_reset).also("order", order)
+  h ?> {
+    Worker(o) => { return to_owner(o, "rules", set)? }
+    Tmux => {
+      const rules = if set == none { f.rules.or({}) } else { to_tmux("accounts::rules", set)?.get("rules").or({}) }
+      if set != none { tell_accounts(harness, "rules") }
+      return rules
+    }
+  }
+}
+/// Put away the advice to change to another account.
+export fn dismiss_suggestion as "accounts::dismiss"(harness: String, suggestion: String, ..): Json throws Refusal metadata { internal: true } {
+  holder_of(harness)? ?> { Worker(o) => to_owner(o, "dismiss", { suggestion })?, Tmux => to_tmux("accounts::dismiss", { suggestion })? }
+  return {}
+}
+
+// ── pins: a conversation, a project or a window of tmux that keeps to one account
+
+export enum Target by fields { Conversation { conversation: String }, InProject { project: String }, InWindow { window: String } }
+export type Effective = { account: String, source: String, project_id: String? }
+export type Pinned = { target: Target, account: String?, effective: Effective, state: String? }
+type Runs = { effective: Effective, state: String? }
+
+/// Keep a place to one account. `account` is an id, `global` for the default one also in a pinned project, or null for no pin.
+export fn pin_account as "accounts::pin"(harness: String, target: Target, account: String?, ..): Pinned throws Refusal metadata { internal: true } {
+  const h = holder_of(harness)?
+  const f = family_now(h)
+  const kind = target ?> { Conversation => "conversation", InProject => "project", InWindow => "window" }
+  if f.state != Away && !f.can.pin.contains(kind) { throw cannot(f.name, "pin a ${kind}") }
+  account ?> { Some(a) if a != GLOBAL && !f.accounts.any(x => x.id == a) => throw unknown_account(a), _ => {} }
+  const held = Held { ids: f.accounts.map(a => a.id), default: f.default.or("") }
+  const done = target ?> {
+    Conversation { conversation } => pin_conversation(conversation, harness, account, held)?
+    InProject { project } => pin_project(project, harness, account.filter(a => a != GLOBAL), held)?
+    InWindow { window } => pin_window(window, account)?
+  }
+  tell_accounts(harness, "pins", account)
+  return { target, account, effective: done.effective, state: done.state }
+}
+fn pin_conversation(id: String, family: String, account: String?, held: Held): Runs throws Refusal {
+  const meta = metadata_at(id) ?> { Some(m) => m, None => throw refused("unknown_target", "There is no conversation with this id.") }
+  const own = meta.get("accounts").or({})
+  const new = if family == CLAUDE { meta.without("claude_account").also("claude_account", account) } else { meta.and("accounts", own.without(family).also(family, account)) }
+  if new != meta {
+    const field = if family == CLAUDE { "claude_account" } else { "accounts" }
+    const patch: Json = { session_id: id, touch: false }
+    ask("session::patch-meta", if family == CLAUDE && account == None { patch.and("unset", [field]) } else { patch.and("set", json_of(field, new.get(field))) })
+  }
+  return { effective: effective(chosen(new, family, held), "conversation") }
+}
+fn json_of(field: String, value: Json?): Json {
+  const none: Json = {}
+  return none.also(field, value)
+}
+fn effective(a: AccountRef, own: String): Effective = { account: a.id, source: a.source ?> { "session" => own, "global" => "default", s => s } }
+fn pin_project(id: String, family: String, account: String?, held: Held): Runs throws Refusal {
+  const pin: Json = account ?> { Some(account_id) => { mode: "pinned", account_id }, None => { mode: GLOBAL } }
+  if project_of(Some(id)) == None { throw refused("unknown_target", "There is no project with this id.") }
+  const w = write_project(Some(id), if family == CLAUDE { { account: Some(pin) } } else { { accounts: Some(map_of(family, pin)) } })?
+  if Some(w.project) != w.old { on_projects_changed(w.all.revision, id, "updated") }
+  return { effective: { account: account.or(held.default), source: if account == None { "default" } else { "project" }, project_id: Some(id) } }
+}
+fn map_of(key: String, value: Json): Map<String, Json> {
+  let m: Map<String, Json> = map()
+  m.set(key, value)
+  return m
+}
+type TmuxPane = { id: String, window: String, session: String, cwd: String, account: String?, by: String? }
+fn panes(): TmuxPane[] throws Refusal = to_tmux("sessions::list", {})?.items_at("sessions").flat_map(s => s.items_at("windows").flat_map(w => w.items_at("panes").map(p => TmuxPane {
+  id: p.text_at("id").or(""), window: w.text_at("name").or(""), session: s.text_at("name").or(""), cwd: p.text_at("cwd").or(""), account: p.text_at("claude.account").filter(_ => p.text_at("claude.follow") == Some("pinned")), by: p.text_at("claude.pinned_by"),
+})))
+fn pin_window(pane: String, account: String?): Runs throws Refusal {
+  if !panes()?.any(p => p.id == pane) { throw refused("unknown_target", "There is no tmux window with this pane.") }
+  const done = to_tmux("panes::account", { pane, account: account.or(GLOBAL), over_project: account != None }, within: 60000)?
+  const source = if account.filter(a => a != GLOBAL) != None { "window" } else { done.text_at("pinned_by").filter(b => b == "project").or("default") }
+  return { state: done.text_at("state"), effective: { account: done.text_at("account").or(""), source, project_id: done.text_at("project_id") } }
+}
+
+export type PinnedPlace = { harness: String, target: { kind: String, id: String, name: String, folder: String?, session: String? }, account: String }
+/// List the projects and the tmux windows that keep to one account.
+export fn account_pins as "accounts::pins"(harness: String?, ..): { pins: PinnedPlace[] } throws Refusal {
+  let pins: PinnedPlace[] = []
+  for p in projects_now().projects {
+    for family in [CLAUDE].concat(p.accounts.or(map()).keys()) {
+      if harness.or(family) != family { continue }
+      pin_of(p, family) ?> { Some(account) => pins.push({ harness: family, target: { kind: "project", id: p.id, name: p.name, folder: p.folders.first() }, account }), None => {} }
+    }
+  }
+  if harness.or(CLAUDE) == CLAUDE {
+    const all = panes() ?> { Ok(all) => all, Err(_) => [] }
+    for p in all {
+      p.account ?> { Some(account) if p.by != Some("project") => pins.push({ harness: CLAUDE, target: { kind: "window", id: p.id, name: p.window, folder: Some(p.cwd), session: Some(p.session) }, account }), _ => {} }
+    }
+  }
+  return { pins }
+}
+
+/// The account that a folder's project keeps to. A pin to an account that is gone is none.
+export fn resolve_account as "accounts::resolve"(harness: String, folder: String, ..): Effective throws Refusal metadata { internal: true } {
+  if !folder.starts_with("/") { throw refused("invalid_input", "`folder` is an absolute folder on the engine's computer.") }
+  const p = project_at(folder, projects_now().projects)
+  const none = Effective { account: GLOBAL, source: "default" }
+  const account = p.then(p => pin_of(p, harness)) ?> { Some(a) => a, None => { return none } }
+  const f = families(Some(harness)) ?> { Ok(all) => all.first(), Err(_) => None }
+  const known = f.filter(f => f.state == Usable).map(f => f.accounts.any(a => a.id == account)).or(true)
+  return if known { { account, source: "project", project_id: p.map(p => p.id) } } else { none }
+}

@@ -41,7 +41,7 @@ fn beyond_folder(c: Call, t: Talk): String? {
 // What a person opened.
 
 type Opened = { session_id: String, roots: String[] }
-fn grants_of(session_id: String): String[] = kept(GRANTS, session_id).items().map(r => r.string()).compact()
+fn grants_of(session_id: String): String[] = owned(GRANTS, session_id).items().map(r => r.string()).compact()
 fn is_path(p: String): Bool = (p.starts_with("/") || p.matches(r"^[A-Za-z]:[\\/]")) && !p.split("/").contains("..")
 /// `path` is `root`, or in it.
 fn is_in(path: String, root: String): Bool = path == root || path.starts_with(if root.ends_with("/") { root } else { "${root}/" })
