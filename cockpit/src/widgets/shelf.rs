@@ -152,13 +152,15 @@ impl Widget {
     }
 
     /// `places`, as everybody is told them. An app from before the Context draws a
-    /// widget in its conversation or as a page, and one for neither nowhere. One for
-    /// the Dashboard alone is nowhere either, until the person keeps it there.
+    /// widget in its conversation or as a page, and one for neither nowhere: there it
+    /// stays a message, also after it made way. One for the Dashboard alone is nowhere
+    /// either, until the person keeps it there.
     pub fn told_places(&self) -> Vec<Place> {
         let mut places = self.places.clone();
         let has = |place| self.places.contains(&place);
         let drawn = has(Place::Message) || has(Place::Page);
-        if !drawn && (has(Place::Context) || self.dashboard.is_none()) {
+        let for_context = has(Place::Context) || self.no_room.is_some();
+        if !drawn && (for_context || self.dashboard.is_none()) {
             places.insert(0, Place::Message);
         }
         places

@@ -113,6 +113,14 @@ impl Drawn {
         self.mini.deliver(ON_EVENT, OURS, told);
     }
 
+    /// The app's observer isn't there any more.
+    fn ends(&self) {
+        self.mini.say(
+            json!({ "type": "observerremoved", "function_id": feed::FEED, "namespace": "default",
+            "revision": 3, "id": THEIRS }),
+        );
+    }
+
     async fn passed_on(&self) -> Vec<Value> {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let fed = self
@@ -288,6 +296,39 @@ async fn what_was_pushed_last_waits_until_its_conversation_is_known() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let heard = drawn.passed_on().await;
     assert_eq!((heard.len(), &heard[0]["line"]), (1, &json!("last")));
+}
+
+/// Prevents: what was pushed last, kept for somebody who isn't there any more, and
+/// a question for each that waits in line behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_its_conversation_goes_with_its_observer() {
+    let drawn = observed_by_the_app(DATA, json!({}), |_| {}).await;
+    assert_eq!(drawn.answered().await, Value::Null);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    drawn.bench.fake.say(|said| said.talks = None);
+    for line in ["one", "two", "last"] {
+        push(&drawn.bench, &drawn.widget_id, line).await;
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+    }
+    drawn.ends();
+    drawn.bench.fake.talk(false, false);
+    let asked = drawn.bench.fake.say(|said| said.asked);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(drawn.passed_on().await, [Value::Null; 0]);
+    assert_eq!(drawn.bench.fake.say(|said| said.asked), asked);
+}
+
+/// Prevents: a line of events that is read to its end for nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observer_that_ended_gets_nothing_of_what_still_waits() {
+    let drawn = drawn(json!({})).await;
+    (0..40).for_each(|n| drawn.happens(json!(n)));
+    assert!(!drawn.passed_on().await.is_empty());
+    drawn.ends();
+    let heard = drawn.passed_on().await.len();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(drawn.passed_on().await.len(), heard);
+    assert!(heard < 40, "it ended before the last of them");
 }
 
 /// On the Dashboard nobody has to have seen it: it is nothing that the page does.

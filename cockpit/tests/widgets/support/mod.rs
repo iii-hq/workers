@@ -28,6 +28,8 @@ pub const TALK: &str = "session-a";
 pub struct Said {
     /// None: session-manager is away.
     pub talks: Option<HashMap<String, Talk>>,
+    /// How often it was asked of a conversation.
+    pub asked: usize,
     /// Functions whose worker says that they only read.
     pub functions: HashMap<String, Function>,
     /// What the rules say. Allowed, unless said here.
@@ -208,9 +210,12 @@ impl Others for Fake {
     }
 
     async fn talk(&self, session_id: &str) -> Res<Option<Talk>> {
-        self.say(|said| match &said.talks {
-            Some(talks) => Ok(talks.get(session_id).cloned()),
-            None => Err(refuse(codes::OFFLINE, "session-manager is away")),
+        self.say(|said| {
+            said.asked += 1;
+            match &said.talks {
+                Some(talks) => Ok(talks.get(session_id).cloned()),
+                None => Err(refuse(codes::OFFLINE, "session-manager is away")),
+            }
         })
     }
 

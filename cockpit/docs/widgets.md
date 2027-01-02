@@ -140,9 +140,10 @@ What comes by `stdin` is on the disk 5 seconds later at most, and at once where 
 more than it has: some 25,000 short ones. Who writes faster waits for it, so a script whose
 work mustn't wait keeps the last state and writes that, as the two of the guide do. That
 the input ends says nothing of the work: what was pushed last stands. The call ends with
-`offline` when the widgets are turned off, and when its `stdin` breaks off: all that came
-before it counts. One that is open when the engine starts again
-never ends: give it a `--timeout-ms`, and begin another when it is over.
+`offline` when the widgets are turned off, and when its `stdin` breaks off: every whole
+line before that counts, and a last one without its line feed only where the input ends by
+itself. One that is open when the engine starts again never ends: give it a
+`--timeout-ms`, and begin another when it is over.
 
 **It goes by the permission of `cockpit::widgets::write`**: refused where that is refused,
 and otherwise run, for the widget is there by a yes to it. A rule that names

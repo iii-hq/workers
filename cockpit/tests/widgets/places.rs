@@ -34,9 +34,10 @@ put there          | M+        | MC+     | M+      | P+    | MD+       | M+     
 kept               | MC+*      | MC+*    | M*      | P*    | D*        | MC+*      | M*?     | MC+*      | MC*?      | MC+*        | MC+*  | MC+           | gone    | gone    | MC+*     | MC+*       | M*?
 dashboard          | MD        | MC+     | M       | P     | MD        | MD        | MD      | MD+       | MD        | MD          | D*    | MD            | gone    | gone    | MD       | MD         | MD
 kept, dashboard    | D*        | MC+*    | M*      | P*    | D*        | D*        | D*      | D+*       | D*        | D*          | D*    | MD            | gone    | gone    | D*       | D*         | D*
+kept, both         | MCD+*     | MC+*    | M*      | P*    | D*        | MCD+*     | MD*?    | MCD+*     | MCD*?     | MCD+*       | MCD+* | MCD+          | gone    | gone    | MCD+*    | MCD+*      | MD*?
 ";
 
-const STATES: [&str; 12] = [
+const STATES: [&str; 13] = [
     "context",
     "context, dashboard",
     "context, message",
@@ -49,6 +50,7 @@ const STATES: [&str; 12] = [
     "kept",
     "dashboard",
     "kept, dashboard",
+    "kept, both",
 ];
 
 const EVENTS: [&str; 17] = [
@@ -109,7 +111,7 @@ async fn before(bench: &Bench, state: &str) -> Widget {
     let worker = &bench.worker;
     let places: &[Place] = match state {
         "context" | "made way" | "taken out" | "kept" => &[Context],
-        "context, dashboard" => &[Context, Dashboard],
+        "context, dashboard" | "kept, both" => &[Context, Dashboard],
         "context, message" => &[Message, Context],
         "context, page" => &[Context, Page],
         "message" | "put there" => &[Message],
@@ -253,6 +255,12 @@ fn is_somewhere(widget: &Widget) -> bool {
     cell.contains(['M', 'P', '+', '*'])
 }
 
+/// Where its agent is told that it is in the conversation, it is.
+fn is_where_it_says(widget: &Widget) -> bool {
+    let says = |why: &str| why.contains("in the conversation");
+    !widget.out_of_context().is_some_and(says) || cell(widget).contains(['M', 'P'])
+}
+
 /// Prevents: a widget that is nowhere and was not removed, and a ninth in the
 /// Context, by something that happened to it while it was as nobody had thought.
 #[tokio::test]
@@ -281,6 +289,7 @@ async fn whatever_happens_to_a_widget_it_is_somewhere_and_eight_are_in_the_conte
                 assert_eq!(widget.is_none(), gone, "{about}: {id}");
                 let Some(widget) = widget else { continue };
                 assert!(is_somewhere(widget), "{about}: {widget:?}");
+                assert!(is_where_it_says(widget), "{about}: {widget:?}");
             }
             let found = now.iter().find(|widget| widget.id == its.id);
             let cell = found.map_or("gone".to_string(), cell);

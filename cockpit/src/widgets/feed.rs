@@ -446,15 +446,22 @@ impl Feeds {
     ) {
         'events: while let Some(mut event) = events.recv().await {
             let mut old = theirs.known.elapsed() >= KNOWN;
-            while old || theirs.archived != self.archived.load(Ordering::SeqCst) {
+            loop {
+                // Its observer ended, and what waits behind this is for nobody either.
+                if events.is_closed() {
+                    return;
+                }
                 let (known, archived) = (Instant::now(), self.archived.load(Ordering::SeqCst));
+                if !old && theirs.archived == archived {
+                    break;
+                }
                 let others = self.worker.others().as_ref();
                 match not_put_away(others, &theirs.session_id, theirs.at, true).await {
                     Ok(()) => (theirs.known, theirs.archived, old) = (known, archived, false),
                     Err(refused) if refused.code == codes::GATE_AWAY => {
                         // It may be back for the next one. After what was pushed last
                         // there is none.
-                        if theirs.function != DATA || events.is_closed() {
+                        if theirs.function != DATA {
                             continue 'events;
                         }
                         tokio::time::sleep(KNOWN).await;
