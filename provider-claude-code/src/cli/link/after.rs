@@ -138,8 +138,8 @@ mod tests {
         refusal(cards, &lines.join("\n")).is_some()
     }
 
-    #[test]
-    fn an_answer_counts_for_its_own_card_and_the_turn_that_follows_it() {
+    #[tokio::test]
+    async fn an_answer_counts_for_its_own_card_and_the_turn_that_follows_it() {
         let mut s = Sess::new("c1", "/");
         super::super::again::note(&mut s, "t0", None, &retry_message(), false);
         let key = card(&mut s, "one");
@@ -156,8 +156,8 @@ mod tests {
         assert!(s.began.is_none());
     }
 
-    #[test]
-    fn a_no_that_cuts_the_turn_short_leaves_nothing_to_go_on_with() {
+    #[tokio::test]
+    async fn a_no_that_cuts_the_turn_short_leaves_nothing_to_go_on_with() {
         let mut s = Sess::new("c1", "/");
         super::super::again::note(&mut s, "t0", None, &retry_message(), false);
         let key = card(&mut s, "one");
@@ -167,8 +167,8 @@ mod tests {
 
     // Prevents: a call run a second time because nobody knew that it had run,
     // and a turn given up because a command it ran had failed.
-    #[test]
-    fn a_turn_goes_on_only_when_the_call_has_a_known_end() {
+    #[tokio::test]
+    async fn a_turn_goes_on_only_when_the_call_has_a_known_end() {
         let mut s = Sess::new("c1", "/");
         super::super::again::note(&mut s, "t0", None, &retry_message(), false);
         let key = card(&mut s, "one");
