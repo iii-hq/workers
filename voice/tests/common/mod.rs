@@ -16,6 +16,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 /// What the engine answers, and what it was asked.
 pub struct Bus {
     pub configuration: Mutex<Value>,
+    /// The settings of other workers, by id.
+    others: Mutex<HashMap<String, Value>>,
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     /// See [`Self::answer_when`].
@@ -172,6 +174,21 @@ impl Bus {
         asked.push((function_id.to_string(), data.clone()));
         let mut configuration = self.configuration.lock().unwrap();
         let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
+        // The entry of another worker: there once somebody set it.
+        if let Some(id) = data["id"].as_str().filter(|id| *id != "voice")
+            && let "configuration::get" | "configuration::set" = function_id
+        {
+            let mut others = self.others.lock().unwrap();
+            if function_id == "configuration::set" {
+                others.insert(id.to_string(), data["value"].clone());
+                return Ok(json!({ "ok": true }));
+            }
+            let missing = json!({ "code": "NOT_FOUND", "message": "no such entry" });
+            return others
+                .get(id)
+                .map(|it| json!({ "value": it }))
+                .ok_or(missing);
+        }
         match function_id {
             // As the engine: with its variables in their places, unless asked raw.
             "configuration::get" if data["raw"] != true => {
@@ -214,6 +231,7 @@ impl Bus {
     pub async fn start(configuration: Value) -> (Arc<Self>, String) {
         let bus = Arc::new(Self {
             configuration: Mutex::new(configuration),
+            others: Mutex::default(),
             answers: Mutex::default(),
             whens: Mutex::default(),
             asked: Mutex::default(),
