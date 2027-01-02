@@ -26,7 +26,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), home:: (but get and look), widgets::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, bridge.*, configuration::, oauth::, secrets:: (but list/get/status/detect), identity:: (but team::get and servers::list), chat-client:: (but status and person::list), chat-server:: (but status), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), cockpit:: (but dashboard::get and dashboard::look), home:: (but get and look), widget::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes (never in the scopes harness_*, approval_* and workflow's own) and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -115,9 +115,15 @@ const CANVAS_READS: &[&str] = &[
     "canvas::agreed::read",
 ];
 
-/// What only reads the iii app's Home, for the same reason. `home::widgets` is
-/// not here: it answers with names that other workers tell by who asks.
-const HOME_READS: &[&str] = &["home::get", "home::look"];
+/// What only reads the iii app's Dashboard, for the same reason, under both its
+/// names. `cockpit::dashboard::widgets` is not here: it answers with names that
+/// other workers tell by who asks.
+const COCKPIT_READS: &[&str] = &[
+    "cockpit::dashboard::get",
+    "cockpit::dashboard::look",
+    "home::get",
+    "home::look",
+];
 
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
 /// with its reason. The pipe or batch call is the approval surface a person
@@ -624,19 +630,24 @@ fn forbidden_unprefixed_step(
              kanban::milestone::list say the same, whole",
         );
     }
-    if ["widget::", "widgets::"]
+    if ["widget::", "cockpit::widgets::"]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
     {
         return Some(
             "widgets are not supported in a pipe — a step doesn't say who calls, so another \
-             conversation's would be open to it: call widgets::write from the turn",
+             conversation's would be open to it: call cockpit::widgets::write from the turn",
         );
     }
-    if function_id.starts_with("home::") && !HOME_READS.contains(&function_id) {
+    if ["cockpit::", "home::"]
+        .iter()
+        .any(|prefix| function_id.starts_with(prefix))
+        && !COCKPIT_READS.contains(&function_id)
+    {
         return Some(
-            "only home::get and home::look are supported in a pipe — a step doesn't say who \
-             calls, so Home would show the change as the person's: call it from the turn",
+            "of the iii app only cockpit::dashboard::get and cockpit::dashboard::look are supported \
+             in a pipe — a step doesn't say who calls, so the app would show the change as the \
+             person's: call it from the turn",
         );
     }
     if function_id.starts_with("configuration::")
@@ -714,11 +725,13 @@ fn forbidden_unprefixed_step(
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses. A
                 // bridge calls any at once, on the engine it is connected to,
-                // and an MCP client's request any on this one.
+                // and an MCP client's request, or a call made on opengantry's
+                // governed port, any on this one.
                 | "engine::queue::enqueue"
                 | "bridge.invoke"
                 | "bridge.invoke_async"
                 | "mcp-server::handler"
+                | "gantry::middleware"
                 // The queue worker's own names for the `iii::` calls: publish,
                 // put back, throw away. `replace` runs a stored call again
                 // with what the step gives it, and `waiting` reads messages no
@@ -1654,6 +1667,9 @@ pub(crate) mod tests {
             ("bridge.invoke_async", "bus-internal"),
             ("laptop::bridge.invoke", "bus-internal"),
             ("mcp-server::handler", "bus-internal"),
+            ("laptop::mcp-server::handler", "bus-internal"),
+            ("gantry::middleware", "bus-internal"),
+            ("laptop::gantry::middleware", "bus-internal"),
             ("security-scan::state::get", "operator-only state"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),
@@ -2057,6 +2073,7 @@ pub(crate) mod tests {
             "secrets::import",
             "secrets::on-config-change",
             "secrets::on-changed",
+            "secrets::form::fill",
             "identity::team::setup",
             "identity::member::invite",
             "identity::member::remove",
@@ -2076,7 +2093,9 @@ pub(crate) mod tests {
             "router::route",
             "router::count_tokens",
             "router::draft",
+            "router::goal-check",
             "router::title",
+            "router::writing-places",
             "router::provider::resolve",
             "router::models::reconcile",
             "router::models::list::x",
@@ -2209,12 +2228,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn of_home_only_reads_ride_a_pipe() {
+    fn of_the_app_only_reads_ride_a_pipe() {
         for prefix in ["", "laptop::", "a::b::"] {
-            for read in HOME_READS {
+            for read in COCKPIT_READS {
                 assert_eq!(forbidden_step(&format!("{prefix}{read}"), true), None);
             }
             for other in [
+                "cockpit::dashboard::apply",
+                "cockpit::dashboard::undo",
+                "cockpit::dashboard::show",
+                "cockpit::dashboard::widgets",
+                "cockpit::dashboard::import",
+                "cockpit::dashboard::here",
+                "cockpit::dashboard::chat::get",
+                "cockpit::dashboard::chat::set",
+                "cockpit::context::set",
+                "cockpit::state::compare-and-set",
+                "cockpit::open",
+                "cockpit::here",
                 "home::apply",
                 "home::undo",
                 "home::show",
@@ -2228,17 +2259,25 @@ pub(crate) mod tests {
             ] {
                 let id = format!("{prefix}{other}");
                 let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
-                assert!(reason.contains("home::look"), "{id}: {reason}");
+                assert!(
+                    reason.contains("cockpit::dashboard::look"),
+                    "{id}: {reason}"
+                );
             }
         }
         // Another worker whose name ends alike is none of this.
         assert_eq!(forbidden_step("my-home::apply", true), None);
+        assert_eq!(forbidden_step("my-cockpit::apply", true), None);
     }
 
     #[test]
     fn no_widget_rides_a_pipe() {
         for prefix in ["", "laptop::", "a::b::"] {
-            for id in ["widgets::write", "widgets::read", "widget::call"] {
+            for id in [
+                "cockpit::widgets::write",
+                "cockpit::widgets::read",
+                "widget::call",
+            ] {
                 let id = format!("{prefix}{id}");
                 let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
                 assert!(reason.contains("from the turn"), "{id}: {reason}");

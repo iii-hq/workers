@@ -473,6 +473,17 @@ mod tests {
         }))
     }
 
+    /// A name with a machine in front is read as the harness reads it.
+    #[test]
+    fn a_batch_refuses_what_a_pipe_does_on_another_machine_too() {
+        for function in ["laptop::secrets::form::fill", "laptop::secrets::resolve"] {
+            let batch = parse(json!({ "calls": [{ "function": function, "payload": {} }] }));
+            let refused = validate_with_approval_gate(&batch, false, "own").unwrap_err();
+            assert!(refused.contains(function), "{refused}");
+            assert!(pipe::forbidden_step(function, false).is_some());
+        }
+    }
+
     #[test]
     fn an_unknown_gate_state_refuses_a_split_batch() {
         let lost = || Err("could not inspect approval-gate availability".to_string());

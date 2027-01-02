@@ -44,7 +44,7 @@ fn fields() -> Value {
     json!([
         // The password goes to whatever is typed here, so the form says it.
         { "id": "server", "label": "Server", "kind": "text", "destination": true,
-          "hint": "db.example.com:5432, or mysql://db.example.com" },
+          "hint": "db.example.com:5432, or mysql://db.example.com. On this computer: without TLS" },
         { "id": "database", "label": "Database", "kind": "text" },
         { "id": "user", "label": "User", "kind": "text" },
         { "id": "password", "label": "Password", "kind": "secret" },
@@ -589,6 +589,8 @@ mod tests {
             .filter_map(|field| field["id"].as_str())
             .collect();
         assert_eq!(destination, ["server"]);
+        // `secrets` opens no form with a longer one.
+        assert!(fields[0]["hint"].as_str().unwrap().len() <= 80);
         assert_eq!(entry(&typed(json!({}))).unwrap()["host"], "db.acme.example");
     }
 

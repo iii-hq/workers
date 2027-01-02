@@ -218,14 +218,15 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         if agents_never_call(id) {
             return Some(never(id));
         }
-        // It would be anybody's: fp and code-runner refuse it too.
-        if function_of("widgets::", id).is_some() {
+        // It would be anybody's: fp and code-runner refuse them too.
+        let of_one = |function: &str| function == "open" || function.starts_with("widgets::");
+        if function_of("cockpit::", id).is_some_and(of_one) {
             return Some(format!(
                 "{id} was not called: a call inside another doesn't say which conversation \
                  makes it. Call it yourself."
             ));
         }
-        if let Some(reason) = links_a_card(id) {
+        if let Some(reason) = links_a_card(id).or_else(|| links_items(id)) {
             return Some(reason);
         }
         let landing = inner.landing.as_deref();
@@ -239,6 +240,26 @@ pub(super) fn persons_only(call: Called, in_folder: bool, depth: usize) -> Optio
         };
         persons_only(call, in_folder, depth + 1)
     })
+}
+
+/// The first function that `call` has another call make and `is` says yes to, at
+/// every depth that [`judged`] doesn't refuse, as far as they can be read.
+pub(super) fn carried(call: Called, is: fn(&str) -> bool) -> Option<String> {
+    fn at(call: Called, is: fn(&str) -> bool, depth: usize) -> Option<String> {
+        let made = (depth < DEEPEST).then(|| makes(call));
+        made.into_iter().flatten().find_map(|inner| {
+            let call = Called {
+                function_id: &inner.function_id,
+                namespace: &inner.namespace,
+                payload: &inner.payload,
+            };
+            match is(&inner.function_id) {
+                true => Some(inner.function_id.clone()),
+                false => at(call, is, depth + 1),
+            }
+        })
+    }
+    at(call, is, 0)
 }
 
 /// A call that another one makes on this engine.
@@ -366,6 +387,17 @@ pub(super) fn links_a_card(id: &str) -> Option<String> {
         format!(
             "{id} was not called: only a direct call of your own links a card, to your own chat, \
              not a shell command or a call inside another."
+        )
+    })
+}
+
+/// [`links_a_card`], for what links pull requests, issues and tickets. Only of an
+/// iii agent's own calls: another harness's agent names its chat in a shell.
+fn links_items(id: &str) -> Option<String> {
+    matches!(function_of("harness::", id), Some("link" | "unlink")).then(|| {
+        format!(
+            "{id} was not called: only a direct call of your own links or unlinks items, and in \
+             your own chat, not a shell command or a call inside another."
         )
     })
 }
@@ -545,7 +577,12 @@ fn named_in(call: Called) -> Vec<Inside> {
                 Some(Reading::Other) => {
                     let line = shell::written(payload).unwrap_or_default();
                     let mut never = shell::named(&line).into_iter();
-                    match never.any(|id| never_called(&id) || links_a_card(&id).is_some()) {
+                    let refused = |id: String| {
+                        never_called(&id)
+                            || links_a_card(&id).is_some()
+                            || links_items(&id).is_some()
+                    };
+                    match never.any(refused) {
                         true => vec![Inside::Refused(IN_A_SHELL)],
                         false => vec![Inside::Unread(A_COMMAND)],
                     }
