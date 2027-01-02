@@ -242,7 +242,12 @@ mod tests {
             let err = repository(request(&path, true), cfg.clone())
                 .await
                 .unwrap_err();
-            assert!(matches!(err, Error::Remote { code, .. } if code == CODE_GIT_FAILED));
+            // What is in there and what isn't read the same.
+            assert!(
+                matches!(&err, Error::Remote { code, message, .. }
+                    if code == "S211" && message.contains("not found or not accessible")),
+                "{err:?}"
+            );
         }
     }
 }

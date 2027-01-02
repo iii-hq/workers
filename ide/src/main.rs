@@ -712,7 +712,8 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                  every remote. With below: true outside a repository, below holds the remotes \
                  of nearby checkouts and more tells whether the search was incomplete. \
                  Addresses stay private. FOLDER_GONE means the folder is gone, GIT_FAILED \
-                 means the lookup failed.",
+                 that the lookup failed; a path that can't be used gives the S2xx code of the \
+                 file functions.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );

@@ -85,7 +85,8 @@ fn folder(path: &str, cfg: &ShellConfig) -> Result<PathBuf, Error> {
         {
             return fail(CODE_FOLDER_GONE, "folder no longer exists");
         }
-        fail(CODE_GIT_FAILED, "folder could not be read")
+        // Why the folder can't be used, in the words every file function has for it.
+        error.into()
     })
 }
 
@@ -414,5 +415,21 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Remote { code, .. } if code == CODE_FOLDER_GONE));
+    }
+
+    #[tokio::test]
+    async fn a_path_that_is_no_folder_says_so_and_does_not_blame_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "made up").unwrap();
+        for (path, expected) in [(file.as_path(), "S212"), (Path::new(""), "S210")] {
+            let error = repository(request(path, false), Arc::default())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, Error::Remote { code, .. } if code == expected),
+                "{error:?}"
+            );
+        }
     }
 }
