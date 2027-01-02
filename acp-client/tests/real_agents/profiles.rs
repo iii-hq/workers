@@ -11,6 +11,9 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
         "vibe" => json!({"command":"vibe-acp","args":[]}),
         "gemini" => json!({"command":"gemini","args":["--acp"]}),
         "cline" => json!({"command":"cline","args":["--acp"]}),
+        "copilot" => json!({"command":"copilot","args":["--acp"]}),
+        "omp" => json!({"command":"omp","args":["acp"]}),
+        "fast-agent" => json!({"command":"fast-agent-acp","args":["-x"]}),
         _ => return None,
     })
 }
@@ -66,7 +69,17 @@ async fn gateway_profile() {
     };
     let gemini = agent == "gemini";
     let vision = agent != "cline";
-    assert_eq!(row("chat")["supports_thinking"], vision && !gemini);
+    if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent") {
+        assert!(
+            row("chat")["reasoning_efforts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| matches!(e["effort"].as_str(), Some("low" | "high")))
+        );
+    } else {
+        assert_eq!(row("chat")["supports_thinking"], vision && !gemini);
+    }
     assert_eq!(row("pictures/one")["supports_vision"], vision);
     assert_eq!(row("chat")["supports_vision"], false);
     assert_eq!(
@@ -114,6 +127,13 @@ async fn gateway_profile() {
         assert_eq!(done["status"], "completed", "{agent} {turn}: {done}");
         let gateway = state.lock().unwrap();
         let posts = &gateway.posts[before..];
+        if agent == "omp" && turn == "first" {
+            // A thinking capability probe is an additional, tool-free request.
+            assert!(
+                posts.iter().all(|(_, b)| streams::has_tools(b)),
+                "omp made an extra request"
+            );
+        }
         let body = posts
             .iter()
             .find_map(|(at, b)| {

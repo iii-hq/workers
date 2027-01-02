@@ -23,6 +23,8 @@ use tempfile::TempDir;
 use crate::cache::AgentCache;
 
 mod cline;
+mod copilot;
+mod fast_agent;
 mod files;
 #[cfg(feature = "test-fixtures")]
 #[doc(hidden)]
@@ -32,6 +34,7 @@ mod gemini;
 mod goose;
 mod kilo;
 mod kimi;
+mod omp;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod profile;
@@ -129,6 +132,7 @@ pub(crate) struct Offer {
 /// What one start of an agent was given; its files and its word go with this.
 pub(crate) struct Handed {
     pass: Pass,
+    pub(crate) fixed: Option<profile::Fixed>,
     _folder: Option<TempDir>,
     /// By the names the agent lists the models under.
     windows: Vec<(String, u64)>,
@@ -329,6 +333,7 @@ fn handed(pass: Pass, folder: Option<TempDir>, models: &[Model]) -> Handed {
     let window = |model: &Model| (format!("{PROVIDER}/{}", model.id), model.window);
     Handed {
         pass,
+        fixed: None,
         _folder: folder,
         windows: models.iter().map(window).collect(),
         profile_providers: BTreeMap::new(),

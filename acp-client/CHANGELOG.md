@@ -147,6 +147,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   pick an `iii-gateway/` model to use a separate fx profile that keeps the
   session across gateway model changes, idle stops and worker restarts.
   Your own sign-ins and settings stay where they are.
+- **GitHub Copilot** can use gateway models in a separate profile on Full.
+- **omp** can use gateway models on Full with their own list of thinking levels.
+- **fast-agent** can use gateway models on Full through agent cards.
 - **A long wait for the gateway ends the turn.** When a 429 asks for more
   than a minute, the chat shows the gateway's message and when to try again.
 - **Each model says which options it has.** A row of

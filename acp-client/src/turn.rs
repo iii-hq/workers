@@ -443,9 +443,9 @@ impl Turn {
     fn launch(&self) -> String {
         let fingerprint = self.entry.fingerprint();
         match &self.profile_model {
-            Some(_) => {
+            Some(id) => {
                 let profile = Profile::of(&self.entry).expect("a gateway profile");
-                format!("{}-gateway:{fingerprint}", profile.name)
+                profile.fingerprint(&fingerprint, id)
             }
             None => fingerprint,
         }
@@ -584,7 +584,11 @@ impl Turn {
                 return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
             }
             let picked = Self::profile_selection(live, id)?;
-            if !crate::gateway::profile::selected(&live.values, picked.provider, &picked.acp_id) {
+            let fixed = live.gateway.as_ref().and_then(|g| g.fixed.as_ref());
+            if !fixed.map_or_else(
+                || crate::gateway::profile::selected(&live.values, picked.provider, &picked.acp_id),
+                |fixed| fixed.confirmed(&live.values),
+            ) {
                 return Err(Failure::Other(
                     "The agent did not select the requested gateway model.".into(),
                 ));
@@ -975,6 +979,10 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
+        let mut args = self.entry.args.clone();
+        if let Some(fixed) = gateway.as_ref().and_then(|g| g.fixed.as_ref()) {
+            args.extend_from_slice(&fixed.args);
+        }
         self.say_whose(&mut env).await;
         let (process, inbound, opened, folder, pi_asks) = loop {
             // Each process gets its own copy of the extension.
@@ -999,7 +1007,7 @@ impl Turn {
             };
             let spec = SpawnSpec {
                 command: &entry.command,
-                args: &entry.args,
+                args: &args,
                 env,
                 engine_url: engine_url.as_deref(),
                 iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
@@ -1541,7 +1549,9 @@ impl Turn {
     /// opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
+        let fixed = live.gateway.as_ref().and_then(|g| g.fixed.as_ref());
         let model = match &self.profile_model {
+            Some(_) if fixed.is_some_and(|f| f.by_mode) => None,
             Some(id) => Some(Self::profile_selection(live, id)?.acp_id),
             None => self.req.model.clone(),
         };
@@ -1589,17 +1599,19 @@ impl Turn {
             Some(picks) => self.take_picks(live, picks).await?,
             None => self.own_effort(live).await,
         };
-        let goose_profile = self.profile_model.is_some() && habits.is_goose();
+        let strict_profile = self.profile_model.is_some()
+            && (habits.is_goose() || live.gateway.as_ref().is_some_and(|g| g.fixed.is_some()));
         self.apply_value(live, OptionKind::Effort, effort.clone())
             .await?;
         self.apply_options(live, false).await?;
-        if goose_profile
+        if strict_profile
             && let Some(level) = effort
             && live.values.effort().and_then(|e| e.current).as_ref() != Some(&level)
         {
-            return Err(Failure::Other(
-                "Goose did not confirm the gateway effort.".into(),
-            ));
+            return Err(Failure::Other(format!(
+                "{} did not confirm the gateway effort.",
+                self.entry.name
+            )));
         }
         if let Some(picks) = &list {
             let (name, key) = (&self.entry.name, &self.entry.key);

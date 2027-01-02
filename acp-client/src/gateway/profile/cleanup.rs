@@ -3,12 +3,11 @@
 use std::io;
 use std::path::Path;
 
-use super::{ManagerOptions, PROFILES, chat_folder};
+use super::{ManagerOptions, chat_folder, profiles};
 
 pub(crate) async fn forget(options: &ManagerOptions, chat: &str) {
     let name = chat_folder(chat);
-    let roots: Vec<_> = PROFILES
-        .iter()
+    let roots: Vec<_> = profiles()
         .filter(|kind| kind.per_chat)
         .map(|kind| (kind.name, kind.root(options)))
         .collect();

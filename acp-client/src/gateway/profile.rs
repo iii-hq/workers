@@ -7,10 +7,15 @@ use std::sync::Arc;
 mod cleanup;
 pub(crate) use cleanup::forget;
 mod picker;
+mod pinned;
 pub(crate) use picker::append;
+pub(crate) use pinned::Fixed;
+pub(super) use pinned::Pinned;
+#[cfg(test)]
+pub(super) use pinned::example;
 use sha2::{Digest, Sha256};
 
-use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, cline, fx, goose};
+use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fast_agent, fx, goose, omp};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::manager::ManagerOptions;
@@ -29,7 +34,7 @@ pub(crate) enum Access {
     Any,
 }
 
-pub(super) fn program(entry: &AgentEntry, name: &str) -> bool {
+pub(crate) fn program(entry: &AgentEntry, name: &str) -> bool {
     let Some(command) = Path::new(&entry.command)
         .file_name()
         .and_then(|s| s.to_str())
@@ -67,10 +72,18 @@ const PROFILES: &[&Kind] = &[
     &super::kimi::PROFILE,
     &super::vibe::PROFILE,
     &super::gemini::PROFILE,
-    &cline::PROFILE,
+    &super::cline::PROFILE,
     &fx::PROFILE,
     &goose::PROFILE,
 ];
+const PINNED: &[&Pinned] = &[&copilot::START, &omp::START, &fast_agent::START];
+
+fn profiles() -> impl Iterator<Item = &'static Kind> {
+    PROFILES
+        .iter()
+        .copied()
+        .chain(PINNED.iter().map(|p| p.kind))
+}
 
 impl Kind {
     pub(super) const fn isolated(
@@ -96,7 +109,7 @@ impl Kind {
     }
 
     pub(crate) fn of(entry: &AgentEntry) -> Option<&'static Self> {
-        PROFILES.iter().copied().find(|kind| (kind.matches)(entry))
+        profiles().find(|kind| (kind.matches)(entry))
     }
 
     fn root(&self, options: &ManagerOptions) -> PathBuf {
@@ -137,7 +150,7 @@ fn chat_folder(chat: &str) -> String {
 pub(crate) fn gateway_session(fingerprint: &str) -> bool {
     fingerprint
         .split_once("-gateway:")
-        .is_some_and(|(name, _)| PROFILES.iter().any(|p| p.name == name))
+        .is_some_and(|(name, _)| profiles().any(|p| p.name == name))
 }
 
 pub(crate) fn picked(model: &str) -> Option<&str> {
@@ -188,8 +201,24 @@ impl Offer {
             .to_string();
         let offer = self.clone();
         let own = env.clone();
+        if kind.per_chat && !home.is_absolute() {
+            return Err("The gateway needs an absolute profile folder.".into());
+        }
         let first = self.models.iter().position(|m| pick.includes(m));
+        let one_card = matches!(pick, Pick::Model(_));
         let models = tokio::task::spawn_blocking(move || {
+            // Probe the list together. A live session gets only its card.
+            if kind.supplies_card()
+                && one_card
+                && let Some(index) = first
+            {
+                return (kind.prepare)(
+                    &home,
+                    &own,
+                    offer.relay.url(),
+                    &offer.models[index..=index],
+                );
+            }
             if kind.per_chat
                 && let Some(index) = first
                 && index != 0
@@ -211,8 +240,16 @@ impl Offer {
             self.relay.pass()?
         };
         env.insert(WORD.into(), pass.word.clone());
-        (kind.launch)(env, path, model, self.relay.url());
         let mut handed = super::handed(pass, None, &[]);
+        if let Some(pin) = kind.pin() {
+            let acp_id = (kind.acp_id)(model);
+            handed.fixed = Some(Fixed {
+                args: (pin.args)(&path, &acp_id),
+                acp_id,
+                by_mode: pin.by_mode,
+            });
+        }
+        (kind.launch)(env, path, model, self.relay.url());
         handed.windows = models
             .iter()
             .map(|m| ((kind.acp_id)(m), m.window))
@@ -288,7 +325,7 @@ impl Offer {
                 continue;
             }
             let mut env = entry.env.clone();
-            let (_handed, models) =
+            let (handed, models) =
                 match self.start_profile(kind, &mut env, home.clone(), pick).await {
                     Ok(Some(given)) => given,
                     Ok(None) => continue,
@@ -297,18 +334,30 @@ impl Offer {
                         return Vec::new();
                     }
                 };
-            let cache = probe(entry, &env, Default::default(), None, &[], path, timings).await;
+            let mut launch = entry.clone();
+            if let Some(fixed) = &handed.fixed {
+                launch.args.extend_from_slice(&fixed.args);
+            }
+            let cache = probe(&launch, &env, Default::default(), None, &[], path, timings).await;
             let first = models
                 .iter()
                 .find(|m| includes(m))
                 .expect("the selected provider has a model");
             if cache.status != ProbeStatus::Ready
-                || !selected(&cache, kind.provider(first.speaks), &(kind.acp_id)(first))
+                || !handed.fixed.as_ref().map_or_else(
+                    || selected(&cache, kind.provider(first.speaks), &(kind.acp_id)(first)),
+                    |fixed| fixed.confirmed(&cache),
+                )
             {
                 tracing::warn!(?speaks, "The agent did not take the gateway connection");
                 continue;
             }
-            let took = cache.model().map(|m| m.values).unwrap_or_default();
+            let took = if handed.fixed.as_ref().is_some_and(|f| f.by_mode) {
+                cache.mode()
+            } else {
+                cache.model()
+            };
+            let took = took.map(|m| m.values).unwrap_or_default();
             let mut omitted = 0;
             for mut model in models.into_iter().filter(includes) {
                 let acp_id = (kind.acp_id)(&model);
